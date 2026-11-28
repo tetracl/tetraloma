@@ -138,7 +138,6 @@ fn sha256_matches_nist_vectors() {
 /// entry and matching SHA-256 digest in `tables/sources.json`, and `sources.json` names no
 /// missing file.
 #[test]
-#[ignore = "pending M13.T1"]
 fn every_table_has_source_and_licence() {
     let tables_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tables");
     assert!(
