@@ -10,21 +10,29 @@ rules.
 
 A [`QuadRule`](../api/tetraloma/struct.QuadRule.html) holds one
 [`PointSet`](../api/tetraloma/struct.PointSet.html) per cell type, so one rule serves a mesh
-with several cell types. `QuadRule::gauss(&client, cells, degree)` makes Gauss rules exact for
-polynomials of total degree `degree` on the given cell types. `QuadRule::for_grid(&mesh,
-degree)` does the same for every cell type of a mesh, and is the usual way to make one. A point
-set holds its reference points, `tdim` coordinates per point, and its weights, both in `f64` on
-the host:
+with several cell types. `QuadRule::new(&client, cells, degree, kind)` builds rules of any
+[`QuadratureType`](../api/tetraloma/enum.QuadratureType.html) (`Default`, `Gauss`, `Symmetric` or
+`GaussLobatto`) exact for polynomials of degree `degree` on the given cell types.
+`QuadRule::gauss(&client, cells, degree)` is a shortcut for `QuadratureType::Gauss`, and
+`QuadRule::for_grid(&mesh, degree)` makes Gauss rules for every cell type of a mesh. A point set
+holds its reference points, `tdim` coordinates per point, and its weights, both in `f64` on the
+host:
 
 ```rust
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
 let client = cubecl::Device::cpu()?.client();
-let rule = QuadRule::<f64, D2>::gauss(&client, &[Cell2::Triangle, Cell2::Quadrilateral], 2)?;
+let rule = QuadRule::<f64, D2>::new(
+    &client,
+    &[Cell2::Triangle, Cell2::Quadrilateral],
+    4,
+    QuadratureType::Default,
+)?;
 
 let triangle = rule.get(Cell2::Triangle)?;
-// The weights add up to the area 1/2 of the reference triangle.
+// Default selects the 6-point symmetric rule on a degree-4 triangle (area 1/2).
+assert_eq!(triangle.len(), 6);
 let area: f64 = triangle.weights().iter().sum();
 assert!((area - 0.5).abs() < 1e-14);
 // Exact for ξ₀², whose integral over the reference triangle is 1/12.
@@ -36,17 +44,28 @@ let integral: f64 = triangle
     .sum();
 assert!((integral - 1.0 / 12.0).abs() < 1e-14);
 
-// On the quadrilateral: 2 Gauss points in each direction.
-assert_eq!(rule.get(Cell2::Quadrilateral)?.len(), 4);
+// On the quadrilateral: 3 Gauss points in each direction.
+assert_eq!(rule.get(Cell2::Quadrilateral)?.len(), 9);
+
+// Facet rules accept QuadratureType too: Default gives 6 symmetric points per face of a degree-4
+// tetrahedron, and GaussLobatto places GLL points on each edge of a quadrilateral.
+let tet_facets =
+    FacetQuadRule::<f64, D3>::new(&client, &[Cell3::Tetrahedron], 4, QuadratureType::Default)?;
+assert_eq!(tet_facets.get(Cell3::Tetrahedron)?.facet_offsets(), &[0, 6, 12, 18, 24]);
 # Ok(())
 # }
 ```
 
-Triangles, tetrahedra and pyramids use collapsed Gauss–Jacobi rules. Quadrilaterals and
-hexahedra use products of one-dimensional Gauss rules, and prisms a triangle rule times an
-interval rule. `get` returns `GridError::CellNotInRule` for a cell type the rule does not
-hold. A [`FacetQuadRule`](../api/tetraloma/struct.FacetQuadRule.html) holds points on every
-facet of a cell instead, for integrals over cell boundaries and for `facet_normals`.
+With `QuadratureType::Default`, triangles and tetrahedra use symmetric positive-interior rules
+for degrees 1–30 and collapsed Gauss–Jacobi rules for degree 0 and degrees 31–60; quadrilaterals
+and hexahedra use products of one-dimensional Gauss rules, prisms a triangle rule times an
+interval rule, and pyramids collapsed Gauss–Jacobi rules. `QuadratureType::GaussLobatto` provides
+tensor GLL rules on intervals, quadrilaterals and hexahedra. `get` returns
+`GridError::CellNotInRule` for a cell type the rule does not hold, and unsupported type or degree
+combinations return `GridError::UnsupportedQuadratureType` or `GridError::UnsupportedDegree`. A
+[`FacetQuadRule`](../api/tetraloma/struct.FacetQuadRule.html) holds points on every facet of a
+cell instead, for integrals over cell boundaries, fluxes across interior facets, and
+`facet_normals`.
 
 ## Integrating over a mesh
 
