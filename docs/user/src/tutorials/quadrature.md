@@ -168,3 +168,61 @@ Gauss–Lobatto–Legendre nodes (offered on every cell except pyramids), as
 [GLL and equispaced nodes](../concepts/geometry.md#gll-and-equispaced-nodes) explains. A
 coordinate element of high degree costs more per point, but tetraloma chooses a suitable
 kernel for each degree and device by itself.
+
+## Custom point sets and per-cell points
+
+When you need evaluation at points outside the built-in rules — for example singular rules,
+boundary-element panels or custom sampling points — build a
+[`PointSet`](../api/tetraloma/struct.PointSet.html) directly with `PointSet::from_points`. You
+may pass an empty weight vector when you only need geometric factors or finite-element
+tabulations (`tabulate_element`), and supply weights whenever you call `measure_block`. For
+points that vary from cell to cell, store `(cells, points)` device buffers in
+[`CellPoints`](../api/tetraloma/struct.CellPoints.html) ([Point sets](../concepts/quadrature.md#point-sets)):
+
+```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use tetraloma::prelude::*;
+use tetraloma::{PointSet, physical_points_block};
+use tetraloma_element::{Element, ElementKey, Family, Variant};
+
+let client = cubecl::Device::cpu()?.client();
+let mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
+    .nodes(&[0.0, 0.0, 2.0, 0.0, 0.0, 2.0], None)
+    .cell_block(
+        CoordinateElement::<D2> {
+            cell: Cell2::Triangle,
+            degree: 1,
+            family: NodeFamily::Equispaced,
+        },
+        &[0, 1, 2],
+        None,
+    )
+    .build()?;
+
+// Evaluate physical points and a P1 element at custom reference coordinates without weights.
+let ps = PointSet::<f64, D2>::from_points(
+    &client,
+    Cell2::Triangle,
+    vec![0.25, 0.25, 0.5, 0.25],
+    Vec::new(),
+)?;
+let phys = physical_points_block(&mesh, 0, &ps)?.to_host_cell_major()?;
+assert!((phys[0][0] - 0.5).abs() < 1e-14 && (phys[1][0] - 1.0).abs() < 1e-14);
+
+let p1 = Element::get(ElementKey {
+    family: Family::Lagrange,
+    cell: CellType::Triangle,
+    degree: 1,
+    variant: Variant::Nodal(NodeFamily::Equispaced),
+})?;
+let phi = ps.tabulate_element(&p1, 0)?.to_host()?;
+assert_eq!(phi.len(), 2 * 3);
+
+// Store per-cell reference points for block 0 on the device.
+let cells = DeviceBuffer::from_host(&client, &[0u32, 0])?;
+let coords = DeviceBuffer::from_host(&client, &[0.25f64, 0.25, 0.5, 0.25])?;
+let cp = CellPoints::<f64, D2>::new(&client, 0, cells, coords)?;
+assert_eq!(cp.len(), 2);
+# Ok(())
+# }
+```
