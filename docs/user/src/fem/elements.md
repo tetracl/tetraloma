@@ -330,9 +330,12 @@ and a 1D tabulator:
 - `factors[component][direction]` gives the `(Factor1d, degree)` pair for each reference component
   and coordinate direction, using [`Factor1d`](../api/tetraloma_element/enum.Factor1d.html). A
   factor of degree $d$ has $d + 1$ basis functions: `NodalH1(family)` gives the 1D Lagrange basis
-  in interval DOF order (endpoints first, or the constant $1$ at degree $0$), `LegendreL2` gives
-  the 1D $L^2$-orthonormal Legendre basis spanning $\mathcal P_d$ on $[0, 1]$, and `MomentH1` is
-  declared for tensor-product $H(\mathrm{curl})$ and $H(\mathrm{div})$ elements.
+  in interval DOF order (endpoints first, or the constant $1$ at degree $0$), `MomentH1` gives the
+  1D endpoint-plus-moment basis on $[0, 1]$ for $d = 1\text{–}20$ (endpoint evaluations at $0$ and
+  $1$ first, followed by $d - 1$ interior Legendre moments against $\mathcal P_{d - 2}$, used in
+  the continuous directions of tensor-product $H(\mathrm{curl})$ and $H(\mathrm{div})$ elements),
+  and `LegendreL2` gives the 1D $L^2$-orthonormal Legendre basis spanning $\mathcal P_d$ on
+  $[0, 1]$.
 - `lexicographic[component][tensor_index]` maps each x-fastest multi-index
   $a_0 + n_0 a_1$ (on quadrilaterals) or $a_0 + n_0 (a_1 + n_1 a_2)$ (on hexahedra) to the
   element's local DOF index.
@@ -341,8 +344,9 @@ and a 1D tabulator:
   introduces a sign on a component of a tensor-product Raviart–Thomas element).
 - `tabulate_1d(component, direction, points, nderivs)` returns the 1D basis values (`nderivs == 0`)
   or values and first derivatives (`nderivs == 1`) at scalar points in $[0, 1]$, laid out in
-  `[derivative][point][basis]` order (panicking for `nderivs > 1`, out-of-range indices,
-  `Factor1d::MomentH1`, or an unsupported interval degree).
+  `[derivative][point][basis]` order (panicking for `nderivs > 1`, out-of-range indices, or an
+  unsupported factor kind or interval degree: $0\text{–}20$ for `NodalH1` and `LegendreL2`,
+  $1\text{–}20$ for `MomentH1`).
 
 ```rust
 use tetraloma::{CellType, NodeFamily};
