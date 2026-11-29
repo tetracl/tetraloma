@@ -20,7 +20,7 @@ scripts/hpc/targets.env
 # Personal Claude Code settings
 .claude/settings.local.json
 
-# Reviewer worktrees started from Herdr (AGENTS.md, Reviewers)
+# Agent worktrees
 .claude/worktrees/
 
 # macOS
