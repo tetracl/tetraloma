@@ -99,6 +99,24 @@ fn with_permuted_vertices(mesh: &HostMesh, mut s: u64) -> HostMesh {
     out
 }
 
+/// Exact number of interior facets (facets shared by two cells) in a P1 `HostMesh`.
+fn expected_interior_facets(host: &HostMesh, td: usize) -> u64 {
+    let mut counts: std::collections::HashMap<Vec<u32>, usize> = std::collections::HashMap::new();
+    for block in &host.blocks {
+        assert_eq!(block.degree, 1, "expected P1 block");
+        let nv = block.nodes_per_cell();
+        let facets = sub_entities(block.cell, td - 1);
+        for row in block.cells.chunks_exact(nv) {
+            for fv in facets {
+                let mut key: Vec<u32> = fv.iter().map(|&v| row[v]).collect();
+                key.sort_unstable();
+                *counts.entry(key).or_insert(0) += 1;
+            }
+        }
+    }
+    counts.values().filter(|&&c| c == 2).count() as u64
+}
+
 fn check_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
     comm: &C,
     client: &Client,
@@ -209,9 +227,12 @@ fn check_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
                 }
             }
         }
-        assert!(
-            comm.sum(owned_interior) > 0,
-            "{name} d={degree}: no interior facets"
+        let expected_interior = expected_interior_facets(host, td);
+        assert!(expected_interior > 0, "{name}: mesh has no interior facets");
+        assert_eq!(
+            comm.sum(owned_interior),
+            expected_interior,
+            "{name} d={degree}: global owned interior facet count mismatch"
         );
     }
 }

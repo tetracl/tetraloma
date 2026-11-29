@@ -805,47 +805,74 @@ fn sumfact_matches_loops_for_gauss_lobatto_and_default_rules() {
     both_precisions!(sumfact_new_rules);
 }
 
-#[test]
-fn degree_above_tensor_element_cap_falls_back_to_loops_and_orients() {
+fn degree_above_tensor_element_cap<F: Real>(client: &Client) {
     use tetraloma_geometry::testing::{
         Strategy, StrategyFamily, StrategyOverride, record_strategies, with_strategy,
     };
-    use tetraloma_geometry::{OrientationRule, measure_block};
+    use tetraloma_geometry::{OrientationRule, PullBackOptions, measure_block, pull_back_block};
 
-    let client = test_client();
-    let quad21 = tetraloma_testing::square_box(Cell2::Quadrilateral, 1, 21)
-        .with_node_family(NodeFamily::Gll);
-    let mesh = quad21.build::<f32, D2, D2>(&client).unwrap();
-    let rule =
-        QuadRule::<f32, D2>::new(&client, &[Cell2::Quadrilateral], 3, QuadratureType::Default)
-            .unwrap();
+    let t = tol::<F>();
+    // Construct the GLL unit square directly (without passing through an equispaced degree-21
+    // lattice, whose Lebesgue constant would lose ~8 digits in f64).
+    let nodes_2d =
+        tetraloma_refcell::lagrange_points(CellType::Quadrilateral, 21, NodeFamily::Gll).unwrap();
+    let cells: Vec<u32> = (0..(nodes_2d.len() / 2) as u32).collect();
+    let elem = CoordinateElement {
+        cell: Cell2::Quadrilateral,
+        degree: 21,
+        family: NodeFamily::Gll,
+    };
+    let mesh = tetraloma::MeshBuilder::<F, D2, D2>::new(client)
+        .nodes(&nodes_2d, None)
+        .cell_block(elem, &cells, None)
+        .build()
+        .unwrap();
+    let rule = QuadRule::<F, D2>::new(client, &[Cell2::Quadrilateral], 3, QuadratureType::Default)
+        .unwrap();
     let pts = rule.get(Cell2::Quadrilateral).unwrap();
 
     // Default policy succeeds on both CPU (SumFactorised -> Loops) and GPU (Shared over Loops).
-    let (area, used) = record_strategies(|| {
-        let _ = physical_points_block(&mesh, 0, pts).unwrap();
-        measure_block(&mesh, 0, pts).unwrap()
+    let ((x, area), used) = record_strategies(|| {
+        let x = physical_points_block(&mesh, 0, pts).unwrap();
+        let area = measure_block(&mesh, 0, pts).unwrap();
+        (x, area)
     });
-    assert!((area - 1.0).abs() < TOL_F32, "p=21 area={area}");
+    assert!((area - 1.0).abs() < t, "p=21 area={area}");
     assert!(
         used.iter().all(|&(_, s)| s != Strategy::SumFactorised),
         "p=21 must not run SumFactorised, got {used:?}"
     );
 
-    // Explicitly requesting SumFactorised at p = 21 falls back to Loops on every device.
+    // Explicitly requesting SumFactorised at p = 21 falls back to Loops for factors and pull-back.
     let ov = StrategyOverride::Fixed(Strategy::SumFactorised);
-    let (area_forced, used_forced) = record_strategies(|| {
+    let ((area_forced, pb), used_forced) = record_strategies(|| {
         with_strategy(StrategyFamily::Points, ov, || {
             with_strategy(StrategyFamily::Jacobian, ov, || {
-                let _ = physical_points_block(&mesh, 0, pts).unwrap();
-                measure_block(&mesh, 0, pts).unwrap()
+                with_strategy(StrategyFamily::PullBack, ov, || {
+                    let _ = physical_points_block(&mesh, 0, pts).unwrap();
+                    let area = measure_block(&mesh, 0, pts).unwrap();
+                    let pb = pull_back_block(&mesh, 0, &x, &PullBackOptions::default()).unwrap();
+                    (area, pb)
+                })
             })
         })
     });
     assert!(
-        (area_forced - 1.0).abs() < TOL_F32,
+        (area_forced - 1.0).abs() < t,
         "p=21 forced area={area_forced}"
     );
+    let xi = pb.0.to_host_cell_major().unwrap();
+    assert_eq!(xi.len(), pts.len());
+    for (q, got) in xi.iter().enumerate() {
+        for (d, &val) in got.iter().enumerate() {
+            assert!(
+                close(val.widen(), pts.points()[2 * q + d], t),
+                "p=21 pull_back[{q}][{d}]: {} vs {}",
+                val.widen(),
+                pts.points()[2 * q + d]
+            );
+        }
+    }
     let factor_used: Vec<_> = used_forced
         .into_iter()
         .filter(|&(f, _)| f != StrategyFamily::EVector)
@@ -855,15 +882,27 @@ fn degree_above_tensor_element_cap_falls_back_to_loops_and_orients() {
         "forced SumFactorised at p=21 must fall back to Loops, got {factor_used:?}"
     );
 
-    // Surface mesh of geometry degree 21: orient integrates at Gauss degree 3p = 63 > 60.
-    let mut surf = quad21
-        .mapped(3, |p| vec![p[0], p[1], 0.0])
-        .build::<f32, D2, D3>(&client)
+    // Surface mesh of geometry degree 21: initial normal is +z, so Towards(0.5, 0.5, -1) requires
+    // orient (integrating at Gauss degree 3p = 63 > 60) to flip the cell to n_z = -1.
+    let nodes_3d: Vec<f64> = nodes_2d
+        .chunks_exact(2)
+        .flat_map(|p| [p[0], p[1], 0.0])
+        .collect();
+    let mut surf = tetraloma::MeshBuilder::<F, D2, D3>::new(client)
+        .nodes(&nodes_3d, None)
+        .cell_block(elem, &cells, None)
+        .build()
         .unwrap();
-    surf.orient(OrientationRule::AwayFrom([0.5, 0.5, -1.0]))
+    surf.orient(OrientationRule::Towards([0.5, 0.5, -1.0]))
         .unwrap();
     let n = surf.normals(&rule).unwrap().blocks[0]
         .to_host_cell_major()
         .unwrap();
-    assert!(n.iter().all(|v| (f64::from(v[2]) - 1.0).abs() < TOL_F32));
+    assert!(!n.is_empty());
+    assert!(n.iter().all(|v| (v[2].widen() + 1.0).abs() < t));
+}
+
+#[test]
+fn degree_above_tensor_element_cap_falls_back_to_loops_and_orients() {
+    both_precisions!(degree_above_tensor_element_cap);
 }

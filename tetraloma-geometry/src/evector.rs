@@ -155,7 +155,8 @@ impl<F: Real> EVector<F> {
     ///
     /// # Errors
     ///
-    /// The element errors of `LagrangeElement::new`; allocation and device errors.
+    /// The element errors of `LagrangeElement::new`, or `UnsupportedDegree` for a quadrilateral
+    /// or hexahedron above `sumfact::MAX_TENSOR_ELEMENT_DEGREE`; allocation and device errors.
     pub(crate) fn tensor_coefficients(
         &self,
         cell: CellType,

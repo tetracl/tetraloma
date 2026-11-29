@@ -52,7 +52,9 @@ use crate::pull_back::{centroid, newton_update};
 ///
 /// # Errors
 ///
-/// `UnsupportedNodeFamily` or `UnsupportedDegree` for an element tetraloma-refcell does not offer.
+/// `UnsupportedNodeFamily` or `UnsupportedDegree` for an element tetraloma-refcell does not offer,
+/// or `UnsupportedDegree` for a quadrilateral or hexahedron above
+/// [`super::MAX_TENSOR_ELEMENT_DEGREE`].
 ///
 /// # Panics
 ///

@@ -7,7 +7,8 @@
 //!
 //! Every launcher of a degree-dependent family asks [`choose`] for its strategy: the scoped
 //! hook, then `TETRALOMA_GEOM_STRATEGY`, then `degree-policy.toml` for the client's device class;
-//! a strategy that does not apply to the launch (the cell, the point set, a table beyond the
+//! a strategy that does not apply to the launch (the cell, a quadrilateral or hexahedron degree
+//! above [`crate::sumfact::MAX_TENSOR_ELEMENT_DEGREE`], the point set, a table beyond the
 //! shared-memory limit, a shared memory too small for one component per unit of a cooperative
 //! cube) falls back to `Loops`.
 
@@ -26,7 +27,8 @@ pub enum Strategy {
     Direct,
     /// Runtime loops over nodes (and basis functions): one kernel for every degree.
     Loops,
-    /// Sum factorisation on tensor cells (quadrilaterals, hexahedra, prisms) and tensor rules.
+    /// Sum factorisation on tensor cells (quadrilaterals and hexahedra up to degree 20, and
+    /// prisms) and tensor rules.
     SumFactorised,
     /// Tabulations or coefficients staged in shared memory.
     Shared,

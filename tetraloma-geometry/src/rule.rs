@@ -3,7 +3,7 @@
 use cubecl::prelude::Client;
 use tetraloma_device::{Real, check_precision};
 use tetraloma_dims::{CellType, TopoDim};
-use tetraloma_refcell::{QuadratureType, gauss_rule, quadrature_rule};
+use tetraloma_refcell::{QuadratureRule, QuadratureType, gauss_rule, quadrature_rule};
 use tetraloma_topology::{GridError, Result};
 
 use crate::names::{cell_name, quadrature_error};
@@ -102,16 +102,27 @@ impl<F: Real, TD: TopoDim> QuadRule<F, TD> {
         degree: u32,
         kind: QuadratureType,
     ) -> Result<Self> {
+        Self::build(client, cells, kind, |cell_type, factor_kind| {
+            quadrature_rule(cell_type, degree, factor_kind).map_err(quadrature_error)
+        })
+    }
+
+    /// Shared builder for [`QuadRule::new`] and [`QuadRule::for_grid_gauss_unbounded`]: builds
+    /// one [`PointSet`] per distinct cell type via `make_rule` and attaches [`TensorFactors`]
+    /// for tensor rules.
+    fn build(
+        client: &Client,
+        cells: &[TD::Cell],
+        kind: QuadratureType,
+        make_rule: impl Fn(CellType, QuadratureType) -> Result<QuadratureRule>,
+    ) -> Result<Self> {
         check_precision::<F>(client)?;
         let sets = distinct(cells.iter().copied())
             .into_iter()
             .map(|cell| {
                 let cell_type: CellType = cell.into();
-                let rule = quadrature_rule(cell_type, degree, kind).map_err(quadrature_error)?;
+                let rule = make_rule(cell_type, kind)?;
                 let set = PointSet::new(client, cell, rule.points, rule.weights)?;
-                // Tensor rules on quadrilaterals and hexahedra (Gauss/Default and GaussLobatto)
-                // record their 1D factor, and the prism's Gauss/Default rule records its triangle
-                // and interval Gauss factors (ADR-0042, item 5; ADR-0081).
                 Ok(match (cell_type, kind) {
                     (
                         CellType::Quadrilateral | CellType::Hexahedron,
@@ -119,22 +130,14 @@ impl<F: Real, TD: TopoDim> QuadRule<F, TD> {
                         | QuadratureType::Gauss
                         | QuadratureType::GaussLobatto,
                     ) => {
-                        let line = quadrature_rule(CellType::Interval, degree, kind)
-                            .map_err(quadrature_error)?
-                            .points;
+                        let line = make_rule(CellType::Interval, kind)?.points;
                         set.with_tensor(TensorFactors::cube(TD::N, &line))
                     }
                     // `quadrature_rule(Prism, _, Default)` delegates to `gauss_rule` (triangle
                     // Gauss × interval Gauss), which `with_tensor` checks pointwise.
                     (CellType::Prism, QuadratureType::Default | QuadratureType::Gauss) => {
-                        let triangle =
-                            quadrature_rule(CellType::Triangle, degree, QuadratureType::Gauss)
-                                .map_err(quadrature_error)?
-                                .points;
-                        let line =
-                            quadrature_rule(CellType::Interval, degree, QuadratureType::Gauss)
-                                .map_err(quadrature_error)?
-                                .points;
+                        let triangle = make_rule(CellType::Triangle, QuadratureType::Gauss)?.points;
+                        let line = make_rule(CellType::Interval, QuadratureType::Gauss)?.points;
                         set.with_tensor(TensorFactors::prism(&triangle, &line))
                     }
                     _ => set,
@@ -212,30 +215,13 @@ impl<F: Real, TD: TopoDim> QuadRule<F, TD> {
         grid: &G,
         degree: u32,
     ) -> Result<Self> {
-        let client = grid.client();
-        check_precision::<F>(client)?;
         let cells: Vec<TD::Cell> = grid.cell_blocks().iter().map(|b| b.cell).collect();
-        let sets = distinct(cells)
-            .into_iter()
-            .map(|cell| {
-                let cell_type: CellType = cell.into();
-                let rule = gauss_rule(cell_type, degree);
-                let set = PointSet::new(client, cell, rule.points, rule.weights)?;
-                Ok(match cell_type {
-                    CellType::Quadrilateral | CellType::Hexahedron => {
-                        let line = gauss_rule(CellType::Interval, degree).points;
-                        set.with_tensor(TensorFactors::cube(TD::N, &line))
-                    }
-                    CellType::Prism => {
-                        let triangle = gauss_rule(CellType::Triangle, degree).points;
-                        let line = gauss_rule(CellType::Interval, degree).points;
-                        set.with_tensor(TensorFactors::prism(&triangle, &line))
-                    }
-                    _ => set,
-                })
-            })
-            .collect::<Result<_>>()?;
-        Ok(Self { sets })
+        Self::build(
+            grid.client(),
+            &cells,
+            QuadratureType::Gauss,
+            |cell_type, _| Ok(gauss_rule(cell_type, degree)),
+        )
     }
 
     /// The point set of `cell`.

@@ -683,12 +683,14 @@ mod tests {
     #[test]
     fn max_tensor_element_degree_matches_tetraloma_element() {
         for cell in [CellType::Quadrilateral, CellType::Hexahedron] {
-            assert!(permutation(cell, MAX_TENSOR_ELEMENT_DEGREE, NodeFamily::Gll).is_ok());
-            assert!(matches!(
-                permutation(cell, MAX_TENSOR_ELEMENT_DEGREE + 1, NodeFamily::Gll),
-                Err(GridError::UnsupportedDegree { degree, .. })
-                    if degree == MAX_TENSOR_ELEMENT_DEGREE + 1
-            ));
+            for family in [NodeFamily::Equispaced, NodeFamily::Gll] {
+                assert!(permutation(cell, MAX_TENSOR_ELEMENT_DEGREE, family).is_ok());
+                assert!(matches!(
+                    permutation(cell, MAX_TENSOR_ELEMENT_DEGREE + 1, family),
+                    Err(GridError::UnsupportedDegree { degree, .. })
+                        if degree == MAX_TENSOR_ELEMENT_DEGREE + 1
+                ));
+            }
         }
     }
 }
