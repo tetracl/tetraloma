@@ -40,6 +40,8 @@ use tetraloma_refcell::NodeFamily;
 mod ciarlet;
 mod error;
 mod layout;
+mod moments;
+mod simplex;
 mod tensor;
 mod transform;
 

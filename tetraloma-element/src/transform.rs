@@ -62,7 +62,12 @@ impl BaseTransformations {
 }
 
 /// Private affine sub-entity map until M13 adds `tetraloma_refcell::sub_entity_points_to_cell`.
-fn sub_entity_points_to_cell(cell: CellType, d: usize, e: usize, points: &[f64]) -> Vec<f64> {
+pub(crate) fn sub_entity_points_to_cell(
+    cell: CellType,
+    d: usize,
+    e: usize,
+    points: &[f64],
+) -> Vec<f64> {
     let td = tdim(cell);
     let list = sub_entities(cell, d)[e];
     let verts = vertices(cell);
@@ -84,7 +89,7 @@ fn sub_entity_points_to_cell(cell: CellType, d: usize, e: usize, points: &[f64])
 
 /// Applies the reorientation map `Φ_G: K̂_entity → K̂_entity` of `generator` to flat reference
 /// points on `entity`.
-fn apply_generator(entity: CellType, generator: Generator, points: &[f64]) -> Vec<f64> {
+pub(crate) fn apply_generator(entity: CellType, generator: Generator, points: &[f64]) -> Vec<f64> {
     match (entity, generator) {
         (CellType::Interval, Generator::Reversal) => points.iter().map(|&t| 1.0 - t).collect(),
         (CellType::Triangle, Generator::Rotation) => points
