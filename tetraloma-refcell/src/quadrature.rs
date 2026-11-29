@@ -71,7 +71,7 @@ pub enum QuadratureType {
 ///
 /// ```
 /// use tetraloma_dims::CellType;
-/// use tetraloma_refcell::{QuadratureType, quadrature_rule};
+/// use tetraloma_refcell::{QuadratureType, RefCellError, quadrature_rule};
 ///
 /// // 3-point Gauss–Lobatto rule on the interval (exact to degree 3): endpoints 0, 1 and 1/2.
 /// let gll = quadrature_rule(CellType::Interval, 3, QuadratureType::GaussLobatto)?;
@@ -79,10 +79,25 @@ pub enum QuadratureType {
 /// assert!((gll.weights[0] - 1.0 / 6.0).abs() < 1e-15);
 /// assert!((gll.weights[1] - 2.0 / 3.0).abs() < 1e-15);
 /// assert!((gll.weights[2] - 1.0 / 6.0).abs() < 1e-15);
+///
+/// // Unsupported cell–type and degree combinations return explicit errors.
+/// assert_eq!(
+///     quadrature_rule(CellType::Quadrilateral, 4, QuadratureType::Symmetric),
+///     Err(RefCellError::UnsupportedQuadratureType {
+///         cell: CellType::Quadrilateral,
+///         kind: QuadratureType::Symmetric,
+///     })
+/// );
+/// assert_eq!(
+///     quadrature_rule(CellType::Triangle, 61, QuadratureType::Default),
+///     Err(RefCellError::UnsupportedDegree { cell: CellType::Triangle, degree: 61 })
+/// );
 /// # Ok::<(), tetraloma_refcell::RefCellError>(())
 /// ```
 ///
 /// # Errors
+///
+/// Cell support for `kind` is checked before the degree range:
 ///
 /// - [`RefCellError::UnsupportedQuadratureType`] if `kind` is not offered on `cell` (such as
 ///   `Symmetric` on a quadrilateral or `GaussLobatto` on a triangle).
@@ -612,15 +627,15 @@ mod tests {
 
     #[test]
     fn quadrature_rule_is_deterministic() {
-        let cases = [
+        // Recomputed rules (`Gauss`, `GaussLobatto`) produce bitwise identical results on
+        // repeated calls, and `Symmetric` / `GaussLobatto` pin golden endpoint/orbit coordinates.
+        let recomputed = [
             (CellType::Point, 5, QuadratureType::Default),
-            (CellType::Triangle, 12, QuadratureType::Symmetric),
-            (CellType::Tetrahedron, 15, QuadratureType::Symmetric),
             (CellType::Hexahedron, 11, QuadratureType::GaussLobatto),
             (CellType::Pyramid, 8, QuadratureType::Gauss),
             (CellType::Prism, 7, QuadratureType::Default),
         ];
-        for (cell, degree, kind) in cases {
+        for (cell, degree, kind) in recomputed {
             let a = quadrature_rule(cell, degree, kind).unwrap();
             let b = quadrature_rule(cell, degree, kind).unwrap();
             assert_eq!(a.points.len(), b.points.len());
@@ -632,5 +647,21 @@ mod tests {
                 assert_eq!(x.to_bits(), y.to_bits());
             }
         }
+
+        // Golden check on `Symmetric` through `quadrature_rule` (full independent re-parse and
+        // all orbit kinds are pinned in `symmetric::tests`).
+        let tri = quadrature_rule(CellType::Triangle, 6, QuadratureType::Symmetric).unwrap();
+        assert_eq!(tri.points[0].to_bits(), 0.06308901449150225_f64.to_bits());
+        assert_eq!(
+            tri.points[tri.points.len() - 1].to_bits(),
+            0.6365024991213987_f64.to_bits()
+        );
+        let gll = quadrature_rule(CellType::Interval, 3, QuadratureType::GaussLobatto).unwrap();
+        assert_eq!(
+            gll.points.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            [0.0_f64.to_bits(), 0.5_f64.to_bits(), 1.0_f64.to_bits()]
+        );
+        assert_eq!(gll.weights[0].to_bits(), (1.0_f64 / 6.0).to_bits());
+        assert_eq!(gll.weights[2].to_bits(), (1.0_f64 / 6.0).to_bits());
     }
 }

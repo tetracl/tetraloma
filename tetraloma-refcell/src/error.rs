@@ -11,20 +11,57 @@ use crate::{NodeFamily, QuadratureType};
 /// An error from a reference-cell layout, element, quadrature rule, tabulation or node map.
 ///
 /// The mesh functions of the facade crate `tetraloma` report the matching `GridError` variants
-/// instead. The enum is `#[non_exhaustive]`, so a `match` on it needs a `_` arm. The chapter
-/// [Lagrange nodes] says which node families each cell supports.
+/// instead. The enum is `#[non_exhaustive]`, so a `match` on it needs a `_` arm. The chapters
+/// [Lagrange nodes] and [Quadrature rules] say which node families and quadrature types each cell
+/// supports.
 ///
 /// # Example
 ///
 /// ```
 /// use tetraloma_dims::CellType;
-/// use tetraloma_refcell::{NodeFamily, RefCellError};
+/// use tetraloma_refcell::{NodeFamily, QuadratureType, RefCellError, quadrature_rule};
 ///
 /// let err = RefCellError::UnsupportedNodeFamily { cell: CellType::Pyramid, family: NodeFamily::Gll };
 /// assert_eq!(err.to_string(), "node family Gll is not supported on Pyramid cells");
+///
+/// let quad_err = quadrature_rule(CellType::Quadrilateral, 4, QuadratureType::Symmetric).unwrap_err();
+/// assert_eq!(
+///     quad_err,
+///     RefCellError::UnsupportedQuadratureType {
+///         cell: CellType::Quadrilateral,
+///         kind: QuadratureType::Symmetric,
+///     }
+/// );
+/// assert_eq!(quad_err.to_string(), "quadrature type Symmetric is not supported on Quadrilateral cells");
+///
+/// let deg_err = quadrature_rule(CellType::Triangle, 61, QuadratureType::Default).unwrap_err();
+/// assert_eq!(deg_err, RefCellError::UnsupportedDegree { cell: CellType::Triangle, degree: 61 });
+/// assert_eq!(deg_err.to_string(), "degree 61 is not supported on Triangle cells");
+///
+/// assert_eq!(
+///     RefCellError::InvalidSubEntity { cell: CellType::Triangle, dim: 1, index: 3 }.to_string(),
+///     "sub-entity (1, 3) does not exist on Triangle cells"
+/// );
+/// assert_eq!(
+///     RefCellError::InvalidOrientationBits { entity: CellType::Triangle, bits: 3 }.to_string(),
+///     "orientation bits 0x3 are not valid for Triangle"
+/// );
+/// assert_eq!(
+///     RefCellError::UnsymmetricRule { entity: CellType::Triangle }.to_string(),
+///     "the quadrature rule is not invariant under the reorientation of Triangle"
+/// );
+/// assert_eq!(
+///     RefCellError::InvalidVertexPermutation { cell: CellType::Quadrilateral }.to_string(),
+///     "the vertex permutation is not a symmetry of Quadrilateral"
+/// );
+/// assert_eq!(
+///     RefCellError::CellMismatch { expected: CellType::Triangle, found: CellType::Quadrilateral }.to_string(),
+///     "cell mismatch: expected Triangle, found Quadrilateral"
+/// );
 /// ```
 ///
 /// [Lagrange nodes]: https://tetracl.github.io/tetraloma/elements/lagrange.html#node-families
+/// [Quadrature rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#quadrature-rules
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefCellError {

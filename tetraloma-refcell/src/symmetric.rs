@@ -257,6 +257,96 @@ mod tests {
     }
 
     #[test]
+    fn parse_table_is_deterministic_and_pins_orbit_expansion_order() {
+        for (src, is_tet) in [(TRIANGLE_TABLE, false), (TETRAHEDRON_TABLE, true)] {
+            let a = parse_table(src, is_tet).unwrap();
+            let b = parse_table(src, is_tet).unwrap();
+            assert_eq!(a.len(), b.len());
+            for ((ap, aw), (bp, bw)) in a.iter().zip(&b) {
+                assert_eq!(ap.len(), bp.len());
+                assert_eq!(aw.len(), bw.len());
+                for (x, y) in ap.iter().zip(bp) {
+                    assert_eq!(x.to_bits(), y.to_bits());
+                }
+                for (x, y) in aw.iter().zip(bw) {
+                    assert_eq!(x.to_bits(), y.to_bits());
+                }
+            }
+        }
+
+        // Pin first and last expanded points/weights across all orbit kinds:
+        // Triangle d=1 (S1) and d=6 (S21 + S111).
+        let (p1, w1) = triangle_rule(1);
+        assert_eq!(p1, [1.0 / 3.0, 1.0 / 3.0]);
+        assert_eq!(w1, [0.5]);
+
+        let (p6, w6) = triangle_rule(6);
+        assert_eq!(w6.len(), 12);
+        assert_eq!(p6[0].to_bits(), 0.06308901449150225_f64.to_bits());
+        assert_eq!(p6[1].to_bits(), 0.06308901449150225_f64.to_bits());
+        assert_eq!(w6[0].to_bits(), (0.05084490637020682_f64 * 0.5).to_bits());
+        assert_eq!(
+            p6[p6.len() - 2].to_bits(),
+            0.05314504984481698_f64.to_bits()
+        );
+        assert_eq!(p6[p6.len() - 1].to_bits(), 0.6365024991213987_f64.to_bits());
+        assert_eq!(
+            w6[w6.len() - 1].to_bits(),
+            (0.0828510756183736_f64 * 0.5).to_bits()
+        );
+
+        // Tetrahedron d=1 (S1), d=4 (S31 + S22), d=11 (S31 + S211 + S1111).
+        let (tp1, tw1) = tetrahedron_rule(1);
+        assert_eq!(tp1, [0.25, 0.25, 0.25]);
+        assert_eq!(tw1, [1.0 / 6.0]);
+
+        let (tp4, tw4) = tetrahedron_rule(4);
+        assert_eq!(tw4.len(), 14);
+        let a4 = 0.08401862525144622_f64;
+        assert_eq!(
+            [tp4[0].to_bits(), tp4[1].to_bits(), tp4[2].to_bits()],
+            [a4.to_bits(); 3]
+        );
+        assert_eq!(
+            tw4[0].to_bits(),
+            (0.06012954280617488_f64 * (1.0 / 6.0)).to_bits()
+        );
+        let s22_a = 0.42433689920607076_f64;
+        let s22_b = 0.5 - s22_a;
+        assert_eq!(
+            [
+                tp4[tp4.len() - 3].to_bits(),
+                tp4[tp4.len() - 2].to_bits(),
+                tp4[tp4.len() - 1].to_bits(),
+            ],
+            [s22_a.to_bits(), s22_b.to_bits(), s22_b.to_bits()]
+        );
+        assert_eq!(
+            tw4[tw4.len() - 1].to_bits(),
+            (0.08054590438732548_f64 * (1.0 / 6.0)).to_bits()
+        );
+
+        let (tp11, tw11) = tetrahedron_rule(11);
+        assert_eq!(tw11.len(), 100);
+        assert_eq!(
+            [
+                tp11[tp11.len() - 3].to_bits(),
+                tp11[tp11.len() - 2].to_bits(),
+                tp11[tp11.len() - 1].to_bits(),
+            ],
+            [
+                0.1434119515138301_f64.to_bits(),
+                0.5286153982688707_f64.to_bits(),
+                0.30228954892882864_f64.to_bits(),
+            ]
+        );
+        assert_eq!(
+            tw11[tw11.len() - 1].to_bits(),
+            (0.012583909797816838_f64 * (1.0 / 6.0)).to_bits()
+        );
+    }
+
+    #[test]
     fn parser_rejects_malformed_tables() {
         assert!(parse_table("S1 1.0\n", false).is_err());
         assert!(parse_table("degree 2\nS1 1.0\n", false).is_err());

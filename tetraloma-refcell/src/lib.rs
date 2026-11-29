@@ -15,8 +15,9 @@
 //!   cells and the numbering of their edges and faces.
 //! - [`num_lagrange_nodes`], [`num_interior_lagrange_nodes`], [`lagrange_points`],
 //!   [`lagrange_entity_nodes`]: the Lagrange nodes of each degree, in tetraloma's order.
-//! - [`QuadratureType`], [`quadrature_rule`], [`gauss_rule`]: Gauss, symmetric simplex and
-//!   Gauss–Lobatto quadrature rules on every cell.
+//! - [`QuadratureType`], [`quadrature_rule`], [`gauss_rule`]: Gauss rules on every cell,
+//!   symmetric rules on triangles and tetrahedra, and Gauss–Lobatto rules on intervals,
+//!   quadrilaterals and hexahedra.
 //! - [`LagrangeElement`]: the values and first derivatives of a Lagrange basis.
 //! - [`polyset`]: the L²-orthonormal polynomial sets on every cell, with values and first
 //!   derivatives.
