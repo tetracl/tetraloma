@@ -743,7 +743,9 @@ impl<TD: TopoDim> Topology<TD> {
     /// );
     /// let mut topology = Topology::new(&client, vec![block], IndexMap::new(&Serial, 4).unwrap(), &[10, 11, 12, 13]).unwrap();
     /// topology.create_entities_releasing_pools(&Serial, 1).unwrap();
-    /// assert_eq!(topology.entity_blocks(1).unwrap()[0].index_map.num_local(), 5);
+    /// let edges = topology.entity_blocks(1).unwrap();
+    /// assert_eq!(edges[0].index_map.num_local(), 5);
+    /// assert_eq!(edges[0].vertices.data.to_host().unwrap().len(), 10);
     /// ```
     #[doc(hidden)]
     pub fn create_entities_releasing_pools(
