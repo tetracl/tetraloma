@@ -706,6 +706,91 @@ pub(crate) fn tabulate_tensor(
     })
 }
 
+/// Tabulates only the distinct basis functions listed in `dofs` (values only, `nderivs == 0`) on
+/// a quadrilateral or hexahedron from its 1D tensor factors, returning `[point][dof_idx][component]`
+/// where `dof_idx` indexes `dofs`.
+#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
+pub(crate) fn tabulate_dofs_tensor(
+    cell: CellType,
+    dim: usize,
+    tf: &TensorFactors,
+    dofs: &[usize],
+    points: &[f64],
+) -> Result<Vec<f64>, ElementError> {
+    let num_points = ciarlet::validate_tabulate_args(cell, points, 0)?;
+    let td = tdim(cell);
+    let value_size = tf.factors.len();
+    debug_assert!(is_tensor_cell(cell));
+    debug_assert_eq!(tf.lexicographic.len(), value_size);
+    debug_assert_eq!(tf.negate.len(), value_size);
+    let mut dof_to_col = vec![usize::MAX; dim];
+    for (col, &dof) in dofs.iter().enumerate() {
+        assert!(
+            dof < dim,
+            "tabulate_dofs_tensor: dof {dof} out of range for dim {dim}"
+        );
+        assert_eq!(
+            dof_to_col[dof],
+            usize::MAX,
+            "tabulate_dofs_tensor: duplicate dof {dof}"
+        );
+        dof_to_col[dof] = col;
+    }
+    let n_dofs = dofs.len();
+    if num_points == 0 || n_dofs == 0 {
+        return Ok(Vec::new());
+    }
+
+    let coords: Vec<Vec<f64>> = (0..td)
+        .map(|d| (0..num_points).map(|q| points[q * td + d]).collect())
+        .collect();
+    let point_stride = n_dofs * value_size;
+    let mut values = vec![0.0; num_points * point_stride];
+
+    for comp in 0..value_size {
+        let n_dir: [usize; 3] = std::array::from_fn(|d| {
+            if d < td {
+                tf.factors[comp][d].1 as usize + 1
+            } else {
+                1
+            }
+        });
+        let n01 = n_dir[0] * n_dir[1];
+        let mut active: Vec<(usize, [usize; 3])> = Vec::new();
+        for (lex, &dof) in tf.lexicographic[comp].iter().enumerate() {
+            let col = dof_to_col[dof];
+            if col != usize::MAX {
+                active.push((
+                    col,
+                    [lex % n_dir[0], (lex / n_dir[0]) % n_dir[1], lex / n01],
+                ));
+            }
+        }
+        if active.is_empty() {
+            continue;
+        }
+        let t1d: Vec<Vec<f64>> = (0..td)
+            .map(|d| tf.tabulate_1d(comp, d, &coords[d], 0))
+            .collect();
+        let sign = if tf.negate[comp] { -1.0 } else { 1.0 };
+        for (q, out_q) in values.chunks_exact_mut(point_stride).enumerate() {
+            let f0 = &t1d[0][q * n_dir[0]..(q + 1) * n_dir[0]];
+            let f1 = &t1d[1][q * n_dir[1]..(q + 1) * n_dir[1]];
+            if td == 2 {
+                for &(col, [a0, a1, _]) in &active {
+                    out_q[col * value_size + comp] = sign * f0[a0] * f1[a1];
+                }
+            } else {
+                let f2 = &t1d[2][q * n_dir[2]..(q + 1) * n_dir[2]];
+                for &(col, [a0, a1, a2]) in &active {
+                    out_q[col * value_size + comp] = sign * f0[a0] * f1[a1] * f2[a2];
+                }
+            }
+        }
+    }
+    Ok(values)
+}
+
 /// Row-major `rows × cols` matrix view for rectangular Kronecker assembly.
 #[derive(Clone, Copy)]
 struct Mat<'a> {
@@ -2049,6 +2134,85 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn tabulate_dofs_tensor_matches_full_columns_and_handles_edge_cases() {
+        for (family, cell, degree) in [
+            (Family::Lagrange, CellType::Quadrilateral, 3),
+            (Family::N1curl, CellType::Quadrilateral, 3),
+            (Family::RaviartThomas, CellType::Quadrilateral, 3),
+            (Family::N1curl, CellType::Hexahedron, 3),
+            (Family::RaviartThomas, CellType::Hexahedron, 3),
+        ] {
+            let td = tdim(cell);
+            let variant = if family == Family::Lagrange {
+                Variant::Nodal(NodeFamily::Gll)
+            } else {
+                Variant::Legendre
+            };
+            let key = ElementKey {
+                family,
+                cell,
+                degree,
+                variant,
+            };
+            let (dim, tf, entity_dofs) = if family == Family::Lagrange {
+                let l = crate::layout::build_lagrange_layout(key);
+                (
+                    l.dim,
+                    build_lagrange_tensor_factors(key, l.dim).unwrap(),
+                    l.entity_dofs,
+                )
+            } else {
+                let l = crate::layout::build_hcurl_hdiv_layout(key);
+                (
+                    l.dim,
+                    build_hcurl_hdiv_tensor_factors(key, l.dim),
+                    l.entity_dofs,
+                )
+            };
+            let vs = tf.factors.len();
+            let pts = gauss_rule(cell, 3).points;
+            let npts = pts.len() / td;
+            let full = tabulate_tensor(cell, dim, &tf, &pts, 0).unwrap();
+            // Exercise both a contiguous sub-entity slice (face/edge 1, covering negated RTCF/NCF
+            // components and two-component NCE faces) and a non-contiguous reversed subset.
+            let mut mixed: Vec<usize> = entity_dofs[td - 1][1].iter().rev().copied().collect();
+            if !mixed.contains(&(dim - 1)) {
+                mixed.push(dim - 1);
+            }
+            for dofs in [entity_dofs[td - 1][1].as_slice(), mixed.as_slice()] {
+                let sub = tabulate_dofs_tensor(cell, dim, &tf, dofs, &pts).unwrap();
+                assert_eq!(sub.len(), npts * dofs.len() * vs);
+                for q in 0..npts {
+                    for (ci, &dof) in dofs.iter().enumerate() {
+                        for c in 0..vs {
+                            let got = sub[(q * dofs.len() + ci) * vs + c];
+                            let want = full.values[(q * dim + dof) * vs + c];
+                            assert!((got - want).abs() <= 1e-14, "{key:?} ({q},{ci},{c})");
+                        }
+                    }
+                }
+            }
+            assert!(
+                tabulate_dofs_tensor(cell, dim, &tf, &[], &pts)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                tabulate_dofs_tensor(cell, dim, &tf, &mixed, &[])
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                tabulate_dofs_tensor(cell, dim, &tf, &mixed, &[0.1]),
+                Err(ElementError::RefCell(RefCellError::PointsShape {
+                    len: 1,
+                    tdim: td
+                }))
+            );
         }
     }
 }
