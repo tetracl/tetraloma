@@ -3,31 +3,174 @@
 use tetraloma_dims::CellType;
 
 use crate::RefCellError;
-use crate::jacobi::gauss_jacobi;
+use crate::jacobi::{gauss_jacobi, gll_rule};
+use crate::symmetric;
+
+const GAUSS_MAX_DEGREE: u32 = 60;
+const GLL_MAX_DEGREE: u32 = 79;
 
 // Design: section 27 ("Quadrature rules and point sets"), Listing Q1; ADR-0081.
-// Stub for M13.T0a; `#[doc(hidden)]` is removed and user documentation is added in M13.T2.
-#[doc(hidden)]
+/// The family of quadrature rule requested from [`quadrature_rule`].
+///
+/// The enum is `#[non_exhaustive]`, so a `match` on it needs a `_` arm. See [Quadrature rules]
+/// for the cell types, degree ranges and properties of each family.
+///
+/// # Example
+///
+/// ```
+/// use tetraloma_dims::CellType;
+/// use tetraloma_refcell::{QuadratureType, quadrature_rule};
+///
+/// // On a degree-4 triangle, `Default` picks the 6-point symmetric rule rather than 9-point Gauss.
+/// let sym = quadrature_rule(CellType::Triangle, 4, QuadratureType::Default)?;
+/// let gauss = quadrature_rule(CellType::Triangle, 4, QuadratureType::Gauss)?;
+/// assert_eq!((sym.weights.len(), gauss.weights.len()), (6, 9));
+/// # Ok::<(), tetraloma_refcell::RefCellError>(())
+/// ```
+///
+/// [Quadrature rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#quadrature-rules
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum QuadratureType {
+    /// The recommended rule for the cell and degree: [`Symmetric`](Self::Symmetric) on triangles
+    /// and tetrahedra for degrees 1–30, and [`Gauss`](Self::Gauss) otherwise (degrees 0–60 on
+    /// every cell).
     #[default]
     Default,
+    /// Tensor Gauss–Legendre on intervals, quadrilaterals and hexahedra; collapsed Gauss–Jacobi
+    /// on triangles, tetrahedra and pyramids; triangle times interval on prisms (degrees 0–60 on
+    /// all eight cell types).
     Gauss,
+    /// Fully symmetric, positive-interior rules on triangles and tetrahedra (and the single-point
+    /// rule on points), for degrees 1–30.
     Symmetric,
+    /// Tensor Gauss–Lobatto–Legendre rules on intervals, quadrilaterals and hexahedra (and the
+    /// single-point rule on points), for degrees 0–79 (`n = ⌈(degree + 3) / 2⌉` ∈ 2–41 points per
+    /// direction, exact to degree 2n − 3). Points include the cell boundary.
     GaussLobatto,
 }
 
 // Design: section 27 ("Quadrature rules and point sets"), Listing Q1; ADR-0081.
-// Stub for M13.T0a; implemented and documented in M13.T2.
-#[doc(hidden)]
+/// A quadrature rule of type `kind` on `cell`, exact for polynomials of degree `degree`.
+///
+/// Supported cells and degree ranges by [`QuadratureType`]:
+///
+/// - [`QuadratureType::Default`]: degrees 0–60 on all eight cells (`Symmetric` on triangles and
+///   tetrahedra for degrees 1–30, `Gauss` for degree 0, degrees 31–60, and all other cells).
+/// - [`QuadratureType::Gauss`]: degrees 0–60 on all eight cells, matching [`gauss_rule`].
+/// - [`QuadratureType::Symmetric`]: degrees 1–30 on triangles, tetrahedra and points; strictly
+///   interior points, positive weights, invariant under every vertex permutation of the simplex.
+/// - [`QuadratureType::GaussLobatto`]: degrees 0–79 on intervals, quadrilaterals, hexahedra and
+///   points (`n = ⌈(degree + 3) / 2⌉` ∈ 2–41 points per direction, exact to degree 2n − 3);
+///   positive weights, points include the boundary, ordered with the first coordinate fastest.
+///
+/// On [`CellType::Point`], every supported `kind` and `degree` returns one point with empty
+/// coordinates and weight 1. See [Quadrature rules].
+///
+/// # Example
+///
+/// ```
+/// use tetraloma_dims::CellType;
+/// use tetraloma_refcell::{QuadratureType, quadrature_rule};
+///
+/// // 3-point Gauss–Lobatto rule on the interval (exact to degree 3): endpoints 0, 1 and 1/2.
+/// let gll = quadrature_rule(CellType::Interval, 3, QuadratureType::GaussLobatto)?;
+/// assert_eq!(gll.points, [0.0, 0.5, 1.0]);
+/// assert!((gll.weights[0] - 1.0 / 6.0).abs() < 1e-15);
+/// assert!((gll.weights[1] - 2.0 / 3.0).abs() < 1e-15);
+/// assert!((gll.weights[2] - 1.0 / 6.0).abs() < 1e-15);
+/// # Ok::<(), tetraloma_refcell::RefCellError>(())
+/// ```
+///
+/// # Errors
+///
+/// - [`RefCellError::UnsupportedQuadratureType`] if `kind` is not offered on `cell` (such as
+///   `Symmetric` on a quadrilateral or `GaussLobatto` on a triangle).
+/// - [`RefCellError::UnsupportedDegree`] if `degree` lies outside the supported range of `kind`.
+///
+/// [Quadrature rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#quadrature-rules
 pub fn quadrature_rule(
     cell: CellType,
     degree: u32,
     kind: QuadratureType,
 ) -> Result<QuadratureRule, RefCellError> {
-    let _ = (cell, degree, kind);
-    unimplemented!("pending M13.T2")
+    match kind {
+        QuadratureType::Default => {
+            if degree > GAUSS_MAX_DEGREE {
+                return Err(RefCellError::UnsupportedDegree { cell, degree });
+            }
+            if matches!(cell, CellType::Triangle | CellType::Tetrahedron)
+                && (symmetric::MIN_DEGREE..=symmetric::MAX_DEGREE).contains(&degree)
+            {
+                quadrature_rule(cell, degree, QuadratureType::Symmetric)
+            } else {
+                Ok(gauss_rule(cell, degree))
+            }
+        }
+        QuadratureType::Gauss => {
+            if degree > GAUSS_MAX_DEGREE {
+                return Err(RefCellError::UnsupportedDegree { cell, degree });
+            }
+            Ok(gauss_rule(cell, degree))
+        }
+        QuadratureType::Symmetric => {
+            if !matches!(
+                cell,
+                CellType::Point | CellType::Triangle | CellType::Tetrahedron
+            ) {
+                return Err(RefCellError::UnsupportedQuadratureType { cell, kind });
+            }
+            if !(symmetric::MIN_DEGREE..=symmetric::MAX_DEGREE).contains(&degree) {
+                return Err(RefCellError::UnsupportedDegree { cell, degree });
+            }
+            let (points, weights) = match cell {
+                CellType::Point => (Vec::new(), vec![1.0]),
+                CellType::Triangle => symmetric::triangle_rule(degree),
+                CellType::Tetrahedron => symmetric::tetrahedron_rule(degree),
+                _ => unreachable!(),
+            };
+            Ok(QuadratureRule {
+                cell,
+                degree,
+                points,
+                weights,
+            })
+        }
+        QuadratureType::GaussLobatto => {
+            if !matches!(
+                cell,
+                CellType::Point
+                    | CellType::Interval
+                    | CellType::Quadrilateral
+                    | CellType::Hexahedron
+            ) {
+                return Err(RefCellError::UnsupportedQuadratureType { cell, kind });
+            }
+            if degree > GLL_MAX_DEGREE {
+                return Err(RefCellError::UnsupportedDegree { cell, degree });
+            }
+            let n = (degree + 3).div_ceil(2) as usize;
+            let (points, weights) = match cell {
+                CellType::Point => (Vec::new(), vec![1.0]),
+                CellType::Interval => gll_rule(n),
+                CellType::Quadrilateral => {
+                    let g = gll_rule(n);
+                    tensor(&[&g, &g], |p| p.to_vec())
+                }
+                CellType::Hexahedron => {
+                    let g = gll_rule(n);
+                    tensor(&[&g, &g, &g], |p| p.to_vec())
+                }
+                _ => unreachable!(),
+            };
+            Ok(QuadratureRule {
+                cell,
+                degree,
+                points,
+                weights,
+            })
+        }
+    }
 }
 
 /// A quadrature rule on a reference cell, in f64.
@@ -299,5 +442,195 @@ mod tests {
             .flat_map(|&(i, j)| [g[i], g[j]])
             .collect();
         assert_eq!(rule.points, expected);
+    }
+
+    #[test]
+    fn quadrature_rule_error_cases() {
+        for cell in CELLS {
+            assert_eq!(
+                quadrature_rule(cell, 61, QuadratureType::Default),
+                Err(RefCellError::UnsupportedDegree { cell, degree: 61 })
+            );
+            assert_eq!(
+                quadrature_rule(cell, 61, QuadratureType::Gauss),
+                Err(RefCellError::UnsupportedDegree { cell, degree: 61 })
+            );
+        }
+
+        for cell in [CellType::Point, CellType::Triangle, CellType::Tetrahedron] {
+            for degree in [0, 31, 60] {
+                assert_eq!(
+                    quadrature_rule(cell, degree, QuadratureType::Symmetric),
+                    Err(RefCellError::UnsupportedDegree { cell, degree })
+                );
+            }
+        }
+        for cell in [
+            CellType::Interval,
+            CellType::Quadrilateral,
+            CellType::Hexahedron,
+            CellType::Prism,
+            CellType::Pyramid,
+        ] {
+            for degree in [0, 5, 31] {
+                assert_eq!(
+                    quadrature_rule(cell, degree, QuadratureType::Symmetric),
+                    Err(RefCellError::UnsupportedQuadratureType {
+                        cell,
+                        kind: QuadratureType::Symmetric,
+                    })
+                );
+            }
+        }
+
+        for cell in [
+            CellType::Point,
+            CellType::Interval,
+            CellType::Quadrilateral,
+            CellType::Hexahedron,
+        ] {
+            assert_eq!(
+                quadrature_rule(cell, 80, QuadratureType::GaussLobatto),
+                Err(RefCellError::UnsupportedDegree { cell, degree: 80 })
+            );
+        }
+        for cell in [
+            CellType::Triangle,
+            CellType::Tetrahedron,
+            CellType::Prism,
+            CellType::Pyramid,
+        ] {
+            for degree in [0, 5, 80] {
+                assert_eq!(
+                    quadrature_rule(cell, degree, QuadratureType::GaussLobatto),
+                    Err(RefCellError::UnsupportedQuadratureType {
+                        cell,
+                        kind: QuadratureType::GaussLobatto,
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn point_cell_accepts_every_quadrature_type() {
+        let cases = [
+            (QuadratureType::Default, 0..=60),
+            (QuadratureType::Gauss, 0..=60),
+            (QuadratureType::Symmetric, 1..=30),
+            (QuadratureType::GaussLobatto, 0..=79),
+        ];
+        for (kind, range) in cases {
+            for degree in [
+                *range.start(),
+                (*range.start() + *range.end()) / 2,
+                *range.end(),
+            ] {
+                let rule = quadrature_rule(CellType::Point, degree, kind).unwrap();
+                assert_eq!(
+                    rule,
+                    QuadratureRule {
+                        cell: CellType::Point,
+                        degree,
+                        points: Vec::new(),
+                        weights: vec![1.0],
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn default_rule_dispatch() {
+        for cell in [CellType::Triangle, CellType::Tetrahedron] {
+            assert_eq!(
+                quadrature_rule(cell, 0, QuadratureType::Default).unwrap(),
+                quadrature_rule(cell, 0, QuadratureType::Gauss).unwrap()
+            );
+            for degree in [1, 5, 30] {
+                assert_eq!(
+                    quadrature_rule(cell, degree, QuadratureType::Default).unwrap(),
+                    quadrature_rule(cell, degree, QuadratureType::Symmetric).unwrap()
+                );
+            }
+            for degree in [31, 60] {
+                assert_eq!(
+                    quadrature_rule(cell, degree, QuadratureType::Default).unwrap(),
+                    quadrature_rule(cell, degree, QuadratureType::Gauss).unwrap()
+                );
+            }
+        }
+        for cell in [
+            CellType::Point,
+            CellType::Interval,
+            CellType::Quadrilateral,
+            CellType::Hexahedron,
+            CellType::Prism,
+            CellType::Pyramid,
+        ] {
+            for degree in [0, 5, 30, 60] {
+                assert_eq!(
+                    quadrature_rule(cell, degree, QuadratureType::Default).unwrap(),
+                    quadrature_rule(cell, degree, QuadratureType::Gauss).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gauss_lobatto_boundary_weights_and_order() {
+        for degree in 0..=79u32 {
+            let n = (degree + 3).div_ceil(2) as usize;
+            let r1 =
+                quadrature_rule(CellType::Interval, degree, QuadratureType::GaussLobatto).unwrap();
+            assert_eq!((r1.cell, r1.degree), (CellType::Interval, degree));
+            assert_eq!(r1.points.len(), n);
+            assert_eq!(r1.weights.len(), n);
+            assert_eq!(r1.points[0], 0.0);
+            assert_eq!(r1.points[n - 1], 1.0);
+            assert!(r1.points.iter().all(|&t| (0.0..=1.0).contains(&t)));
+            assert!(r1.weights.iter().all(|&w| w > 0.0));
+            assert!((r1.weights.iter().sum::<f64>() - 1.0).abs() <= 1e-14);
+        }
+
+        // First coordinate runs fastest on Quadrilateral and Hexahedron, with boundary corners.
+        for cell in [CellType::Quadrilateral, CellType::Hexahedron] {
+            let td = tdim(cell);
+            let rule = quadrature_rule(cell, 3, QuadratureType::GaussLobatto).unwrap();
+            assert_eq!(rule.weights.len(), 3usize.pow(td as u32));
+            assert!(rule.points.iter().all(|&t| (0.0..=1.0).contains(&t)));
+            assert!(rule.weights.iter().all(|&w| w > 0.0));
+            assert!((rule.weights.iter().sum::<f64>() - 1.0).abs() <= 1e-14);
+            // First point is the origin (0, ..., 0); second steps along axis 0 to (0.5, 0, ...).
+            assert_eq!(&rule.points[..td], vec![0.0; td]);
+            assert_eq!(rule.points[td], 0.5);
+            assert!(rule.points[td + 1..2 * td].iter().all(|&t| t == 0.0));
+            // Last point is (1, ..., 1).
+            assert_eq!(&rule.points[rule.points.len() - td..], vec![1.0; td]);
+        }
+    }
+
+    #[test]
+    fn quadrature_rule_is_deterministic() {
+        let cases = [
+            (CellType::Point, 5, QuadratureType::Default),
+            (CellType::Triangle, 12, QuadratureType::Symmetric),
+            (CellType::Tetrahedron, 15, QuadratureType::Symmetric),
+            (CellType::Hexahedron, 11, QuadratureType::GaussLobatto),
+            (CellType::Pyramid, 8, QuadratureType::Gauss),
+            (CellType::Prism, 7, QuadratureType::Default),
+        ];
+        for (cell, degree, kind) in cases {
+            let a = quadrature_rule(cell, degree, kind).unwrap();
+            let b = quadrature_rule(cell, degree, kind).unwrap();
+            assert_eq!(a.points.len(), b.points.len());
+            assert_eq!(a.weights.len(), b.weights.len());
+            for (x, y) in a.points.iter().zip(&b.points) {
+                assert_eq!(x.to_bits(), y.to_bits());
+            }
+            for (x, y) in a.weights.iter().zip(&b.weights) {
+                assert_eq!(x.to_bits(), y.to_bits());
+            }
+        }
     }
 }

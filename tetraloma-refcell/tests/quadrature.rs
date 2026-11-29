@@ -365,7 +365,6 @@ fn check_rule_integration(
 /// degree with relative error at most 10^-14 (`Symmetric` 1-30, `Gauss`/`Default` 0-40,
 /// `GaussLobatto` 2-41 points per direction).
 #[test]
-#[ignore = "pending M13.T2"]
 fn every_rule_integrates_polyset() {
     for cell in [CellType::Point, CellType::Triangle, CellType::Tetrahedron] {
         for degree in 1..=30 {
@@ -411,7 +410,6 @@ fn every_rule_integrates_polyset() {
 /// M13 acceptance A2: every point of every `Gauss`, `Symmetric` and `Default` rule lies strictly
 /// inside its cell, and every weight is positive.
 #[test]
-#[ignore = "pending M13.T2"]
 fn gauss_and_symmetric_points_interior_and_weights_positive() {
     let check_rule = |cell: CellType, degree: u32, kind: QuadratureType| {
         let rule = quadrature_rule(cell, degree, kind)
@@ -469,7 +467,6 @@ fn all_permutations(n: usize) -> Vec<Vec<usize>> {
 /// M13 acceptance A3: every `Symmetric` rule on triangles and tetrahedra maps onto itself under
 /// every vertex permutation of the cell, with points and weights equal to 10^-15.
 #[test]
-#[ignore = "pending M13.T2"]
 fn symmetric_rules_invariant_under_vertex_permutations() {
     for cell in [CellType::Triangle, CellType::Tetrahedron] {
         let (td, verts) = (tdim(cell), vertices(cell));
@@ -531,7 +528,6 @@ fn symmetric_rules_invariant_under_vertex_permutations() {
 /// M13 acceptance A4: for every degree 4-30, the `Default` rule on triangles and on tetrahedra
 /// has strictly fewer points than the `Gauss` rule.
 #[test]
-#[ignore = "pending M13.T2"]
 fn default_rule_has_fewer_points_than_gauss() {
     for cell in [CellType::Triangle, CellType::Tetrahedron] {
         for degree in 4..=30 {

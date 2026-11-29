@@ -36,7 +36,8 @@ pub enum RefCellError {
         /// The requested node family.
         family: NodeFamily,
     },
-    /// The degree is not supported: layouts, elements and node maps need p ≥ 1.
+    /// The degree is not supported on this cell (for example, `degree == 0` for a Lagrange
+    /// layout, or a degree outside a quadrature rule type's supported range).
     UnsupportedDegree {
         /// The cell type.
         cell: CellType,
@@ -122,10 +123,7 @@ impl fmt::Display for RefCellError {
                 )
             }
             Self::UnsupportedDegree { cell, degree } => {
-                write!(
-                    f,
-                    "degree {degree} is not supported on {cell:?} cells (p >= 1 required)"
-                )
+                write!(f, "degree {degree} is not supported on {cell:?} cells")
             }
             Self::UnsupportedDerivativeOrder(n) => {
                 write!(f, "derivative order {n} is not supported (0 or 1)")
@@ -185,6 +183,13 @@ mod tests {
     #[test]
     fn m13_variants_display() {
         let cases = [
+            (
+                RefCellError::UnsupportedDegree {
+                    cell: CellType::Triangle,
+                    degree: 31,
+                },
+                "degree 31 is not supported on Triangle cells",
+            ),
             (
                 RefCellError::UnsupportedQuadratureType {
                     cell: CellType::Pyramid,

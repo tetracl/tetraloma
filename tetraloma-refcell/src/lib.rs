@@ -15,7 +15,8 @@
 //!   cells and the numbering of their edges and faces.
 //! - [`num_lagrange_nodes`], [`num_interior_lagrange_nodes`], [`lagrange_points`],
 //!   [`lagrange_entity_nodes`]: the Lagrange nodes of each degree, in tetraloma's order.
-//! - [`gauss_rule`]: a Gauss quadrature rule on every cell.
+//! - [`QuadratureType`], [`quadrature_rule`], [`gauss_rule`]: Gauss, symmetric simplex and
+//!   Gauss–Lobatto quadrature rules on every cell.
 //! - [`LagrangeElement`]: the values and first derivatives of a Lagrange basis.
 //! - [`polyset`]: the L²-orthonormal polynomial sets on every cell, with values and first
 //!   derivatives.
@@ -57,6 +58,7 @@ mod orientation;
 mod polynomials;
 mod quadrature;
 mod serendipity;
+mod symmetric;
 mod tabulation;
 
 pub use cell::{num_sub_entities, sub_entities, sub_entity_types, tdim, vertices};
@@ -74,8 +76,6 @@ pub use orientation::{canonical_order, orientation_bits};
 #[doc(hidden)]
 pub use orientation::{permute_vertices, reorient_sub_entity_points, rule_permutation};
 pub use polynomials::polyset;
-pub use quadrature::{QuadratureRule, gauss_rule};
-#[doc(hidden)]
-pub use quadrature::{QuadratureType, quadrature_rule};
+pub use quadrature::{QuadratureRule, QuadratureType, gauss_rule, quadrature_rule};
 pub use serendipity::{SerendipityUpgrade, serendipity_upgrade};
 pub use tabulation::{LagrangeElement, Tabulation};
