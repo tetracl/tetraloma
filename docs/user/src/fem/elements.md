@@ -185,6 +185,11 @@ are defined, which fixes both the basis functions and where the DOFs sit on the 
   quadrilaterals and hexahedra, Isaac's recursive GLL points on triangles and tetrahedra, and
   their product on prisms. It shares the same sub-entity DOF layout as equispaced nodal elements
   while remaining well conditioned at high degree. It is not offered on pyramids at any degree.
+  On intervals, quadrilaterals and hexahedra, pairing a degree-$(n - 1)$ `Nodal(Gll)` element with
+  the $n$-point `GaussLobatto` rule yields a diagonal mass matrix; see
+  [Quadrature rules](../concepts/quadrature.md#quadrature-rules) for all
+  [`QuadratureType`](../api/tetraloma_refcell/enum.QuadratureType.html) families (`Default`,
+  `Gauss`, `Symmetric` and `GaussLobatto`).
 - **`Variant::Legendre`** defines DOFs as integral moments against an $L^2$-orthonormal basis on
   the reference cell. For `Family::Lagrange`, every DOF lies in the cell interior (`entity_dofs`
   is empty for every sub-entity of dimension below $t$), so the basis is $L^2$-orthonormal with
