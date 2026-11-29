@@ -169,6 +169,22 @@ assert!((w[4] + w[5] - 1.0).abs() < 1e-15);
 # Ok(()) }
 ```
 
+On the host, [`sub_entity_points_to_cell`](../api/tetraloma_refcell/fn.sub_entity_points_to_cell.html)
+generalises [`facet_points_to_cell`](../api/tetraloma_refcell/fn.facet_points_to_cell.html) to
+every sub-entity dimension $0 \le d \le t$ of a cell: vertices ($d = 0$, taking empty coordinates),
+edges and faces ($0 < d < t$, using the affine map $\xi = v_0 + \sum_k s_k (v_{k+1} - v_0)$ in
+sub-entity coordinates $s_k$), and the cell itself ($d = t$, the identity).
+
+Two cells sharing an interior facet generally list its vertices in different orders. Given a
+symmetric quadrature rule on the facet's reference cell (`Gauss` or `GaussLobatto` on intervals and
+quadrilaterals, `Symmetric` on triangles, or any rule on points) and the facet's orientation bit
+field from [`orientation_bits`](../api/tetraloma_refcell/fn.orientation_bits.html) (see
+[Orientation bits](../elements/orientation-bits.md)),
+[`rule_permutation`](../api/tetraloma_refcell/fn.rule_permutation.html) returns the gather
+permutation `perm` such that cell-local quadrature point `perm[q]` coincides in physical space with
+canonical point `q`: both sides of an interior facet therefore index the same physical points when
+each reads through its own `perm`.
+
 ## Tabulation
 
 To evaluate the map $X(\xi) = \sum_k x_k \phi_k(\xi)$ and its Jacobian at the points of a
@@ -219,6 +235,13 @@ for (d, w) in derivs.iter().zip(want) {
 }
 # Ok(()) }
 ```
+
+When reference points need to be mapped across a reordered copy of the same cell (for example, in
+singular quadrature or submesh transfers),
+[`permute_vertices`](../api/tetraloma_refcell/fn.permute_vertices.html) applies the exact affine
+bijection $\Phi(\hat v_k) = \hat v_{\mathrm{perm}[k]}$ for any combinatorial symmetry `perm` of
+the cell, so a cell whose vertices are `[V[perm[0]], …]` satisfies
+$X_{\mathrm{permuted}}(\xi) = X_{\mathrm{original}}(\Phi(\xi))$.
 
 ### Orthonormal polynomial sets
 
