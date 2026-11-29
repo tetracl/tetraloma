@@ -1648,7 +1648,6 @@ mod tests {
             let pts = tensor_grid(&coords_1d, td);
             let npts = pts.len() / td;
             for family in [Family::N1curl, Family::RaviartThomas] {
-                let is_curl = family == Family::N1curl;
                 for degree in 1..=4u32 {
                     let key = ElementKey {
                         family,
@@ -1657,16 +1656,26 @@ mod tests {
                         variant: Variant::Legendre,
                     };
                     let (dim, tf) = hcurl_hdiv_factors_for_test(key);
-                    for comp in 0..td {
-                        for dir in 0..td {
-                            let want = if is_curl == (dir == comp) {
-                                (Factor1d::LegendreL2, degree - 1)
-                            } else {
-                                (Factor1d::MomentH1, degree)
-                            };
-                            assert_eq!(tf.factors[comp][dir], want, "{key:?} ({comp}, {dir})");
+                    let (l2, mh1) = (
+                        (Factor1d::LegendreL2, degree - 1),
+                        (Factor1d::MomentH1, degree),
+                    );
+                    let want_factors: Vec<Vec<(Factor1d, u32)>> = match (cell, family) {
+                        (CellType::Quadrilateral, Family::N1curl) => {
+                            vec![vec![l2, mh1], vec![mh1, l2]]
                         }
-                    }
+                        (CellType::Quadrilateral, Family::RaviartThomas) => {
+                            vec![vec![mh1, l2], vec![l2, mh1]]
+                        }
+                        (CellType::Hexahedron, Family::N1curl) => {
+                            vec![vec![l2, mh1, mh1], vec![mh1, l2, mh1], vec![mh1, mh1, l2]]
+                        }
+                        (CellType::Hexahedron, Family::RaviartThomas) => {
+                            vec![vec![mh1, l2, l2], vec![l2, mh1, l2], vec![l2, l2, mh1]]
+                        }
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(tf.factors, want_factors, "{key:?}");
 
                     // tabulate_tensor (0 and 1 derivs) matches dense reference.
                     let (dense_dim, dense_coeffs) = dense_vector_coefficients(key);
@@ -1737,6 +1746,65 @@ mod tests {
                         }
                     }
                 }
+
+                // For p = 5..=8, verify `tabulate_tensor` agrees with the explicit 1D factor
+                // product (which A11 compares to the dense construction for p = 1..=8).
+                let per_dir: Vec<Vec<f64>> = (0..td)
+                    .map(|d| (0..npts).map(|q| pts[q * td + d]).collect())
+                    .collect();
+                for degree in 5..=8u32 {
+                    let key = ElementKey {
+                        family,
+                        cell,
+                        degree,
+                        variant: Variant::Legendre,
+                    };
+                    let (dim, tf) = hcurl_hdiv_factors_for_test(key);
+                    let tab = tabulate_tensor(cell, dim, &tf, &pts, 1).unwrap();
+                    let mut ref_vals = vec![0.0; (1 + td) * npts * dim * td];
+                    for comp in 0..td {
+                        let t1d: Vec<Vec<f64>> = (0..td)
+                            .map(|d| tf.tabulate_1d(comp, d, &per_dir[d], 1))
+                            .collect();
+                        let n_dir: Vec<usize> = t1d.iter().map(|t| t.len() / (2 * npts)).collect();
+                        let sign = if tf.negate[comp] { -1.0 } else { 1.0 };
+                        for q in 0..npts {
+                            for (lex, &dof) in tf.lexicographic[comp].iter().enumerate() {
+                                let mut rem = lex;
+                                let mut a = [0usize; 3];
+                                for d in 0..td {
+                                    a[d] = rem % n_dir[d];
+                                    rem /= n_dir[d];
+                                }
+                                let val_at = |d: usize, deriv: usize| {
+                                    t1d[d][(deriv * npts + q) * n_dir[d] + a[d]]
+                                };
+                                ref_vals[(q * dim + dof) * td + comp] =
+                                    sign * (0..td).map(|d| val_at(d, 0)).product::<f64>();
+                                for deriv_dir in 0..td {
+                                    let prod: f64 = (0..td)
+                                        .map(|d| val_at(d, usize::from(d == deriv_dir)))
+                                        .product();
+                                    ref_vals
+                                        [(((1 + deriv_dir) * npts + q) * dim + dof) * td + comp] =
+                                        sign * prod;
+                                }
+                            }
+                        }
+                    }
+                    let block = npts * dim * td;
+                    for d in 0..=td {
+                        let want = &ref_vals[d * block..(d + 1) * block];
+                        let got = &tab.values[d * block..(d + 1) * block];
+                        let scale = want.iter().fold(1.0_f64, |m, v| m.max(v.abs()));
+                        assert!(
+                            got.iter()
+                                .zip(want)
+                                .all(|(&g, &w)| (g - w).abs() / scale <= TOL),
+                            "{key:?} tabulate_tensor vs factor product deriv {d}"
+                        );
+                    }
+                }
             }
         }
 
@@ -1772,9 +1840,11 @@ mod tests {
     }
 
     #[test]
-    fn high_degree_vector_tensor_elements_stay_lazy_and_reproduce_polynomials() {
-        // Sampled high-degree validation (M11 G8 carry-over): p = 12, 16, 20 on Quad and Hex
-        // without ever initialising dense coefficients or interpolation_matrix tables.
+    fn high_degree_vector_tensor_elements_reproduce_polynomials_and_duals() {
+        // Sampled high-degree validation (M11 G8 carry-over): p = 12, 16, 20 on Quad and Hex,
+        // using only 1D factors and `tabulate_tensor`. T7 verifies
+        // `Element::lazy_tables_initialised() == (false, false)` once `Element::build` supports
+        // `N1curl` and `RaviartThomas`.
         let quad_pts = [0.23, 0.71, 0.67, 0.19];
         let hex_pts = [0.23, 0.41, 0.79, 0.67, 0.83, 0.17];
 
@@ -1803,9 +1873,9 @@ mod tests {
                         assert_eq!(dim, want_dim, "{key:?}");
                     }
 
-                    // Building factors and tabulating stays strictly 1D/lazy without calling
-                    // `assemble_coefficients` or `assemble_interpolation_matrix` (~6 GB each for
-                    // NCE_20); T7 also checks `Element::lazy_tables_initialised() == (false, false)`.
+                    // Building factors and tabulating stays strictly 1D without calling
+                    // `assemble_coefficients` (~5.9 GB for NCE_20) or
+                    // `assemble_interpolation_matrix` (~6.8 GB for NCE_20).
                     let tf = build_hcurl_hdiv_tensor_factors(key, dim);
 
                     let mut seen = vec![false; dim];
@@ -1911,61 +1981,70 @@ mod tests {
                         }
                     }
 
-                    // Direct dual-basis check on representative facet e = 1 (x = 0 on Quad, y = 0
-                    // on Hex, exercising ADR-0080's negative normals for RTCF and NCF) in chunks
-                    // of 32 points to keep transient memory small at p = 20.
-                    let (ent_d, ent_e) = (td - 1, 1);
-                    let blk =
-                        crate::moments::entity_moments(cell, family, degree, ent_d, ent_e, None);
-                    let ent_dofs = &layout.entity_dofs[ent_d][ent_e];
-                    assert_eq!(blk.num_dofs, ent_dofs.len());
-                    let m_blk = blk.points.len() / td;
-                    // Check every entity DOF on the diagonal, plus strided off-diagonal and
-                    // external DOFs, to verify orthogonality and exact dual normalization.
-                    let step = (ent_dofs.len() / 16).max(1);
-                    let mut check_dofs: Vec<usize> =
-                        ent_dofs.iter().step_by(step).copied().collect();
-                    check_dofs.push(0);
-                    check_dofs.push(dim - 1);
-                    let mut diag = vec![0.0; blk.num_dofs];
-                    let mut cross = vec![0.0; blk.num_dofs * check_dofs.len()];
-                    const CHUNK: usize = 32;
-                    for q0 in (0..m_blk).step_by(CHUNK) {
-                        let q1 = (q0 + CHUNK).min(m_blk);
-                        let sub = tabulate_tensor(cell, dim, &tf, &blk.points[q0 * td..q1 * td], 0)
-                            .unwrap();
-                        for r in 0..blk.num_dofs {
-                            let w_row = &blk.weights[r * m_blk * td..(r + 1) * m_blk * td];
-                            let d_self = ent_dofs[r];
-                            for q in q0..q1 {
-                                let wq = &w_row[q * td..(q + 1) * td];
-                                let b_off = (q - q0) * dim * td;
-                                diag[r] += (0..td)
-                                    .map(|c| wq[c] * sub.values[b_off + d_self * td + c])
-                                    .sum::<f64>();
-                                for (ci, &dj) in check_dofs.iter().enumerate() {
-                                    cross[r * check_dofs.len() + ci] += (0..td)
-                                        .map(|c| wq[c] * sub.values[b_off + dj * td + c])
+                    // Direct dual-basis check on representative sub-entities (facet e = 1: x = 0
+                    // on Quad, y = 0 on Hex, exercising ADR-0080's negative normals for RTCF and
+                    // NCF; plus edge e = 1 on Hex NCE) in chunks of 32 points to keep transient
+                    // memory small at p = 20.
+                    let entities: &[(usize, usize)] = if td == 3 && is_curl {
+                        &[(1, 1), (2, 1)]
+                    } else {
+                        &[(td - 1, 1)]
+                    };
+                    for &(ent_d, ent_e) in entities {
+                        let blk = crate::moments::entity_moments(
+                            cell, family, degree, ent_d, ent_e, None,
+                        );
+                        let ent_dofs = &layout.entity_dofs[ent_d][ent_e];
+                        assert_eq!(blk.num_dofs, ent_dofs.len());
+                        let m_blk = blk.points.len() / td;
+                        // Check every entity DOF on the diagonal, plus strided off-diagonal and
+                        // external DOFs, to verify orthogonality and exact dual normalization.
+                        let step = (ent_dofs.len() / 16).max(1);
+                        let mut check_dofs: Vec<usize> =
+                            ent_dofs.iter().step_by(step).copied().collect();
+                        check_dofs.push(0);
+                        check_dofs.push(dim - 1);
+                        let mut diag = vec![0.0; blk.num_dofs];
+                        let mut cross = vec![0.0; blk.num_dofs * check_dofs.len()];
+                        const CHUNK: usize = 32;
+                        for q0 in (0..m_blk).step_by(CHUNK) {
+                            let q1 = (q0 + CHUNK).min(m_blk);
+                            let sub =
+                                tabulate_tensor(cell, dim, &tf, &blk.points[q0 * td..q1 * td], 0)
+                                    .unwrap();
+                            for r in 0..blk.num_dofs {
+                                let w_row = &blk.weights[r * m_blk * td..(r + 1) * m_blk * td];
+                                let d_self = ent_dofs[r];
+                                for q in q0..q1 {
+                                    let wq = &w_row[q * td..(q + 1) * td];
+                                    let b_off = (q - q0) * dim * td;
+                                    diag[r] += (0..td)
+                                        .map(|c| wq[c] * sub.values[b_off + d_self * td + c])
                                         .sum::<f64>();
+                                    for (ci, &dj) in check_dofs.iter().enumerate() {
+                                        cross[r * check_dofs.len() + ci] += (0..td)
+                                            .map(|c| wq[c] * sub.values[b_off + dj * td + c])
+                                            .sum::<f64>();
+                                    }
                                 }
                             }
                         }
-                    }
-                    for (r, &v) in diag.iter().enumerate() {
-                        assert!(
-                            (v - 1.0).abs() <= TOL,
-                            "{key:?} facet {ent_e} diag row {r} (is_curl={is_curl}): {v}"
-                        );
-                    }
-                    for r in 0..blk.num_dofs {
-                        let d_self = ent_dofs[r];
-                        for (ci, &dj) in check_dofs.iter().enumerate() {
-                            let want = if dj == d_self { 1.0 } else { 0.0 };
-                            let got = cross[r * check_dofs.len() + ci];
+                        for (r, &v) in diag.iter().enumerate() {
                             assert!(
-                                (got - want).abs() <= TOL,
-                                "{key:?} facet {ent_e} row {r} dof {dj}: {got} vs {want}"
+                                (v - 1.0).abs() <= TOL,
+                                "{key:?} ({ent_d}, {ent_e}) diag row {r}: {v}"
                             );
+                        }
+                        for r in 0..blk.num_dofs {
+                            let d_self = ent_dofs[r];
+                            for (ci, &dj) in check_dofs.iter().enumerate() {
+                                let want = if dj == d_self { 1.0 } else { 0.0 };
+                                let got = cross[r * check_dofs.len() + ci];
+                                assert!(
+                                    (got - want).abs() <= TOL,
+                                    "{key:?} ({ent_d}, {ent_e}) row {r} dof {dj}: {got} vs {want}"
+                                );
+                            }
                         }
                     }
                 }
