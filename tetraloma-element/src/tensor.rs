@@ -1,13 +1,17 @@
 // Design: section 26 ("Finite elements", "Tensor factors"), Listing E1; ADR-0071, ADR-0072,
-// ADR-0080.
+// ADR-0077, ADR-0080.
 //! Tensor-product factorisation of finite elements on quadrilaterals and hexahedra.
 
+use std::sync::OnceLock;
+
 use tetraloma_dims::CellType;
-use tetraloma_refcell::{NodeFamily, polyset, sub_entities, sub_entity_types, tdim, vertices};
+use tetraloma_refcell::{
+    NodeFamily, gauss_rule, polyset, sub_entities, sub_entity_types, tdim, vertices,
+};
 
 use crate::{Element, ElementError, ElementKey, ElementTabulation, Family, Variant, ciarlet};
 
-// Design: section 26 ("Finite elements", "Tensor factors"), Listing E1; ADR-0072.
+// Design: section 26 ("Finite elements", "Tensor factors"), Listing E1; ADR-0072, ADR-0077.
 /// One-dimensional basis factor along a single coordinate direction of a quadrilateral or
 /// hexahedron.
 ///
@@ -22,10 +26,12 @@ pub enum Factor1d {
     /// of degree `d` has `d + 1` basis functions; at degree 0 this is the single constant
     /// function `1`.
     NodalH1(NodeFamily),
-    /// Endpoint evaluations plus interior Legendre moments up to degree `p − 2`, used in the
-    /// continuous directions of tensor-product H(curl) and H(div) elements.
-    ///
-    /// No currently supported element constructs this variant.
+    /// Endpoint evaluations at `0` and `1` plus interior moments against the L²-orthonormal
+    /// Legendre basis of `P_{d − 2}` on `[0, 1]` in ascending degree (the
+    /// [`Factor1d::LegendreL2`] basis of degree `d − 2`, in interval DOF order: endpoints `0` and
+    /// `1` first, then the `d − 1` interior moments), used in the continuous directions of
+    /// tensor-product H(curl) and H(div) elements. A factor of degree `d` (`1..=20`) spans `P_d`
+    /// on `[0, 1]` and has `d + 1` basis functions.
     MomentH1,
     /// Orthonormal Legendre basis on `[0, 1]` with integral-moment DOFs. A factor of degree `d`
     /// spans the 1D polynomials of degree at most `d` (`P_d`) and has `d + 1` basis functions.
@@ -94,8 +100,9 @@ impl TensorFactors {
     ///
     /// - If `nderivs > 1`.
     /// - If `component` or `direction` is out of range for `self.factors`.
-    /// - If the factor kind or degree is unsupported (for example [`Factor1d::MomentH1`] or a
-    ///   degree outside the supported interval range).
+    /// - If the factor kind or degree is unsupported (for example an unsupported node family, or a
+    ///   degree outside `0..=20` for [`Factor1d::NodalH1`] and [`Factor1d::LegendreL2`] or
+    ///   `1..=20` for [`Factor1d::MomentH1`]).
     /// - If the output table size overflows `usize`.
     ///
     /// # Example
@@ -188,12 +195,112 @@ impl TensorFactors {
                 out
             }
             Factor1d::MomentH1 => {
-                unimplemented!(
-                    "TensorFactors::tabulate_1d: Factor1d::MomentH1 is not yet supported"
+                assert!(
+                    (1..=MOMENT_H1_MAX_DEGREE).contains(&degree),
+                    "TensorFactors::tabulate_1d: unsupported 1D factor ({kind:?}, {degree}): degree must be in 1..={MOMENT_H1_MAX_DEGREE}"
+                );
+                let nb = degree as usize + 1;
+                let _ = num_derivs
+                    .checked_mul(npts)
+                    .and_then(|v| v.checked_mul(nb))
+                    .expect("TensorFactors::tabulate_1d: table size overflows usize");
+                if npts == 0 {
+                    return Vec::new();
+                }
+                let coeffs = moment_h1_coefficients(degree);
+                ciarlet::tabulate_from_coefficients(
+                    CellType::Interval,
+                    degree,
+                    nb,
+                    1,
+                    coeffs,
+                    points,
+                    nderivs,
                 )
+                .expect("validated 1D MomentH1 tabulate cannot fail")
+                .values
             }
         }
     }
+}
+
+/// Maximum supported degree for [`Factor1d::MomentH1`].
+const MOMENT_H1_MAX_DEGREE: u32 = 20;
+
+/// Process-wide cache of 1D `MomentH1` expansion coefficients in `polyset(Interval, d)` for
+/// `d = 1..=MOMENT_H1_MAX_DEGREE`, indexed by `d - 1`.
+static MOMENT_H1_CACHE: [OnceLock<Vec<f64>>; MOMENT_H1_MAX_DEGREE as usize] =
+    [const { OnceLock::new() }; MOMENT_H1_MAX_DEGREE as usize];
+
+/// Builds the `[d + 1][d + 1]` expansion coefficients of `(Factor1d::MomentH1, d)` in
+/// `polyset(Interval, d)`.
+///
+/// DOFs are ordered with endpoint evaluations at `0` and `1` first, followed by the `d − 1`
+/// interior Legendre moments against `polyset(Interval, d − 2)` integrated with
+/// `gauss_rule(Interval, 2d − 2)`.
+fn build_moment_h1_coefficients(degree: u32) -> Vec<f64> {
+    debug_assert!((1..=MOMENT_H1_MAX_DEGREE).contains(&degree));
+    let dim = degree as usize + 1;
+    let endpoint_pts = [0.0, 1.0];
+    let endpoint_weights = [1.0, 0.0, 0.0, 1.0];
+    let endpoint_block = ciarlet::FunctionalBlock {
+        points: &endpoint_pts,
+        weights: &endpoint_weights,
+        num_dofs: 2,
+    };
+
+    if degree == 1 {
+        return ciarlet::solve_ciarlet_coefficients_from_blocks(
+            CellType::Interval,
+            degree,
+            dim,
+            1,
+            None,
+            &[endpoint_block],
+        )
+        .expect("1D MomentH1 dual matrix is non-singular");
+    }
+
+    let n_interior = degree as usize - 1;
+    let rule = gauss_rule(CellType::Interval, 2 * degree - 2);
+    let m = rule.weights.len();
+    let psi = polyset::tabulate(CellType::Interval, degree - 2, &rule.points, 0);
+    debug_assert_eq!(psi.len(), n_interior * m);
+    let mut interior_weights = vec![0.0; n_interior * m];
+    for (w_row, psi_row) in interior_weights
+        .chunks_exact_mut(m)
+        .zip(psi.chunks_exact(m))
+    {
+        for ((dst, &p_val), &qw) in w_row.iter_mut().zip(psi_row).zip(&rule.weights) {
+            *dst = qw * p_val;
+        }
+    }
+    let interior_block = ciarlet::FunctionalBlock {
+        points: &rule.points,
+        weights: &interior_weights,
+        num_dofs: n_interior,
+    };
+    ciarlet::solve_ciarlet_coefficients_from_blocks(
+        CellType::Interval,
+        degree,
+        dim,
+        1,
+        None,
+        &[endpoint_block, interior_block],
+    )
+    .expect("1D MomentH1 dual matrix is non-singular")
+}
+
+/// Returns the cached `[d + 1][d + 1]` expansion coefficients of `(Factor1d::MomentH1, d)` in
+/// `polyset(Interval, d)`.
+fn moment_h1_coefficients(degree: u32) -> &'static [f64] {
+    assert!(
+        (1..=MOMENT_H1_MAX_DEGREE).contains(&degree),
+        "moment_h1_coefficients: unsupported degree {degree} (expected 1..={MOMENT_H1_MAX_DEGREE})"
+    );
+    MOMENT_H1_CACHE[degree as usize - 1]
+        .get_or_init(|| build_moment_h1_coefficients(degree))
+        .as_slice()
 }
 
 /// The 1D interval Lagrange `ElementKey` backing a tensor factor of `degree` and `variant`.
@@ -456,7 +563,7 @@ pub(crate) fn assemble_lagrange_interpolation_matrix(key: ElementKey, dim: usize
 #[cfg(test)]
 mod tests {
     use tetraloma_dims::CellType;
-    use tetraloma_refcell::{NodeFamily, RefCellError, lagrange_points, tdim};
+    use tetraloma_refcell::{NodeFamily, RefCellError, gauss_rule, lagrange_points, tdim};
 
     use super::*;
     use crate::{Element, ElementKey, ElementTabulation, Family, Generator, Variant};
@@ -742,14 +849,236 @@ mod tests {
         }
     }
 
-    #[test]
-    #[should_panic(expected = "MomentH1")]
-    fn tabulate_1d_panics_on_moment_h1() {
-        let tf = TensorFactors {
-            factors: vec![vec![(Factor1d::MomentH1, 1)]],
-            lexicographic: vec![vec![0, 1]],
+    fn moment_h1_factors(degree: u32) -> TensorFactors {
+        TensorFactors {
+            factors: vec![vec![(Factor1d::MomentH1, degree)]],
+            lexicographic: vec![(0..=degree as usize).collect()],
             negate: vec![false],
-        };
+        }
+    }
+
+    #[test]
+    fn moment_h1_values_dual_identity_and_reproduction() {
+        // Keep MOMENT_H1_MAX_DEGREE tied to layout.rs's tensor-cell degree limits.
+        assert_eq!(
+            crate::layout::hcurl_hdiv_max_degree(CellType::Quadrilateral),
+            Some(MOMENT_H1_MAX_DEGREE)
+        );
+        assert_eq!(
+            crate::layout::hcurl_hdiv_max_degree(CellType::Hexahedron),
+            Some(MOMENT_H1_MAX_DEGREE)
+        );
+        assert_eq!(
+            crate::layout::lagrange_max_degree(CellType::Interval),
+            Some(MOMENT_H1_MAX_DEGREE)
+        );
+
+        let test_pts = [0.0, 0.13, 0.37, 0.5, 0.71, 0.89, 1.0];
+        let npts = test_pts.len();
+
+        for d in 1..=20u32 {
+            let nb = d as usize + 1;
+            let tf = moment_h1_factors(d);
+
+            // Empty points return an empty table for both derivative orders.
+            assert!(
+                tf.tabulate_1d(0, 0, &[], 0).is_empty() && tf.tabulate_1d(0, 0, &[], 1).is_empty(),
+                "MomentH1 d={d}: empty points"
+            );
+
+            // Dual basis at endpoints: phi_j(0) = delta_{0,j}, phi_j(1) = delta_{1,j}.
+            let end_vals = tf.tabulate_1d(0, 0, &[0.0, 1.0], 0);
+            assert_eq!(end_vals.len(), 2 * nb);
+            for (e_idx, row) in end_vals.chunks_exact(nb).enumerate() {
+                for (j, &v) in row.iter().enumerate() {
+                    let want = if j == e_idx { 1.0 } else { 0.0 };
+                    assert!(
+                        (v - want).abs() <= TOL,
+                        "MomentH1 d={d} endpoint {e_idx} basis {j}: got {v}, want {want}"
+                    );
+                }
+            }
+
+            // Dual basis interior Legendre moments (using a degree-2d rule, strictly higher than
+            // the 2d-2 construction rule): int_0^1 phi_j(t) psi_m(t) dt = delta_{2+m, j}.
+            if d >= 2 {
+                let rule = gauss_rule(CellType::Interval, 2 * d);
+                let nq = rule.weights.len();
+                let phi = tf.tabulate_1d(0, 0, &rule.points, 0);
+                let psi = polyset::tabulate(CellType::Interval, d - 2, &rule.points, 0);
+                for m in 0..(d as usize - 1) {
+                    let psi_m = &psi[m * nq..(m + 1) * nq];
+                    for j in 0..nb {
+                        let moment: f64 = (0..nq)
+                            .map(|q| rule.weights[q] * phi[q * nb + j] * psi_m[q])
+                            .sum();
+                        let want = if j == 2 + m { 1.0 } else { 0.0 };
+                        assert!(
+                            (moment - want).abs() <= TOL,
+                            "MomentH1 d={d} moment m={m} basis {j}: got {moment}, want {want}"
+                        );
+                    }
+                }
+            }
+
+            // Tabulate values and first derivatives at test points.
+            let tab = tf.tabulate_1d(0, 0, &test_pts, 1);
+            assert_eq!(tab.len(), 2 * npts * nb);
+            let tab_vals_only = tf.tabulate_1d(0, 0, &test_pts, 0);
+            assert_eq!(tab_vals_only, &tab[..npts * nb]);
+
+            // Linear case: phi_0(t) = 1 - t, phi_1(t) = t.
+            if d == 1 {
+                for (q, &t) in test_pts.iter().enumerate() {
+                    assert!((tab[q * 2] - (1.0 - t)).abs() <= 1e-14);
+                    assert!((tab[q * 2 + 1] - t).abs() <= 1e-14);
+                    assert!((tab[(npts + q) * 2] + 1.0).abs() <= 1e-14);
+                    assert!((tab[(npts + q) * 2 + 1] - 1.0).abs() <= 1e-14);
+                }
+            }
+
+            // Constant reproduction: 1 = phi_0 + phi_1 (d=1) or phi_0 + phi_1 + phi_2 (d>=2).
+            let const_terms = if d == 1 { 2 } else { 3 };
+            for q in 0..npts {
+                let sum_v: f64 = tab[q * nb..q * nb + const_terms].iter().sum();
+                let sum_dv: f64 = tab[(npts + q) * nb..(npts + q) * nb + const_terms]
+                    .iter()
+                    .sum();
+                assert!(
+                    (sum_v - 1.0).abs() <= TOL,
+                    "MomentH1 d={d} q={q}: constant sum {sum_v}"
+                );
+                assert!(
+                    sum_dv.abs() <= TOL * (d * d) as f64,
+                    "MomentH1 d={d} q={q}: constant deriv sum {sum_dv}"
+                );
+            }
+
+            // Exact reproduction of every polyset basis function psi_k (values and derivatives).
+            let psi_end = polyset::tabulate(CellType::Interval, d, &[0.0, 1.0], 0);
+            let psi_test = polyset::tabulate(CellType::Interval, d, &test_pts, 1);
+            for k in 0..nb {
+                let mut c = vec![0.0; nb];
+                c[0] = psi_end[k * 2];
+                c[1] = psi_end[k * 2 + 1];
+                if k + 2 < nb {
+                    c[k + 2] = 1.0;
+                }
+                for deriv in 0..2 {
+                    let want_row = &psi_test[(deriv * nb + k) * npts..(deriv * nb + k + 1) * npts];
+                    let row_scale = want_row.iter().fold(1.0_f64, |m, v| m.max(v.abs()));
+                    for (q, &want) in want_row.iter().enumerate() {
+                        let base = (deriv * npts + q) * nb;
+                        let terms = c.iter().zip(&tab[base..base + nb]);
+                        let got: f64 = terms.clone().map(|(&ci, &bi)| ci * bi).sum();
+                        let term_scale: f64 = terms.map(|(&ci, &bi)| (ci * bi).abs()).sum();
+                        let scale = row_scale.max(term_scale);
+                        let err = (got - want).abs() / scale;
+                        assert!(
+                            err <= TOL,
+                            "MomentH1 d={d} reproduce psi_{k} deriv {deriv} q={q}: {got} vs {want} (rel {err:e})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn moment_h1_derivatives_match_central_differences() {
+        let h = 1e-6;
+        let pts = [0.13, 0.37, 0.5, 0.71, 0.89];
+        let pts_p: Vec<f64> = pts.iter().map(|&t| t + h).collect();
+        let pts_m: Vec<f64> = pts.iter().map(|&t| t - h).collect();
+        let npts = pts.len();
+
+        for d in 1..=20u32 {
+            let nb = d as usize + 1;
+            let tf = moment_h1_factors(d);
+            let tab = tf.tabulate_1d(0, 0, &pts, 1);
+            let tp = tf.tabulate_1d(0, 0, &pts_p, 0);
+            let tm = tf.tabulate_1d(0, 0, &pts_m, 0);
+            let derivs = &tab[npts * nb..];
+            let scale = derivs.iter().fold(1.0_f64, |m, v| m.max(v.abs()));
+            // Truncation error of central difference scales with h^2 * f''' ~ h^2 * d^4 * |f'|.
+            let fd_tol = 1e-9 * scale * ((d as f64).powi(4)).max(1.0);
+            for (idx, &dv) in derivs.iter().enumerate() {
+                let fd = (tp[idx] - tm[idx]) / (2.0 * h);
+                assert!(
+                    (fd - dv).abs() <= fd_tol,
+                    "MomentH1 d={d} idx={idx}: fd={fd} vs analytic={dv} (diff {:e}, tol {:e})",
+                    (fd - dv).abs(),
+                    fd_tol
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn moment_h1_reversal_symmetry() {
+        let pts = [0.0, 0.11, 0.27, 0.43, 0.68, 0.91, 1.0];
+        let rev: Vec<f64> = pts.iter().map(|&t| 1.0 - t).collect();
+        let npts = pts.len();
+
+        for d in 1..=20u32 {
+            let nb = d as usize + 1;
+            let tf = moment_h1_factors(d);
+            let cached_a = moment_h1_coefficients(d);
+            let cached_b = moment_h1_coefficients(d);
+            assert_eq!(cached_a.len(), nb * nb);
+            assert!(std::ptr::eq(cached_a.as_ptr(), cached_b.as_ptr()));
+            let t_fwd = tf.tabulate_1d(0, 0, &pts, 1);
+            let t_rev = tf.tabulate_1d(0, 0, &rev, 1);
+
+            for deriv in 0..2 {
+                let deriv_sign = if deriv == 0 { 1.0 } else { -1.0 };
+                let fwd_block = &t_fwd[deriv * npts * nb..(deriv + 1) * npts * nb];
+                let rev_block = &t_rev[deriv * npts * nb..(deriv + 1) * npts * nb];
+                let scale = fwd_block.iter().fold(1.0_f64, |m, v| m.max(v.abs()));
+
+                for q in 0..npts {
+                    let f = &fwd_block[q * nb..(q + 1) * nb];
+                    let r = &rev_block[q * nb..(q + 1) * nb];
+                    assert!(
+                        (r[0] - deriv_sign * f[1]).abs() <= TOL * scale,
+                        "MomentH1 d={d} deriv {deriv} q={q}: phi_0(1-t) vs phi_1(t)"
+                    );
+                    assert!(
+                        (r[1] - deriv_sign * f[0]).abs() <= TOL * scale,
+                        "MomentH1 d={d} deriv {deriv} q={q}: phi_1(1-t) vs phi_0(t)"
+                    );
+                    for m in 0..(nb - 2) {
+                        let parity = if m % 2 == 0 { 1.0 } else { -1.0 };
+                        let want = deriv_sign * parity * f[2 + m];
+                        assert!(
+                            (r[2 + m] - want).abs() <= TOL * scale,
+                            "MomentH1 d={d} deriv {deriv} q={q} m={m}: {} vs {want}",
+                            r[2 + m]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "unsupported 1D factor")]
+    fn tabulate_1d_panics_on_moment_h1_degree_zero() {
+        let tf = moment_h1_factors(0);
+        let _ = tf.tabulate_1d(0, 0, &[0.5], 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "unsupported 1D factor")]
+    fn tabulate_1d_panics_on_moment_h1_degree_zero_empty_points() {
+        let tf = moment_h1_factors(0);
+        let _ = tf.tabulate_1d(0, 0, &[], 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "unsupported 1D factor")]
+    fn tabulate_1d_panics_on_moment_h1_degree_above_max() {
+        let tf = moment_h1_factors(21);
         let _ = tf.tabulate_1d(0, 0, &[0.5], 0);
     }
 
