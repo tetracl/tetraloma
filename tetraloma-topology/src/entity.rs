@@ -404,6 +404,9 @@ struct Provisional {
 /// and the others not.
 fn release_pools(cx: &DimContext<'_>) {
     if cx.release {
+        // CubeCL 0.11's `WgpuServer::memory_cleanup` does not submit or wait for queued passes
+        // before freeing empty storage/uniform pages (docs/cubecl-upstream.md, C26).
+        let _ = cubecl::future::block_on(cx.client.sync());
         let _ = cx.client.memory_cleanup();
     }
 }

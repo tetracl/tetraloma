@@ -63,6 +63,9 @@ pub(crate) fn log_memory(client: &Client, stage: &str) {
 /// graph, which mesh creation never does, and a refusal changes no result, so it is not an
 /// error that one rank could see and the others not.
 pub(crate) fn release_pools(client: &Client, stage: &str) {
+    // Sync before `memory_cleanup`: CubeCL 0.11's `WgpuServer::memory_cleanup` does not submit or
+    // wait for queued passes before freeing pages (docs/cubecl-upstream.md, C26).
+    let _ = cubecl::future::block_on(client.sync());
     let _ = client.memory_cleanup();
     log_memory(client, stage);
 }
