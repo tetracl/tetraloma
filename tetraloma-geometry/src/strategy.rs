@@ -61,23 +61,27 @@ impl Strategy {
         Strategy::ALL.into_iter().find(|s| s.name() == name)
     }
 
-    /// Whether the strategy applies to a launch of `family` on a block of `cell`, where
-    /// `tensor` says whether the launch's points are a tensor point set (a point set that
+    /// Whether the strategy applies to a launch of `family` on a block of `cell` and `degree`,
+    /// where `tensor` says whether the launch's points are a tensor point set (a point set that
     /// records its factors; the pull-back, at arbitrary points, passes `true`). Sum
-    /// factorisation needs a tensor cell and tensor points; neither it nor `cooperative`
-    /// applies to the E-vector, a gather without sums (ADR-0042, item 3). `shared` needs a
-    /// table that fits the shared memory, which [`choose`] checks with the launch's table, and
-    /// `cooperative` a shared memory that holds one component per unit of a cube, which
-    /// [`choose`] checks with the device.
-    fn applies(self, family: StrategyFamily, cell: CellType, tensor: bool) -> bool {
+    /// factorisation needs a tensor cell and tensor points, and on quadrilaterals and hexahedra
+    /// a degree within [`crate::sumfact::MAX_TENSOR_ELEMENT_DEGREE`] (higher degrees fall back
+    /// to `Loops`); neither it nor `cooperative` applies to the E-vector, a gather without sums
+    /// (ADR-0042, item 3). `shared` needs a table that fits the shared memory, which [`choose`]
+    /// checks with the launch's table, and `cooperative` a shared memory that holds one
+    /// component per unit of a cube, which [`choose`] checks with the device.
+    fn applies(self, family: StrategyFamily, cell: CellType, degree: u32, tensor: bool) -> bool {
         match self {
             Strategy::SumFactorised => {
                 family != StrategyFamily::EVector
                     && tensor
-                    && matches!(
-                        cell,
-                        CellType::Quadrilateral | CellType::Hexahedron | CellType::Prism
-                    )
+                    && match cell {
+                        CellType::Quadrilateral | CellType::Hexahedron => {
+                            degree <= crate::sumfact::MAX_TENSOR_ELEMENT_DEGREE
+                        }
+                        CellType::Prism => true,
+                        _ => false,
+                    }
             }
             Strategy::Cooperative => family != StrategyFamily::EVector,
             _ => true,
@@ -398,7 +402,7 @@ pub(crate) fn choose(
         }
         StrategyOverride::Fixed(s) => s,
     };
-    let applies = wanted.applies(family, cell, tensor)
+    let applies = wanted.applies(family, cell, degree, tensor)
         && (wanted != Strategy::Shared
             || table()?.is_some_and(|len| crate::shared::fits(client, len, elem_bytes)))
         && (wanted != Strategy::Cooperative || crate::cooperative::fits(client, elem_bytes));
@@ -407,10 +411,16 @@ pub(crate) fn choose(
     Ok(s)
 }
 
-/// Whether a launch of `family` on `cell` at points that are (`tensor`) or are not a tensor
-/// point set can be sum-factorised: the variant `shared` stages for it (`crate::shared`).
-pub(crate) fn sum_factorises(family: StrategyFamily, cell: CellType, tensor: bool) -> bool {
-    Strategy::SumFactorised.applies(family, cell, tensor)
+/// Whether a launch of `family` on `cell` of `degree` at points that are (`tensor`) or are not
+/// a tensor point set can be sum-factorised: the variant `shared` stages for it
+/// (`crate::shared`).
+pub(crate) fn sum_factorises(
+    family: StrategyFamily,
+    cell: CellType,
+    degree: u32,
+    tensor: bool,
+) -> bool {
+    Strategy::SumFactorised.applies(family, cell, degree, tensor)
 }
 
 /// The scoped hook and the recorder of `testing` (thread-local; absent without the feature).
@@ -695,17 +705,23 @@ mod tests {
             for cell in CELLS {
                 for tensor in [false, true] {
                     assert_eq!(
-                        Strategy::SumFactorised.applies(family, cell, tensor),
+                        Strategy::SumFactorised.applies(family, cell, 4, tensor),
                         family != StrategyFamily::EVector && tensor && tensor_cells.contains(&cell),
                         "{family:?} {cell:?} {tensor}"
                     );
+                    let above_cap = crate::sumfact::MAX_TENSOR_ELEMENT_DEGREE + 1;
                     assert_eq!(
-                        Strategy::Cooperative.applies(family, cell, tensor),
+                        Strategy::SumFactorised.applies(family, cell, above_cap, tensor),
+                        family != StrategyFamily::EVector && tensor && cell == CellType::Prism,
+                        "{family:?} {cell:?} p={above_cap} {tensor}"
+                    );
+                    assert_eq!(
+                        Strategy::Cooperative.applies(family, cell, 4, tensor),
                         family != StrategyFamily::EVector,
                         "{family:?} {cell:?} {tensor}"
                     );
                     for s in [Strategy::Direct, Strategy::Loops, Strategy::Shared] {
-                        assert!(s.applies(family, cell, tensor));
+                        assert!(s.applies(family, cell, 4, tensor));
                     }
                 }
             }

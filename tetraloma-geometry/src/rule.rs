@@ -3,7 +3,7 @@
 use cubecl::prelude::Client;
 use tetraloma_device::{Real, check_precision};
 use tetraloma_dims::{CellType, TopoDim};
-use tetraloma_refcell::{QuadratureType, quadrature_rule};
+use tetraloma_refcell::{QuadratureType, gauss_rule, quadrature_rule};
 use tetraloma_topology::{GridError, Result};
 
 use crate::names::{cell_name, quadrature_error};
@@ -124,6 +124,8 @@ impl<F: Real, TD: TopoDim> QuadRule<F, TD> {
                             .points;
                         set.with_tensor(TensorFactors::cube(TD::N, &line))
                     }
+                    // `quadrature_rule(Prism, _, Default)` delegates to `gauss_rule` (triangle
+                    // Gauss × interval Gauss), which `with_tensor` checks pointwise.
                     (CellType::Prism, QuadratureType::Default | QuadratureType::Gauss) => {
                         let triangle =
                             quadrature_rule(CellType::Triangle, degree, QuadratureType::Gauss)
@@ -202,6 +204,38 @@ impl<F: Real, TD: TopoDim> QuadRule<F, TD> {
     pub fn for_grid<G: DeviceGrid<F = F, TD = TD>>(grid: &G, degree: u32) -> Result<Self> {
         let cells: Vec<TD::Cell> = grid.cell_blocks().iter().map(|b| b.cell).collect();
         Self::gauss(grid.client(), &cells, degree)
+    }
+
+    /// Gauss rules of `degree` without the `QuadRule::new` degree-60 cap, for internal callers
+    /// (such as `orient`, which integrates at Gauss degree 3p for arbitrary geometry degree p).
+    pub(crate) fn for_grid_gauss_unbounded<G: DeviceGrid<F = F, TD = TD>>(
+        grid: &G,
+        degree: u32,
+    ) -> Result<Self> {
+        let client = grid.client();
+        check_precision::<F>(client)?;
+        let cells: Vec<TD::Cell> = grid.cell_blocks().iter().map(|b| b.cell).collect();
+        let sets = distinct(cells)
+            .into_iter()
+            .map(|cell| {
+                let cell_type: CellType = cell.into();
+                let rule = gauss_rule(cell_type, degree);
+                let set = PointSet::new(client, cell, rule.points, rule.weights)?;
+                Ok(match cell_type {
+                    CellType::Quadrilateral | CellType::Hexahedron => {
+                        let line = gauss_rule(CellType::Interval, degree).points;
+                        set.with_tensor(TensorFactors::cube(TD::N, &line))
+                    }
+                    CellType::Prism => {
+                        let triangle = gauss_rule(CellType::Triangle, degree).points;
+                        let line = gauss_rule(CellType::Interval, degree).points;
+                        set.with_tensor(TensorFactors::prism(&triangle, &line))
+                    }
+                    _ => set,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { sets })
     }
 
     /// The point set of `cell`.

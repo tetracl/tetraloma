@@ -393,7 +393,7 @@ where
     let client = g.client();
     let blocks = g.cell_blocks();
     let width = GD::N + 1;
-    let rule = QuadRule::<F, TD>::for_grid(g, degree)?;
+    let rule = QuadRule::<F, TD>::for_grid_gauss_unbounded(g, degree)?;
     let len = num_cells.checked_mul(width).ok_or(GridError::TooLarge)?;
     let out = DeviceBuffer::<F>::uninit(client, len)?;
     // Points relative to the origin: exact in F.

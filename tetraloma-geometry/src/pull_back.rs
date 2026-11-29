@@ -594,7 +594,7 @@ where
     let (degree, family, origin) = (gb.element.degree, gb.element.family, g.origin());
     // `shared` stages the set-up's table: the tensor data of `sumfact` on tensor cells, else
     // `loops`' C′.
-    let sumfact = strategy::sum_factorises(StrategyFamily::PullBack, cell, true);
+    let sumfact = strategy::sum_factorises(StrategyFamily::PullBack, cell, degree, true);
     let s = strategy::choose(
         client,
         StrategyFamily::PullBack,

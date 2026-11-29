@@ -83,6 +83,11 @@ pub(crate) const LEVEL_LEN: usize = 5;
 /// The largest integer a table holds: every one is exact in f32.
 const MAX_TABLE_INT: usize = 1 << 24;
 
+/// Maximum coordinate-element degree for which `tetraloma_element::Element::get` provides
+/// `TensorFactors::lexicographic` on quadrilaterals and hexahedra; higher degrees fall back to
+/// `Strategy::Loops` in `crate::strategy`.
+pub(crate) const MAX_TENSOR_ELEMENT_DEGREE: u32 = 20;
+
 impl TensorFactors {
     /// The factors of a tensor rule on [0, 1]^td with the 1D points `points` in every direction,
     /// the first direction running fastest (tetraloma-refcell's `gauss_rule` on quadrilaterals and
@@ -297,7 +302,8 @@ impl TensorFactors {
     /// # Errors
     ///
     /// `UnsupportedNodeFamily` or `UnsupportedDegree` for an element tetraloma-refcell does not
-    /// offer; `TooLarge` if an entry reaches 2^24.
+    /// offer, or `UnsupportedDegree` for a quadrilateral or hexahedron above
+    /// [`MAX_TENSOR_ELEMENT_DEGREE`]; `TooLarge` if an entry reaches 2^24.
     ///
     /// # Panics
     ///
@@ -672,5 +678,17 @@ mod tests {
         let mut twice = f.clone();
         twice.blocks.push(f.blocks[0].clone());
         assert!(twice.points(2, 4).is_none());
+    }
+
+    #[test]
+    fn max_tensor_element_degree_matches_tetraloma_element() {
+        for cell in [CellType::Quadrilateral, CellType::Hexahedron] {
+            assert!(permutation(cell, MAX_TENSOR_ELEMENT_DEGREE, NodeFamily::Gll).is_ok());
+            assert!(matches!(
+                permutation(cell, MAX_TENSOR_ELEMENT_DEGREE + 1, NodeFamily::Gll),
+                Err(GridError::UnsupportedDegree { degree, .. })
+                    if degree == MAX_TENSOR_ELEMENT_DEGREE + 1
+            ));
+        }
     }
 }

@@ -472,8 +472,10 @@ fn check_quad_new<F: Real, TD: TopoDim>(
         );
         if kind == QuadratureType::Gauss {
             let g = QuadRule::<F, TD>::gauss(client, &[cell], degree).unwrap();
-            assert_eq!(ps.points(), g.get(cell).unwrap().points());
-            assert_eq!(ps.weights(), g.get(cell).unwrap().weights());
+            let gps = g.get(cell).unwrap();
+            let raw = gauss_rule(cell.into(), degree);
+            assert_eq!(gps.points(), &raw.points[..]);
+            assert_eq!(gps.weights(), &raw.weights[..]);
         }
     }
 }
@@ -506,7 +508,18 @@ fn check_facet_new<F: Real, TD: TopoDim>(
         }
         if kind == QuadratureType::Gauss {
             let g = FacetQuadRule::<F, TD>::gauss(client, &[cell], degree).unwrap();
-            assert_eq!(ps.points(), g.get(cell).unwrap().points().points());
+            let gps = g.get(cell).unwrap().points();
+            let raw_pts: Vec<f64> = ftypes
+                .iter()
+                .enumerate()
+                .flat_map(|(f, &ft)| facet_points_to_cell(c, f, &gauss_rule(ft, degree).points))
+                .collect();
+            let raw_w: Vec<f64> = ftypes
+                .iter()
+                .flat_map(|&ft| gauss_rule(ft, degree).weights)
+                .collect();
+            assert_eq!(gps.points(), &raw_pts[..]);
+            assert_eq!(gps.weights(), &raw_w[..]);
         }
     }
 }
@@ -722,9 +735,11 @@ fn check_sumfact_vs_loops<F: Real, TD: TopoDim + tetraloma_dims::Codim0<TD>>(
         "{label}: expected SumFactorised, got {factors:?}"
     );
     let ((lx, lj, ld, ln), _) = run(Strategy::Loops);
+    assert_eq!(sx.len(), lx.len(), "{label} x len");
     for (i, (a, b)) in sx.iter().zip(&lx).enumerate() {
         close_slice(a.as_ref(), b.as_ref(), &format!("{label} x[{i}]"));
     }
+    assert_eq!(sj.len(), lj.len(), "{label} J len");
     for (i, (a, b)) in sj.iter().zip(&lj).enumerate() {
         for (c, (ca, cb)) in a.as_ref().iter().zip(b.as_ref()).enumerate() {
             close_slice(ca.as_ref(), cb.as_ref(), &format!("{label} J[{i}][{c}]"));
@@ -732,6 +747,7 @@ fn check_sumfact_vs_loops<F: Real, TD: TopoDim + tetraloma_dims::Codim0<TD>>(
     }
     close_slice(&sd, &ld, &format!("{label} detJ"));
     if let (Some(sn), Some(ln)) = (sn, ln) {
+        assert_eq!(sn.len(), ln.len(), "{label} n len");
         for (i, (a, b)) in sn.iter().zip(&ln).enumerate() {
             close_slice(a.as_ref(), b.as_ref(), &format!("{label} n[{i}]"));
         }
@@ -787,4 +803,67 @@ fn sumfact_new_rules<F: Real>(client: &Client) {
 #[test]
 fn sumfact_matches_loops_for_gauss_lobatto_and_default_rules() {
     both_precisions!(sumfact_new_rules);
+}
+
+#[test]
+fn degree_above_tensor_element_cap_falls_back_to_loops_and_orients() {
+    use tetraloma_geometry::testing::{
+        Strategy, StrategyFamily, StrategyOverride, record_strategies, with_strategy,
+    };
+    use tetraloma_geometry::{OrientationRule, measure_block};
+
+    let client = test_client();
+    let quad21 = tetraloma_testing::square_box(Cell2::Quadrilateral, 1, 21)
+        .with_node_family(NodeFamily::Gll);
+    let mesh = quad21.build::<f32, D2, D2>(&client).unwrap();
+    let rule =
+        QuadRule::<f32, D2>::new(&client, &[Cell2::Quadrilateral], 3, QuadratureType::Default)
+            .unwrap();
+    let pts = rule.get(Cell2::Quadrilateral).unwrap();
+
+    // Default policy succeeds on both CPU (SumFactorised -> Loops) and GPU (Shared over Loops).
+    let (area, used) = record_strategies(|| {
+        let _ = physical_points_block(&mesh, 0, pts).unwrap();
+        measure_block(&mesh, 0, pts).unwrap()
+    });
+    assert!((area - 1.0).abs() < TOL_F32, "p=21 area={area}");
+    assert!(
+        used.iter().all(|&(_, s)| s != Strategy::SumFactorised),
+        "p=21 must not run SumFactorised, got {used:?}"
+    );
+
+    // Explicitly requesting SumFactorised at p = 21 falls back to Loops on every device.
+    let ov = StrategyOverride::Fixed(Strategy::SumFactorised);
+    let (area_forced, used_forced) = record_strategies(|| {
+        with_strategy(StrategyFamily::Points, ov, || {
+            with_strategy(StrategyFamily::Jacobian, ov, || {
+                let _ = physical_points_block(&mesh, 0, pts).unwrap();
+                measure_block(&mesh, 0, pts).unwrap()
+            })
+        })
+    });
+    assert!(
+        (area_forced - 1.0).abs() < TOL_F32,
+        "p=21 forced area={area_forced}"
+    );
+    let factor_used: Vec<_> = used_forced
+        .into_iter()
+        .filter(|&(f, _)| f != StrategyFamily::EVector)
+        .collect();
+    assert!(
+        !factor_used.is_empty() && factor_used.iter().all(|&(_, s)| s == Strategy::Loops),
+        "forced SumFactorised at p=21 must fall back to Loops, got {factor_used:?}"
+    );
+
+    // Surface mesh of geometry degree 21: orient integrates at Gauss degree 3p = 63 > 60.
+    let mut surf = quad21
+        .mapped(3, |p| vec![p[0], p[1], 0.0])
+        .build::<f32, D2, D3>(&client)
+        .unwrap();
+    surf.orient(OrientationRule::AwayFrom([0.5, 0.5, -1.0]))
+        .unwrap();
+    let n = surf.normals(&rule).unwrap().blocks[0]
+        .to_host_cell_major()
+        .unwrap();
+    assert!(n.iter().all(|v| (f64::from(v[2]) - 1.0).abs() < TOL_F32));
 }

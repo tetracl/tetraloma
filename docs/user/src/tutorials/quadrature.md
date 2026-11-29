@@ -52,6 +52,14 @@ assert_eq!(rule.get(Cell2::Quadrilateral)?.len(), 9);
 let tet_facets =
     FacetQuadRule::<f64, D3>::new(&client, &[Cell3::Tetrahedron], 4, QuadratureType::Default)?;
 assert_eq!(tet_facets.get(Cell3::Tetrahedron)?.facet_offsets(), &[0, 6, 12, 18, 24]);
+
+let quad_facets = FacetQuadRule::<f64, D2>::new(
+    &client,
+    &[Cell2::Quadrilateral],
+    3,
+    QuadratureType::GaussLobatto,
+)?;
+assert_eq!(quad_facets.get(Cell2::Quadrilateral)?.facet_offsets(), &[0, 3, 6, 9, 12]);
 # Ok(())
 # }
 ```

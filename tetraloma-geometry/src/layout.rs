@@ -512,7 +512,7 @@ where
     let cell: CellType = gb.element.cell.into();
     let tensor = pts.tensor().is_some();
     // The table of the sum-factorised kernels, or the full tabulation of the others.
-    let sumfact = strategy::sum_factorises(f.family(), cell, tensor);
+    let sumfact = strategy::sum_factorises(f.family(), cell, gb.element.degree, tensor);
     let table = |tensor_table: bool| match (tensor_table, f) {
         (true, _) => pts.tabulate_tensor(&gb.element),
         (_, Factor::Points) => pts.tabulate(&gb.element),
