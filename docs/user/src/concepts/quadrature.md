@@ -145,22 +145,6 @@ a triangular face, whatever the facet's size in the reference cell. To integrate
 physical facet, you multiply them by the facet's own volume factor, the pseudo-determinant of
 the facet's map, which is not part of the rule.
 
-On the host, [`sub_entity_points_to_cell`](../api/tetraloma_refcell/fn.sub_entity_points_to_cell.html)
-generalises [`facet_points_to_cell`](../api/tetraloma_refcell/fn.facet_points_to_cell.html) to
-every sub-entity dimension $0 \le d \le t$ of a cell: vertices ($d = 0$, taking empty coordinates),
-edges and faces ($0 < d < t$, using the affine map $\xi = v_0 + \sum_k t_k (v_{k+1} - v_0)$), and
-the cell itself ($d = t$, the identity).
-
-Two cells sharing an interior facet generally list its vertices in different orders. Given a
-symmetric quadrature rule on the facet's reference cell (`Gauss` or `GaussLobatto` on intervals and
-quadrilaterals, `Symmetric` on triangles, or any rule on points) and the facet's orientation bit
-field from [`orientation_bits`](../api/tetraloma_refcell/fn.orientation_bits.html) (see
-[Orientation bits](../elements/orientation-bits.md)),
-[`rule_permutation`](../api/tetraloma_refcell/fn.rule_permutation.html) returns the gather
-permutation `perm` such that cell-local quadrature point `perm[q]` coincides in physical space with
-canonical point `q`: both sides of an interior facet therefore index the same physical points when
-each reads through its own `perm`.
-
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -185,6 +169,22 @@ assert!((w[4] + w[5] - 1.0).abs() < 1e-15);
 # Ok(()) }
 ```
 
+On the host, [`sub_entity_points_to_cell`](../api/tetraloma_refcell/fn.sub_entity_points_to_cell.html)
+generalises [`facet_points_to_cell`](../api/tetraloma_refcell/fn.facet_points_to_cell.html) to
+every sub-entity dimension $0 \le d \le t$ of a cell: vertices ($d = 0$, taking empty coordinates),
+edges and faces ($0 < d < t$, using the affine map $\xi = v_0 + \sum_k s_k (v_{k+1} - v_0)$ in
+sub-entity coordinates $s_k$), and the cell itself ($d = t$, the identity).
+
+Two cells sharing an interior facet generally list its vertices in different orders. Given a
+symmetric quadrature rule on the facet's reference cell (`Gauss` or `GaussLobatto` on intervals and
+quadrilaterals, `Symmetric` on triangles, or any rule on points) and the facet's orientation bit
+field from [`orientation_bits`](../api/tetraloma_refcell/fn.orientation_bits.html) (see
+[Orientation bits](../elements/orientation-bits.md)),
+[`rule_permutation`](../api/tetraloma_refcell/fn.rule_permutation.html) returns the gather
+permutation `perm` such that cell-local quadrature point `perm[q]` coincides in physical space with
+canonical point `q`: both sides of an interior facet therefore index the same physical points when
+each reads through its own `perm`.
+
 ## Tabulation
 
 To evaluate the map $X(\xi) = \sum_k x_k \phi_k(\xi)$ and its Jacobian at the points of a
@@ -204,13 +204,6 @@ tetraloma tabulates on the host in f64, narrows the table to the mesh's scalar t
 it the first time a point set is used with a coordinate element. The point set keeps it, so
 later calls with the same rule reuse it. `tabulate(element)` and
 `tabulate_derivatives(element)` on a point set return these device tables.
-
-When reference points need to be mapped across a reordered copy of the same cell (for example, in
-singular quadrature or submesh transfers),
-[`permute_vertices`](../api/tetraloma_refcell/fn.permute_vertices.html) applies the exact affine
-bijection $\Phi(\hat v_k) = \hat v_{\mathrm{perm}[k]}$ for any combinatorial symmetry `perm` of
-the cell, so a cell whose vertices are `[V_{perm[0]}, …]` satisfies
-$X_{\mathrm{permuted}}(\xi) = X_{\mathrm{original}}(\Phi(\xi))$.
 
 The example tabulates the linear triangle at the centroid. There every basis function has the
 value $1/3$, and the derivatives are those of $\phi_0 = 1 - \xi_0 - \xi_1$, $\phi_1 = \xi_0$ and
@@ -242,6 +235,13 @@ for (d, w) in derivs.iter().zip(want) {
 }
 # Ok(()) }
 ```
+
+When reference points need to be mapped across a reordered copy of the same cell (for example, in
+singular quadrature or submesh transfers),
+[`permute_vertices`](../api/tetraloma_refcell/fn.permute_vertices.html) applies the exact affine
+bijection $\Phi(\hat v_k) = \hat v_{\mathrm{perm}[k]}$ for any combinatorial symmetry `perm` of
+the cell, so a cell whose vertices are `[V[perm[0]], …]` satisfies
+$X_{\mathrm{permuted}}(\xi) = X_{\mathrm{original}}(\Phi(\xi))$.
 
 ### Orthonormal polynomial sets
 

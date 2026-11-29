@@ -204,7 +204,9 @@ fn is_cell_symmetry(cell: CellType, perm: &[usize]) -> bool {
 /// and a quadrature rule on `entity` that is invariant under that reorientation, this returns
 /// `perm` of length `rule.weights.len()` such that cell-local point `perm[q]` coincides in
 /// physical space with canonical point `q`: `rule.points[perm[q]] == Φ(rule.points[q])` and
-/// `rule.weights[perm[q]] == rule.weights[q]` to `10⁻¹²`. See [Facet rules].
+/// `rule.weights[perm[q]] == rule.weights[q]` to `10⁻¹²`, where Φ maps canonical facet
+/// coordinates (stored vertex order) to the facet's cell-local coordinates under `bits`. See
+/// [Facet rules].
 ///
 /// Valid `(entity, bits)` pairs are `Point` (`0`), `Interval` (`0..=1`), `Triangle`
 /// (`0..=2` or `4..=6`) and `Quadrilateral` (`0..=7`).
@@ -228,7 +230,7 @@ fn is_cell_symmetry(cell: CellType, perm: &[usize]) -> bool {
 /// - [`RefCellError::CellMismatch`] if `rule.cell != entity`.
 /// - [`RefCellError::PointsShape`] if `rule.points.len() != rule.weights.len() * tdim(entity)`.
 /// - [`RefCellError::UnsymmetricRule`] if `rule` is not invariant under the reorientation
-///   (for example, a collapsed Gauss rule of degree ≥ 2 on a triangle).
+///   (for example, a collapsed Gauss rule of degree ≥ 2 on a triangle under a non-trivial rotation).
 ///
 /// [Orientation bits]: https://tetracl.github.io/tetraloma/elements/orientation-bits.html
 /// [Facet rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#facet-rules
@@ -383,11 +385,21 @@ pub fn permute_vertices(
 }
 
 // Permanent `#[doc(hidden)] pub` helper (docs/plans/M13.md, "Hidden items"; dependency rule 7).
-// Not part of the stable public API.
-// Applies the A.6 reorientation map Φ_bits: canonical -> local = (R⁻¹)^rot ∘ S^refl (reflection
-// first, then `rot` inverse rotations advancing along the face cycle). Note that
-// `tetraloma-element/src/transform.rs` applies its rotation generator R = (R⁻¹)^{order - 1} in
-// the local -> canonical direction (`bits = 0b010` on Triangle, `0b011` on Quadrilateral).
+/// Reorients reference `points` on `entity` under the orientation bit field `bits`.
+///
+/// Internal helper shared with `tetraloma-element`; not part of the stable public API.
+///
+/// Applies `Φ_bits: canonical → local = (R⁻¹)^rot ∘ S^refl` (reflection first, then `rot` inverse
+/// rotations advancing along the face cycle). Callers applying local → canonical base generators
+/// `R = (R⁻¹)^{order − 1}` pass `0b001` (`Interval` reversal), `0b010` (`Triangle` rotation),
+/// `0b011` (`Quadrilateral` rotation), or `0b100` (`Triangle` / `Quadrilateral` reflection).
+///
+/// # Errors
+///
+/// - [`RefCellError::InvalidOrientationBits`] if `entity` is not `Point`, `Interval`, `Triangle`
+///   or `Quadrilateral`, or `bits` is out of range for `entity`.
+/// - [`RefCellError::PointsShape`] if `entity` is `Point` and `points` is non-empty, or otherwise
+///   if `points.len()` is not a multiple of `tdim(entity)`.
 #[doc(hidden)]
 pub fn reorient_sub_entity_points(
     entity: CellType,
@@ -758,11 +770,10 @@ mod tests {
             Ok(vec![0.8, 0.25])
         );
         let tri = [0.13, 0.29, 0.51, 0.17];
-        for (a, b) in reorient_sub_entity_points(Triangle, 0b010, &tri)
-            .unwrap()
-            .iter()
-            .zip([0.29, 1.0 - 0.13 - 0.29, 0.17, 1.0 - 0.51 - 0.17])
-        {
+        let tri_rot = reorient_sub_entity_points(Triangle, 0b010, &tri).unwrap();
+        let want_tri_rot = [0.29, 1.0 - 0.13 - 0.29, 0.17, 1.0 - 0.51 - 0.17];
+        assert_eq!(tri_rot.len(), want_tri_rot.len());
+        for (a, b) in tri_rot.iter().zip(want_tri_rot) {
             assert!((a - b).abs() < 1e-15);
         }
         assert_eq!(
@@ -770,11 +781,10 @@ mod tests {
             Ok(vec![0.29, 0.13, 0.17, 0.51])
         );
         let quad = [0.13, 0.29, 0.71, 0.83];
-        for (a, b) in reorient_sub_entity_points(Quadrilateral, 0b011, &quad)
-            .unwrap()
-            .iter()
-            .zip([0.29, 1.0 - 0.13, 0.83, 1.0 - 0.71])
-        {
+        let quad_rot = reorient_sub_entity_points(Quadrilateral, 0b011, &quad).unwrap();
+        let want_quad_rot = [0.29, 1.0 - 0.13, 0.83, 1.0 - 0.71];
+        assert_eq!(quad_rot.len(), want_quad_rot.len());
+        for (a, b) in quad_rot.iter().zip(want_quad_rot) {
             assert!((a - b).abs() < 1e-15);
         }
         assert_eq!(
@@ -802,6 +812,7 @@ mod tests {
                         .flat_map(|p| expected_reorient_point(entity, bits, p))
                         .collect()
                 };
+                assert_eq!(got.len(), want.len(), "{entity:?} bits={bits:#x}");
                 for (a, b) in got.iter().zip(&want) {
                     assert!((a - b).abs() < 1e-15, "{entity:?} bits={bits:#x}");
                 }
@@ -818,6 +829,7 @@ mod tests {
                 assert_eq!(mapped, want, "{entity:?} ids={ids:?} bits={bits:#x}");
                 let a = reorient_sub_entity_points(entity, bits, sample).unwrap();
                 let b = permute_vertices(entity, &slots, sample).unwrap();
+                assert_eq!(a.len(), b.len(), "{entity:?} ids={ids:?}");
                 for (x, y) in a.iter().zip(&b) {
                     assert!((x - y).abs() < 1e-15, "{entity:?} ids={ids:?}");
                 }
@@ -878,6 +890,7 @@ mod tests {
                     Ok(mapped) => {
                         accepted += 1;
                         let want: Vec<f64> = perm.iter().flat_map(|&k| verts[k].to_vec()).collect();
+                        assert_eq!(mapped.len(), want.len(), "{cell:?} {perm:?}");
                         for (a, b) in mapped.iter().zip(&want) {
                             assert!((a - b).abs() < 1e-15, "{cell:?} {perm:?}");
                         }
@@ -964,6 +977,9 @@ mod tests {
             let lhs = permute_vertices(cell, &composed, &pt).unwrap();
             let mid = permute_vertices(cell, &q, &pt).unwrap();
             let rhs = permute_vertices(cell, &p, &mid).unwrap();
+            prop_assert_eq!(lhs.len(), pt.len());
+            prop_assert_eq!(mid.len(), pt.len());
+            prop_assert_eq!(rhs.len(), pt.len());
             for (a, b) in lhs.iter().zip(&rhs) {
                 prop_assert!((a - b).abs() < 1e-14, "{cell:?} p={p:?} q={q:?}: {a} vs {b}");
             }

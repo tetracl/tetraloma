@@ -141,9 +141,9 @@ pub fn facet_points_to_cell(cell: CellType, facet: usize, points: &[f64]) -> Vec
 /// This generalises [`facet_points_to_cell`] to every sub-entity dimension `0 ≤ d ≤ tdim(cell)`:
 ///
 /// - For `d == 0`, `points` must be empty and the coordinates of vertex `e` are returned.
-/// - For `0 < d < tdim(cell)`, the affine map ξ = v₀ + Σₖ tₖ (vₖ₊₁ − v₀) runs over the
+/// - For `0 < d < tdim(cell)`, the affine map ξ = v₀ + Σₖ sₖ (vₖ₊₁ − v₀) runs over the
 ///   sub-entity's vertex list v₀, v₁, … (simplices in vertex order, quadrilateral faces in
-///   tensor order).
+///   tensor order), with sub-entity coordinates sₖ.
 /// - For `d == tdim(cell)` (`e == 0`), the map is the identity and returns `points` unchanged.
 ///
 /// `points` are flat with `d` coordinates per point; the result has `tdim(cell)` coordinates per
@@ -164,8 +164,8 @@ pub fn facet_points_to_cell(cell: CellType, facet: usize, points: &[f64]) -> Vec
 /// # Errors
 ///
 /// - [`RefCellError::InvalidSubEntity`] if `d > tdim(cell)` or `e` is out of range for `(cell, d)`.
-/// - [`RefCellError::PointsShape`] if `d == 0` and `points` is non-empty, or `d > 0` and
-///   `points.len()` is not a multiple of `d`.
+/// - [`RefCellError::PointsShape`] (with `tdim: d`) if `d == 0` and `points` is non-empty, or
+///   `d > 0` and `points.len()` is not a multiple of `d`.
 ///
 /// [Facet rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#facet-rules
 pub fn sub_entity_points_to_cell(
