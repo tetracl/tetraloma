@@ -52,7 +52,6 @@ fn match_dofs_to_rule_points(
 /// n-point `GaussLobatto` rule is diagonal to 10^-14 for n = 2..=17 on intervals,
 /// quadrilaterals and hexahedra.
 #[test]
-#[ignore = "pending M13.T2"]
 fn gll_mass_matrix_is_diagonal() {
     for (cell, direct_max_n) in [
         (CellType::Interval, 17u32),

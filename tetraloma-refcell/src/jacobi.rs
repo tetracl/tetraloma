@@ -141,6 +141,33 @@ pub(crate) fn gll_points(m: usize) -> Vec<f64> {
     points
 }
 
+/// The m-point Gauss–Lobatto–Legendre quadrature rule on [0, 1].
+///
+/// The nodes are [`gll_points(m)`](gll_points) (ascending, with exact endpoints `0.0` and `1.0`
+/// and bitwise mirror symmetry), and the weights are `1 / (m (m − 1) P_{m−1}(2 t_i − 1)²)`
+/// (positive, summing to 1, bitwise symmetric). Exact for polynomials of degree up to `2m − 3`.
+///
+/// # Panics
+///
+/// If `m < 2`, or if a Newton iteration in [`gll_points`] does not converge.
+pub(crate) fn gll_rule(m: usize) -> (Vec<f64>, Vec<f64>) {
+    assert!(m >= 2, "a GLL rule needs at least two points");
+    let points = gll_points(m);
+    let n = m - 1;
+    let factor = (m * n) as f64;
+    let mut weights = vec![0.0; m];
+    let endpoint_w = 1.0 / factor;
+    weights[0] = endpoint_w;
+    weights[n] = endpoint_w;
+    for i in 1..m.div_ceil(2) {
+        let (pn, _) = jacobi(n, 0.0, 0.0, 2.0 * points[i] - 1.0);
+        let w = 1.0 / (factor * pn * pn);
+        weights[i] = w;
+        weights[n - i] = w;
+    }
+    (points, weights)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,7 +313,7 @@ mod tests {
 
     #[test]
     fn gll_points_are_symmetric_zeros_of_the_derivative() {
-        for m in 2..=40 {
+        for m in 2..=41 {
             let p = gll_points(m);
             assert_eq!(p.len(), m);
             assert_eq!(p[0], 0.0);
@@ -306,21 +333,21 @@ mod tests {
 
     #[test]
     fn gll_rule_is_exact_to_degree_2m_minus_3() {
-        // Weights 2 / (n (n + 1) P_n(x)²) on [−1, 1], n = m − 1, halved for [0, 1].
-        for m in 2..=20 {
-            let n = m - 1;
-            let p = gll_points(m);
-            let w: Vec<f64> = p
-                .iter()
-                .map(|&t| {
-                    let (pn, _) = jacobi(n, 0.0, 0.0, 2.0 * t - 1.0);
-                    1.0 / ((n * (n + 1)) as f64 * pn * pn)
-                })
-                .collect();
-            for k in 0..=(2 * m - 3) as i32 {
-                let approx: f64 = p.iter().zip(&w).map(|(t, wi)| wi * t.powi(k)).sum();
-                let exact = 1.0 / f64::from(k + 1);
-                assert!(((approx - exact) / exact).abs() <= 1e-13, "m = {m}, x^{k}");
+        for m in 2..=41 {
+            let (p, w) = gll_rule(m);
+            assert_eq!(p.len(), m);
+            assert_eq!(w.len(), m);
+            assert!(w.iter().all(|&wi| wi > 0.0), "m = {m}: positive weights");
+            for i in 0..m {
+                assert_eq!(w[i], w[m - 1 - i], "m = {m}: symmetric weights");
+            }
+            assert_close(w.iter().sum::<f64>(), 1.0, 1e-14);
+            if m <= 20 {
+                for k in 0..=(2 * m - 3) as i32 {
+                    let approx: f64 = p.iter().zip(&w).map(|(t, wi)| wi * t.powi(k)).sum();
+                    let exact = 1.0 / f64::from(k + 1);
+                    assert!(((approx - exact) / exact).abs() <= 1e-13, "m = {m}, x^{k}");
+                }
             }
         }
     }

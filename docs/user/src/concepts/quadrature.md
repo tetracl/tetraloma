@@ -17,22 +17,71 @@ facets, and the tabulated basis functions that turn node coordinates into values
 ## Quadrature rules
 
 A rule of degree $k$ integrates every polynomial of degree at most $k$ on the reference cell
-exactly. tetraloma's rules are Gauss rules:
+exactly. Host-side rules in `tetraloma-refcell` are constructed by
+[`quadrature_rule`](../api/tetraloma_refcell/fn.quadrature_rule.html) according to a
+[`QuadratureType`](../api/tetraloma_refcell/enum.QuadratureType.html):
 
-- on intervals, quadrilaterals and hexahedra, tensor products of the Gauss–Legendre rule; they
-  are exact for $\xi_0^a \xi_1^b \xi_2^c$ with every exponent at most $k$;
-- on triangles, tetrahedra and pyramids, collapsed Gauss–Jacobi rules, which map a tensor rule
-  on the unit square or cube onto the cell; they are exact for total degree $k$ (on pyramids,
-  for the rational functions of degree $k$ of the pyramid's Lagrange space);
-- on prisms, a triangle rule times an interval rule, exact for $\xi_0^a \xi_1^b \xi_2^c$ with
-  $a + b \le k$ and $c \le k$.
+| `QuadratureType` | Triangles, tetrahedra | Intervals, quadrilaterals, hexahedra | Prisms, pyramids |
+| --- | --- | --- | --- |
+| `Default` | `Symmetric` for $1 \le k \le 30$; `Gauss` for $k = 0$ and $31 \le k \le 60$ | `Gauss` ($0 \le k \le 60$) | `Gauss` ($0 \le k \le 60$) |
+| `Gauss` | Collapsed Gauss–Jacobi ($0 \le k \le 60$) | Tensor Gauss–Legendre ($0 \le k \le 60$) | Triangle $\times$ interval / collapsed Gauss–Jacobi ($0 \le k \le 60$) |
+| `Symmetric` | Fully symmetric positive-interior rules ($1 \le k \le 30$) | – | – |
+| `GaussLobatto` | – | Tensor Gauss–Lobatto–Legendre ($0 \le k \le 79$) | – |
 
-Every rule uses $m = \lfloor k/2 \rfloor + 1$ points per direction, so it has $m^t$ points. All
-points lie strictly inside the cell, all weights are positive, and the weights add up to the
-volume of the reference cell. The points and weights are computed on the host in f64 and stay
-there; only the tabulated basis functions go to the device (see [Tabulation](#tabulation)).
+- **`Gauss`** rules use $m = \lfloor k/2 \rfloor + 1$ points per direction ($m^t$ points in total):
+  tensor products of Gauss–Legendre on intervals, quadrilaterals and hexahedra (exact for
+  $\xi_0^a \xi_1^b \xi_2^c$ with every exponent at most $k$); collapsed Gauss–Jacobi on triangles,
+  tetrahedra and pyramids (exact for total degree $k$, or on pyramids for the rational functions of
+  degree $k$ of the pyramid's Lagrange space); and a triangle rule times an interval rule on prisms
+  (exact for $a + b \le k$ and $c \le k$). All points lie strictly inside the cell and all weights
+  are positive.
+- **`Symmetric`** rules on triangles and tetrahedra (degrees $1\text{–}30$) are built from compact
+  symmetry orbits, so every rule maps onto itself under every vertex permutation of the simplex.
+  All points lie strictly inside the cell, all weights are positive, and for every degree
+  $4 \le k \le 30$ the rule uses strictly fewer points than `Gauss` (for example, $6$ instead of
+  $9$ on a degree-$4$ triangle, and $14$ instead of $27$ on a degree-$4$ tetrahedron).
+- **`GaussLobatto`** rules on intervals, quadrilaterals and hexahedra (degrees $0\text{–}79$) use
+  $n = \lceil (k + 3) / 2 \rceil \in \{2, \dots, 41\}$ Gauss–Lobatto–Legendre points per direction
+  (exact to degree $2n - 3$), ordered with the first coordinate fastest. The points include the
+  cell boundary and the weights are positive. Pairing an $n$-point `GaussLobatto` rule with the
+  `Nodal(Gll)` Lagrange element of degree $n - 1$ gives a diagonal mass matrix.
+- **`Default`** selects `Symmetric` on triangles and tetrahedra for degrees $1\text{–}30$ and
+  `Gauss` everywhere else (degrees $0\text{–}60$).
 
-A mesh may mix cell types, so a rule in tetraloma
+On `CellType::Point`, every `QuadratureType` is accepted within its degree range and returns one
+point with empty coordinates and weight $1$. For all rules, the weights add up to the volume of
+the reference cell; points and weights are computed on the host in `f64` and only the tabulated
+basis functions go to the device (see [Tabulation](#tabulation)).
+
+The example compares `Default` (symmetric) and `Gauss` on a degree-4 triangle and inspects a
+3-point `GaussLobatto` rule on the interval:
+
+```rust
+use tetraloma::CellType;
+use tetraloma_refcell::{QuadratureType, quadrature_rule};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+// Degree 4 on the reference triangle: Default picks the 6-point Symmetric rule, Gauss uses 9.
+let sym = quadrature_rule(CellType::Triangle, 4, QuadratureType::Default)?;
+let gauss = quadrature_rule(CellType::Triangle, 4, QuadratureType::Gauss)?;
+assert_eq!((sym.weights.len(), gauss.weights.len()), (6, 9));
+assert!((sym.weights.iter().sum::<f64>() - 0.5).abs() < 1e-15);
+
+let integral: f64 = sym
+    .points
+    .chunks_exact(2)
+    .zip(&sym.weights)
+    .map(|(p, w)| w * p[0] * p[0] * p[1] * p[1])
+    .sum();
+assert!((integral - 1.0 / 180.0).abs() < 1e-15);
+
+// 3-point Gauss–Lobatto on the interval (exact to degree 3): endpoints 0, 1 and midpoint 1/2.
+let gll = quadrature_rule(CellType::Interval, 3, QuadratureType::GaussLobatto)?;
+assert_eq!(gll.points, [0.0, 0.5, 1.0]);
+assert!((gll.weights[1] - 2.0 / 3.0).abs() < 1e-15);
+# Ok(()) }
+```
+
+A mesh may mix cell types, so a device rule in tetraloma
 ([`QuadRule`](../api/tetraloma/struct.QuadRule.html)) holds one point set per cell type.
 `QuadRule::gauss(client, cells, degree)` makes one for the cell types you list, and
 `QuadRule::for_grid(mesh, degree)` one for the cell types of a mesh. `get(cell)` returns the
