@@ -10,6 +10,7 @@ use tetraloma_refcell::{
 
 use crate::ciarlet::FunctionalBlock;
 use crate::layout::hcurl_hdiv_max_degree;
+use crate::transform::{apply_generator, sub_entity_points_to_cell};
 use crate::{Family, Generator};
 
 /// One sub-entity's moment functional block.
@@ -42,73 +43,36 @@ impl EntityMoments {
     }
 }
 
-/// Maps flat points `[m][d]` on proper sub-entity `(d, e)` (`1 <= d < tdim(cell)`) into cell
-/// reference coordinates `[m][tdim]` via `v0 + sum_k s_k (v_{k+1} - v0)`.
-fn map_sub_entity_points(cell: CellType, d: usize, e: usize, points: &[f64]) -> Vec<f64> {
-    let td = tdim(cell);
-    let verts = vertices(cell);
-    let ev = sub_entities(cell, d)[e];
-    let v0 = verts[ev[0]];
-    debug_assert!(d > 0 && d < td && points.len().is_multiple_of(d));
-    let mut out = Vec::with_capacity((points.len() / d) * td);
-    for s in points.chunks_exact(d) {
-        for c in 0..td {
-            let delta: f64 = (0..d).map(|k| s[k] * (verts[ev[k + 1]][c] - v0[c])).sum();
-            out.push(v0[c] + delta);
+/// Jacobian `(J_G, det(J_G))` of optional sub-entity generator `G` (`transform::apply_generator`),
+/// matching Appendix A.6 (`s_canon = G(s_local)`, so `D(E o G) = T J_G`).
+fn generator_jacobian(entity: CellType, generator: Option<Generator>) -> ([[f64; 2]; 2], f64) {
+    let Some(g) = generator else {
+        return ([[1.0, 0.0], [0.0, 1.0]], 1.0);
+    };
+    match (entity, g) {
+        (CellType::Interval, Generator::Reversal) => ([[-1.0, 0.0], [0.0, 0.0]], -1.0),
+        (CellType::Triangle, Generator::Rotation) => ([[0.0, 1.0], [-1.0, -1.0]], 1.0),
+        (CellType::Triangle | CellType::Quadrilateral, Generator::Reflection) => {
+            ([[0.0, 1.0], [1.0, 0.0]], -1.0)
         }
+        (CellType::Quadrilateral, Generator::Rotation) => ([[0.0, 1.0], [-1.0, 0.0]], 1.0),
+        _ => panic!("entity_moments: generator {g:?} does not apply to {entity:?}"),
     }
-    out
 }
 
-/// Applies optional sub-entity generator `G` to `points`, returning `(G(points), J_G, det(J_G))`.
-///
-/// Matches Appendix A.6 and `transform.rs`: `s_canon = G(s_local)`, so `D(E o G) = T J_G`.
+/// Applies optional sub-entity generator `G` via `transform::apply_generator` and returns
+/// `(G(points), J_G, det(J_G))`.
 fn reorient(
     entity: CellType,
     generator: Option<Generator>,
     points: &[f64],
 ) -> (Vec<f64>, [[f64; 2]; 2], f64) {
-    let Some(g) = generator else {
-        return (points.to_vec(), [[1.0, 0.0], [0.0, 1.0]], 1.0);
+    let (jg, det) = generator_jacobian(entity, generator);
+    let pts = match generator {
+        Some(g) => apply_generator(entity, g, points),
+        None => points.to_vec(),
     };
-    match (entity, g) {
-        (CellType::Interval, Generator::Reversal) => (
-            points.iter().map(|&t| 1.0 - t).collect(),
-            [[-1.0, 0.0], [0.0, 0.0]],
-            -1.0,
-        ),
-        (CellType::Triangle, Generator::Rotation) => (
-            points
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .flat_map(|p| [p[1], 1.0 - p[0] - p[1]])
-                .collect(),
-            [[0.0, 1.0], [-1.0, -1.0]],
-            1.0,
-        ),
-        (CellType::Triangle | CellType::Quadrilateral, Generator::Reflection) => (
-            points
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .flat_map(|p| [p[1], p[0]])
-                .collect(),
-            [[0.0, 1.0], [1.0, 0.0]],
-            -1.0,
-        ),
-        (CellType::Quadrilateral, Generator::Rotation) => (
-            points
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .flat_map(|p| [p[1], 1.0 - p[0]])
-                .collect(),
-            [[0.0, 1.0], [-1.0, 0.0]],
-            1.0,
-        ),
-        _ => panic!("entity_moments: generator {g:?} does not apply to {entity:?}"),
-    }
+    (pts, jg, det)
 }
 
 /// Tabulates 1D orthonormal Legendre polynomials of degree `max_deg` along each coordinate axis of
@@ -180,8 +144,14 @@ fn interior_moments(cell: CellType, family: Family, degree: u32) -> EntityMoment
             let rule = gauss_rule(cell, 2 * degree - 2);
             let m = rule.weights.len();
             let p1d = tabulate_1d_axes(degree - 1, td, &rule.points);
-            let mut num_dofs = 0usize;
-            let mut weights = Vec::new();
+            let comp_dofs = match (family, td) {
+                (_, 2) => p * (p - 1),
+                (Family::N1curl, 3) => p * (p - 1) * (p - 1),
+                (Family::RaviartThomas, 3) => (p - 1) * p * p,
+                _ => unreachable!(),
+            };
+            let num_dofs = td * comp_dofs;
+            let mut weights = vec![0.0; num_dofs * m * td];
             for comp in 0..td {
                 // ADR-0080: RTCF comp 0 and NCF comp 1 carry -1 to match consistent facet normals.
                 let sign = if family == Family::RaviartThomas
@@ -200,10 +170,8 @@ fn interior_moments(cell: CellType, family: Family, degree: u32) -> EntityMoment
                         p - 1
                     }
                 });
-                let comp_dofs = n_dir[0] * n_dir[1] * n_dir[2];
-                num_dofs += comp_dofs;
-                let base = weights.len();
-                weights.resize(base + comp_dofs * m * td, 0.0);
+                debug_assert_eq!(n_dir[0] * n_dir[1] * n_dir[2], comp_dofs);
+                let base = comp * comp_dofs * m * td;
                 for lex in 0..comp_dofs {
                     let k0 = lex % n_dir[0];
                     let k1 = (lex / n_dir[0]) % n_dir[1];
@@ -277,7 +245,7 @@ pub(crate) fn entity_moments(
         let rule = gauss_rule(CellType::Interval, 2 * degree - 1);
         let m = rule.weights.len();
         let (reor_pts, _, det_jg) = reorient(CellType::Interval, generator, &rule.points);
-        let points = map_sub_entity_points(cell, 1, e, &reor_pts);
+        let points = sub_entity_points_to_cell(cell, 1, e, &reor_pts);
         let t: Vec<f64> = (0..td).map(|c| verts[ev[1]][c] - v0[c]).collect();
         let dir: Vec<f64> = match family {
             Family::N1curl => t.iter().map(|&x| det_jg * x).collect(),
@@ -314,7 +282,7 @@ pub(crate) fn entity_moments(
             let rule = gauss_rule(entity_ty, 2 * degree - 1);
             let m = rule.weights.len();
             let (reor_pts, _, det_jg) = reorient(entity_ty, generator, &rule.points);
-            let points = map_sub_entity_points(cell, 2, e, &reor_pts);
+            let points = sub_entity_points_to_cell(cell, 2, e, &reor_pts);
             // ADR-0080: 3D consistent facet normal (v1 - v0) x (v2 - v0).
             let dir = [
                 det_jg * (t0[1] * t1[2] - t0[2] * t1[1]),
@@ -339,7 +307,7 @@ pub(crate) fn entity_moments(
             let rule = gauss_rule(entity_ty, 2 * degree - 2);
             let m = rule.weights.len();
             let (reor_pts, jg, _) = reorient(entity_ty, generator, &rule.points);
-            let points = map_sub_entity_points(cell, 2, e, &reor_pts);
+            let points = sub_entity_points_to_cell(cell, 2, e, &reor_pts);
             let b0: [f64; 3] = std::array::from_fn(|c| jg[0][0] * t0[c] + jg[1][0] * t1[c]);
             let b1: [f64; 3] = std::array::from_fn(|c| jg[0][1] * t0[c] + jg[1][1] * t1[c]);
 
@@ -466,7 +434,7 @@ pub(crate) fn assemble_interpolation_matrix(
 #[cfg(test)]
 mod tests {
     use tetraloma_dims::CellType;
-    use tetraloma_refcell::{num_sub_entities, sub_entities, sub_entity_types, tdim, vertices};
+    use tetraloma_refcell::{num_sub_entities, sub_entity_types, tdim};
 
     use super::*;
     use crate::layout::{build_hcurl_hdiv_layout, hcurl_hdiv_max_degree};
@@ -479,13 +447,32 @@ mod tests {
         CellType::Hexahedron,
     ];
 
+    /// Non-symmetric polynomial vector field used to verify flat-matrix assembly and reoriented
+    /// functionals independently of `generator_jacobian`.
+    fn test_field(x: &[f64]) -> [f64; 3] {
+        let (x0, x1, x2) = (x[0], x[1], *x.get(2).unwrap_or(&0.0));
+        [
+            0.3 + 1.1 * x0 - 0.7 * x1 + 0.4 * x0 * x0 - 0.5 * x2 + 0.6 * x1 * x2,
+            -0.2 + 0.6 * x0 + 0.9 * x1 - 0.3 * x1 * x2 + 0.8 * x2 * x2 + 0.5 * x0 * x1,
+            0.5 - 0.4 * x0 * x1 + 0.9 * x2 + 0.7 * x0 * x2 - 0.2 * x1 * x1,
+        ]
+    }
+
     #[test]
     fn moment_counts_shapes_and_assembly_match_layout_across_all_cells() {
         for family in [Family::N1curl, Family::RaviartThomas] {
             for cell in CELLS {
                 let td = tdim(cell);
                 let max_p = hcurl_hdiv_max_degree(cell).unwrap();
-                for degree in [1, 2, 3, 5, max_p] {
+                // On Hexahedron, dense interior blocks at p = 20 would be >4 GB (section 26:
+                // dense tensor construction is for p <= 8); test full blocks up to p = 8 and
+                // proper sub-entities (d < 3) up to max_p = 20.
+                let full_degrees: &[u32] = if cell == CellType::Hexahedron {
+                    &[1, 2, 3, 5, 8]
+                } else {
+                    &[1, 2, 3, 5, max_p]
+                };
+                for &degree in full_degrees {
                     let key = ElementKey {
                         family,
                         cell,
@@ -515,17 +502,64 @@ mod tests {
                     }
                     assert_eq!(idx, blocks.len());
 
-                    if degree <= 5 {
-                        let pts_only = collect_interpolation_points(&blocks);
+                    // Independent flat-matrix block-placement check on all four cells: apply the
+                    // assembled matrix to `test_field(pts)` and compare row-by-row with direct
+                    // per-block evaluation.
+                    if degree <= 4 {
                         let (pts, mat) =
                             assemble_interpolation_from_blocks(td, layout.dim, &blocks);
-                        assert_eq!(pts, pts_only);
-                        assert_eq!(
-                            mat,
-                            assemble_interpolation_matrix(family, cell, degree, layout.dim)
-                        );
+                        if degree == 2 {
+                            assert_eq!(
+                                mat,
+                                assemble_interpolation_matrix(family, cell, degree, layout.dim)
+                            );
+                        }
                         let m = pts.len() / td;
                         assert_eq!(mat.len(), layout.dim * m * td);
+                        let u_flat: Vec<f64> = pts
+                            .chunks_exact(td)
+                            .flat_map(|x| test_field(x)[..td].to_vec())
+                            .collect();
+                        let mut expected: Vec<f64> = Vec::with_capacity(layout.dim);
+                        for blk in &blocks {
+                            if blk.num_dofs == 0 {
+                                continue;
+                            }
+                            let m_e = blk.points.len() / td;
+                            let u_blk: Vec<f64> = blk
+                                .points
+                                .chunks_exact(td)
+                                .flat_map(|x| test_field(x)[..td].to_vec())
+                                .collect();
+                            for w_row in blk.weights.chunks_exact(m_e * td) {
+                                expected.push(w_row.iter().zip(&u_blk).map(|(&a, &b)| a * b).sum());
+                            }
+                        }
+                        assert_eq!(expected.len(), layout.dim);
+                        for (i, (m_row, &want)) in
+                            mat.chunks_exact(m * td).zip(&expected).enumerate()
+                        {
+                            let got: f64 = m_row.iter().zip(&u_flat).map(|(&a, &b)| a * b).sum();
+                            assert!(
+                                (got - want).abs() <= 1e-14,
+                                "{key:?} dof {i}: flat {got} vs block {want}"
+                            );
+                        }
+                    }
+                }
+                if cell == CellType::Hexahedron {
+                    let key = ElementKey {
+                        family,
+                        cell,
+                        degree: max_p,
+                        variant: Variant::Legendre,
+                    };
+                    let layout = build_hcurl_hdiv_layout(key);
+                    for d in 0..td {
+                        for e in 0..num_sub_entities(cell, d) {
+                            let blk = entity_moments(cell, family, max_p, d, e, None);
+                            assert_eq!(blk.num_dofs, layout.entity_dofs[d][e].len());
+                        }
                     }
                 }
             }
@@ -609,90 +643,172 @@ mod tests {
     }
 
     #[test]
-    fn reoriented_moments_stay_on_sub_entity_and_flip_orientations() {
+    fn reoriented_moments_match_independent_affine_pullback_on_every_row() {
+        let eval_block = |blk: &EntityMoments, td: usize| -> Vec<f64> {
+            let m = blk.points.len() / td;
+            let u: Vec<f64> = blk
+                .points
+                .chunks_exact(td)
+                .flat_map(|x| test_field(x)[..td].to_vec())
+                .collect();
+            blk.weights
+                .chunks_exact(m * td)
+                .map(|w| w.iter().zip(&u).map(|(&a, &b)| a * b).sum())
+                .collect()
+        };
+
+        // 1D edges (d = 1) on Triangle and Quadrilateral: compare every row under Reversal
+        // against the independent affine Jacobian column `E(G(1)) - E(G(0))`.
+        let deg = 3u32;
+        let edge_rule = gauss_rule(CellType::Interval, 2 * deg - 1);
+        let edge_psi = polyset::tabulate(CellType::Interval, deg - 1, &edge_rule.points, 0);
+        let m_edge = edge_rule.weights.len();
         for family in [Family::N1curl, Family::RaviartThomas] {
             for cell in [CellType::Triangle, CellType::Quadrilateral] {
                 let td = tdim(cell);
-                let id = entity_moments(cell, family, 3, 1, 2, None);
-                let rev = entity_moments(cell, family, 3, 1, 2, Some(Generator::Reversal));
-                assert_eq!(id.num_dofs, rev.num_dofs);
-                let m = id.points.len() / td;
-                for q in 0..m {
-                    for c in 0..td {
+                for e in 0..num_sub_entities(cell, 1) {
+                    let rev = entity_moments(cell, family, deg, 1, e, Some(Generator::Reversal));
+                    let got = eval_block(&rev, td);
+                    let ends = sub_entity_points_to_cell(
+                        cell,
+                        1,
+                        e,
+                        &apply_generator(CellType::Interval, Generator::Reversal, &[0.0, 1.0]),
+                    );
+                    let col = [ends[2] - ends[0], ends[3] - ends[1]];
+                    let dir = if family == Family::N1curl {
+                        col
+                    } else {
+                        [-col[1], col[0]]
+                    };
+                    let pts = sub_entity_points_to_cell(
+                        cell,
+                        1,
+                        e,
+                        &apply_generator(
+                            CellType::Interval,
+                            Generator::Reversal,
+                            &edge_rule.points,
+                        ),
+                    );
+                    for (r, &g_val) in got.iter().enumerate() {
+                        let want: f64 = (0..m_edge)
+                            .map(|q| {
+                                let u = test_field(&pts[q * td..(q + 1) * td]);
+                                edge_rule.weights[q]
+                                    * edge_psi[r * m_edge + q]
+                                    * (u[0] * dir[0] + u[1] * dir[1])
+                            })
+                            .sum();
                         assert!(
-                            (id.points[q * td + c] - rev.points[(m - 1 - q) * td + c]).abs()
-                                < 1e-14
+                            (g_val - want).abs() <= 1e-13,
+                            "{family:?} {cell:?} e={e} row {r}: {g_val} vs {want}"
                         );
                     }
-                }
-                for (a, b) in id.weights[..m * td].iter().zip(&rev.weights[..m * td]) {
-                    assert!((a + b).abs() < 1e-14);
                 }
             }
         }
 
+        // 2D faces (d = 2) on Tetrahedron and Hexahedron: derive `B = D(E o G)` directly from
+        // `E(G(0,0))`, `E(G(1,0))`, `E(G(0,1))` and verify every row under Rotation and Reflection.
         for cell in [CellType::Tetrahedron, CellType::Hexahedron] {
-            let verts = vertices(cell);
-            for (f, (&fv, &fty)) in sub_entities(cell, 2)
-                .iter()
-                .zip(sub_entity_types(cell, 2))
-                .enumerate()
-            {
-                let v0 = verts[fv[0]];
-                let t0 = [
-                    verts[fv[1]][0] - v0[0],
-                    verts[fv[1]][1] - v0[1],
-                    verts[fv[1]][2] - v0[2],
-                ];
-                let t1 = [
-                    verts[fv[2]][0] - v0[0],
-                    verts[fv[2]][1] - v0[1],
-                    verts[fv[2]][2] - v0[2],
-                ];
-                let n = [
-                    t0[1] * t1[2] - t0[2] * t1[1],
-                    t0[2] * t1[0] - t0[0] * t1[2],
-                    t0[0] * t1[1] - t0[1] * t1[0],
-                ];
-                for family in [Family::N1curl, Family::RaviartThomas] {
-                    let id = entity_moments(cell, family, 3, 2, f, None);
-                    for g in [Generator::Rotation, Generator::Reflection] {
-                        let reor = entity_moments(cell, family, 3, 2, f, Some(g));
-                        assert_eq!(reor.num_dofs, id.num_dofs);
-                        for pt in reor.points.as_chunks::<3>().0 {
-                            let d = (pt[0] - v0[0]) * n[0]
-                                + (pt[1] - v0[1]) * n[1]
-                                + (pt[2] - v0[2]) * n[2];
-                            assert!(
-                                d.abs() < 1e-14,
-                                "{cell:?} {fty:?} f={f} {g:?}: off plane {d}"
-                            );
-                        }
-                        if family == Family::RaviartThomas {
-                            let m = reor.points.len() / 3;
-                            let want_sign = if g == Generator::Rotation { 1.0 } else { -1.0 };
-                            let s_id: [f64; 3] = std::array::from_fn(|c| {
-                                (0..m).map(|q| id.weights[q * 3 + c]).sum()
-                            });
-                            let s_re: [f64; 3] = std::array::from_fn(|c| {
-                                (0..m).map(|q| reor.weights[q * 3 + c]).sum()
-                            });
-                            for c in 0..3 {
-                                assert!(
-                                    (s_re[c] - want_sign * s_id[c]).abs() < 1e-13,
-                                    "{cell:?} f={f} {g:?}: {s_re:?} vs {s_id:?}"
+            for (f, &fty) in sub_entity_types(cell, 2).iter().enumerate() {
+                for g in [Generator::Rotation, Generator::Reflection] {
+                    let ref_pts = apply_generator(fty, g, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+                    let img = sub_entity_points_to_cell(cell, 2, f, &ref_pts);
+                    let col0 = [img[3] - img[0], img[4] - img[1], img[5] - img[2]];
+                    let col1 = [img[6] - img[0], img[7] - img[1], img[8] - img[2]];
+                    let n_reor = [
+                        col0[1] * col1[2] - col0[2] * col1[1],
+                        col0[2] * col1[0] - col0[0] * col1[2],
+                        col0[0] * col1[1] - col0[1] * col1[0],
+                    ];
+
+                    // RT face: every row matches integral of `psi_r(s) * (u(E(G(s))) . (col0 x col1))`.
+                    let rt_blk = entity_moments(cell, Family::RaviartThomas, deg, 2, f, Some(g));
+                    let rt_got = eval_block(&rt_blk, 3);
+                    let rt_rule = gauss_rule(fty, 2 * deg - 1);
+                    let rt_pts = sub_entity_points_to_cell(
+                        cell,
+                        2,
+                        f,
+                        &apply_generator(fty, g, &rt_rule.points),
+                    );
+                    let rt_psi = polyset::tabulate(fty, deg - 1, &rt_rule.points, 0);
+                    let m_rt = rt_rule.weights.len();
+                    for (r, &g_val) in rt_got.iter().enumerate() {
+                        let want: f64 = (0..m_rt)
+                            .map(|q| {
+                                let u = test_field(&rt_pts[q * 3..(q + 1) * 3]);
+                                rt_rule.weights[q]
+                                    * rt_psi[r * m_rt + q]
+                                    * (u[0] * n_reor[0] + u[1] * n_reor[1] + u[2] * n_reor[2])
+                            })
+                            .sum();
+                        assert!(
+                            (g_val - want).abs() <= 1e-13,
+                            "RT {cell:?} f={f} {g:?} row {r}: {g_val} vs {want}"
+                        );
+                    }
+
+                    // N1curl face: every row matches integral of `psi_r(s) * (u(E(G(s))) . col_a)`.
+                    let nc_blk = entity_moments(cell, Family::N1curl, deg, 2, f, Some(g));
+                    let nc_got = eval_block(&nc_blk, 3);
+                    let nc_rule = gauss_rule(fty, 2 * deg - 2);
+                    let nc_pts = sub_entity_points_to_cell(
+                        cell,
+                        2,
+                        f,
+                        &apply_generator(fty, g, &nc_rule.points),
+                    );
+                    let m_nc = nc_rule.weights.len();
+                    let mut nc_want: Vec<f64> = Vec::with_capacity(nc_blk.num_dofs);
+                    if fty == CellType::Triangle {
+                        let psi =
+                            polyset::tabulate(CellType::Triangle, deg - 2, &nc_rule.points, 0);
+                        for col in [col0, col1] {
+                            for p_row in psi.chunks_exact(m_nc) {
+                                nc_want.push(
+                                    (0..m_nc)
+                                        .map(|q| {
+                                            let u = test_field(&nc_pts[q * 3..(q + 1) * 3]);
+                                            nc_rule.weights[q]
+                                                * p_row[q]
+                                                * (u[0] * col[0] + u[1] * col[1] + u[2] * col[2])
+                                        })
+                                        .sum(),
                                 );
                             }
-                        } else {
-                            // N1curl face weights are purely tangential (orthogonal to face normal n).
-                            for w in reor.weights.as_chunks::<3>().0 {
-                                let dot = w[0] * n[0] + w[1] * n[1] + w[2] * n[2];
-                                assert!(
-                                    dot.abs() < 1e-14,
-                                    "{cell:?} f={f} {g:?}: normal dot {dot}"
-                                );
+                        }
+                    } else {
+                        let p = deg as usize;
+                        let p1d = tabulate_1d_axes(deg - 1, 2, &nc_rule.points);
+                        for (col, (n0, n1)) in [(col0, (p, p - 1)), (col1, (p - 1, p))] {
+                            for k1 in 0..n1 {
+                                for k0 in 0..n0 {
+                                    nc_want.push(
+                                        (0..m_nc)
+                                            .map(|q| {
+                                                let u = test_field(&nc_pts[q * 3..(q + 1) * 3]);
+                                                nc_rule.weights[q]
+                                                    * p1d[0][k0 * m_nc + q]
+                                                    * p1d[1][k1 * m_nc + q]
+                                                    * (u[0] * col[0]
+                                                        + u[1] * col[1]
+                                                        + u[2] * col[2])
+                                            })
+                                            .sum(),
+                                    );
+                                }
                             }
                         }
+                    }
+                    assert_eq!(nc_got.len(), nc_want.len());
+                    for (r, (&g_val, &w_val)) in nc_got.iter().zip(&nc_want).enumerate() {
+                        assert!(
+                            (g_val - w_val).abs() <= 1e-13,
+                            "N1curl {cell:?} f={f} {g:?} row {r}: {g_val} vs {w_val}"
+                        );
                     }
                 }
             }

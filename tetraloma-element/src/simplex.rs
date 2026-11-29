@@ -179,6 +179,23 @@ pub(crate) fn simplex_vector_span(
     span
 }
 
+fn build_simplex_with_span(
+    key: ElementKey,
+    dim: usize,
+    span: &[f64],
+) -> Result<SimplexVectorData, ElementError> {
+    let td = tdim(key.cell);
+    let moments = all_entity_moments(key.family, key.cell, key.degree);
+    let blocks: Vec<FunctionalBlock<'_>> = moments.iter().map(EntityMoments::as_block).collect();
+    let coefficients =
+        solve_ciarlet_coefficients_from_blocks(key.cell, key.degree, dim, td, Some(span), &blocks)?;
+    let interpolation_points = collect_interpolation_points(&moments);
+    Ok(SimplexVectorData {
+        coefficients,
+        interpolation_points,
+    })
+}
+
 /// Constructs a simplex `N1curl` or `RaviartThomas` element directly from per-entity moment
 /// blocks without eagerly allocating the flat `dim × (m · tdim)` interpolation matrix.
 #[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
@@ -192,23 +209,8 @@ pub(crate) fn build_simplex_hcurl_hdiv(
             && key.variant == Variant::Legendre,
         "build_simplex_hcurl_hdiv: unsupported key {key:?}"
     );
-    let td = tdim(key.cell);
     let span = simplex_vector_span(key.family, key.cell, key.degree, dim);
-    let moments = all_entity_moments(key.family, key.cell, key.degree);
-    let blocks: Vec<FunctionalBlock<'_>> = moments.iter().map(EntityMoments::as_block).collect();
-    let coefficients = solve_ciarlet_coefficients_from_blocks(
-        key.cell,
-        key.degree,
-        dim,
-        td,
-        Some(&span),
-        &blocks,
-    )?;
-    let interpolation_points = collect_interpolation_points(&moments);
-    Ok(SimplexVectorData {
-        coefficients,
-        interpolation_points,
-    })
+    build_simplex_with_span(key, dim, &span)
 }
 
 #[cfg(test)]
@@ -266,9 +268,9 @@ mod tests {
             for cell in SIMPLICES {
                 let td = tdim(cell);
                 let degrees: &[u32] = if cell == CellType::Triangle {
-                    &[1, 2, 3, 4, 5, 8, 10, 12, 15]
+                    &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
                 } else {
-                    &[1, 2, 3, 4, 6, 8, 12, 15]
+                    &[1, 2, 3, 4, 6, 8, 10, 11, 12, 13, 14, 15]
                 };
                 for &degree in degrees {
                     let dim = build_hcurl_hdiv_layout(key(family, cell, degree)).dim;
@@ -600,7 +602,8 @@ mod tests {
                 for degree in [12, 15] {
                     let k = key(family, cell, degree);
                     let dim = build_hcurl_hdiv_layout(k).dim;
-                    let data = build_simplex_hcurl_hdiv(k, dim).unwrap();
+                    let span = simplex_vector_span(family, cell, degree, dim);
+                    let data = build_simplex_with_span(k, dim, &span).unwrap();
                     let blocks = all_entity_moments(family, cell, degree);
 
                     let n_poly = polyset::dim(cell, degree);
@@ -644,7 +647,6 @@ mod tests {
                     }
                     assert_eq!(row_off, dim);
 
-                    let span = simplex_vector_span(family, cell, degree, dim);
                     let tab_test = tabulate_from_coefficients(
                         cell,
                         degree,
@@ -694,6 +696,112 @@ mod tests {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn simplex_reoriented_moments_satisfy_group_relations() {
+        use crate::Generator;
+        use crate::moments::entity_moments;
+
+        let mat_mul = |a: &[f64], b: &[f64], n: usize| -> Vec<f64> {
+            let mut out = vec![0.0; n * n];
+            for i in 0..n {
+                for j in 0..n {
+                    out[i * n + j] = (0..n).map(|k| a[i * n + k] * b[k * n + j]).sum();
+                }
+            }
+            out
+        };
+        let assert_id = |label: &str, m: &[f64], n: usize| {
+            for i in 0..n {
+                for j in 0..n {
+                    let err = (m[i * n + j] - f64::from(u8::from(i == j))).abs();
+                    assert!(
+                        err <= 1e-12,
+                        "{label} [{i},{j}]: {} ({err:e})",
+                        m[i * n + j]
+                    );
+                }
+            }
+        };
+        let eval_gen = |k: ElementKey,
+                        dim: usize,
+                        coeffs: &[f64],
+                        dofs: &[usize],
+                        d: usize,
+                        e: usize,
+                        g: Generator|
+         -> Vec<f64> {
+            let td = tdim(k.cell);
+            let blk = entity_moments(k.cell, k.family, k.degree, d, e, Some(g));
+            let m_e = blk.points.len() / td;
+            let n = dofs.len();
+            assert_eq!(blk.num_dofs, n);
+            let tab = tabulate_from_coefficients(k.cell, k.degree, dim, td, coeffs, &blk.points, 0)
+                .unwrap();
+            let mut mat = vec![0.0; n * n];
+            for (r, w_row) in blk.weights.chunks_exact(m_e * td).enumerate() {
+                for (c_idx, &dof) in dofs.iter().enumerate() {
+                    mat[r * n + c_idx] = (0..m_e)
+                        .map(|q| {
+                            (0..td)
+                                .map(|c| w_row[q * td + c] * tab.values[(q * dim + dof) * td + c])
+                                .sum::<f64>()
+                        })
+                        .sum();
+                }
+            }
+            mat
+        };
+
+        for family in FAMILIES {
+            for cell in SIMPLICES {
+                let k = key(family, cell, 3);
+                let layout = build_hcurl_hdiv_layout(k);
+                let data = build_simplex_hcurl_hdiv(k, layout.dim).unwrap();
+                let edge_dofs = &layout.entity_dofs[1][0];
+                if !edge_dofs.is_empty() {
+                    let n = edge_dofs.len();
+                    let rev = eval_gen(
+                        k,
+                        layout.dim,
+                        &data.coefficients,
+                        edge_dofs,
+                        1,
+                        0,
+                        Generator::Reversal,
+                    );
+                    assert_id(&format!("{k:?} Rev^2"), &mat_mul(&rev, &rev, n), n);
+                }
+                if cell == CellType::Tetrahedron {
+                    let face_dofs = &layout.entity_dofs[2][0];
+                    let n = face_dofs.len();
+                    let r = eval_gen(
+                        k,
+                        layout.dim,
+                        &data.coefficients,
+                        face_dofs,
+                        2,
+                        0,
+                        Generator::Rotation,
+                    );
+                    let s = eval_gen(
+                        k,
+                        layout.dim,
+                        &data.coefficients,
+                        face_dofs,
+                        2,
+                        0,
+                        Generator::Reflection,
+                    );
+                    let r2 = mat_mul(&r, &r, n);
+                    let rs = mat_mul(&r, &s, n);
+                    assert_id(&format!("{k:?} R^3"), &mat_mul(&r2, &r, n), n);
+                    assert_id(&format!("{k:?} S^2"), &mat_mul(&s, &s, n), n);
+                    assert_id(&format!("{k:?} (RS)^2"), &mat_mul(&rs, &rs, n), n);
                 }
             }
         }
