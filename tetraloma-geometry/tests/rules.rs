@@ -6,9 +6,13 @@ use tetraloma::DeviceGrid;
 use tetraloma_device::{DeviceScalar, Real};
 use tetraloma_dims::{Cell1, Cell2, Cell3, CellType, D1, D2, D3, TopoDim};
 use tetraloma_element::{Element, ElementError, ElementKey, Family, Variant};
-use tetraloma_geometry::{CoordinateElement, FacetQuadRule, NodeFamily, PointSet, QuadRule};
+use tetraloma_geometry::{
+    CoordinateElement, FacetQuadRule, NodeFamily, PointSet, QuadRule, QuadratureType, detj_block,
+    facet_normals_block, jacobians_block, physical_points_block,
+};
 use tetraloma_refcell::{
-    LagrangeElement, facet_points_to_cell, gauss_rule, reference_facet_normals, sub_entity_types,
+    LagrangeElement, facet_points_to_cell, gauss_rule, quadrature_rule, reference_facet_normals,
+    sub_entity_types,
 };
 use tetraloma_testing::{TOL_F32, TOL_F64, supports, test_client};
 use tetraloma_topology::GridError;
@@ -450,4 +454,337 @@ fn tabulate_element_check<F: Real + DeviceScalar>(client: &Client) {
 #[ignore = "pending M13.T5"]
 fn tabulate_element_matches_host_tabulation() {
     both_precisions!(tabulate_element_check);
+}
+
+fn check_quad_new<F: Real, TD: TopoDim>(
+    client: &Client,
+    cells: &[TD::Cell],
+    degree: u32,
+    kind: QuadratureType,
+) {
+    let rule = QuadRule::<F, TD>::new(client, cells, degree, kind).unwrap();
+    for &cell in cells {
+        let ps = rule.get(cell).unwrap();
+        let want = quadrature_rule(cell.into(), degree, kind).unwrap();
+        assert_eq!(
+            (ps.cell(), ps.points(), ps.weights()),
+            (cell, &want.points[..], &want.weights[..])
+        );
+        if kind == QuadratureType::Gauss {
+            let g = QuadRule::<F, TD>::gauss(client, &[cell], degree).unwrap();
+            assert_eq!(ps.points(), g.get(cell).unwrap().points());
+            assert_eq!(ps.weights(), g.get(cell).unwrap().weights());
+        }
+    }
+}
+
+fn check_facet_new<F: Real, TD: TopoDim>(
+    client: &Client,
+    cells: &[TD::Cell],
+    degree: u32,
+    kind: QuadratureType,
+) {
+    let td = TD::N;
+    let rule = FacetQuadRule::<F, TD>::new(client, cells, degree, kind).unwrap();
+    for &cell in cells {
+        let c: CellType = cell.into();
+        let fps = rule.get(cell).unwrap();
+        let (ps, offsets) = (fps.points(), fps.facet_offsets());
+        let (ftypes, normals) = (sub_entity_types(c, td - 1), reference_facet_normals(c));
+        assert_eq!(offsets.len(), ftypes.len() + 1);
+        for (f, &ft) in ftypes.iter().enumerate() {
+            let want = quadrature_rule(ft, degree, kind).unwrap();
+            let (s, e) = (offsets[f], offsets[f + 1]);
+            assert_eq!(&ps.weights()[s..e], &want.weights[..]);
+            assert_eq!(
+                &ps.points()[s * td..e * td],
+                &facet_points_to_cell(c, f, &want.points)[..]
+            );
+            for q in s..e {
+                assert_eq!(fps.reference_normal(q), &normals[f * td..(f + 1) * td]);
+            }
+        }
+        if kind == QuadratureType::Gauss {
+            let g = FacetQuadRule::<F, TD>::gauss(client, &[cell], degree).unwrap();
+            assert_eq!(ps.points(), g.get(cell).unwrap().points().points());
+        }
+    }
+}
+
+fn new_rules_check<F: Real>(client: &Client) {
+    for degree in [0, 3, 5, 31] {
+        for kind in [QuadratureType::Default, QuadratureType::Gauss] {
+            check_quad_new::<F, D1>(client, &CELLS1, degree, kind);
+            check_quad_new::<F, D2>(client, &CELLS2, degree, kind);
+            check_quad_new::<F, D3>(client, &CELLS3, degree, kind);
+            check_facet_new::<F, D1>(client, &CELLS1, degree, kind);
+            check_facet_new::<F, D2>(client, &CELLS2, degree, kind);
+            check_facet_new::<F, D3>(client, &CELLS3, degree, kind);
+        }
+    }
+    for degree in [1, 4, 10] {
+        check_quad_new::<F, D2>(
+            client,
+            &[Cell2::Triangle],
+            degree,
+            QuadratureType::Symmetric,
+        );
+        check_quad_new::<F, D3>(
+            client,
+            &[Cell3::Tetrahedron],
+            degree,
+            QuadratureType::Symmetric,
+        );
+    }
+    check_facet_new::<F, D1>(client, &CELLS1, 5, QuadratureType::Symmetric);
+    check_facet_new::<F, D1>(client, &CELLS1, 79, QuadratureType::GaussLobatto);
+    check_facet_new::<F, D3>(client, &[Cell3::Tetrahedron], 5, QuadratureType::Symmetric);
+    for degree in [0, 3, 5] {
+        check_quad_new::<F, D1>(client, &CELLS1, degree, QuadratureType::GaussLobatto);
+        check_quad_new::<F, D2>(
+            client,
+            &[Cell2::Quadrilateral],
+            degree,
+            QuadratureType::GaussLobatto,
+        );
+        check_quad_new::<F, D3>(
+            client,
+            &[Cell3::Hexahedron],
+            degree,
+            QuadratureType::GaussLobatto,
+        );
+        check_facet_new::<F, D1>(client, &CELLS1, degree, QuadratureType::GaussLobatto);
+        check_facet_new::<F, D2>(client, &CELLS2, degree, QuadratureType::GaussLobatto);
+        check_facet_new::<F, D3>(
+            client,
+            &[Cell3::Hexahedron],
+            degree,
+            QuadratureType::GaussLobatto,
+        );
+    }
+}
+
+#[test]
+fn quad_and_facet_rules_new_support_all_quadrature_types() {
+    both_precisions!(new_rules_check);
+}
+
+#[test]
+fn quad_and_facet_rules_new_reject_unsupported_type_and_degree() {
+    use QuadratureType::{GaussLobatto, Symmetric};
+    fn bad_type<T>(res: Result<T, GridError>, c: &str, k: &str) {
+        assert!(matches!(
+            res,
+            Err(GridError::UnsupportedQuadratureType { cell, kind }) if cell == c && kind == k
+        ));
+    }
+    fn bad_deg<T>(res: Result<T, GridError>, c: &str, d: u32) {
+        assert!(matches!(
+            res,
+            Err(GridError::UnsupportedDegree { cell, degree }) if cell == c && degree == d
+        ));
+    }
+    let client = test_client();
+    bad_type(
+        QuadRule::<f32, D2>::new(
+            &client,
+            &[Cell2::Triangle, Cell2::Quadrilateral],
+            4,
+            Symmetric,
+        ),
+        "Quadrilateral",
+        "Symmetric",
+    );
+    bad_type(
+        QuadRule::<f32, D3>::new(&client, &[Cell3::Prism], 3, GaussLobatto),
+        "Prism",
+        "GaussLobatto",
+    );
+    bad_deg(
+        QuadRule::<f32, D2>::new(&client, &[Cell2::Triangle], 0, Symmetric),
+        "Triangle",
+        0,
+    );
+    bad_deg(
+        QuadRule::<f32, D2>::new(&client, &[Cell2::Triangle], 31, Symmetric),
+        "Triangle",
+        31,
+    );
+    bad_deg(
+        QuadRule::<f32, D1>::new(&client, &[Cell1::Interval], 80, GaussLobatto),
+        "Interval",
+        80,
+    );
+    bad_deg(
+        QuadRule::<f32, D3>::gauss(&client, &[Cell3::Hexahedron], 61),
+        "Hexahedron",
+        61,
+    );
+    bad_type(
+        FacetQuadRule::<f32, D2>::new(&client, &[Cell2::Triangle], 3, Symmetric),
+        "Interval",
+        "Symmetric",
+    );
+    bad_type(
+        FacetQuadRule::<f32, D3>::new(&client, &[Cell3::Prism], 3, Symmetric),
+        "Quadrilateral",
+        "Symmetric",
+    );
+    bad_type(
+        FacetQuadRule::<f32, D3>::new(&client, &[Cell3::Tetrahedron], 3, GaussLobatto),
+        "Triangle",
+        "GaussLobatto",
+    );
+    bad_deg(
+        FacetQuadRule::<f32, D1>::new(&client, &[Cell1::Interval], 0, Symmetric),
+        "Point",
+        0,
+    );
+    bad_deg(
+        FacetQuadRule::<f32, D3>::gauss(&client, &[Cell3::Hexahedron], 61),
+        "Quadrilateral",
+        61,
+    );
+    if !supports::<f64>(&client) {
+        assert!(matches!(
+            QuadRule::<f64, D2>::new(&client, &[Cell2::Triangle], 2, QuadratureType::Default),
+            Err(GridError::UnsupportedPrecision { .. })
+        ));
+        assert!(matches!(
+            FacetQuadRule::<f64, D2>::new(&client, &[Cell2::Triangle], 2, QuadratureType::Default),
+            Err(GridError::UnsupportedPrecision { .. })
+        ));
+    }
+}
+
+fn close_slice<F: Real>(got: &[F], want: &[F], label: &str) {
+    assert_eq!(got.len(), want.len(), "{label}: length");
+    for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            close(g.widen(), w.widen(), tol::<F>()),
+            "{label}[{i}]: {} vs {}",
+            g.widen(),
+            w.widen()
+        );
+    }
+}
+
+fn check_sumfact_vs_loops<F: Real, TD: TopoDim + tetraloma_dims::Codim0<TD>>(
+    mesh: &tetraloma::Mesh<F, TD, TD>,
+    pts: &PointSet<F, TD>,
+    fps: Option<&tetraloma_geometry::FacetPointSet<F, TD>>,
+    label: &str,
+) where
+    <TD as tetraloma_dims::EmbeddedIn<TD>>::Jacobian<F>: AsRef<[TD::Array<F>]>,
+{
+    use tetraloma_geometry::testing::{
+        Strategy, StrategyFamily, StrategyOverride, record_strategies, with_strategy,
+    };
+
+    let run = |s: Strategy| {
+        let ov = StrategyOverride::Fixed(s);
+        record_strategies(|| {
+            with_strategy(StrategyFamily::Points, ov, || {
+                with_strategy(StrategyFamily::Jacobian, ov, || {
+                    with_strategy(StrategyFamily::FacetNormals, ov, || {
+                        let x = physical_points_block(mesh, 0, pts)
+                            .unwrap()
+                            .to_host_cell_major()
+                            .unwrap();
+                        let j = jacobians_block(mesh, 0, pts)
+                            .unwrap()
+                            .to_host_cell_major()
+                            .unwrap();
+                        let d = detj_block(mesh, 0, pts)
+                            .unwrap()
+                            .to_host_cell_major()
+                            .unwrap();
+                        let n = fps.map(|f| {
+                            facet_normals_block(mesh, 0, f)
+                                .unwrap()
+                                .to_host_cell_major()
+                                .unwrap()
+                        });
+                        (x, j, d, n)
+                    })
+                })
+            })
+        })
+    };
+
+    let ((sx, sj, sd, sn), used) = run(Strategy::SumFactorised);
+    let factors: Vec<_> = used
+        .into_iter()
+        .filter(|&(f, _)| f != StrategyFamily::EVector)
+        .collect();
+    assert!(
+        !factors.is_empty() && factors.iter().all(|&(_, s)| s == Strategy::SumFactorised),
+        "{label}: expected SumFactorised, got {factors:?}"
+    );
+    let ((lx, lj, ld, ln), _) = run(Strategy::Loops);
+    for (i, (a, b)) in sx.iter().zip(&lx).enumerate() {
+        close_slice(a.as_ref(), b.as_ref(), &format!("{label} x[{i}]"));
+    }
+    for (i, (a, b)) in sj.iter().zip(&lj).enumerate() {
+        for (c, (ca, cb)) in a.as_ref().iter().zip(b.as_ref()).enumerate() {
+            close_slice(ca.as_ref(), cb.as_ref(), &format!("{label} J[{i}][{c}]"));
+        }
+    }
+    close_slice(&sd, &ld, &format!("{label} detJ"));
+    if let (Some(sn), Some(ln)) = (sn, ln) {
+        for (i, (a, b)) in sn.iter().zip(&ln).enumerate() {
+            close_slice(a.as_ref(), b.as_ref(), &format!("{label} n[{i}]"));
+        }
+    }
+}
+
+fn sumfact_new_rules<F: Real>(client: &Client) {
+    let qm = tetraloma_testing::square_box(Cell2::Quadrilateral, 2, 3)
+        .with_node_family(NodeFamily::Gll)
+        .perturbed(0.05)
+        .build::<F, D2, D2>(client)
+        .unwrap();
+    let qr = QuadRule::<F, D2>::new(
+        client,
+        &[Cell2::Quadrilateral],
+        5,
+        QuadratureType::GaussLobatto,
+    )
+    .unwrap();
+    check_sumfact_vs_loops(
+        &qm,
+        qr.get(Cell2::Quadrilateral).unwrap(),
+        None,
+        "quad cell GLL",
+    );
+    let qfr = FacetQuadRule::<F, D2>::new(
+        client,
+        &[Cell2::Quadrilateral],
+        5,
+        QuadratureType::GaussLobatto,
+    )
+    .unwrap();
+    let qfps = qfr.get(Cell2::Quadrilateral).unwrap();
+    check_sumfact_vs_loops(&qm, qfps.points(), Some(qfps), "quad facet GLL");
+
+    for (cell, kind, name) in [
+        (Cell3::Hexahedron, QuadratureType::GaussLobatto, "hex GLL"),
+        (Cell3::Prism, QuadratureType::Default, "prism Default"),
+    ] {
+        let m = tetraloma_testing::cube_box(cell, 1, 3)
+            .with_node_family(NodeFamily::Gll)
+            .perturbed(0.05)
+            .build::<F, D3, D3>(client)
+            .unwrap();
+        let r = QuadRule::<F, D3>::new(client, &[cell], 5, kind).unwrap();
+        check_sumfact_vs_loops(&m, r.get(cell).unwrap(), None, &format!("{name} cell"));
+        let fr = FacetQuadRule::<F, D3>::new(client, &[cell], 5, kind).unwrap();
+        let fps = fr.get(cell).unwrap();
+        check_sumfact_vs_loops(&m, fps.points(), Some(fps), &format!("{name} facet"));
+    }
+}
+
+#[test]
+fn sumfact_matches_loops_for_gauss_lobatto_and_default_rules() {
+    both_precisions!(sumfact_new_rules);
 }

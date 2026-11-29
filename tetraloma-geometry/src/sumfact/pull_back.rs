@@ -74,7 +74,7 @@ pub(crate) fn pull_back_data(
     match cell {
         CellType::Quadrilateral | CellType::Hexahedron => {
             out.extend(
-                permutation(cell, degree, family, &line)?
+                permutation(cell, degree, family)?
                     .into_iter()
                     .map(|k| k as f64),
             );

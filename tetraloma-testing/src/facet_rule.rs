@@ -2,7 +2,7 @@
 //! `rule_permutation` on meshes with randomly permuted vertex orderings, generic over `Comm`.
 //!
 //! `tetraloma/tests/facet_rule_permutation.rs` runs [`check`] on [`ThreadComm`](crate::ThreadComm)
-//! (1–4 ranks); `tetraloma-mpi-tests` runs it on `Mpi` (registered in M13.T4).
+//! (1–4 ranks); `tetraloma-mpi-tests` runs it on `Mpi` (target `facet_rule_permutation`).
 
 use cubecl::prelude::Client;
 use tetraloma::{

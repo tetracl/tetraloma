@@ -3,10 +3,10 @@
 use cubecl::prelude::Client;
 use tetraloma_device::{Real, check_precision};
 use tetraloma_dims::{CellType, TopoDim};
-use tetraloma_refcell::{QuadratureType, gauss_rule};
+use tetraloma_refcell::{QuadratureType, quadrature_rule};
 use tetraloma_topology::{GridError, Result};
 
-use crate::names::cell_name;
+use crate::names::{cell_name, quadrature_error};
 use crate::sumfact::TensorFactors;
 use crate::{DeviceGrid, PointSet};
 
@@ -21,27 +21,35 @@ pub(crate) fn distinct<C: PartialEq + Copy>(cells: impl IntoIterator<Item = C>) 
     out
 }
 
-// Design: "Geometry", "Tabulation and quadrature", Listing B4b.
+// Design: "Geometry", "Tabulation and quadrature", Listing B4b; section 27, Listing Q1; ADR-0081.
 /// A quadrature rule on the reference cells of one dimension: one [`PointSet`] per cell type,
 /// so that one rule serves a mesh with several cell types.
 ///
-/// The rules are Gauss rules: Gauss–Legendre tensor products on intervals, quadrilaterals and
-/// hexahedra, collapsed Gauss–Jacobi rules on triangles, tetrahedra and pyramids, and a
-/// triangle rule times an interval rule on prisms. A rule of degree k integrates polynomials
-/// of degree k exactly. [Quadrature rules] gives the details, and [Rules] shows how to use
-/// them on a mesh.
+/// [`QuadRule::new`] selects the rule family via [`QuadratureType`] (symmetric rules on simplices,
+/// Gauss rules on every cell, or Gauss–Lobatto rules on intervals, quadrilaterals and hexahedra);
+/// [`QuadRule::gauss`] and [`QuadRule::for_grid`] build Gauss rules. A rule of degree k integrates
+/// polynomials of degree k exactly. [Quadrature rules] gives the details, and [Rules] shows how
+/// to use them on a mesh.
 ///
 /// # Example
 ///
 /// ```
 /// use tetraloma_dims::{Cell2, D2};
-/// use tetraloma_geometry::QuadRule;
+/// use tetraloma_geometry::{QuadRule, QuadratureType};
 ///
 /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
 /// # let client = tetraloma_testing::test_client();
-/// let rule = QuadRule::<f32, D2>::gauss(&client, &[Cell2::Triangle, Cell2::Quadrilateral], 3).unwrap();
-/// // The weights add up to the area 1/2 of the reference triangle.
-/// let area: f64 = rule.get(Cell2::Triangle).unwrap().weights().iter().sum();
+/// let rule = QuadRule::<f32, D2>::new(
+///     &client,
+///     &[Cell2::Triangle, Cell2::Quadrilateral],
+///     4,
+///     QuadratureType::Default,
+/// )
+/// .unwrap();
+/// // Default uses the 6-point symmetric rule on the degree-4 triangle; weights sum to area 1/2.
+/// let tri = rule.get(Cell2::Triangle).unwrap();
+/// assert_eq!(tri.len(), 6);
+/// let area: f64 = tri.weights().iter().sum();
 /// assert!((area - 0.5).abs() < 1e-14);
 /// ```
 ///
@@ -53,28 +61,99 @@ pub struct QuadRule<F: Real, TD: TopoDim> {
 
 impl<F: Real, TD: TopoDim> QuadRule<F, TD> {
     // Design: section 27 ("Quadrature rules and point sets"), Listing Q1; ADR-0081.
-    // Stub for M13.T0b; implemented and documented in M13.T4.
-    #[doc(hidden)]
+    /// Quadrature rules of `kind` exact for polynomials of `degree`, for the given cell types.
+    ///
+    /// A repeated cell type gets one point set; the sets keep the order of first appearance. The
+    /// points and weights stay on the host in f64; the weights are also uploaded to `client`,
+    /// narrowed to `F`. Tensor rules (`Default`, `Gauss` and `GaussLobatto` on quadrilaterals and
+    /// hexahedra; `Default` and `Gauss` on prisms) record their tensor factors for sum-factorised
+    /// evaluation. See [Quadrature rules] and [Rules].
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedPrecision` if the client does not support `F`; `UnsupportedQuadratureType` if
+    /// `kind` is not offered on one of `cells`; `UnsupportedDegree` if `degree` lies outside the
+    /// supported range of `kind`; allocation and device errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma_dims::{Cell2, D2};
+    /// use tetraloma_geometry::{QuadRule, QuadratureType};
+    ///
+    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// # let client = tetraloma_testing::test_client();
+    /// let rule = QuadRule::<f32, D2>::new(
+    ///     &client,
+    ///     &[Cell2::Quadrilateral],
+    ///     3,
+    ///     QuadratureType::GaussLobatto,
+    /// )
+    /// .unwrap();
+    /// // 3 Gauss–Lobatto points per direction (exact to degree 3).
+    /// assert_eq!(rule.get(Cell2::Quadrilateral).unwrap().len(), 9);
+    /// ```
+    ///
+    /// [Quadrature rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#quadrature-rules
+    /// [Rules]: https://tetracl.github.io/tetraloma/tutorials/quadrature.html#rules
     pub fn new(
         client: &Client,
         cells: &[TD::Cell],
         degree: u32,
         kind: QuadratureType,
     ) -> Result<Self> {
-        let _ = (client, cells, degree, kind);
-        unimplemented!("pending M13.T4")
+        check_precision::<F>(client)?;
+        let sets = distinct(cells.iter().copied())
+            .into_iter()
+            .map(|cell| {
+                let cell_type: CellType = cell.into();
+                let rule = quadrature_rule(cell_type, degree, kind).map_err(quadrature_error)?;
+                let set = PointSet::new(client, cell, rule.points, rule.weights)?;
+                // Tensor rules on quadrilaterals and hexahedra (Gauss/Default and GaussLobatto)
+                // record their 1D factor, and the prism's Gauss/Default rule records its triangle
+                // and interval Gauss factors (ADR-0042, item 5; ADR-0081).
+                Ok(match (cell_type, kind) {
+                    (
+                        CellType::Quadrilateral | CellType::Hexahedron,
+                        QuadratureType::Default
+                        | QuadratureType::Gauss
+                        | QuadratureType::GaussLobatto,
+                    ) => {
+                        let line = quadrature_rule(CellType::Interval, degree, kind)
+                            .map_err(quadrature_error)?
+                            .points;
+                        set.with_tensor(TensorFactors::cube(TD::N, &line))
+                    }
+                    (CellType::Prism, QuadratureType::Default | QuadratureType::Gauss) => {
+                        let triangle =
+                            quadrature_rule(CellType::Triangle, degree, QuadratureType::Gauss)
+                                .map_err(quadrature_error)?
+                                .points;
+                        let line =
+                            quadrature_rule(CellType::Interval, degree, QuadratureType::Gauss)
+                                .map_err(quadrature_error)?
+                                .points;
+                        set.with_tensor(TensorFactors::prism(&triangle, &line))
+                    }
+                    _ => set,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { sets })
     }
 
     /// Gauss rules exact for polynomials of `degree`, for the given cell types.
     ///
-    /// Each rule has m = ⌊degree / 2⌋ + 1 points per direction. A repeated cell type gets one
+    /// Equivalent to [`QuadRule::new`] with [`QuadratureType::Gauss`]: each rule has
+    /// m = ⌊degree / 2⌋ + 1 points per direction, for degrees 0–60. A repeated cell type gets one
     /// point set; the sets keep the order of first appearance. The points and weights stay on
     /// the host in f64; the weights are also uploaded to `client`, narrowed to `F`. See
     /// [Quadrature rules].
     ///
     /// # Errors
     ///
-    /// `UnsupportedPrecision` if the client does not support `F`; allocation and device errors.
+    /// `UnsupportedPrecision` if the client does not support `F`; `UnsupportedDegree` if `degree`
+    /// exceeds 60; allocation and device errors.
     ///
     /// # Example
     ///
@@ -91,30 +170,7 @@ impl<F: Real, TD: TopoDim> QuadRule<F, TD> {
     ///
     /// [Quadrature rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#quadrature-rules
     pub fn gauss(client: &Client, cells: &[TD::Cell], degree: u32) -> Result<Self> {
-        check_precision::<F>(client)?;
-        let sets = distinct(cells.iter().copied())
-            .into_iter()
-            .map(|cell| {
-                let cell_type: CellType = cell.into();
-                let rule = gauss_rule(cell_type, degree);
-                let set = PointSet::new(client, cell, rule.points, rule.weights)?;
-                // Tensor Gauss on quadrilaterals and hexahedra records its 1D factor, the
-                // interval rule of the same degree, and the prism's rule its triangle and
-                // interval factors (ADR-0042, item 5).
-                let line = || gauss_rule(CellType::Interval, degree).points;
-                Ok(match cell_type {
-                    CellType::Quadrilateral | CellType::Hexahedron => {
-                        set.with_tensor(TensorFactors::cube(TD::N, &line()))
-                    }
-                    CellType::Prism => {
-                        let triangle = gauss_rule(CellType::Triangle, degree).points;
-                        set.with_tensor(TensorFactors::prism(&triangle, &line()))
-                    }
-                    _ => set,
-                })
-            })
-            .collect::<Result<_>>()?;
-        Ok(Self { sets })
+        Self::new(client, cells, degree, QuadratureType::Gauss)
     }
 
     /// Gauss rules of `degree` for every cell type of `grid`'s cell blocks, on the grid's

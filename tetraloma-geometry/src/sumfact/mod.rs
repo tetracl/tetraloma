@@ -2,9 +2,10 @@
 //!
 //! On quadrilaterals and hexahedra the Lagrange basis of a coordinate element is the tensor
 //! product of the 1D Lagrange basis of the same degree and node family, under a permutation of
-//! the nodes; a point set that is a tensor product of 1D point sets (a Gauss rule) records its
-//! factors ([`TensorFactors`]). A sum-factorised kernel then contracts the E-vector with the 1D
-//! tabulations one direction at a time, instead of summing over every node at every point.
+//! the nodes; a point set that is a tensor product of 1D point sets (a Gauss or `GaussLobatto`
+//! rule) records its factors ([`TensorFactors`]). A sum-factorised kernel then contracts the
+//! E-vector with the 1D tabulations one direction at a time, instead of summing over every node
+//! at every point.
 //! On prisms the basis is the product of the triangle's and the interval's Lagrange bases
 //! (Finding 3 of the plan), and the point sets are products of triangle points and points in
 //! z: the kernel contracts the triangle factor, then z ([`prism`]).
@@ -24,10 +25,11 @@ pub(crate) mod pull_back;
 pub(crate) mod tensor;
 
 use tetraloma_dims::CellType;
-use tetraloma_refcell::{LagrangeElement, NodeFamily};
+use tetraloma_element::{Element, ElementError, ElementKey, Family, Variant};
+use tetraloma_refcell::{LagrangeElement, NodeFamily, QuadratureType, quadrature_rule};
 use tetraloma_topology::{GridError, Result};
 
-use crate::names::element_error;
+use crate::names::{cell_name, element_error, quadrature_error};
 
 /// One factor of a [`TensorBlock`]: a direction, or the triangle (directions 0 and 1) of a prism.
 #[derive(Clone, Debug, PartialEq)]
@@ -116,31 +118,40 @@ impl TensorFactors {
     }
 
     /// The factors of the facet rule of `cell` (a quadrilateral, hexahedron or prism) whose
-    /// facets carry the Gauss rules of `degree`, mapped facet by facet into cell coordinates by
-    /// `facet_points_to_cell`, facet-major (`FacetQuadRule::gauss`): one block per facet.
-    /// - Quadrilaterals and hexahedra: the levels follow the facet's axes and end with the
-    ///   direction normal to the facet, a level of one point.
-    /// - Prisms: a triangle facet is its triangle rule times one point in z; a quadrilateral
-    ///   facet runs along a triangle edge (its first axis, a level of points in directions 0
-    ///   and 1) and along z (its second axis).
+    /// facets carry the `kind` rules of `degree`, mapped facet by facet into cell coordinates by
+    /// `facet_points_to_cell`, facet-major (`FacetQuadRule::new`): one block per facet.
+    /// - Quadrilaterals and hexahedra (`Default`, `Gauss` or `GaussLobatto`): the levels follow
+    ///   the facet's axes and end with the direction normal to the facet, a level of one point.
+    /// - Prisms (`Default` or `Gauss`): a triangle facet is its triangle rule (symmetric or
+    ///   Gauss) times one point in z; a quadrilateral facet runs along a triangle edge (its first
+    ///   axis, a level of points in directions 0 and 1) and along z (its second axis).
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedQuadratureType` or `UnsupportedDegree` if `quadrature_rule` rejects a facet's
+    /// rule.
     ///
     /// # Panics
     ///
     /// If the cell is not a quadrilateral, hexahedron or prism.
-    pub(crate) fn facets(cell: CellType, degree: u32) -> Self {
+    pub(crate) fn facets(cell: CellType, degree: u32, kind: QuadratureType) -> Result<Self> {
         if cell == CellType::Prism {
-            return Self::prism_facets(degree);
+            return Self::prism_facets(degree, kind);
         }
         assert!(
             matches!(cell, CellType::Quadrilateral | CellType::Hexahedron),
             "facet sum factorisation on {cell:?}"
         );
-        let line = &tetraloma_refcell::gauss_rule(CellType::Interval, degree).points;
+        let line = quadrature_rule(CellType::Interval, degree, kind)
+            .map_err(quadrature_error)?
+            .points;
+        let line = line.as_slice();
         let td = tetraloma_refcell::tdim(cell);
         let fd = td - 1;
         let m = line.len();
         let per_facet = m.pow(fd as u32);
-        // The facet points, the first facet direction fastest: gauss_rule on the facet type.
+        // The facet points, the first facet direction fastest: matches `quadrature_rule` on the
+        // facet type (Interval or Quadrilateral) for Default, Gauss and GaussLobatto.
         let facet_points: Vec<f64> = (0..per_facet)
             .flat_map(|flat| (0..fd).map(move |j| line[flat / m.pow(j as u32) % m]))
             .collect();
@@ -183,11 +194,11 @@ impl TensorFactors {
                 }
             })
             .collect();
-        TensorFactors { blocks }
+        Ok(TensorFactors { blocks })
     }
 
     /// [`facets`](TensorFactors::facets) of the prism.
-    fn prism_facets(degree: u32) -> Self {
+    fn prism_facets(degree: u32, kind: QuadratureType) -> Result<Self> {
         let cell = CellType::Prism;
         let mut offset = 0;
         let mut blocks = Vec::new();
@@ -195,7 +206,7 @@ impl TensorFactors {
             .iter()
             .enumerate()
         {
-            let rule = tetraloma_refcell::gauss_rule(facet, degree);
+            let rule = quadrature_rule(facet, degree, kind).map_err(quadrature_error)?;
             let x = tetraloma_refcell::facet_points_to_cell(cell, f, &rule.points);
             let count = x.len() / 3;
             // (x, y) of points 0..k and z of every `step`-th point.
@@ -215,6 +226,7 @@ impl TensorFactors {
                 // The facet's first axis runs along a triangle edge, its second along z (the
                 // prism's facets list a top vertex third, `sub_entities`).
                 let m = count.isqrt();
+                debug_assert_eq!(m * m, count, "prism quad facet rule must be a tensor grid");
                 vec![
                     Level {
                         dims: vec![0, 1],
@@ -227,7 +239,7 @@ impl TensorFactors {
             blocks.push(TensorBlock { offset, levels });
             offset += count;
         }
-        TensorFactors { blocks }
+        Ok(TensorFactors { blocks })
     }
 
     /// The points `[q][td]` the factors describe, or `None` unless the blocks hold each of
@@ -363,7 +375,7 @@ impl TensorFactors {
         out[1] = out.len() as f64;
         let perm = match &triangle {
             Some(tri) => prism_permutation(degree, family, tri, &line)?,
-            None => permutation(cell, degree, family, &line)?,
+            None => permutation(cell, degree, family)?,
         };
         out.extend(perm.into_iter().map(|k| k as f64));
         if out.len() >= MAX_TABLE_INT
@@ -377,41 +389,28 @@ impl TensorFactors {
     }
 }
 
-/// The tetraloma node of each lexicographic multi-index of the interval element `line`'s nodes on
-/// `cell`, the first direction fastest.
-///
-/// # Panics
-///
-/// If a tensor-grid point is not a node of the cell's element.
-fn permutation(
-    cell: CellType,
-    degree: u32,
-    family: NodeFamily,
-    line: &LagrangeElement,
-) -> Result<Vec<usize>> {
-    let td = tetraloma_refcell::tdim(cell);
-    let element = LagrangeElement::new(cell, degree, family).map_err(element_error)?;
-    let nodes = element.points();
-    let t = line.points();
-    let n = t.len();
-    // The 1D node nearest to coordinate x.
-    let nearest = |x: f64| {
-        (0..n)
-            .min_by(|&a, &b| (t[a] - x).abs().total_cmp(&(t[b] - x).abs()))
-            .filter(|&a| (t[a] - x).abs() < 1e-12)
-            .unwrap_or_else(|| panic!("{cell:?} node coordinate {x} is no 1D node"))
+/// The tetraloma node of each lexicographic multi-index of the interval element's nodes on
+/// `cell`, the first direction fastest, derived from `tetraloma_element::TensorFactors`.
+fn permutation(cell: CellType, degree: u32, family: NodeFamily) -> Result<Vec<usize>> {
+    let key = ElementKey {
+        family: Family::Lagrange,
+        cell,
+        degree,
+        variant: Variant::Nodal(family),
     };
-    let mut perm = vec![usize::MAX; n.pow(td as u32)];
-    for (k, x) in nodes.chunks_exact(td).enumerate() {
-        let lex = x.iter().rev().fold(0, |acc, &c| acc * n + nearest(c));
-        assert_eq!(
-            perm[lex],
-            usize::MAX,
-            "{cell:?}: two nodes at one tensor point"
-        );
-        perm[lex] = k;
-    }
-    Ok(perm)
+    let element = Element::get(key).map_err(|e| match e {
+        ElementError::Unsupported { cell, degree, .. } => GridError::UnsupportedDegree {
+            cell: cell_name(cell),
+            degree,
+        },
+        ElementError::RefCell(e) => element_error(e),
+        other => unreachable!("tetraloma-element returned {other}"),
+    })?;
+    Ok(element
+        .tensor_factors()
+        .expect("quadrilateral and hexahedron Lagrange elements have tensor factors")
+        .lexicographic[0]
+        .clone())
 }
 
 /// The prism node at each lexicographic pair (t, c) of the triangle element `triangle`'s nodes
@@ -512,11 +511,19 @@ mod tests {
         }
     }
 
-    /// The tensor Gauss rule of `rule_degree` on `cell`.
-    fn check_products(cell: CellType, degree: u32, family: NodeFamily, rule_degree: u32) {
+    /// The tensor rule of `rule_degree` and `kind` on `cell`.
+    fn check_products(
+        cell: CellType,
+        degree: u32,
+        family: NodeFamily,
+        rule_degree: u32,
+        kind: QuadratureType,
+    ) {
         let td = tetraloma_refcell::tdim(cell);
-        let rule = tetraloma_refcell::gauss_rule(cell, rule_degree);
-        let line = tetraloma_refcell::gauss_rule(CellType::Interval, rule_degree).points;
+        let rule = quadrature_rule(cell, rule_degree, kind).unwrap();
+        let line = quadrature_rule(CellType::Interval, rule_degree, kind)
+            .unwrap()
+            .points;
         check_table(
             cell,
             degree,
@@ -526,19 +533,25 @@ mod tests {
         );
     }
 
-    /// The facet Gauss rules of `rule_degree` on `cell`, as `FacetQuadRule::gauss` maps them.
-    fn check_facet_products(cell: CellType, degree: u32, family: NodeFamily, rule_degree: u32) {
+    /// The facet rules of `rule_degree` and `kind` on `cell`, as `FacetQuadRule::new` maps them.
+    fn check_facet_products(
+        cell: CellType,
+        degree: u32,
+        family: NodeFamily,
+        rule_degree: u32,
+        kind: QuadratureType,
+    ) {
         let td = tetraloma_refcell::tdim(cell);
         let facet_types = tetraloma_refcell::sub_entity_types(cell, td - 1);
         let points: Vec<f64> = facet_types
             .iter()
             .enumerate()
             .flat_map(|(f, &facet)| {
-                let rule = tetraloma_refcell::gauss_rule(facet, rule_degree);
+                let rule = quadrature_rule(facet, rule_degree, kind).unwrap();
                 tetraloma_refcell::facet_points_to_cell(cell, f, &rule.points)
             })
             .collect();
-        let factors = TensorFactors::facets(cell, rule_degree);
+        let factors = TensorFactors::facets(cell, rule_degree, kind).unwrap();
         if cell == CellType::Prism {
             check_prism_table(degree, family, &factors, &points);
         } else {
@@ -603,26 +616,30 @@ mod tests {
 
     #[test]
     fn tensor_tables_reproduce_the_element() {
-        for family in [NodeFamily::Equispaced, NodeFamily::Gll] {
-            for degree in 1..=4 {
-                check_products(CellType::Quadrilateral, degree, family, 2 * degree);
-                check_products(CellType::Hexahedron, degree, family, 2 * degree);
+        for kind in [QuadratureType::Gauss, QuadratureType::GaussLobatto] {
+            for family in [NodeFamily::Equispaced, NodeFamily::Gll] {
+                for degree in 1..=4 {
+                    check_products(CellType::Quadrilateral, degree, family, 2 * degree, kind);
+                    check_products(CellType::Hexahedron, degree, family, 2 * degree, kind);
+                }
+                check_products(CellType::Quadrilateral, 8, family, 3, kind);
+                check_products(CellType::Hexahedron, 6, family, 1, kind);
             }
-            check_products(CellType::Quadrilateral, 8, family, 3);
-            check_products(CellType::Hexahedron, 6, family, 1);
         }
     }
 
     #[test]
     fn facet_tables_reproduce_the_element() {
-        for family in [NodeFamily::Equispaced, NodeFamily::Gll] {
-            for degree in 1..=4 {
-                check_facet_products(CellType::Quadrilateral, degree, family, 2 * degree);
-                check_facet_products(CellType::Hexahedron, degree, family, 2 * degree);
+        for kind in [QuadratureType::Gauss, QuadratureType::GaussLobatto] {
+            for family in [NodeFamily::Equispaced, NodeFamily::Gll] {
+                for degree in 1..=4 {
+                    check_facet_products(CellType::Quadrilateral, degree, family, 2 * degree, kind);
+                    check_facet_products(CellType::Hexahedron, degree, family, 2 * degree, kind);
+                }
+                // One Gauss point or two GLL endpoints per facet direction.
+                check_facet_products(CellType::Quadrilateral, 8, family, 1, kind);
+                check_facet_products(CellType::Hexahedron, 5, family, 1, kind);
             }
-            // One point per facet direction.
-            check_facet_products(CellType::Quadrilateral, 8, family, 1);
-            check_facet_products(CellType::Hexahedron, 5, family, 1);
         }
     }
 
@@ -631,10 +648,14 @@ mod tests {
         for family in [NodeFamily::Equispaced, NodeFamily::Gll] {
             for degree in 1..=4 {
                 check_prism_products(degree, family, 2 * degree);
-                check_facet_products(CellType::Prism, degree, family, 2 * degree);
+                for kind in [QuadratureType::Gauss, QuadratureType::Default] {
+                    check_facet_products(CellType::Prism, degree, family, 2 * degree, kind);
+                }
             }
             check_prism_products(8, family, 1);
-            check_facet_products(CellType::Prism, 6, family, 1);
+            for kind in [QuadratureType::Gauss, QuadratureType::Default] {
+                check_facet_products(CellType::Prism, 6, family, 1, kind);
+            }
         }
     }
 
