@@ -22,9 +22,11 @@
 //! - [`polyset`]: the L²-orthonormal polynomial sets on every cell, with values and first
 //!   derivatives.
 //! - [`DenseLu`]: dense LU factorisation with partial pivoting, in f64.
-//! - [`orientation_bits`], [`canonical_order`]: the permutation bits of a cell and the stored
-//!   vertex order of an entity, from origin ids.
-//! - [`reference_facet_normals`], [`facet_points_to_cell`]: facet normals and facet point maps.
+//! - [`orientation_bits`], [`canonical_order`], [`rule_permutation`], [`permute_vertices`]:
+//!   the permutation bits of a cell, the stored vertex order of an entity, facet rule
+//!   permutations and vertex-symmetry point maps.
+//! - [`reference_facet_normals`], [`facet_points_to_cell`], [`sub_entity_points_to_cell`]:
+//!   facet normals and sub-entity point maps.
 //! - [`gmsh_to_internal`], [`vtk_to_internal`]: node maps between file formats and tetraloma.
 //! - [`serendipity_upgrade`]: the complete quadratic nodes of Gmsh's serendipity elements.
 //!
@@ -64,18 +66,16 @@ mod tabulation;
 
 pub use cell::{num_sub_entities, sub_entities, sub_entity_types, tdim, vertices};
 pub use error::RefCellError;
-#[doc(hidden)]
-pub use facet::sub_entity_points_to_cell;
-pub use facet::{facet_points_to_cell, reference_facet_normals};
+pub use facet::{facet_points_to_cell, reference_facet_normals, sub_entity_points_to_cell};
 pub use lagrange::{
     NodeFamily, lagrange_entity_nodes, lagrange_points, num_interior_lagrange_nodes,
     num_lagrange_nodes,
 };
 pub use lu::DenseLu;
 pub use node_maps::{gmsh_to_internal, vtk_to_internal};
-pub use orientation::{canonical_order, orientation_bits};
 #[doc(hidden)]
-pub use orientation::{permute_vertices, reorient_sub_entity_points, rule_permutation};
+pub use orientation::reorient_sub_entity_points;
+pub use orientation::{canonical_order, orientation_bits, permute_vertices, rule_permutation};
 pub use polynomials::polyset;
 pub use quadrature::{QuadratureRule, QuadratureType, gauss_rule, quadrature_rule};
 pub use serendipity::{SerendipityUpgrade, serendipity_upgrade};

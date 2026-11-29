@@ -3,7 +3,7 @@
 
 use tetraloma_dims::CellType;
 
-use crate::{RefCellError, sub_entities, sub_entity_types, tdim, vertices};
+use crate::{RefCellError, sub_entities, tdim, vertices};
 
 /// The centroid of the vertices `list` of `cell`.
 fn centroid(cell: CellType, list: &[usize]) -> Vec<f64> {
@@ -119,60 +119,108 @@ pub fn facet_points_to_cell(cell: CellType, facet: usize, points: &[f64]) -> Vec
         td >= 1,
         "facet_points_to_cell: the point cell has no facets"
     );
-    let facets = sub_entities(cell, td - 1);
-    assert!(
-        facet < facets.len(),
-        "facet_points_to_cell: {cell:?} has {} facets, not {}",
-        facets.len(),
-        facet + 1
-    );
-    let list = facets[facet];
-    let fd = tdim(sub_entity_types(cell, td - 1)[facet]);
-    let verts = vertices(cell);
-    let v0 = verts[list[0]];
-    if fd == 0 {
-        assert!(
-            points.is_empty(),
-            "facet_points_to_cell: a point facet takes no coordinates"
-        );
-        return v0.to_vec();
-    }
-    assert!(
-        points.len().is_multiple_of(fd),
-        "facet_points_to_cell: {} coordinates are not points of dimension {fd}",
-        points.len()
-    );
-    // The facet's axes run from v0 to its vertices 1..=fd: simplices list them in order, and
-    // quadrilaterals in tensor order (v1 − v0 and v2 − v0).
-    let mut out = Vec::with_capacity(points.len() / fd * td);
-    for t in points.chunks_exact(fd) {
-        for i in 0..td {
-            let x = v0[i]
-                + (0..fd)
-                    .map(|k| t[k] * (verts[list[k + 1]][i] - v0[i]))
-                    .sum::<f64>();
-            out.push(x);
+    sub_entity_points_to_cell(cell, td - 1, facet, points).unwrap_or_else(|err| match err {
+        RefCellError::InvalidSubEntity { .. } => panic!(
+            "facet_points_to_cell: {cell:?} has {} facets, not {}",
+            sub_entities(cell, td - 1).len(),
+            facet + 1
+        ),
+        RefCellError::PointsShape { tdim: 0, .. } => {
+            panic!("facet_points_to_cell: a point facet takes no coordinates")
         }
-    }
-    out
+        RefCellError::PointsShape { len, tdim } => {
+            panic!("facet_points_to_cell: {len} coordinates are not points of dimension {tdim}")
+        }
+        other => panic!("facet_points_to_cell: {other}"),
+    })
 }
 
-// Design: section 27 ("Quadrature rules and point sets"), Listing Q1; ADR-0081.
-// Stub for M13.T0a; implemented and documented in M13.T3.
-#[doc(hidden)]
+// Design: section 27 ("Quadrature rules and point sets"), Listing Q1; Appendix A.5; ADR-0081.
+/// Maps `points` on reference sub-entity `(d, e)` of `cell` into reference coordinates of `cell`.
+///
+/// This generalises [`facet_points_to_cell`] to every sub-entity dimension `0 ≤ d ≤ tdim(cell)`:
+///
+/// - For `d == 0`, `points` must be empty and the coordinates of vertex `e` are returned.
+/// - For `0 < d < tdim(cell)`, the affine map ξ = v₀ + Σₖ tₖ (vₖ₊₁ − v₀) runs over the
+///   sub-entity's vertex list v₀, v₁, … (simplices in vertex order, quadrilateral faces in
+///   tensor order).
+/// - For `d == tdim(cell)` (`e == 0`), the map is the identity and returns `points` unchanged.
+///
+/// `points` are flat with `d` coordinates per point; the result has `tdim(cell)` coordinates per
+/// point. See [Facet rules].
+///
+/// # Example
+///
+/// ```
+/// use tetraloma_dims::CellType;
+/// use tetraloma_refcell::sub_entity_points_to_cell;
+///
+/// // Edge 5 of the tetrahedron is (2, 3), running from (0, 1, 0) to (0, 0, 1).
+/// let pts = sub_entity_points_to_cell(CellType::Tetrahedron, 1, 5, &[0.25, 0.75])?;
+/// assert_eq!(pts, [0.0, 0.75, 0.25, 0.0, 0.25, 0.75]);
+/// # Ok::<(), tetraloma_refcell::RefCellError>(())
+/// ```
+///
+/// # Errors
+///
+/// - [`RefCellError::InvalidSubEntity`] if `d > tdim(cell)` or `e` is out of range for `(cell, d)`.
+/// - [`RefCellError::PointsShape`] if `d == 0` and `points` is non-empty, or `d > 0` and
+///   `points.len()` is not a multiple of `d`.
+///
+/// [Facet rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#facet-rules
 pub fn sub_entity_points_to_cell(
     cell: CellType,
     d: usize,
     e: usize,
     points: &[f64],
 ) -> Result<Vec<f64>, RefCellError> {
-    let _ = (cell, d, e, points);
-    unimplemented!("pending M13.T3")
+    let td = tdim(cell);
+    let list = sub_entities(cell, d)
+        .get(e)
+        .ok_or(RefCellError::InvalidSubEntity {
+            cell,
+            dim: d,
+            index: e,
+        })?;
+    let verts = vertices(cell);
+    if d == 0 {
+        if !points.is_empty() {
+            return Err(RefCellError::PointsShape {
+                len: points.len(),
+                tdim: 0,
+            });
+        }
+        return Ok(verts[list[0]].to_vec());
+    }
+    if !points.len().is_multiple_of(d) {
+        return Err(RefCellError::PointsShape {
+            len: points.len(),
+            tdim: d,
+        });
+    }
+    if d == td {
+        return Ok(points.to_vec());
+    }
+    let v0 = verts[list[0]];
+    // For 0 < d < td, every sub-entity is an interval, triangle or tensor-ordered quadrilateral,
+    // so its reference axes are v_{list[k+1]} - v_{list[0]} for k = 0..d.
+    let mut out = Vec::with_capacity(points.len() / d * td);
+    for t in points.chunks_exact(d) {
+        for i in 0..td {
+            let x = v0[i]
+                + (0..d)
+                    .map(|k| t[k] * (verts[list[k + 1]][i] - v0[i]))
+                    .sum::<f64>();
+            out.push(x);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sub_entity_types;
     use CellType::*;
 
     const CELLS: [CellType; 7] = [
@@ -275,5 +323,131 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sub_entity_points_to_cell_all_dims_and_errors() {
+        // Point cell: (0, 0) with empty points -> empty coordinates; invalid dim/index/shape fail.
+        assert_eq!(sub_entity_points_to_cell(Point, 0, 0, &[]), Ok(vec![]));
+        assert_eq!(
+            sub_entity_points_to_cell(Point, 0, 0, &[0.0]),
+            Err(RefCellError::PointsShape { len: 1, tdim: 0 })
+        );
+        assert_eq!(
+            sub_entity_points_to_cell(Point, 0, 1, &[]),
+            Err(RefCellError::InvalidSubEntity {
+                cell: Point,
+                dim: 0,
+                index: 1,
+            })
+        );
+        assert_eq!(
+            sub_entity_points_to_cell(Point, 1, 0, &[]),
+            Err(RefCellError::InvalidSubEntity {
+                cell: Point,
+                dim: 1,
+                index: 0,
+            })
+        );
+
+        for cell in CELLS {
+            let td = tdim(cell);
+            let verts = vertices(cell);
+            // d == 0: each vertex returns its coordinates; non-empty points fail.
+            for (v, &coord) in verts.iter().enumerate() {
+                assert_eq!(
+                    sub_entity_points_to_cell(cell, 0, v, &[]),
+                    Ok(coord.to_vec())
+                );
+            }
+            assert_eq!(
+                sub_entity_points_to_cell(cell, 0, 0, &[0.25]),
+                Err(RefCellError::PointsShape { len: 1, tdim: 0 })
+            );
+
+            // 0 < d <= td: sub-entity vertices map to cell vertices, and empty points map to empty.
+            for d in 1..=td {
+                assert_eq!(sub_entity_points_to_cell(cell, d, 0, &[]), Ok(vec![]));
+                for (e, (se, &sty)) in sub_entities(cell, d)
+                    .iter()
+                    .zip(sub_entity_types(cell, d))
+                    .enumerate()
+                {
+                    let ref_verts: Vec<f64> =
+                        vertices(sty).iter().flat_map(|v| v.to_vec()).collect();
+                    let want: Vec<f64> = se.iter().flat_map(|&v| verts[v].to_vec()).collect();
+                    assert_eq!(
+                        sub_entity_points_to_cell(cell, d, e, &ref_verts),
+                        Ok(want),
+                        "{cell:?} ({d}, {e})"
+                    );
+                }
+                // Out-of-range sub-entity index.
+                let n = sub_entities(cell, d).len();
+                assert_eq!(
+                    sub_entity_points_to_cell(cell, d, n, &[]),
+                    Err(RefCellError::InvalidSubEntity {
+                        cell,
+                        dim: d,
+                        index: n,
+                    })
+                );
+            }
+
+            // d == td is the exact identity (crucially on Hexahedron and Pyramid where
+            // list[3] is (1, 1, 0), not (0, 0, 1)).
+            let sample: Vec<f64> = (0..2 * td).map(|k| 0.11 + 0.07 * k as f64).collect();
+            assert_eq!(
+                sub_entity_points_to_cell(cell, td, 0, &sample),
+                Ok(sample.clone()),
+                "{cell:?} d == tdim identity"
+            );
+            if td >= 2 {
+                assert_eq!(
+                    sub_entity_points_to_cell(cell, td, 0, &sample[..td + 1]),
+                    Err(RefCellError::PointsShape {
+                        len: td + 1,
+                        tdim: td,
+                    })
+                );
+            }
+
+            // d > td fails with InvalidSubEntity.
+            assert_eq!(
+                sub_entity_points_to_cell(cell, td + 1, 0, &[]),
+                Err(RefCellError::InvalidSubEntity {
+                    cell,
+                    dim: td + 1,
+                    index: 0,
+                })
+            );
+
+            // d == td - 1 matches facet_points_to_cell.
+            for (f, &fty) in sub_entity_types(cell, td - 1).iter().enumerate() {
+                let pts: &[f64] = match tdim(fty) {
+                    0 => &[],
+                    1 => &[0.0, 0.25, 0.7, 1.0],
+                    2 => &[0.1, 0.2, 0.4, 0.3],
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    sub_entity_points_to_cell(cell, td - 1, f, pts),
+                    Ok(facet_points_to_cell(cell, f, pts)),
+                    "{cell:?} facet {f}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the point cell has no facets")]
+    fn facet_points_to_cell_rejects_point() {
+        let _ = facet_points_to_cell(Point, 0, &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a point facet takes no coordinates")]
+    fn facet_points_to_cell_rejects_interval_coords() {
+        let _ = facet_points_to_cell(Interval, 0, &[0.5]);
     }
 }

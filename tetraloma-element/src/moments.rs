@@ -5,12 +5,13 @@
 
 use tetraloma_dims::CellType;
 use tetraloma_refcell::{
-    gauss_rule, num_sub_entities, polyset, sub_entities, sub_entity_types, tdim, vertices,
+    gauss_rule, num_sub_entities, polyset, sub_entities, sub_entity_points_to_cell,
+    sub_entity_types, tdim, vertices,
 };
 
 use crate::ciarlet::FunctionalBlock;
 use crate::layout::hcurl_hdiv_max_degree;
-use crate::transform::{apply_generator, sub_entity_points_to_cell};
+use crate::transform::apply_generator;
 use crate::{Family, Generator};
 
 /// One sub-entity's moment functional block.
@@ -245,7 +246,8 @@ pub(crate) fn entity_moments(
         let rule = gauss_rule(CellType::Interval, 2 * degree - 1);
         let m = rule.weights.len();
         let (reor_pts, _, det_jg) = reorient(CellType::Interval, generator, &rule.points);
-        let points = sub_entity_points_to_cell(cell, 1, e, &reor_pts);
+        let points = sub_entity_points_to_cell(cell, 1, e, &reor_pts)
+            .expect("validated edge and quadrature points");
         let t: Vec<f64> = (0..td).map(|c| verts[ev[1]][c] - v0[c]).collect();
         let dir: Vec<f64> = match family {
             Family::N1curl => t.iter().map(|&x| det_jg * x).collect(),
@@ -282,7 +284,8 @@ pub(crate) fn entity_moments(
             let rule = gauss_rule(entity_ty, 2 * degree - 1);
             let m = rule.weights.len();
             let (reor_pts, _, det_jg) = reorient(entity_ty, generator, &rule.points);
-            let points = sub_entity_points_to_cell(cell, 2, e, &reor_pts);
+            let points = sub_entity_points_to_cell(cell, 2, e, &reor_pts)
+                .expect("validated face and quadrature points");
             // ADR-0080: 3D consistent facet normal (v1 - v0) x (v2 - v0).
             let dir = [
                 det_jg * (t0[1] * t1[2] - t0[2] * t1[1]),
@@ -307,7 +310,8 @@ pub(crate) fn entity_moments(
             let rule = gauss_rule(entity_ty, 2 * degree - 2);
             let m = rule.weights.len();
             let (reor_pts, jg, _) = reorient(entity_ty, generator, &rule.points);
-            let points = sub_entity_points_to_cell(cell, 2, e, &reor_pts);
+            let points = sub_entity_points_to_cell(cell, 2, e, &reor_pts)
+                .expect("validated face and quadrature points");
             let b0: [f64; 3] = std::array::from_fn(|c| jg[0][0] * t0[c] + jg[1][0] * t1[c]);
             let b1: [f64; 3] = std::array::from_fn(|c| jg[0][1] * t0[c] + jg[1][1] * t1[c]);
 
@@ -674,7 +678,8 @@ mod tests {
                         1,
                         e,
                         &apply_generator(CellType::Interval, Generator::Reversal, &[0.0, 1.0]),
-                    );
+                    )
+                    .unwrap();
                     let col = [ends[2] - ends[0], ends[3] - ends[1]];
                     let dir = if family == Family::N1curl {
                         col
@@ -690,7 +695,8 @@ mod tests {
                             Generator::Reversal,
                             &edge_rule.points,
                         ),
-                    );
+                    )
+                    .unwrap();
                     for (r, &g_val) in got.iter().enumerate() {
                         let want: f64 = (0..m_edge)
                             .map(|q| {
@@ -715,7 +721,7 @@ mod tests {
             for (f, &fty) in sub_entity_types(cell, 2).iter().enumerate() {
                 for g in [Generator::Rotation, Generator::Reflection] {
                     let ref_pts = apply_generator(fty, g, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
-                    let img = sub_entity_points_to_cell(cell, 2, f, &ref_pts);
+                    let img = sub_entity_points_to_cell(cell, 2, f, &ref_pts).unwrap();
                     let col0 = [img[3] - img[0], img[4] - img[1], img[5] - img[2]];
                     let col1 = [img[6] - img[0], img[7] - img[1], img[8] - img[2]];
                     let n_reor = [
@@ -733,7 +739,8 @@ mod tests {
                         2,
                         f,
                         &apply_generator(fty, g, &rt_rule.points),
-                    );
+                    )
+                    .unwrap();
                     let rt_psi = polyset::tabulate(fty, deg - 1, &rt_rule.points, 0);
                     let m_rt = rt_rule.weights.len();
                     for (r, &g_val) in rt_got.iter().enumerate() {
@@ -760,7 +767,8 @@ mod tests {
                         2,
                         f,
                         &apply_generator(fty, g, &nc_rule.points),
-                    );
+                    )
+                    .unwrap();
                     let m_nc = nc_rule.weights.len();
                     let mut nc_want: Vec<f64> = Vec::with_capacity(nc_blk.num_dofs);
                     if fty == CellType::Triangle {

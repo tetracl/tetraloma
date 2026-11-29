@@ -1,12 +1,11 @@
 // Design: section 26 ("Finite elements", "DOF transformations"), Listing E1; Appendix A.6;
 // ADR-0071.
-// Follow-up (M13): replace `sub_entity_points_to_cell` below by
-// `tetraloma_refcell::sub_entity_points_to_cell` once Listing Q1 lands.
 //! Numerical computation and classification of sub-entity base DOF transformations.
 
 use tetraloma_dims::CellType;
 use tetraloma_refcell::{
-    lagrange_entity_nodes, lagrange_points, sub_entities, sub_entity_types, tdim, vertices,
+    lagrange_entity_nodes, lagrange_points, reorient_sub_entity_points, sub_entity_points_to_cell,
+    sub_entity_types, tdim,
 };
 
 use crate::{
@@ -61,57 +60,20 @@ impl BaseTransformations {
     }
 }
 
-/// Private affine sub-entity map until M13 adds `tetraloma_refcell::sub_entity_points_to_cell`.
-pub(crate) fn sub_entity_points_to_cell(
-    cell: CellType,
-    d: usize,
-    e: usize,
-    points: &[f64],
-) -> Vec<f64> {
-    let td = tdim(cell);
-    let list = sub_entities(cell, d)[e];
-    let verts = vertices(cell);
-    let v0 = verts[list[0]];
-    if d == 0 {
-        debug_assert!(points.is_empty());
-        return v0.to_vec();
-    }
-    debug_assert!(points.len().is_multiple_of(d));
-    let mut out = Vec::with_capacity((points.len() / d) * td);
-    for t in points.chunks_exact(d) {
-        for i in 0..td {
-            let delta: f64 = (0..d).map(|k| t[k] * (verts[list[k + 1]][i] - v0[i])).sum();
-            out.push(v0[i] + delta);
-        }
-    }
-    out
-}
-
-/// Applies the reorientation map `Φ_G: K̂_entity → K̂_entity` of `generator` to flat reference
-/// points on `entity`.
+/// Applies the local → canonical reorientation map `Φ_G: K̂_entity → K̂_entity` of `generator`
+/// to flat reference points on `entity`, delegating to `tetraloma_refcell::reorient_sub_entity_points`.
 pub(crate) fn apply_generator(entity: CellType, generator: Generator, points: &[f64]) -> Vec<f64> {
-    match (entity, generator) {
-        (CellType::Interval, Generator::Reversal) => points.iter().map(|&t| 1.0 - t).collect(),
-        (CellType::Triangle, Generator::Rotation) => points
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|p| [p[1], 1.0 - p[0] - p[1]])
-            .collect(),
-        (CellType::Triangle | CellType::Quadrilateral, Generator::Reflection) => points
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|p| [p[1], p[0]])
-            .collect(),
-        (CellType::Quadrilateral, Generator::Rotation) => points
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|p| [p[1], 1.0 - p[0]])
-            .collect(),
+    // `reorient_sub_entity_points` applies canonical → local = (R⁻¹)^rot ∘ S^refl, whereas DOF
+    // base transformations apply local → canonical = S^refl ∘ R^rot with R = (R⁻¹)^{order - 1}.
+    let bits = match (entity, generator) {
+        (CellType::Interval, Generator::Reversal) => 0b001,
+        (CellType::Triangle, Generator::Rotation) => 0b010,
+        (CellType::Triangle | CellType::Quadrilateral, Generator::Reflection) => 0b100,
+        (CellType::Quadrilateral, Generator::Rotation) => 0b011,
         _ => unreachable!("apply_generator called with unsupported ({entity:?}, {generator:?})"),
-    }
+    };
+    reorient_sub_entity_points(entity, bits, points)
+        .expect("apply_generator called with validated entity, bits and point shape")
 }
 
 /// Classifies a row-major `n × n` matrix as a `SignedPermutation` if every row and column has
@@ -193,7 +155,7 @@ where
     let ed = tdim(sub.entity);
     let n = sub.dofs.len();
     let reoriented = apply_generator(sub.entity, generator, sub.points);
-    let cell_pts = sub_entity_points_to_cell(cell, ed, sub.index, &reoriented);
+    let cell_pts = sub_entity_points_to_cell(cell, ed, sub.index, &reoriented)?;
     let tab = tabulate_values(&cell_pts)?;
     let mut matrix = Vec::with_capacity(n * n);
     for i in 0..n {
@@ -289,8 +251,7 @@ where
 mod tests {
     use tetraloma_dims::CellType;
     use tetraloma_refcell::{
-        NodeFamily, facet_points_to_cell, lagrange_entity_nodes, lagrange_points, sub_entity_types,
-        tdim,
+        NodeFamily, lagrange_entity_nodes, lagrange_points, sub_entity_types, tdim,
     };
 
     use super::*;
@@ -302,37 +263,6 @@ mod tests {
             cell,
             degree,
             variant,
-        }
-    }
-
-    #[test]
-    fn sub_entity_map_matches_facet_map_and_vertices() {
-        for cell in [
-            CellType::Interval,
-            CellType::Triangle,
-            CellType::Quadrilateral,
-            CellType::Tetrahedron,
-            CellType::Hexahedron,
-            CellType::Prism,
-            CellType::Pyramid,
-        ] {
-            let td = tdim(cell);
-            for (v, &coord) in vertices(cell).iter().enumerate() {
-                assert_eq!(sub_entity_points_to_cell(cell, 0, v, &[]), coord);
-            }
-            for (f, &fty) in sub_entity_types(cell, td - 1).iter().enumerate() {
-                let pts: &[f64] = match tdim(fty) {
-                    0 => &[],
-                    1 => &[0.0, 0.25, 0.7, 1.0],
-                    2 => &[0.1, 0.2, 0.4, 0.3],
-                    _ => unreachable!(),
-                };
-                assert_eq!(
-                    sub_entity_points_to_cell(cell, td - 1, f, pts),
-                    facet_points_to_cell(cell, f, pts),
-                    "{cell:?} facet {f}"
-                );
-            }
         }
     }
 
