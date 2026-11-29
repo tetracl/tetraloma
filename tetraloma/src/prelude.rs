@@ -28,6 +28,8 @@
 //! # Ok::<(), GridError>(())
 //! ```
 
+#[doc(hidden)]
+pub use crate::CellPoints;
 #[cfg(feature = "metis")]
 pub use crate::Metis;
 #[cfg(feature = "mpi")]
@@ -44,9 +46,7 @@ pub use crate::{
     CoordinateElement, CurveMesh, D0, D1, D2, D3, DType, DeviceBuffer, DeviceGrid, Dim, DistGraph,
     EmbeddedIn, EntityBlock, EntityMap, FacetQuadRule, GhostMode, GmshOptions, GridError, IndexMap,
     Mesh, MeshBuilder, MeshTags, Neighbourhood, NodeFamily, OrientationRule, Partitioner,
-    PlanarMesh, PullBack, PullBackOptions, QuadField, QuadRule, Real, Result, ReverseOp,
-    ScatterNumeric, Scatterer, Serial, SurfaceMesh, TagRegistry, TopoDim, Transport, VolumeMesh,
-    VtkWriter, gmsh, local_gpu_index, vtk, with_mesh,
+    PlanarMesh, PullBack, PullBackOptions, QuadField, QuadRule, QuadratureType, Real, Result,
+    ReverseOp, ScatterNumeric, Scatterer, Serial, SurfaceMesh, TagRegistry, TopoDim, Transport,
+    VolumeMesh, VtkWriter, gmsh, local_gpu_index, vtk, with_mesh,
 };
-#[doc(hidden)]
-pub use crate::{CellPoints, QuadratureType};

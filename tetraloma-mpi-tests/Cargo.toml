@@ -115,3 +115,8 @@ required-features = ["mpi"]
 name = "high_order_parallel"
 harness = false
 required-features = ["mpi"]
+
+[[test]]
+name = "facet_rule_permutation"
+harness = false
+required-features = ["mpi"]

@@ -8,8 +8,8 @@
 //!
 //! - [`CoordinateElement`] and [`GeometryBlock`] describe the Lagrange geometry of a cell block
 //!   ([Lagrange geometry]).
-//! - [`QuadRule`], [`FacetQuadRule`] and [`PointSet`] hold quadrature points and weights on the
-//!   reference cells, and tabulate coordinate elements at them ([Quadrature]).
+//! - [`QuadRule`], [`FacetQuadRule`], [`QuadratureType`] and [`PointSet`] hold quadrature points
+//!   and weights on the reference cells, and tabulate coordinate elements at them ([Quadrature]).
 //! - [`physical_points_block`], [`jacobians_block`], [`detj_block`], [`pseudo_inverse_block`],
 //!   [`normals_block`], [`facet_normals_block`] and [`measure_block`] compute the geometric
 //!   factors of one cell block on the device ([Geometric factors]); they return a
@@ -99,6 +99,4 @@ pub use points_jac::{jacobians_block, physical_points_block};
 pub use pull_back::{PullBack, PullBackOptions, pull_back_block};
 pub use rule::QuadRule;
 pub use shape::{FieldShape, JacShape, PinvShape, ScalarShape, VecShape};
-pub use tetraloma_refcell::NodeFamily;
-#[doc(hidden)]
-pub use tetraloma_refcell::QuadratureType;
+pub use tetraloma_refcell::{NodeFamily, QuadratureType};

@@ -83,23 +83,34 @@ assert!((gll.weights[1] - 2.0 / 3.0).abs() < 1e-15);
 
 A mesh may mix cell types, so a device rule in tetraloma
 ([`QuadRule`](../api/tetraloma/struct.QuadRule.html)) holds one point set per cell type.
-`QuadRule::gauss(client, cells, degree)` makes one for the cell types you list, and
-`QuadRule::for_grid(mesh, degree)` one for the cell types of a mesh. `get(cell)` returns the
-point set of one cell type, with its `points()` (flat, $t$ coordinates per point) and
-`weights()`.
+`QuadRule::new(client, cells, degree, kind)` builds a rule of any
+[`QuadratureType`](../api/tetraloma/enum.QuadratureType.html) (`Default`, `Gauss`, `Symmetric` or
+`GaussLobatto`) for the cell types you list; `QuadRule::gauss(client, cells, degree)` is
+equivalent to `QuadRule::new(client, cells, degree, QuadratureType::Gauss)`, and
+`QuadRule::for_grid(mesh, degree)` makes Gauss rules for every cell type of a mesh. `get(cell)`
+returns the point set of one cell type, with its `points()` (flat, $t$ coordinates per point) and
+`weights()`. Tensor rules (`Default`, `Gauss` and `GaussLobatto` on quadrilaterals and hexahedra;
+`Default` and `Gauss` on prisms) record their tensor factors for sum-factorised evaluation.
 
-The example checks the triangle rule of degree 4: it has $3^2 = 9$ points, its weights add up
-to the area $1/2$, and it integrates $\xi_0^2 \xi_1^2$ exactly, to
-$\int_{\hat T} \xi_0^2 \xi_1^2 \, d\xi = 2!\,2!/6! = 1/180$.
+The example builds a `Default` rule of degree 4 on a mixed cell list — giving the 6-point
+symmetric rule on the triangle and the $3 \times 3$ Gauss rule on the quadrilateral — checks that
+the triangle rule integrates $\xi_0^2 \xi_1^2$ exactly to
+$\int_{\hat T} \xi_0^2 \xi_1^2 \, d\xi = 2!\,2!/6! = 1/180$, and inspects a `GaussLobatto` rule
+on the quadrilateral:
 
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let client = cubecl::Device::cpu()?.client();
 
-let rule = QuadRule::<f64, D2>::gauss(&client, &[Cell2::Triangle, Cell2::Quadrilateral], 4)?;
+let rule = QuadRule::<f64, D2>::new(
+    &client,
+    &[Cell2::Triangle, Cell2::Quadrilateral],
+    4,
+    QuadratureType::Default,
+)?;
 let tri = rule.get(Cell2::Triangle)?;
-assert_eq!(tri.len(), 9);
+assert_eq!(tri.len(), 6);
 assert!((tri.weights().iter().sum::<f64>() - 0.5).abs() < 1e-15);
 
 let integral: f64 = tri
@@ -110,10 +121,14 @@ let integral: f64 = tri
     .sum();
 assert!((integral - 1.0 / 180.0).abs() < 1e-15);
 
-// The quadrilateral's rule is the tensor product of two 3-point Gauss rules.
+// The quadrilateral's Default rule is the 3 × 3 tensor Gauss rule; GaussLobatto of degree 3
+// uses 3 × 3 GLL points (including the boundary).
 let quad = rule.get(Cell2::Quadrilateral)?;
 assert_eq!(quad.len(), 9);
 assert!((quad.weights().iter().sum::<f64>() - 1.0).abs() < 1e-15);
+
+let gll = QuadRule::<f64, D2>::new(&client, &[Cell2::Quadrilateral], 3, QuadratureType::GaussLobatto)?;
+assert_eq!(gll.get(Cell2::Quadrilateral)?.len(), 9);
 # Ok(()) }
 ```
 
@@ -125,10 +140,16 @@ other functions.
 ## Facet rules
 
 Boundary integrals and fluxes between cells need points on the facets of a cell. A facet rule
-([`FacetQuadRule`](../api/tetraloma/struct.FacetQuadRule.html)) takes a Gauss rule on each
-facet's own reference cell and maps its points into the coordinates of the cell, facet by facet.
-For each cell type it holds a [`FacetPointSet`](../api/tetraloma/struct.FacetPointSet.html)
-with:
+([`FacetQuadRule`](../api/tetraloma/struct.FacetQuadRule.html)) builds a rule on each facet's own
+reference cell and maps its points into the coordinates of the cell, facet by facet.
+`FacetQuadRule::new(client, cells, degree, kind)` delegates each facet to
+`quadrature_rule(facet_type, degree, kind)` — so `QuadratureType::Default` gives symmetric rules
+on triangular facets for degrees $1\text{–}30$ and Gauss rules on every other facet (covering
+degrees $0\text{–}60$ on all cells), and `QuadratureType::GaussLobatto` works on cells whose facets
+are points, intervals or quadrilaterals. `FacetQuadRule::gauss` is equivalent to
+`FacetQuadRule::new` with `QuadratureType::Gauss`, and `FacetQuadRule::for_grid` builds Gauss
+facet rules for every cell type of a mesh. For each cell type a facet rule holds a
+[`FacetPointSet`](../api/tetraloma/struct.FacetPointSet.html) with:
 
 - `points()`: all facet points as one point set, in cell coordinates, facet-major (the points
   of facet 0 first, then those of facet 1, and so on), with the weights of the facet rules;
@@ -151,7 +172,7 @@ use tetraloma::prelude::*;
 let client = cubecl::Device::cpu()?.client();
 
 // Two Gauss points on each of the triangle's three edges.
-let rule = FacetQuadRule::<f64, D2>::gauss(&client, &[Cell2::Triangle], 3)?;
+let rule = FacetQuadRule::<f64, D2>::new(&client, &[Cell2::Triangle], 3, QuadratureType::Default)?;
 let fps = rule.get(Cell2::Triangle)?;
 assert_eq!(fps.facet_offsets(), &[0, 2, 4, 6]);
 
@@ -166,6 +187,11 @@ for q in 4..6 {
     assert!((fps.reference_normal(q)[1] - r).abs() < 1e-15);
 }
 assert!((w[4] + w[5] - 1.0).abs() < 1e-15);
+
+// On a tetrahedron at degree 4, Default picks the 6-point symmetric rule on each triangular face.
+let tet_facets =
+    FacetQuadRule::<f64, D3>::new(&client, &[Cell3::Tetrahedron], 4, QuadratureType::Default)?;
+assert_eq!(tet_facets.get(Cell3::Tetrahedron)?.facet_offsets(), &[0, 6, 12, 18, 24]);
 # Ok(()) }
 ```
 

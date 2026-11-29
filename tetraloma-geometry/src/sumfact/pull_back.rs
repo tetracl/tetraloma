@@ -52,7 +52,9 @@ use crate::pull_back::{centroid, newton_update};
 ///
 /// # Errors
 ///
-/// `UnsupportedNodeFamily` or `UnsupportedDegree` for an element tetraloma-refcell does not offer.
+/// `UnsupportedNodeFamily` or `UnsupportedDegree` for an element tetraloma-refcell does not offer,
+/// or `UnsupportedDegree` for a quadrilateral or hexahedron above
+/// [`super::MAX_TENSOR_ELEMENT_DEGREE`].
 ///
 /// # Panics
 ///
@@ -74,7 +76,7 @@ pub(crate) fn pull_back_data(
     match cell {
         CellType::Quadrilateral | CellType::Hexahedron => {
             out.extend(
-                permutation(cell, degree, family, &line)?
+                permutation(cell, degree, family)?
                     .into_iter()
                     .map(|k| k as f64),
             );

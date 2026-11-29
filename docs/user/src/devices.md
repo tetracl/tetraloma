@@ -297,7 +297,7 @@ panic that names the valid ones.
 | `TETRALOMA_GEOM_STRATEGY` | `policy`, `direct`, `loops`, `sumfact`, `shared`, `cooperative`, or a list such as `Jacobian=sumfact,Points=loops` | the strategy of the geometric-factor kernels |
 
 The vector size is capped by what the device and the data allow, so a large value is safe. A
-strategy that does not apply to a cell type or rule falls back to `loops`. These settings are
+strategy that does not apply to a cell type, degree or rule falls back to `loops`. These settings are
 meant to change speed; results agree within the rounding tolerances whatever you choose. On the
 CPU runtime, kernels that treat cells or points independently give the same bits at every vector
 size, while sums such as `measure` add their terms in an order that depends on the vector size,

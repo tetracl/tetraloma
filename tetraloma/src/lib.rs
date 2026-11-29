@@ -124,15 +124,15 @@ pub use tetraloma_device::{DeviceBuffer, DeviceCsr, DeviceError, DeviceStrided, 
 pub use tetraloma_dims::{
     Cell1, Cell2, Cell3, CellType, Codim0, Codim1, D0, D1, D2, D3, Dim, EmbeddedIn, TopoDim,
 };
+#[doc(hidden)]
+pub use tetraloma_geometry::CellPoints;
 pub use tetraloma_geometry::{
     BlockFields, CoordinateElement, DeviceGrid, EVector, FacetPointSet, FacetQuadRule, FieldShape,
     GeomLayout, GeometryBlock, JacShape, NodeFamily, OrientationRule, PinvShape, PointSet,
-    PullBack, PullBackOptions, QuadChunk, QuadField, QuadRule, ScalarShape, VecShape, detj_block,
-    facet_normals_block, jacobians_block, measure_block, normals_block, physical_points_block,
-    pseudo_inverse_block, pull_back_block,
+    PullBack, PullBackOptions, QuadChunk, QuadField, QuadRule, QuadratureType, ScalarShape,
+    VecShape, detj_block, facet_normals_block, jacobians_block, measure_block, normals_block,
+    physical_points_block, pseudo_inverse_block, pull_back_block,
 };
-#[doc(hidden)]
-pub use tetraloma_geometry::{CellPoints, QuadratureType};
 pub use tetraloma_parallel::{
     IndexMap, ParallelError, ReverseOp, ScatterNumeric, Scatterer, Transport,
 };

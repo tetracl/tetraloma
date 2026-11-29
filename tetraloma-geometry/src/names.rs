@@ -1,8 +1,8 @@
-//! Static names of cell types and node families in `GridError`s, and the mapping of
-//! `RefCellError` onto `GridError` (ADR-0012).
+//! Static names of cell types, node families and quadrature types in `GridError`s, and the
+//! mapping of `RefCellError` onto `GridError` (ADR-0012; ADR-0081).
 
 use tetraloma_dims::CellType;
-use tetraloma_refcell::{NodeFamily, RefCellError};
+use tetraloma_refcell::{NodeFamily, QuadratureType, RefCellError};
 use tetraloma_topology::GridError;
 
 /// The name of a cell type in errors: its `CellType` variant name.
@@ -28,6 +28,17 @@ fn family_name(family: NodeFamily) -> &'static str {
     }
 }
 
+/// The name of a quadrature rule type in errors.
+fn quadrature_type_name(kind: QuadratureType) -> &'static str {
+    match kind {
+        QuadratureType::Default => "Default",
+        QuadratureType::Gauss => "Gauss",
+        QuadratureType::Symmetric => "Symmetric",
+        QuadratureType::GaussLobatto => "GaussLobatto",
+        _ => "unknown",
+    }
+}
+
 /// `GridError` of an element tetraloma-refcell does not offer.
 ///
 /// # Panics
@@ -40,6 +51,27 @@ pub(crate) fn element_error(e: RefCellError) -> GridError {
             cell: cell_name(cell),
             family: family_name(family),
         },
+        RefCellError::UnsupportedDegree { cell, degree } => GridError::UnsupportedDegree {
+            cell: cell_name(cell),
+            degree,
+        },
+        other => unreachable!("tetraloma-refcell returned {other}"),
+    }
+}
+
+/// `GridError` of a quadrature rule tetraloma-refcell does not offer.
+///
+/// # Panics
+///
+/// On the other `RefCellError`s, which `quadrature_rule` never returns.
+pub(crate) fn quadrature_error(e: RefCellError) -> GridError {
+    match e {
+        RefCellError::UnsupportedQuadratureType { cell, kind } => {
+            GridError::UnsupportedQuadratureType {
+                cell: cell_name(cell),
+                kind: quadrature_type_name(kind),
+            }
+        }
         RefCellError::UnsupportedDegree { cell, degree } => GridError::UnsupportedDegree {
             cell: cell_name(cell),
             degree,
@@ -74,6 +106,38 @@ mod tests {
             GridError::UnsupportedDegree {
                 cell: "Prism",
                 degree: 0
+            }
+        ));
+        for (kind, name) in [
+            (QuadratureType::Default, "Default"),
+            (QuadratureType::Gauss, "Gauss"),
+            (QuadratureType::Symmetric, "Symmetric"),
+            (QuadratureType::GaussLobatto, "GaussLobatto"),
+        ] {
+            let e = quadrature_error(RefCellError::UnsupportedQuadratureType {
+                cell: CellType::Pyramid,
+                kind,
+            });
+            assert!(
+                matches!(
+                    e,
+                    GridError::UnsupportedQuadratureType {
+                        cell: "Pyramid",
+                        kind: k,
+                    } if k == name
+                ),
+                "{kind:?}: {e}"
+            );
+        }
+        let e = quadrature_error(RefCellError::UnsupportedDegree {
+            cell: CellType::Triangle,
+            degree: 61,
+        });
+        assert!(matches!(
+            e,
+            GridError::UnsupportedDegree {
+                cell: "Triangle",
+                degree: 61
             }
         ));
     }

@@ -4,11 +4,12 @@ use cubecl::prelude::Client;
 use tetraloma_device::{DeviceBuffer, Real, check_precision};
 use tetraloma_dims::{CellType, TopoDim};
 use tetraloma_refcell::{
-    QuadratureType, facet_points_to_cell, gauss_rule, reference_facet_normals, sub_entity_types,
+    QuadratureType, facet_points_to_cell, quadrature_rule, reference_facet_normals,
+    sub_entity_types,
 };
 use tetraloma_topology::{GridError, Result};
 
-use crate::names::cell_name;
+use crate::names::{cell_name, quadrature_error};
 use crate::rule::distinct;
 use crate::sumfact::TensorFactors;
 use crate::{DeviceGrid, PointSet};
@@ -47,9 +48,9 @@ pub struct FacetPointSet<F: Real, TD: TopoDim> {
 }
 
 impl<F: Real, TD: TopoDim> FacetPointSet<F, TD> {
-    /// The facet point set of `cell`: Gauss rules of `degree` on its facets, mapped into cell
-    /// coordinates, facet by facet.
-    fn gauss(client: &Client, cell: TD::Cell, degree: u32) -> Result<Self> {
+    /// The facet point set of `cell`: rules of `kind` and `degree` on its facets, mapped into
+    /// cell coordinates, facet by facet.
+    fn new(client: &Client, cell: TD::Cell, degree: u32, kind: QuadratureType) -> Result<Self> {
         let cell_type: CellType = cell.into();
         let td = TD::N;
         let facet_types = sub_entity_types(cell_type, td - 1);
@@ -60,7 +61,7 @@ impl<F: Real, TD: TopoDim> FacetPointSet<F, TD> {
         let mut facet_offsets = Vec::with_capacity(facet_types.len() + 1);
         facet_offsets.push(0);
         for (f, &facet_type) in facet_types.iter().enumerate() {
-            let rule = gauss_rule(facet_type, degree);
+            let rule = quadrature_rule(facet_type, degree, kind).map_err(quadrature_error)?;
             points.extend(facet_points_to_cell(cell_type, f, &rule.points));
             let normal = &facet_normals[f * td..(f + 1) * td];
             for _ in &rule.weights {
@@ -71,12 +72,17 @@ impl<F: Real, TD: TopoDim> FacetPointSet<F, TD> {
         }
         let narrowed: Vec<F> = normals.iter().map(|&x| F::narrow(x)).collect();
         let set = PointSet::new(client, cell, points, weights)?;
-        // The facets of quadrilaterals, hexahedra and prisms carry tensor Gauss rules (on the
-        // prism, triangle × z or edge × z), each mapped along cell axes: the set records one
-        // tensor block per facet (ADR-0042, item 5).
-        let set = match cell_type {
-            CellType::Quadrilateral | CellType::Hexahedron | CellType::Prism => {
-                set.with_tensor(TensorFactors::facets(cell_type, degree))
+        // The facets of quadrilaterals, hexahedra and prisms carry tensor rules (Default, Gauss
+        // and GaussLobatto on quadrilaterals and hexahedra; Default and Gauss on prisms, where
+        // triangle facets use the facet rule × z and quad facets use edge × z), each mapped along
+        // cell axes: the set records one tensor block per facet (ADR-0042, item 5; ADR-0081).
+        let set = match (cell_type, kind) {
+            (
+                CellType::Quadrilateral | CellType::Hexahedron,
+                QuadratureType::Default | QuadratureType::Gauss | QuadratureType::GaussLobatto,
+            )
+            | (CellType::Prism, QuadratureType::Default | QuadratureType::Gauss) => {
+                set.with_tensor(TensorFactors::facets(cell_type, degree, kind)?)
             }
             _ => set,
         };
@@ -178,26 +184,35 @@ impl<F: Real, TD: TopoDim> FacetPointSet<F, TD> {
     }
 }
 
-// Design: "Geometry", "Tabulation and quadrature", Listing B4b.
+// Design: "Geometry", "Tabulation and quadrature", Listing B4b; section 27, Listing Q1; ADR-0081.
 /// A quadrature rule on the facets of the reference cells of one dimension: one
 /// [`FacetPointSet`] per cell type.
 ///
-/// Each facet gets the Gauss rule of its own cell type, mapped into the coordinates of the
-/// cell. Use it for boundary integrals, for fluxes between cells and for facet normals
-/// ([Facet rules], [Facet normals]).
+/// Each facet gets the rule of its own facet cell type, mapped into the coordinates of the cell:
+/// [`FacetQuadRule::new`] selects the rule family via [`QuadratureType`] (`Default` gives
+/// symmetric rules on triangular facets for degrees 1–30 and Gauss rules on all other facets),
+/// while [`FacetQuadRule::gauss`] and [`FacetQuadRule::for_grid`] use Gauss rules. Use it for
+/// boundary integrals, for fluxes between cells and for facet normals ([Facet rules], [Facet
+/// normals]).
 ///
 /// # Example
 ///
 /// ```
-/// use tetraloma_dims::{Cell2, D2};
-/// use tetraloma_geometry::FacetQuadRule;
+/// use tetraloma_dims::{Cell3, D3};
+/// use tetraloma_geometry::{FacetQuadRule, QuadratureType};
 ///
 /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
 /// # let client = tetraloma_testing::test_client();
-/// let rule = FacetQuadRule::<f32, D2>::gauss(&client, &[Cell2::Quadrilateral], 1).unwrap();
-/// let fps = rule.get(Cell2::Quadrilateral).unwrap();
-/// // One point on each of the four edges.
-/// assert_eq!(fps.facet_offsets(), &[0, 1, 2, 3, 4]);
+/// let rule = FacetQuadRule::<f32, D3>::new(
+///     &client,
+///     &[Cell3::Tetrahedron],
+///     4,
+///     QuadratureType::Default,
+/// )
+/// .unwrap();
+/// let fps = rule.get(Cell3::Tetrahedron).unwrap();
+/// // Four triangular faces with 6 symmetric points each.
+/// assert_eq!(fps.facet_offsets(), &[0, 6, 12, 18, 24]);
 /// ```
 ///
 /// [Facet rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#facet-rules
@@ -208,27 +223,69 @@ pub struct FacetQuadRule<F: Real, TD: TopoDim> {
 
 impl<F: Real, TD: TopoDim> FacetQuadRule<F, TD> {
     // Design: section 27 ("Quadrature rules and point sets"), Listing Q1; ADR-0081.
-    // Stub for M13.T0b; implemented and documented in M13.T4.
-    #[doc(hidden)]
+    /// Facet quadrature rules of `kind` and `degree` on every facet of the given cell types.
+    ///
+    /// Each facet delegates to the reference rule of its own facet cell type (so `Default` yields
+    /// symmetric rules on triangular facets for degrees 1–30 and Gauss rules on all other facets,
+    /// covering degrees 0–60 on every cell). A repeated cell type gets one facet point set; the
+    /// sets keep the order of first appearance. The points, weights and reference normals stay on
+    /// the host in f64; the weights and normals are also uploaded to `client`, narrowed to `F`.
+    /// Tensor cells (`Quadrilateral` and `Hexahedron` under `Default`, `Gauss` or `GaussLobatto`;
+    /// `Prism` under `Default` or `Gauss`) record their tensor factors for sum-factorised
+    /// evaluation. See [Facet rules].
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedPrecision` if the client does not support `F`; `UnsupportedQuadratureType` if
+    /// `kind` is not offered on a facet type of one of `cells`; `UnsupportedDegree` if `degree`
+    /// lies outside the supported range of `kind`; allocation and device errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma_dims::{Cell2, D2};
+    /// use tetraloma_geometry::{FacetQuadRule, QuadratureType};
+    ///
+    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// # let client = tetraloma_testing::test_client();
+    /// let rule = FacetQuadRule::<f32, D2>::new(
+    ///     &client,
+    ///     &[Cell2::Quadrilateral],
+    ///     3,
+    ///     QuadratureType::GaussLobatto,
+    /// )
+    /// .unwrap();
+    /// let fps = rule.get(Cell2::Quadrilateral).unwrap();
+    /// // Three Gauss–Lobatto points on each of the four edges.
+    /// assert_eq!(fps.facet_offsets(), &[0, 3, 6, 9, 12]);
+    /// ```
+    ///
+    /// [Facet rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#facet-rules
     pub fn new(
         client: &Client,
         cells: &[TD::Cell],
         degree: u32,
         kind: QuadratureType,
     ) -> Result<Self> {
-        let _ = (client, cells, degree, kind);
-        unimplemented!("pending M13.T4")
+        check_precision::<F>(client)?;
+        let sets = distinct(cells.iter().copied())
+            .into_iter()
+            .map(|cell| FacetPointSet::new(client, cell, degree, kind))
+            .collect::<Result<_>>()?;
+        Ok(Self { sets })
     }
 
     /// Gauss rules of `degree` on every facet of the given cell types.
     ///
-    /// A repeated cell type gets one facet point set; the sets keep the order of first
-    /// appearance. The points, weights and reference normals stay on the host in f64; the
-    /// weights and normals are also uploaded to `client`, narrowed to `F`. See [Facet rules].
+    /// Equivalent to [`FacetQuadRule::new`] with [`QuadratureType::Gauss`], for degrees 0–60. A
+    /// repeated cell type gets one facet point set; the sets keep the order of first appearance.
+    /// The points, weights and reference normals stay on the host in f64; the weights and normals
+    /// are also uploaded to `client`, narrowed to `F`. See [Facet rules].
     ///
     /// # Errors
     ///
-    /// `UnsupportedPrecision` if the client does not support `F`; allocation and device errors.
+    /// `UnsupportedPrecision` if the client does not support `F`; `UnsupportedDegree` if `degree`
+    /// exceeds 60; allocation and device errors.
     ///
     /// # Example
     ///
@@ -246,12 +303,7 @@ impl<F: Real, TD: TopoDim> FacetQuadRule<F, TD> {
     ///
     /// [Facet rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#facet-rules
     pub fn gauss(client: &Client, cells: &[TD::Cell], degree: u32) -> Result<Self> {
-        check_precision::<F>(client)?;
-        let sets = distinct(cells.iter().copied())
-            .into_iter()
-            .map(|cell| FacetPointSet::gauss(client, cell, degree))
-            .collect::<Result<_>>()?;
-        Ok(Self { sets })
+        Self::new(client, cells, degree, QuadratureType::Gauss)
     }
 
     /// Facet rules of `degree` for every cell type of `grid`'s cell blocks, on the grid's
