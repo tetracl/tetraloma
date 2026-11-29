@@ -1,0 +1,28 @@
+{
+  "triangle.dat": {
+    "source": "https://github.com/OptimalDesignLab/SummationByParts.jl",
+    "commit": "9d2a6e7aa8a34d18e568a60052870307ac9d6321",
+    "upstream_path": "pi_quadrature_data/tri/compact",
+    "degrees": [
+      1,
+      30
+    ],
+    "licence": "MIT",
+    "license_file": "LICENSE-SummationByParts.md",
+    "citation": "Z. Worku, J. Hicken, and D. Zingg, \"Quadrature Rules on Triangles and Tetrahedra for Multidimensional Summation-By-Parts Operators\", arXiv:2311.15576 (2024).",
+    "sha256": "701e0e0a63eb46461c2ce7da1104fb7e201371bcd701d3bbc0e0d2c236b77bfe"
+  },
+  "tetrahedron.dat": {
+    "source": "https://github.com/OptimalDesignLab/SummationByParts.jl",
+    "commit": "9d2a6e7aa8a34d18e568a60052870307ac9d6321",
+    "upstream_path": "pi_quadrature_data/tet/compact",
+    "degrees": [
+      1,
+      30
+    ],
+    "licence": "MIT",
+    "license_file": "LICENSE-SummationByParts.md",
+    "citation": "Z. Worku, J. Hicken, and D. Zingg, \"Quadrature Rules on Triangles and Tetrahedra for Multidimensional Summation-By-Parts Operators\", arXiv:2311.15576 (2024).",
+    "sha256": "8c3291b625fa89622a4c5e7f1717dc8c8518d4a687a27770b75385f5565741e5"
+  }
+}
