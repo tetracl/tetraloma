@@ -26,10 +26,12 @@ pub enum Factor1d {
     /// of degree `d` has `d + 1` basis functions; at degree 0 this is the single constant
     /// function `1`.
     NodalH1(NodeFamily),
-    /// Endpoint evaluations at `0` and `1` plus interior Legendre moments up to degree `d − 2`
-    /// (in interval DOF order: endpoints `0` and `1` first, then the `d − 1` interior moments),
-    /// used in the continuous directions of tensor-product H(curl) and H(div) elements. A factor
-    /// of degree `d` (`1..=20`) spans `P_d` on `[0, 1]` and has `d + 1` basis functions.
+    /// Endpoint evaluations at `0` and `1` plus interior moments against the L²-orthonormal
+    /// Legendre basis of `P_{d − 2}` on `[0, 1]` in ascending degree (the
+    /// [`Factor1d::LegendreL2`] basis of degree `d − 2`, in interval DOF order: endpoints `0` and
+    /// `1` first, then the `d − 1` interior moments), used in the continuous directions of
+    /// tensor-product H(curl) and H(div) elements. A factor of degree `d` (`1..=20`) spans `P_d`
+    /// on `[0, 1]` and has `d + 1` basis functions.
     MomentH1,
     /// Orthonormal Legendre basis on `[0, 1]` with integral-moment DOFs. A factor of degree `d`
     /// spans the 1D polynomials of degree at most `d` (`P_d`) and has `d + 1` basis functions.
@@ -857,6 +859,20 @@ mod tests {
 
     #[test]
     fn moment_h1_values_dual_identity_and_reproduction() {
+        // Keep MOMENT_H1_MAX_DEGREE tied to layout.rs's tensor-cell degree limits.
+        assert_eq!(
+            crate::layout::hcurl_hdiv_max_degree(CellType::Quadrilateral),
+            Some(MOMENT_H1_MAX_DEGREE)
+        );
+        assert_eq!(
+            crate::layout::hcurl_hdiv_max_degree(CellType::Hexahedron),
+            Some(MOMENT_H1_MAX_DEGREE)
+        );
+        assert_eq!(
+            crate::layout::lagrange_max_degree(CellType::Interval),
+            Some(MOMENT_H1_MAX_DEGREE)
+        );
+
         let test_pts = [0.0, 0.13, 0.37, 0.5, 0.71, 0.89, 1.0];
         let npts = test_pts.len();
 

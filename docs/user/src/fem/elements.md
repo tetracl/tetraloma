@@ -332,8 +332,9 @@ and a 1D tabulator:
   factor of degree $d$ has $d + 1$ basis functions: `NodalH1(family)` gives the 1D Lagrange basis
   in interval DOF order (endpoints first, or the constant $1$ at degree $0$), `MomentH1` gives the
   1D endpoint-plus-moment basis on $[0, 1]$ for $d = 1\text{–}20$ (endpoint evaluations at $0$ and
-  $1$ first, followed by $d - 1$ interior Legendre moments against $\mathcal P_{d - 2}$, used in
-  the continuous directions of tensor-product $H(\mathrm{curl})$ and $H(\mathrm{div})$ elements),
+  $1$ first, followed by $d - 1$ interior moments against the $L^2$-orthonormal Legendre basis of
+  $\mathcal P_{d - 2}$ on $[0, 1]$ in ascending degree—the `LegendreL2` basis of degree $d - 2$—used
+  in the continuous directions of tensor-product $H(\mathrm{curl})$ and $H(\mathrm{div})$ elements),
   and `LegendreL2` gives the 1D $L^2$-orthonormal Legendre basis spanning $\mathcal P_d$ on
   $[0, 1]$.
 - `lexicographic[component][tensor_index]` maps each x-fastest multi-index
