@@ -128,7 +128,6 @@ fn check_all<F: Real>(client: &Client) {
 }
 
 #[test]
-#[ignore = "pending M13.T5"]
 fn matches_physical_points_of_permuted_cell() {
     for_each_precision!(client(), check_all);
 }
