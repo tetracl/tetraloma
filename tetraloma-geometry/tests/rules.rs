@@ -885,7 +885,9 @@ fn degree_above_tensor_element_cap<F: Real>(client: &Client) {
     // Surface mesh of geometry degree 21: initial normal is +z, so Towards(0.5, 0.5, -1) requires
     // orient (integrating at Gauss degree 3p = 63 > 60) to flip the cell to n_z = -1.
     let nodes_3d: Vec<f64> = nodes_2d
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], 0.0])
         .collect();
     let mut surf = tetraloma::MeshBuilder::<F, D2, D3>::new(client)
