@@ -462,18 +462,20 @@ mod tests {
     #[test]
     fn quadrature_rule_error_cases() {
         for cell in CELLS {
-            assert_eq!(
-                quadrature_rule(cell, 61, QuadratureType::Default),
-                Err(RefCellError::UnsupportedDegree { cell, degree: 61 })
-            );
-            assert_eq!(
-                quadrature_rule(cell, 61, QuadratureType::Gauss),
-                Err(RefCellError::UnsupportedDegree { cell, degree: 61 })
-            );
+            for degree in [61, u32::MAX] {
+                assert_eq!(
+                    quadrature_rule(cell, degree, QuadratureType::Default),
+                    Err(RefCellError::UnsupportedDegree { cell, degree })
+                );
+                assert_eq!(
+                    quadrature_rule(cell, degree, QuadratureType::Gauss),
+                    Err(RefCellError::UnsupportedDegree { cell, degree })
+                );
+            }
         }
 
         for cell in [CellType::Point, CellType::Triangle, CellType::Tetrahedron] {
-            for degree in [0, 31, 60] {
+            for degree in [0, 31, 60, u32::MAX] {
                 assert_eq!(
                     quadrature_rule(cell, degree, QuadratureType::Symmetric),
                     Err(RefCellError::UnsupportedDegree { cell, degree })
@@ -487,7 +489,7 @@ mod tests {
             CellType::Prism,
             CellType::Pyramid,
         ] {
-            for degree in [0, 5, 31] {
+            for degree in [0, 5, 31, u32::MAX] {
                 assert_eq!(
                     quadrature_rule(cell, degree, QuadratureType::Symmetric),
                     Err(RefCellError::UnsupportedQuadratureType {
@@ -504,10 +506,12 @@ mod tests {
             CellType::Quadrilateral,
             CellType::Hexahedron,
         ] {
-            assert_eq!(
-                quadrature_rule(cell, 80, QuadratureType::GaussLobatto),
-                Err(RefCellError::UnsupportedDegree { cell, degree: 80 })
-            );
+            for degree in [80, u32::MAX] {
+                assert_eq!(
+                    quadrature_rule(cell, degree, QuadratureType::GaussLobatto),
+                    Err(RefCellError::UnsupportedDegree { cell, degree })
+                );
+            }
         }
         for cell in [
             CellType::Triangle,
@@ -515,7 +519,7 @@ mod tests {
             CellType::Prism,
             CellType::Pyramid,
         ] {
-            for degree in [0, 5, 80] {
+            for degree in [0, 5, 80, u32::MAX] {
                 assert_eq!(
                     quadrature_rule(cell, degree, QuadratureType::GaussLobatto),
                     Err(RefCellError::UnsupportedQuadratureType {
@@ -626,42 +630,39 @@ mod tests {
     }
 
     #[test]
-    fn quadrature_rule_is_deterministic() {
-        // Recomputed rules (`Gauss`, `GaussLobatto`) produce bitwise identical results on
-        // repeated calls, and `Symmetric` / `GaussLobatto` pin golden endpoint/orbit coordinates.
-        let recomputed = [
-            (CellType::Point, 5, QuadratureType::Default),
-            (CellType::Hexahedron, 11, QuadratureType::GaussLobatto),
-            (CellType::Pyramid, 8, QuadratureType::Gauss),
-            (CellType::Prism, 7, QuadratureType::Default),
-        ];
-        for (cell, degree, kind) in recomputed {
-            let a = quadrature_rule(cell, degree, kind).unwrap();
-            let b = quadrature_rule(cell, degree, kind).unwrap();
-            assert_eq!(a.points.len(), b.points.len());
-            assert_eq!(a.weights.len(), b.weights.len());
-            for (x, y) in a.points.iter().zip(&b.points) {
-                assert_eq!(x.to_bits(), y.to_bits());
-            }
-            for (x, y) in a.weights.iter().zip(&b.weights) {
-                assert_eq!(x.to_bits(), y.to_bits());
-            }
-        }
-
-        // Golden check on `Symmetric` through `quadrature_rule` (full independent re-parse and
-        // all orbit kinds are pinned in `symmetric::tests`).
+    fn quadrature_rule_matches_golden_order_and_values() {
+        // Golden check on `Symmetric` through `quadrature_rule` (all orbit kinds are pinned
+        // bitwise in `symmetric::tests::parse_table_pins_orbit_expansion_order`).
         let tri = quadrature_rule(CellType::Triangle, 6, QuadratureType::Symmetric).unwrap();
         assert_eq!(tri.points[0].to_bits(), 0.06308901449150225_f64.to_bits());
         assert_eq!(
             tri.points[tri.points.len() - 1].to_bits(),
             0.6365024991213987_f64.to_bits()
         );
-        let gll = quadrature_rule(CellType::Interval, 3, QuadratureType::GaussLobatto).unwrap();
-        assert_eq!(
-            gll.points.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-            [0.0_f64.to_bits(), 0.5_f64.to_bits(), 1.0_f64.to_bits()]
-        );
-        assert_eq!(gll.weights[0].to_bits(), (1.0_f64 / 6.0).to_bits());
-        assert_eq!(gll.weights[2].to_bits(), (1.0_f64 / 6.0).to_bits());
+
+        // Non-trivial GLL interior nodes and weights (n = 12, degree 21), checked against
+        // independent Basix reference values to 1e-15 plus exact bitwise mirror symmetry.
+        let gll = quadrature_rule(CellType::Interval, 21, QuadratureType::GaussLobatto).unwrap();
+        assert_eq!(gll.weights.len(), 12);
+        assert!((gll.points[1] - 0.027550363888559026).abs() <= 1e-15);
+        assert!((gll.weights[1] - 0.045842258706598235).abs() <= 1e-15);
+        assert!((gll.points[5] - 0.4317235335725363).abs() <= 1e-15);
+        assert!((gll.weights[5] - 0.13570262045534812).abs() <= 1e-15);
+        for i in 0..12 {
+            assert_eq!(
+                gll.points[i].to_bits(),
+                (1.0 - gll.points[11 - i]).to_bits()
+            );
+            assert_eq!(gll.weights[i].to_bits(), gll.weights[11 - i].to_bits());
+        }
+
+        // Non-trivial collapsed-Gauss rule on the pyramid (degree 5, m = 3), checked against an
+        // independent 50-digit Gauss–Legendre × Gauss–Jacobi(2, 0) reference.
+        let pyr = quadrature_rule(CellType::Pyramid, 5, QuadratureType::Gauss).unwrap();
+        assert_eq!(pyr.weights.len(), 27);
+        assert!((pyr.points[0] - 0.10447511730348066).abs() <= 1e-15);
+        assert!((pyr.points[1] - 0.10447511730348066).abs() <= 1e-15);
+        assert!((pyr.points[2] - 0.07299402407314973).abs() <= 1e-15);
+        assert!((pyr.weights[0] - 0.012124719217969647).abs() <= 1e-15);
     }
 }

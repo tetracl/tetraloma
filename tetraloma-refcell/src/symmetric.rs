@@ -72,7 +72,12 @@ fn parse_table(src: &str, is_tet: bool) -> Result<ExpandedTable, String> {
             let deg: u32 = deg_tok
                 .parse()
                 .map_err(|_| format!("line {lineno}: invalid degree {deg_tok:?}"))?;
-            if deg != expected_degree || deg > MAX_DEGREE {
+            if deg > MAX_DEGREE {
+                return Err(format!(
+                    "line {lineno}: degree {deg} exceeds maximum {MAX_DEGREE}"
+                ));
+            }
+            if deg != expected_degree {
                 return Err(format!(
                     "line {lineno}: expected degree {expected_degree}, found {deg}"
                 ));
@@ -257,23 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_table_is_deterministic_and_pins_orbit_expansion_order() {
-        for (src, is_tet) in [(TRIANGLE_TABLE, false), (TETRAHEDRON_TABLE, true)] {
-            let a = parse_table(src, is_tet).unwrap();
-            let b = parse_table(src, is_tet).unwrap();
-            assert_eq!(a.len(), b.len());
-            for ((ap, aw), (bp, bw)) in a.iter().zip(&b) {
-                assert_eq!(ap.len(), bp.len());
-                assert_eq!(aw.len(), bw.len());
-                for (x, y) in ap.iter().zip(bp) {
-                    assert_eq!(x.to_bits(), y.to_bits());
-                }
-                for (x, y) in aw.iter().zip(bw) {
-                    assert_eq!(x.to_bits(), y.to_bits());
-                }
-            }
-        }
-
+    fn parse_table_pins_orbit_expansion_order() {
         // Pin first and last expanded points/weights across all orbit kinds:
         // Triangle d=1 (S1) and d=6 (S21 + S111).
         let (p1, w1) = triangle_rule(1);
@@ -353,6 +342,11 @@ mod tests {
         assert!(parse_table("degree 1\nS99 1.0\n", false).is_err());
         assert!(parse_table("degree 1\nS21 0.1\n", false).is_err());
         assert!(parse_table("degree 1\nS1 NaN\n", false).is_err());
+        assert!(
+            parse_table("degree 31\nS1 1.0\n", false)
+                .unwrap_err()
+                .contains("exceeds maximum")
+        );
         assert!(parse_table("degree 1\nS1 1.0\n", true).is_err()); // missing degrees 2..=30
     }
 }
