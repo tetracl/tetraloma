@@ -360,7 +360,7 @@ impl Element {
                         key,
                         dofs.dim,
                         &dofs.entity_dofs,
-                        |pts| tensor::tabulate_lagrange(key.cell, dofs.dim, &tf, pts, 0),
+                        |pts| tensor::tabulate_tensor(key.cell, dofs.dim, &tf, pts, 0),
                     )?;
                     Ok(Self {
                         key,
@@ -686,7 +686,7 @@ impl Element {
                 .tensor_factors
                 .as_ref()
                 .expect("non-tensor element coefficients are initialised eagerly");
-            tensor::assemble_lagrange_coefficients(self.key, tf)
+            tensor::assemble_coefficients(self.key, self.dim, tf)
         })
     }
 
@@ -727,7 +727,7 @@ impl Element {
         nderivs: u32,
     ) -> Result<ElementTabulation, ElementError> {
         if let Some(tf) = &self.tensor_factors {
-            tensor::tabulate_lagrange(self.key.cell, self.dim, tf, points, nderivs)
+            tensor::tabulate_tensor(self.key.cell, self.dim, tf, points, nderivs)
         } else {
             ciarlet::tabulate_from_coefficients(
                 self.key.cell,
@@ -802,7 +802,7 @@ impl Element {
                 .tensor_factors
                 .as_ref()
                 .expect("non-tensor element interpolation_matrix is initialised eagerly");
-            tensor::assemble_lagrange_interpolation_matrix(self.key, self.dim)
+            tensor::assemble_interpolation_matrix(self.key, self.dim)
         })
     }
 

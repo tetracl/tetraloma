@@ -21,7 +21,6 @@ pub(crate) fn lagrange_max_degree(cell: CellType) -> Option<u32> {
 
 /// Maximum supported degree for `Family::N1curl` and `Family::RaviartThomas` on `cell`, or `None`
 /// for cells that do not offer those families.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn hcurl_hdiv_max_degree(cell: CellType) -> Option<u32> {
     match cell {
         CellType::Triangle | CellType::Tetrahedron => Some(15),
