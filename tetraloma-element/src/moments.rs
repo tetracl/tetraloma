@@ -15,7 +15,6 @@ use crate::transform::apply_generator;
 use crate::{Family, Generator};
 
 /// One sub-entity's moment functional block.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) struct EntityMoments {
     /// Number of interior DOFs (`n_e`) on this sub-entity.
     pub(crate) num_dofs: usize,
@@ -199,7 +198,6 @@ fn interior_moments(cell: CellType, family: Family, degree: u32) -> EntityMoment
 
 /// Builds the moment functional block `(points, weights)` for sub-entity `(d, e)` of `cell`
 /// under `family` (`N1curl` or `RaviartThomas`) and `degree`, optionally reoriented by `generator`.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn entity_moments(
     cell: CellType,
     family: Family,
@@ -357,7 +355,6 @@ pub(crate) fn entity_moments(
 
 /// Builds all per-entity moment functional blocks for `(family, cell, degree)` in ascending
 /// `(d, e)` order (matching `layout::build_hcurl_hdiv_layout`).
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn all_entity_moments(
     family: Family,
     cell: CellType,
@@ -374,7 +371,6 @@ pub(crate) fn all_entity_moments(
 }
 
 /// Concatenates the sample points of all non-empty functional blocks in `[m][tdim]` order.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn collect_interpolation_points(blocks: &[EntityMoments]) -> Vec<f64> {
     let total_len: usize = blocks
         .iter()
@@ -392,7 +388,6 @@ pub(crate) fn collect_interpolation_points(blocks: &[EntityMoments]) -> Vec<f64>
 
 /// Assembles the flat `(interpolation_points, interpolation_matrix)` (`[m][tdim]` and
 /// `[dim][m][tdim]`) from per-entity functional blocks.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn assemble_interpolation_from_blocks(
     td: usize,
     dim: usize,
@@ -424,7 +419,6 @@ pub(crate) fn assemble_interpolation_from_blocks(
 }
 
 /// Assembles the flat `[dim][m][tdim]` interpolation matrix on demand for lazy caching.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn assemble_interpolation_matrix(
     family: Family,
     cell: CellType,
