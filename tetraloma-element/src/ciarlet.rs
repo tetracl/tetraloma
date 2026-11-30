@@ -489,9 +489,9 @@ pub(crate) fn tabulate_from_coefficients(
     })
 }
 
-/// Tabulates only the basis functions listed in `dofs` (values only, `nderivs == 0`) from
-/// `coefficients` (`[dim][component][polyset]`), returning `[point][dof_idx][component]` where
-/// `dof_idx` indexes `dofs`.
+/// Tabulates only the distinct basis functions listed in `dofs` (values only, `nderivs == 0`)
+/// from `coefficients` (`[dim][component][polyset]`), returning `[point][dof_idx][component]`
+/// where `dof_idx` indexes `dofs`.
 #[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn tabulate_dofs_from_coefficients(
     cell: CellType,
@@ -515,11 +515,17 @@ pub(crate) fn tabulate_dofs_from_coefficients(
         "tabulate_dofs_from_coefficients: expected {dim} x {value_size} x {n_poly} coefficients, got {}",
         coefficients.len()
     );
+    let mut seen = vec![false; dim];
     for &dof in dofs {
         assert!(
             dof < dim,
             "tabulate_dofs_from_coefficients: dof {dof} out of range for dim {dim}"
         );
+        assert!(
+            !seen[dof],
+            "tabulate_dofs_from_coefficients: duplicate dof {dof}"
+        );
+        seen[dof] = true;
     }
     let n_dofs = dofs.len();
     if num_points == 0 || n_dofs == 0 {
@@ -1264,5 +1270,35 @@ mod tests {
                 }))
             );
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate dof")]
+    fn tabulate_dofs_from_coefficients_rejects_duplicate_dof() {
+        let coeffs = identity(3);
+        let _ = tabulate_dofs_from_coefficients(
+            CellType::Triangle,
+            1,
+            3,
+            1,
+            &coeffs,
+            &[1, 1],
+            &[0.1, 0.2],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn tabulate_dofs_from_coefficients_rejects_out_of_range_dof() {
+        let coeffs = identity(3);
+        let _ = tabulate_dofs_from_coefficients(
+            CellType::Triangle,
+            1,
+            3,
+            1,
+            &coeffs,
+            &[3],
+            &[0.1, 0.2],
+        );
     }
 }

@@ -19,9 +19,10 @@ use crate::{
 /// within `SIGNED_PERM_TOL` of `0`).
 ///
 /// Tight enough to reject any genuinely dense transformation block, while staying well above
-/// rounding error across all supported Lagrange, `N1curl` and `RaviartThomas` elements with
-/// sub-entity DOFs (up to degree 20 on quadrilaterals and hexahedra, degree 15 on triangles,
-/// tetrahedra and prisms, and degree 8 on pyramids).
+/// rounding error across all supported elements with sub-entity DOFs (`Lagrange` up to degree 20
+/// on quadrilaterals and hexahedra, degree 15 on triangles, tetrahedra and prisms, and degree 8 on
+/// pyramids; `N1curl` and `RaviartThomas` up to degree 15 on triangles and tetrahedra and
+/// degree 20 on quadrilaterals and hexahedra).
 const SIGNED_PERM_TOL: f64 = 1e-9;
 
 /// All five `(sub-entity type, generator)` pairs defined by Appendix A.6.
@@ -289,7 +290,11 @@ where
     let td = tdim(key.cell);
     let blk = entity_moments(key.cell, key.family, key.degree, ed, e, Some(generator));
     let n = dofs.len();
-    debug_assert_eq!(blk.num_dofs, n);
+    assert_eq!(
+        blk.num_dofs, n,
+        "compute_moment_matrix: moment block for {key:?} ({ed}, {e}) has {} DOFs, expected {n}",
+        blk.num_dofs
+    );
     let m_e = blk.points.len() / td;
     let tab = tabulate_dofs(dofs, &blk.points)?;
     debug_assert_eq!(tab.len(), m_e * n * td);
@@ -355,7 +360,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use tetraloma_dims::CellType;
     use tetraloma_refcell::{
         NodeFamily, lagrange_entity_nodes, lagrange_points, sub_entity_types, tdim,
@@ -674,11 +679,143 @@ mod tests {
         }
     }
 
+    fn check_hcurl_hdiv_fixture(fx: &VectorFixture) {
+        const TOL: f64 = 1e-12;
+        let key = fx.key;
+        let (family, cell, degree) = (key.family, key.cell, key.degree);
+        let td = tdim(cell);
+        let want_kind = if cell == CellType::Tetrahedron && degree >= 2 {
+            TransformationKind::Dense
+        } else {
+            TransformationKind::SignedPermutation
+        };
+        assert_eq!(fx.transforms.kind, want_kind, "{key:?}");
+
+        for (entity, generator) in [
+            (CellType::Point, Generator::Reversal),
+            (CellType::Interval, Generator::Rotation),
+            (CellType::Interval, Generator::Reflection),
+            (CellType::Triangle, Generator::Reversal),
+            (CellType::Quadrilateral, Generator::Reversal),
+            (cell, Generator::Rotation),
+        ] {
+            assert!(fx.transforms.get(entity, generator).is_none(), "{key:?}");
+        }
+
+        // Edge reversal: SignedPermutation and Rev^2 = I when edges carry DOFs.
+        let edge_bt = fx.transforms.get(CellType::Interval, Generator::Reversal);
+        if family == Family::N1curl || td == 2 {
+            let bt = edge_bt.expect("edge DOFs have Reversal transform");
+            assert!(matches!(bt, BaseTransformation::SignedPermutation { .. }));
+            let (n, rev) = bt_to_matrix(bt);
+            assert_mat_near(
+                &format!("{key:?} Rev^2"),
+                &mat_pow(&rev, n, 2),
+                &crate::ciarlet::identity(n),
+                TOL,
+            );
+        } else {
+            assert!(edge_bt.is_none(), "{key:?}: 3D RT has no edge DOFs");
+        }
+
+        // 3D faces: dihedral/symmetric group relations R^k = I, S^2 = I, (RS)^2 = I.
+        if td == 3 {
+            let (face_ty, order) = if cell == CellType::Tetrahedron {
+                (CellType::Triangle, 3)
+            } else {
+                (CellType::Quadrilateral, 4)
+            };
+            let pair = (
+                fx.transforms.get(face_ty, Generator::Rotation),
+                fx.transforms.get(face_ty, Generator::Reflection),
+            );
+            if family == Family::RaviartThomas || degree >= 2 {
+                let (bt_r, bt_s) = (pair.0.unwrap(), pair.1.unwrap());
+                if face_ty == CellType::Quadrilateral || degree == 1 {
+                    assert!(matches!(bt_r, BaseTransformation::SignedPermutation { .. }));
+                    assert!(matches!(bt_s, BaseTransformation::SignedPermutation { .. }));
+                } else {
+                    assert!(matches!(bt_r, BaseTransformation::Dense { .. }));
+                }
+                let ((n, r), (ns, s)) = (bt_to_matrix(bt_r), bt_to_matrix(bt_s));
+                assert_eq!(n, ns);
+                let id = crate::ciarlet::identity(n);
+                let rs = mat_mul(&r, &s, n);
+                assert_mat_near(
+                    &format!("{key:?} R^{order}"),
+                    &mat_pow(&r, n, order),
+                    &id,
+                    TOL,
+                );
+                assert_mat_near(&format!("{key:?} S^2"), &mat_pow(&s, n, 2), &id, TOL);
+                assert_mat_near(&format!("{key:?} (RS)^2"), &mat_pow(&rs, n, 2), &id, TOL);
+            } else {
+                assert!(pair.0.is_none() && pair.1.is_none());
+            }
+        }
+
+        // Invariance across every sub-entity of the same type on the cell (for SignedPermutation
+        // the representative entity also checks raw vs classified to 1e-12; for Dense the
+        // non-representative entities verify invariance across all faces).
+        for (entity, generator) in ENTITY_GENERATORS {
+            let Some(want_bt) = fx.transforms.get(entity, generator) else {
+                continue;
+            };
+            let ed = tdim(entity);
+            let (_, want_mat) = bt_to_matrix(want_bt);
+            for (e, &ty) in sub_entity_types(cell, ed).iter().enumerate() {
+                if ty != entity {
+                    continue;
+                }
+                let got = compute_moment_matrix(
+                    key,
+                    ed,
+                    e,
+                    &fx.entity_dofs[ed][e],
+                    generator,
+                    &|d, p| fx.tabulate_dofs(d, p),
+                )
+                .unwrap();
+                assert_mat_near(
+                    &format!("{key:?} ({entity:?} e={e}, {generator:?})"),
+                    &got,
+                    &want_mat,
+                    TOL,
+                );
+            }
+        }
+    }
+
+    /// Verifies classification, group relations and sub-entity invariance for a pre-built simplex
+    /// vector element (reused by `simplex::tests` at `p = 12, 15` to avoid repeating LU solves).
+    pub(crate) fn verify_simplex_transforms(
+        key: ElementKey,
+        dim: usize,
+        entity_dofs: &[Vec<Vec<usize>>],
+        coeffs: &[f64],
+    ) {
+        let td = tdim(key.cell);
+        let transforms = build_hcurl_hdiv_transformations(key, entity_dofs, |dofs, pts| {
+            crate::ciarlet::tabulate_dofs_from_coefficients(
+                key.cell, key.degree, dim, td, coeffs, dofs, pts,
+            )
+        })
+        .unwrap();
+        let fx = VectorFixture {
+            key,
+            dim,
+            entity_dofs: entity_dofs.to_vec(),
+            transforms,
+            basis: VecBasis::Simplex(coeffs.to_vec()),
+        };
+        check_hcurl_hdiv_fixture(&fx);
+    }
+
     #[test]
     fn hcurl_hdiv_classification_group_relations_and_entity_invariance() {
-        const TOL: f64 = 1e-12;
-        // Include high/maximum degrees (p = 15 on Tri, p = 20 on Quad/Hex including NCE_20's
-        // 760-column face path, and p = 10 on Tet to keep unit-test runtime fast).
+        // High/maximum degrees: p = 15 on Tri, p = 20 on Quad/Hex (including NCE_20's 760-column
+        // face path); Tet p = 12 and p = 15 are verified via `verify_simplex_transforms` inside
+        // `simplex::tests::simplex_high_degree_validation_p12_and_p15_without_flat_matrix`.
         let cases: &[(CellType, &[u32])] = &[
             (CellType::Triangle, &[1, 2, 3, 4, 15]),
             (CellType::Quadrilateral, &[1, 2, 3, 4, 20]),
@@ -688,119 +825,10 @@ mod tests {
 
         for family in [Family::N1curl, Family::RaviartThomas] {
             for &(cell, degrees) in cases {
-                let td = tdim(cell);
                 for &degree in degrees {
-                    let key = hcurl_hdiv_key(family, cell, degree);
-                    let fx = VectorFixture::build(key);
-                    let want_kind = if cell == CellType::Tetrahedron && degree >= 2 {
-                        TransformationKind::Dense
-                    } else {
-                        TransformationKind::SignedPermutation
-                    };
-                    assert_eq!(fx.transforms.kind, want_kind, "{key:?}");
-
-                    for (entity, generator) in [
-                        (CellType::Point, Generator::Reversal),
-                        (CellType::Interval, Generator::Rotation),
-                        (CellType::Interval, Generator::Reflection),
-                        (CellType::Triangle, Generator::Reversal),
-                        (CellType::Quadrilateral, Generator::Reversal),
-                        (cell, Generator::Rotation),
-                    ] {
-                        assert!(fx.transforms.get(entity, generator).is_none(), "{key:?}");
-                    }
-
-                    // Edge reversal: SignedPermutation and Rev^2 = I when edges carry DOFs.
-                    let edge_bt = fx.transforms.get(CellType::Interval, Generator::Reversal);
-                    if family == Family::N1curl || td == 2 {
-                        let bt = edge_bt.expect("edge DOFs have Reversal transform");
-                        assert!(matches!(bt, BaseTransformation::SignedPermutation { .. }));
-                        let (n, rev) = bt_to_matrix(bt);
-                        assert_mat_near(
-                            &format!("{key:?} Rev^2"),
-                            &mat_pow(&rev, n, 2),
-                            &crate::ciarlet::identity(n),
-                            TOL,
-                        );
-                    } else {
-                        assert!(edge_bt.is_none(), "{key:?}: 3D RT has no edge DOFs");
-                    }
-
-                    // 3D faces: dihedral/symmetric group relations R^k = I, S^2 = I, (RS)^2 = I.
-                    if td == 3 {
-                        let (face_ty, order) = if cell == CellType::Tetrahedron {
-                            (CellType::Triangle, 3)
-                        } else {
-                            (CellType::Quadrilateral, 4)
-                        };
-                        let pair = (
-                            fx.transforms.get(face_ty, Generator::Rotation),
-                            fx.transforms.get(face_ty, Generator::Reflection),
-                        );
-                        if family == Family::RaviartThomas || degree >= 2 {
-                            let (bt_r, bt_s) = (pair.0.unwrap(), pair.1.unwrap());
-                            if face_ty == CellType::Quadrilateral || degree == 1 {
-                                assert!(matches!(
-                                    bt_r,
-                                    BaseTransformation::SignedPermutation { .. }
-                                ));
-                                assert!(matches!(
-                                    bt_s,
-                                    BaseTransformation::SignedPermutation { .. }
-                                ));
-                            } else {
-                                assert!(matches!(bt_r, BaseTransformation::Dense { .. }));
-                            }
-                            let ((n, r), (ns, s)) = (bt_to_matrix(bt_r), bt_to_matrix(bt_s));
-                            assert_eq!(n, ns);
-                            let id = crate::ciarlet::identity(n);
-                            let rs = mat_mul(&r, &s, n);
-                            assert_mat_near(
-                                &format!("{key:?} R^{order}"),
-                                &mat_pow(&r, n, order),
-                                &id,
-                                TOL,
-                            );
-                            assert_mat_near(&format!("{key:?} S^2"), &mat_pow(&s, n, 2), &id, TOL);
-                            assert_mat_near(
-                                &format!("{key:?} (RS)^2"),
-                                &mat_pow(&rs, n, 2),
-                                &id,
-                                TOL,
-                            );
-                        } else {
-                            assert!(pair.0.is_none() && pair.1.is_none());
-                        }
-                    }
-
-                    // Invariance across every sub-entity of the same type on the cell.
-                    for (entity, generator) in ENTITY_GENERATORS {
-                        let Some(want_bt) = fx.transforms.get(entity, generator) else {
-                            continue;
-                        };
-                        let ed = tdim(entity);
-                        let (_, want_mat) = bt_to_matrix(want_bt);
-                        for (e, &ty) in sub_entity_types(cell, ed).iter().enumerate() {
-                            if ty != entity {
-                                continue;
-                            }
-                            let got = compute_moment_matrix(
-                                key,
-                                ed,
-                                e,
-                                &fx.entity_dofs[ed][e],
-                                generator,
-                                &|d, p| fx.tabulate_dofs(d, p),
-                            )
-                            .unwrap();
-                            assert_mat_near(
-                                &format!("{key:?} ({entity:?} e={e}, {generator:?})"),
-                                &got,
-                                &want_mat,
-                                TOL,
-                            );
-                        }
-                    }
+                    check_hcurl_hdiv_fixture(&VectorFixture::build(hcurl_hdiv_key(
+                        family, cell, degree,
+                    )));
                 }
             }
         }

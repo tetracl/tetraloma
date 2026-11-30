@@ -2215,4 +2215,30 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    #[should_panic(expected = "duplicate dof")]
+    fn tabulate_dofs_tensor_rejects_duplicate_dof() {
+        let key = ElementKey {
+            family: Family::N1curl,
+            cell: CellType::Quadrilateral,
+            degree: 1,
+            variant: Variant::Legendre,
+        };
+        let tf = build_hcurl_hdiv_tensor_factors(key, 4);
+        let _ = tabulate_dofs_tensor(CellType::Quadrilateral, 4, &tf, &[1, 1], &[0.2, 0.3]);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn tabulate_dofs_tensor_rejects_out_of_range_dof() {
+        let key = ElementKey {
+            family: Family::N1curl,
+            cell: CellType::Quadrilateral,
+            degree: 1,
+            variant: Variant::Legendre,
+        };
+        let tf = build_hcurl_hdiv_tensor_factors(key, 4);
+        let _ = tabulate_dofs_tensor(CellType::Quadrilateral, 4, &tf, &[4], &[0.2, 0.3]);
+    }
 }
