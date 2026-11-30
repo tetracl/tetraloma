@@ -601,9 +601,16 @@ mod tests {
                 };
                 for degree in [12, 15] {
                     let k = key(family, cell, degree);
-                    let dim = build_hcurl_hdiv_layout(k).dim;
+                    let layout = build_hcurl_hdiv_layout(k);
+                    let dim = layout.dim;
                     let span = simplex_vector_span(family, cell, degree, dim);
                     let data = build_simplex_with_span(k, dim, &span).unwrap();
+                    crate::transform::tests::verify_simplex_transforms(
+                        k,
+                        dim,
+                        &layout.entity_dofs,
+                        &data.coefficients,
+                    );
                     let blocks = all_entity_moments(family, cell, degree);
 
                     let n_poly = polyset::dim(cell, degree);

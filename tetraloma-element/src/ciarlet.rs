@@ -489,6 +489,68 @@ pub(crate) fn tabulate_from_coefficients(
     })
 }
 
+/// Tabulates only the distinct basis functions listed in `dofs` (values only, `nderivs == 0`)
+/// from `coefficients` (`[dim][component][polyset]`), returning `[point][dof_idx][component]`
+/// where `dof_idx` indexes `dofs`.
+#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
+pub(crate) fn tabulate_dofs_from_coefficients(
+    cell: CellType,
+    degree: u32,
+    dim: usize,
+    value_size: usize,
+    coefficients: &[f64],
+    dofs: &[usize],
+    points: &[f64],
+) -> Result<Vec<f64>, ElementError> {
+    let num_points = validate_tabulate_args(cell, points, 0)?;
+    assert!(
+        value_size > 0,
+        "tabulate_dofs_from_coefficients: value_size must be positive"
+    );
+    let n_poly = polyset::dim(cell, degree);
+    let stride = value_size * n_poly;
+    assert_eq!(
+        coefficients.len(),
+        dim * stride,
+        "tabulate_dofs_from_coefficients: expected {dim} x {value_size} x {n_poly} coefficients, got {}",
+        coefficients.len()
+    );
+    let mut seen = vec![false; dim];
+    for &dof in dofs {
+        assert!(
+            dof < dim,
+            "tabulate_dofs_from_coefficients: dof {dof} out of range for dim {dim}"
+        );
+        assert!(
+            !seen[dof],
+            "tabulate_dofs_from_coefficients: duplicate dof {dof}"
+        );
+        seen[dof] = true;
+    }
+    let n_dofs = dofs.len();
+    if num_points == 0 || n_dofs == 0 {
+        return Ok(Vec::new());
+    }
+
+    let poly = polyset::tabulate(cell, degree, points, 0);
+    let mut poly_t = vec![0.0; num_points * n_poly];
+    transpose_block(&poly, n_poly, num_points, &mut poly_t);
+    let point_stride = n_dofs * value_size;
+    let mut values = vec![0.0; num_points * point_stride];
+    for (p_row, out_q) in poly_t
+        .chunks_exact(n_poly)
+        .zip(values.chunks_exact_mut(point_stride))
+    {
+        for (out_basis, &dof) in out_q.chunks_exact_mut(value_size).zip(dofs) {
+            let c_basis = &coefficients[dof * stride..(dof + 1) * stride];
+            for (dst, c_comp) in out_basis.iter_mut().zip(c_basis.chunks_exact(n_poly)) {
+                *dst = c_comp.iter().zip(p_row).map(|(&c, &p)| c * p).sum();
+            }
+        }
+    }
+    Ok(values)
+}
+
 #[cfg(test)]
 mod tests {
     use tetraloma_dims::CellType;
@@ -1159,5 +1221,84 @@ mod tests {
     fn orthonormalise_vector_basis_rejects_under_integrating_rule() {
         let rule = gauss_rule(CellType::Triangle, 3);
         let _ = orthonormalise_vector_basis(CellType::Triangle, 2, 2, &rule, 0, |_, _| {});
+    }
+
+    #[test]
+    fn tabulate_dofs_from_coefficients_matches_full_columns_and_handles_edge_cases() {
+        for (cell, degree, vs) in [
+            (CellType::Triangle, 3, 1),
+            (CellType::Triangle, 3, 2),
+            (CellType::Tetrahedron, 2, 3),
+        ] {
+            let td = tdim(cell);
+            let n_poly = polyset::dim(cell, degree);
+            let dim = vs * n_poly;
+            let coeffs: Vec<f64> = (0..dim * vs * n_poly)
+                .map(|i| ((i * 37 + 11) % 23) as f64 / 17.0 - 0.5)
+                .collect();
+            let pts = gauss_rule(cell, 3).points;
+            let npts = pts.len() / td;
+            let full = tabulate_from_coefficients(cell, degree, dim, vs, &coeffs, &pts, 0).unwrap();
+            let dofs = [dim - 1, 0, dim / 2, 1];
+            let sub = tabulate_dofs_from_coefficients(cell, degree, dim, vs, &coeffs, &dofs, &pts)
+                .unwrap();
+            assert_eq!(sub.len(), npts * dofs.len() * vs);
+            for q in 0..npts {
+                for (ci, &dof) in dofs.iter().enumerate() {
+                    for c in 0..vs {
+                        let got = sub[(q * dofs.len() + ci) * vs + c];
+                        let want = full.values[(q * dim + dof) * vs + c];
+                        assert!((got - want).abs() <= 1e-14, "{cell:?} ({q},{ci},{c})");
+                    }
+                }
+            }
+            assert!(
+                tabulate_dofs_from_coefficients(cell, degree, dim, vs, &coeffs, &[], &pts)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                tabulate_dofs_from_coefficients(cell, degree, dim, vs, &coeffs, &dofs, &[])
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                tabulate_dofs_from_coefficients(cell, degree, dim, vs, &coeffs, &dofs, &[0.1]),
+                Err(ElementError::RefCell(RefCellError::PointsShape {
+                    len: 1,
+                    tdim: td
+                }))
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate dof")]
+    fn tabulate_dofs_from_coefficients_rejects_duplicate_dof() {
+        let coeffs = identity(3);
+        let _ = tabulate_dofs_from_coefficients(
+            CellType::Triangle,
+            1,
+            3,
+            1,
+            &coeffs,
+            &[1, 1],
+            &[0.1, 0.2],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn tabulate_dofs_from_coefficients_rejects_out_of_range_dof() {
+        let coeffs = identity(3);
+        let _ = tabulate_dofs_from_coefficients(
+            CellType::Triangle,
+            1,
+            3,
+            1,
+            &coeffs,
+            &[3],
+            &[0.1, 0.2],
+        );
     }
 }
