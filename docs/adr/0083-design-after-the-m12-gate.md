@@ -1,6 +1,6 @@
 # ADR-0083: Sections 18, 26 and A.10 after the M12 gate
 
-Status: Proposed
+Status: Accepted
 Date: 2026-11-30
 Decision issue: #189
 Raised by: the M12 gate, findings G9–G12 (`docs/reviews/M12.md`)
@@ -66,4 +66,4 @@ For option 2. Every design edit carries the marker `(ADR-0083)`.
 
 ## Decision
 
-> Pending maintainer decision.
+> (Recommended) Accept ADR-0083 with Option 2 (apply design edits to sections 18, 26 and A.10 with (ADR-0083) markers + docs/adr/README.md row on PR #190, and open/track the refcell polyset ordering rustdoc/unit test), 2026-11-30, said to the agent in a session.

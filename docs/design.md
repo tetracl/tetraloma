@@ -1940,7 +1940,7 @@ The crate graph keeps serial builds free of MPI and lets kernels live in the cra
 | ptscotch | hosted Linux image with PT-Scotch | partitioner tests | changes to tetraloma-partition; nightly |
 | docs | hosted Linux, the image of the `ptscotch` job with MPI, parallel HDF5 and Scotch | `scripts/check-user-docs.sh` (the checks of "User documentation"); the book's doctests; `cargo test --doc` of the twelve library crates with the site's features (ADR-0071, ADR-0074); the audit of tetraloma-partition with `parmetis` (ADR-0067) | every push |
 | pages | hosted Linux (GitHub Actions) | builds the site and deploys it to GitHub Pages (ADR-0067) | pushes to `main` |
-| conformance | hosted Linux with OpenBLAS, or the local Mac with Accelerate | `cargo test --manifest-path conformance/Cargo.toml` | nightly; every ndelement pin bump |
+| conformance | hosted Linux with OpenBLAS, or the local Mac with Accelerate | `cargo test --manifest-path conformance/Cargo.toml` | pushes touching `conformance/`, `tetraloma-refcell/`, `tetraloma-element/` or `tetraloma-dims/`; nightly; every ndelement pin bump (ADR-0083) |
 | cuda-v100 | Myriad E/F node through `scripts/hpc` | `TETRALOMA_TEST_DEVICE=cuda`, f32 and f64 | multi-GPU; fallback |
 | cuda-a100 | Myriad L node through `scripts/hpc` | as cuda-v100, with the newest toolkit the driver supports | when required |
 | gh200 | Locust through `scripts/hpc` | as cuda-v100, plus the CPU runtime on aarch64 Linux | after every task that changes kernels; every milestone review |
@@ -2169,8 +2169,8 @@ Higher degrees are generated from each format's rules ("High-order node ordering
 
 - **tetraloma-refcell** holds tetraloma's constant tables, Lagrange generator and orientation-bit function. It depends only on tetraloma-dims.
 - **tetraloma-conformance** lives in `conformance/`, is excluded from the main workspace, has its own Cargo.lock and is never published. It depends on tetraloma-dims, tetraloma-refcell and tetraloma-element by path (ADR-0077, ADR-0080), on ndelement by git at the pinned commit, and on BLAS/LAPACK source crates, because ndelement's own BLAS/LAPACK crates are dev-dependencies only.
-- **Fixtures:** the conformance crate exports JSON fixtures to `tetraloma-refcell/tests/fixtures/` and `tetraloma-element/tests/fixtures/`, together with the pinned commits of ndelement, Basix, DOLFINx and Symfem. `scripts/fixtures/element/generate.py` writes the Basix fixtures (`gll_isaac.json` in tetraloma-refcell, `lagrange_basix.json` in tetraloma-element) from the pinned Basix and the Symfem DOF-count fixture (`hcurl_hdiv_dofs_symfem.json` in tetraloma-element) from the pinned Symfem, and refuses any other version (ADR-0077, ADR-0080). Both have a `--check` mode: hosted CI's conformance job runs the exporter's; the generator's needs the pinned Python environment (ADR-0077). The fixtures are committed, so ordinary `cargo test --workspace` needs neither BLAS nor a git dependency.
-- **CI:** a separate job runs the conformance suite nightly and on every ndelement pin bump. A failure means the convention moved, and calls for an explicit decision: follow the change (update tetraloma and re-export the fixtures) or keep the old pin.
+- **Fixtures:** the conformance crate exports JSON fixtures to `tetraloma-refcell/tests/fixtures/` and `tetraloma-element/tests/fixtures/`, together with the pinned commits of ndelement, Basix, DOLFINx and Symfem. `scripts/fixtures/element/generate.py` writes the Basix fixtures (`gll_isaac.json` in tetraloma-refcell, `lagrange_basix.json` in tetraloma-element) from the pinned Basix and the Symfem DOF-count fixture (`hcurl_hdiv_dofs_symfem.json` in tetraloma-element) from the pinned Symfem, and refuses any other version (ADR-0077, ADR-0080). On 3D cells, `generate.py` bypasses Symfem's symbolic `IntegralMoment` dual-matrix construction to read sub-entity DOF counts directly, cross-checking 3D p = 1, 2 against unmodified Symfem on every run (ADR-0083). Both have a `--check` mode: hosted CI's conformance job runs the exporter's; the generator's needs the pinned Python environment (ADR-0077). The fixtures are committed, so ordinary `cargo test --workspace` needs neither BLAS nor a git dependency.
+- **CI:** a separate job runs the conformance suite on pushes touching `conformance/`, `tetraloma-refcell/`, `tetraloma-element/` or `tetraloma-dims/`, nightly and on every ndelement pin bump (ADR-0083). A failure means the convention moved, and calls for an explicit decision: follow the change (update tetraloma and re-export the fixtures) or keep the old pin.
 - **Scope of comparison:**
     - sub-entity tables and orientation bits for all eight cells;
     - Lagrange point sets for intervals, triangles, quadrilaterals, tetrahedra and hexahedra, since ndelement has no prism or pyramid element;
@@ -2218,6 +2218,12 @@ name = "tetraloma-conformance"
 edition = "2024"
 publish = false
 
+[[bin]]                                                # (ADR-0083)
+name = "export-fixtures"
+path = "src/bin/export_fixtures.rs"
+
+[workspace]                                            # (ADR-0083)
+
 [dependencies]
 tetraloma-dims = { path = "../tetraloma-dims" }        # (ADR-0077)
 tetraloma-refcell = { path = "../tetraloma-refcell" }
@@ -2237,6 +2243,12 @@ blas-src = { version = "0.14", features = ["openblas"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 blas-src = { version = "0.14", features = ["accelerate"] }
 lapack-src = { version = "0.13", features = ["accelerate"] }
+
+[profile.dev]                                          # (ADR-0080, ADR-0083)
+opt-level = 3
+
+[profile.dev.package."*"]                              # (ADR-0080, ADR-0083)
+opt-level = 3
 ```
 
 ```rust
@@ -2595,6 +2607,10 @@ pub enum ElementError {
 // tetraloma-refcell: additions.
 pub mod polyset {
     /// tetraloma-refcell's orthonormal set of `degree` on `cell`: [derivative][basis][point].
+    /// Basis order: on triangles and tetrahedra, Dubiner (i, j[, k]) order with the degree <= p - 1
+    /// subset matching `polyset(cell, p - 1)` in the same order; on quadrilaterals and hexahedra,
+    /// x-fastest tensor products `j_0 + (p + 1)(j_1 + (p + 1) j_2)` of 1D Legendre polynomials
+    /// (ADR-0083).
     pub fn tabulate(cell: CellType, degree: u32, points: &[f64], nderivs: u32) -> Vec<f64>;
     pub fn dim(cell: CellType, degree: u32) -> usize;
 }
@@ -2642,9 +2658,9 @@ With this convention, the traces of degree-p elements on a shared entity are the
     - RT on simplices, degree p: P_{p−1}^d ⊕ x P̃_{p−1};
     - on quadrilaterals, RTCE_p has components in Q_{p−1,p} × Q_{p,p−1}, and RTCF_p the reverse; on hexahedra, the analogous NCE_p and NCF_p.
 - **DOFs** are point evaluations (Nodal variants) or integral moments (Legendre, and every N1curl and RT element). Moments on a sub-entity are taken against an orthonormal basis of the sub-entity's moment space. That space is defined on the sub-entity itself and mapped into the cell by the sub-entity map, so cells of different types define identical DOFs on a shared entity.
-    - N1curl: tangential moments against P_{p−1} on edges; tangential vector moments against P_{p−2}² on faces; moments against P_{p−3}³ in the interior of tetrahedra and P_{p−2}² in the interior of triangles; tensor-product Legendre moments on quadrilaterals and hexahedra.
-    - RT: normal moments against P_{p−1} on facets; moments against P_{p−2}^d in the interior; tensor-product Legendre moments on tensor cells.
-- **The dual basis** comes from the matrix D_ij = l_i(ψ_j) over the orthonormal set ψ, inverted with `DenseLu` in f64.
+    - N1curl: tangential moments against P_{p−1} on edges; tangential vector moments against P_{p−2}² on triangular faces and Q_{p−1,p−2} × Q_{p−2,p−1} on quadrilateral faces; moments against P_{p−3}³ in the interior of tetrahedra, P_{p−2}² in the interior of triangles, Q_{p−1,p−2} × Q_{p−2,p−1} in quadrilaterals (`RTCE_p`), and Q_{p−1,p−2,p−2} × Q_{p−2,p−1,p−2} × Q_{p−2,p−2,p−1} in hexahedra (`NCE_p`) (ADR-0083).
+    - RT: normal moments against P_{p−1} on simplex facets and Q_{p−1} on quadrilateral faces; moments against P_{p−2}^d in simplex interiors, Q_{p−2,p−1} × Q_{p−1,p−2} in quadrilaterals (`RTCF_p`), and Q_{p−2,p−1,p−1} × Q_{p−1,p−2,p−1} × Q_{p−1,p−1,p−2} in hexahedra (`NCF_p`) (ADR-0083).
+- **The dual basis** comes from inverting the square `dim × dim` matrix D with `DenseLu` in f64: for scalar Lagrange, D_ij = l_i(ψ_j) over the orthonormal set ψ; for vector subspaces, D_ij = l_i(w_j) over an L²-orthonormal basis w_j of the projected subspace (`S` in `[dim][component][polyset]` layout), giving basis coefficients C = Yᵀ S where D Y = I (ADR-0083).
 - **Tensor cells** assemble their elements from 1D factors, so only 1D elements are inverted; the dense construction is used there only by tests, for p ≤ 8.
 
 **Derivative orders** (ADR-0072). `nderivs` is 0 or 1. Block 0 of a tabulation holds the values and block 1 + d the derivative along ξ_d, as in tetraloma-refcell. Above 1, `Element::tabulate` returns `ElementError::RefCell(RefCellError::UnsupportedDerivativeOrder)`; `polyset::tabulate` and `TensorFactors::tabulate_1d`, which return no `Result`, panic, as they do for a point array whose length is not a multiple of the dimension. Higher orders are a later extension. Their blocks will follow those of the first derivatives by total order, and within one order by decreasing power of ξ_0, then of ξ_1 (the order of ndelement and Basix), so the blocks of orders 0 and 1 keep their place.
