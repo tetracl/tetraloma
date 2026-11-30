@@ -358,6 +358,37 @@ impl Element {
         cache_get_or_build(element_cache(), key, Self::build)
     }
 
+    fn from_parts(
+        key: ElementKey,
+        dofs: layout::DofLayout,
+        coefficients: Option<Vec<f64>>,
+        interpolation_points: Vec<f64>,
+        interpolation_matrix: Option<Vec<f64>>,
+        transformations: transform::BaseTransformations,
+        tensor_factors: Option<TensorFactors>,
+    ) -> Self {
+        let (map_type, reference_value_size) = match key.family {
+            Family::Lagrange => (MapType::Identity, 1),
+            Family::N1curl => (MapType::CovariantPiola, tdim(key.cell)),
+            Family::RaviartThomas => (MapType::ContravariantPiola, tdim(key.cell)),
+        };
+        Self {
+            key,
+            map_type,
+            reference_value_size,
+            dim: dofs.dim,
+            discontinuous_only: dofs.discontinuous_only,
+            embedded_superdegree: key.degree,
+            entity_dofs: dofs.entity_dofs,
+            entity_closure_dofs: dofs.entity_closure_dofs,
+            coefficients: coefficients.map_or_else(OnceLock::new, OnceLock::from),
+            interpolation_points,
+            interpolation_matrix: interpolation_matrix.map_or_else(OnceLock::new, OnceLock::from),
+            transformations,
+            tensor_factors,
+        }
+    }
+
     fn build(key: ElementKey) -> Result<Self, ElementError> {
         match key.family {
             Family::Lagrange => {
@@ -372,21 +403,15 @@ impl Element {
                         &dofs.entity_dofs,
                         |pts| tensor::tabulate_tensor(key.cell, dofs.dim, &tf, pts, 0),
                     )?;
-                    Ok(Self {
+                    Ok(Self::from_parts(
                         key,
-                        map_type: MapType::Identity,
-                        reference_value_size: 1,
-                        dim: dofs.dim,
-                        discontinuous_only: dofs.discontinuous_only,
-                        embedded_superdegree: key.degree,
-                        entity_dofs: dofs.entity_dofs,
-                        entity_closure_dofs: dofs.entity_closure_dofs,
-                        coefficients: OnceLock::new(),
+                        dofs,
+                        None,
                         interpolation_points,
-                        interpolation_matrix: OnceLock::new(),
+                        None,
                         transformations,
-                        tensor_factors: Some(tf),
-                    })
+                        Some(tf),
+                    ))
                 } else {
                     let data = ciarlet::build_lagrange_dense(key, dofs.dim)?;
                     let transformations = transform::build_lagrange_transformations(
@@ -405,31 +430,20 @@ impl Element {
                             )
                         },
                     )?;
-                    Ok(Self {
+                    Ok(Self::from_parts(
                         key,
-                        map_type: MapType::Identity,
-                        reference_value_size: 1,
-                        dim: dofs.dim,
-                        discontinuous_only: dofs.discontinuous_only,
-                        embedded_superdegree: key.degree,
-                        entity_dofs: dofs.entity_dofs,
-                        entity_closure_dofs: dofs.entity_closure_dofs,
-                        coefficients: OnceLock::from(data.coefficients),
-                        interpolation_points: data.interpolation_points,
-                        interpolation_matrix: OnceLock::from(data.interpolation_matrix),
+                        dofs,
+                        Some(data.coefficients),
+                        data.interpolation_points,
+                        Some(data.interpolation_matrix),
                         transformations,
-                        tensor_factors: None,
-                    })
+                        None,
+                    ))
                 }
             }
             Family::N1curl | Family::RaviartThomas => {
                 let dofs = layout::build_hcurl_hdiv_layout(key);
                 let td = tdim(key.cell);
-                let map_type = match key.family {
-                    Family::N1curl => MapType::CovariantPiola,
-                    Family::RaviartThomas => MapType::ContravariantPiola,
-                    Family::Lagrange => unreachable!(),
-                };
                 if tensor::is_tensor_cell(key.cell) {
                     let tf = tensor::build_hcurl_hdiv_tensor_factors(key, dofs.dim);
                     let interpolation_points =
@@ -441,21 +455,15 @@ impl Element {
                             tensor::tabulate_dofs_tensor(key.cell, dofs.dim, &tf, sub_dofs, pts)
                         },
                     )?;
-                    Ok(Self {
+                    Ok(Self::from_parts(
                         key,
-                        map_type,
-                        reference_value_size: td,
-                        dim: dofs.dim,
-                        discontinuous_only: dofs.discontinuous_only,
-                        embedded_superdegree: key.degree,
-                        entity_dofs: dofs.entity_dofs,
-                        entity_closure_dofs: dofs.entity_closure_dofs,
-                        coefficients: OnceLock::new(),
+                        dofs,
+                        None,
                         interpolation_points,
-                        interpolation_matrix: OnceLock::new(),
+                        None,
                         transformations,
-                        tensor_factors: Some(tf),
-                    })
+                        Some(tf),
+                    ))
                 } else {
                     let data = simplex::build_simplex_hcurl_hdiv(key, dofs.dim)?;
                     let transformations = transform::build_hcurl_hdiv_transformations(
@@ -473,21 +481,15 @@ impl Element {
                             )
                         },
                     )?;
-                    Ok(Self {
+                    Ok(Self::from_parts(
                         key,
-                        map_type,
-                        reference_value_size: td,
-                        dim: dofs.dim,
-                        discontinuous_only: dofs.discontinuous_only,
-                        embedded_superdegree: key.degree,
-                        entity_dofs: dofs.entity_dofs,
-                        entity_closure_dofs: dofs.entity_closure_dofs,
-                        coefficients: OnceLock::from(data.coefficients),
-                        interpolation_points: data.interpolation_points,
-                        interpolation_matrix: OnceLock::new(),
+                        dofs,
+                        Some(data.coefficients),
+                        data.interpolation_points,
+                        None,
                         transformations,
-                        tensor_factors: None,
-                    })
+                        None,
+                    ))
                 }
             }
         }
@@ -912,13 +914,14 @@ impl Element {
                     self.key.cell,
                     self.key.degree,
                     self.dim,
+                    self.interpolation_points.len(),
                 ),
                 Family::Lagrange => {
                     let _ = self
                         .tensor_factors
                         .as_ref()
                         .expect("non-tensor Lagrange interpolation_matrix is initialised eagerly");
-                    tensor::assemble_interpolation_matrix(self.key, self.dim)
+                    tensor::assemble_lagrange_interpolation_matrix(self.key, self.dim)
                 }
             })
     }

@@ -506,15 +506,26 @@ pub(crate) fn assemble_interpolation_from_blocks(
 
 /// Assembles the flat `[dim][m][tdim]` interpolation matrix block-by-block on demand for lazy
 /// caching, writing tensor-cell interior weights directly into the output matrix so peak memory
-/// stays at one dense table.
+/// stays at one dense table. `row_len` is `interpolation_points.len()` (`m * tdim`).
 pub(crate) fn assemble_interpolation_matrix(
     family: Family,
     cell: CellType,
     degree: u32,
     dim: usize,
+    row_len: usize,
 ) -> Vec<f64> {
+    debug_assert!(
+        matches!(family, Family::N1curl | Family::RaviartThomas)
+            && validate_key(ElementKey {
+                family,
+                cell,
+                degree,
+                variant: Variant::Legendre,
+            })
+            .is_ok(),
+        "assemble_interpolation_matrix: unsupported ({family:?}, {cell:?}, degree={degree})"
+    );
     let td = tdim(cell);
-    let row_len = interpolation_points(family, cell, degree).len();
     debug_assert!(row_len.is_multiple_of(td));
     let mut matrix = vec![0.0; dim * row_len];
     let mut dof_off = 0usize;
@@ -645,7 +656,13 @@ mod tests {
                             assemble_interpolation_from_blocks(td, layout.dim, &blocks);
                         assert_eq!(
                             mat,
-                            assemble_interpolation_matrix(family, cell, degree, layout.dim),
+                            assemble_interpolation_matrix(
+                                family,
+                                cell,
+                                degree,
+                                layout.dim,
+                                pts.len()
+                            ),
                             "{key:?}: streaming interpolation matrix"
                         );
                         let m = pts.len() / td;

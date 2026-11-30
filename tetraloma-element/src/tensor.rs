@@ -911,42 +911,38 @@ pub(crate) fn assemble_coefficients(key: ElementKey, dim: usize, tf: &TensorFact
     out
 }
 
-/// Assembles the lazy `interpolation_matrix` table `[dim][point][component]` for a tensor-cell
+/// Assembles the lazy `interpolation_matrix` table `[dim][point]` for a tensor-cell Lagrange
 /// element.
-pub(crate) fn assemble_interpolation_matrix(key: ElementKey, dim: usize) -> Vec<f64> {
-    match key.family {
-        Family::Lagrange => match key.variant {
-            Variant::Nodal(_) => ciarlet::identity(dim),
-            Variant::Legendre => {
-                let td = tdim(key.cell);
-                let n = key.degree as usize + 1;
-                let (pts, m1) = ciarlet::lagrange_interpolation(
-                    CellType::Interval,
-                    key.degree,
-                    Variant::Legendre,
-                    n,
-                )
-                .expect("1D Legendre interpolation cannot fail");
-                assert_eq!(
-                    pts.len(),
-                    n,
-                    "1D Gauss rule for degree {} must have {n} points, got {}",
-                    2 * key.degree,
-                    pts.len()
-                );
-                let views = vec![Mat::new(&m1, n, n); td];
-                let mut out = vec![0.0; dim * dim];
-                let mut dst = Dst {
-                    data: &mut out,
-                    stride: dim,
-                    col_offset: 0,
-                };
-                kronecker_nd(&views, 1.0, &mut dst, |lex| lex);
-                out
-            }
-        },
-        Family::N1curl | Family::RaviartThomas => {
-            crate::moments::assemble_interpolation_matrix(key.family, key.cell, key.degree, dim)
+pub(crate) fn assemble_lagrange_interpolation_matrix(key: ElementKey, dim: usize) -> Vec<f64> {
+    debug_assert!(key.family == Family::Lagrange && is_tensor_cell(key.cell));
+    match key.variant {
+        Variant::Nodal(_) => ciarlet::identity(dim),
+        Variant::Legendre => {
+            let td = tdim(key.cell);
+            let n = key.degree as usize + 1;
+            let (pts, m1) = ciarlet::lagrange_interpolation(
+                CellType::Interval,
+                key.degree,
+                Variant::Legendre,
+                n,
+            )
+            .expect("1D Legendre interpolation cannot fail");
+            assert_eq!(
+                pts.len(),
+                n,
+                "1D Gauss rule for degree {} must have {n} points, got {}",
+                2 * key.degree,
+                pts.len()
+            );
+            let views = vec![Mat::new(&m1, n, n); td];
+            let mut out = vec![0.0; dim * dim];
+            let mut dst = Dst {
+                data: &mut out,
+                stride: dim,
+                col_offset: 0,
+            };
+            kronecker_nd(&views, 1.0, &mut dst, |lex| lex);
+            out
         }
     }
 }
@@ -1792,7 +1788,13 @@ mod tests {
                     let blocks = crate::moments::all_entity_moments(family, cell, degree);
                     let ipts = crate::moments::collect_interpolation_points(&blocks);
                     let m = ipts.len() / td;
-                    let imat = assemble_interpolation_matrix(key, dim);
+                    let imat = crate::moments::assemble_interpolation_matrix(
+                        family,
+                        cell,
+                        degree,
+                        dim,
+                        ipts.len(),
+                    );
                     assert_eq!(imat.len(), dim * m * td);
                     let b = tabulate_tensor(cell, dim, &tf, &ipts, 0).unwrap();
                     for i in 0..dim {
