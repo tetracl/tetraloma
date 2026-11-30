@@ -318,9 +318,9 @@ pub(crate) fn build_hcurl_hdiv_transformations<F>(
 where
     F: Fn(&[usize], &[f64]) -> Result<Vec<f64>, ElementError>,
 {
-    assert!(
+    debug_assert!(
         matches!(key.family, Family::N1curl | Family::RaviartThomas)
-            && key.variant == Variant::Legendre,
+            && crate::layout::validate_key(key).is_ok(),
         "build_hcurl_hdiv_transformations: unsupported key {key:?}"
     );
     build_transformations(

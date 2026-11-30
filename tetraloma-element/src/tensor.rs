@@ -9,6 +9,7 @@ use tetraloma_refcell::{
     NodeFamily, gauss_rule, polyset, sub_entities, sub_entity_types, tdim, vertices,
 };
 
+use crate::layout::{TensorScope, hcurl_hdiv_tensor_dir_counts, validate_key};
 use crate::{Element, ElementError, ElementKey, ElementTabulation, Family, Variant, ciarlet};
 
 // Design: section 26 ("Finite elements", "Tensor factors"), Listing E1; ADR-0072, ADR-0077.
@@ -392,17 +393,7 @@ fn hcurl_hdiv_lexicographic(
     let (td, p, verts) = (tdim(cell), degree as usize, vertices(cell));
     let is_curl = family == Family::N1curl;
     let n_dir: Vec<[usize; 3]> = (0..td)
-        .map(|comp| {
-            std::array::from_fn(|d| {
-                if d >= td {
-                    1
-                } else if is_curl == (d == comp) {
-                    p
-                } else {
-                    p + 1
-                }
-            })
-        })
+        .map(|comp| hcurl_hdiv_tensor_dir_counts(family, td, degree, comp, TensorScope::Full))
         .collect();
     let mut lex_to_dof: Vec<Vec<usize>> = n_dir
         .iter()
@@ -478,15 +469,8 @@ fn hcurl_hdiv_lexicographic(
     // d = td: cell interior (p >= 2).
     if degree >= 2 {
         for comp in 0..td {
-            let m_dir: [usize; 3] = std::array::from_fn(|d| {
-                if d >= td {
-                    1
-                } else if is_curl == (d == comp) {
-                    p
-                } else {
-                    p - 1
-                }
-            });
+            let m_dir =
+                hcurl_hdiv_tensor_dir_counts(family, td, degree, comp, TensorScope::Interior);
             for flat in 0..(m_dir[0] * m_dir[1] * m_dir[2]) {
                 let k = [
                     flat % m_dir[0],
@@ -520,11 +504,10 @@ fn hcurl_hdiv_lexicographic(
 /// (`RTCF`, `NCF`) element on a quadrilateral or hexahedron (`p = 1..=20`), warming the 1D
 /// `MomentH1` factor cache.
 pub(crate) fn build_hcurl_hdiv_tensor_factors(key: ElementKey, dim: usize) -> TensorFactors {
-    assert!(
+    debug_assert!(
         matches!(key.family, Family::N1curl | Family::RaviartThomas)
             && is_tensor_cell(key.cell)
-            && key.variant == Variant::Legendre
-            && (1..=MOMENT_H1_MAX_DEGREE).contains(&key.degree),
+            && validate_key(key).is_ok(),
         "build_hcurl_hdiv_tensor_factors: unsupported key {key:?}"
     );
     let _ = moment_h1_coefficients(key.degree);
