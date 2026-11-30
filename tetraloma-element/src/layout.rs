@@ -52,8 +52,15 @@ pub(crate) fn validate_key(key: ElementKey) -> Result<(), ElementError> {
                 Variant::Nodal(_) => Err(unsupported()),
             }
         }
-        // N1curl and RaviartThomas are implemented in M12.
-        Family::N1curl | Family::RaviartThomas => Err(unsupported()),
+        Family::N1curl | Family::RaviartThomas => {
+            let Some(max_p) = hcurl_hdiv_max_degree(key.cell) else {
+                return Err(unsupported());
+            };
+            if key.degree == 0 || key.degree > max_p || key.variant != Variant::Legendre {
+                return Err(unsupported());
+            }
+            Ok(())
+        }
     }
 }
 
@@ -101,7 +108,6 @@ pub(crate) fn build_lagrange_layout(key: ElementKey) -> DofLayout {
 
 /// Number of interior DOFs on each sub-entity of dimension `d` for a validated `N1curl` or
 /// `RaviartThomas` key.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 fn hcurl_hdiv_entity_dof_count(family: Family, cell: CellType, degree: u32, d: usize) -> usize {
     let p = degree as usize;
     match (family, cell, d) {
@@ -134,7 +140,6 @@ fn hcurl_hdiv_entity_dof_count(family: Family, cell: CellType, degree: u32, d: u
 ///
 /// DOFs are assigned contiguously to sub-entities in ascending `(d, e)` order and partition
 /// `0..dim`.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn build_hcurl_hdiv_layout(key: ElementKey) -> DofLayout {
     assert!(
         matches!(key.family, Family::N1curl | Family::RaviartThomas)
@@ -247,6 +252,42 @@ mod tests {
                 CellType::Quadrilateral,
                 CellType::Tetrahedron,
                 CellType::Hexahedron,
+            ] {
+                let max_p = hcurl_hdiv_max_degree(cell).unwrap();
+                for degree in [1, max_p] {
+                    let k = make_key(family, cell, degree, Variant::Legendre);
+                    assert_eq!(validate_key(k), Ok(()), "{k:?}");
+                }
+                for degree in [0, max_p + 1] {
+                    let k = make_key(family, cell, degree, Variant::Legendre);
+                    assert_eq!(
+                        validate_key(k),
+                        Err(ElementError::Unsupported {
+                            family,
+                            cell,
+                            degree,
+                            variant: Variant::Legendre,
+                        })
+                    );
+                }
+                for nf in [NodeFamily::Equispaced, NodeFamily::Gll] {
+                    let k = make_key(family, cell, 1, Variant::Nodal(nf));
+                    assert_eq!(
+                        validate_key(k),
+                        Err(ElementError::Unsupported {
+                            family,
+                            cell,
+                            degree: 1,
+                            variant: Variant::Nodal(nf),
+                        })
+                    );
+                }
+            }
+            for cell in [
+                CellType::Point,
+                CellType::Interval,
+                CellType::Prism,
+                CellType::Pyramid,
             ] {
                 let k = make_key(family, cell, 1, Variant::Legendre);
                 assert_eq!(

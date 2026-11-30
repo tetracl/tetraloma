@@ -14,7 +14,6 @@ use crate::{ElementError, ElementKey, Family, Variant};
 
 /// Eagerly computed simplex vector element data (`interpolation_matrix` is assembled lazily on
 /// first use via `moments::assemble_interpolation_matrix`).
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) struct SimplexVectorData {
     /// `[dim][component][polyset]` (row-major `[dim][tdim * polyset_dim]`).
     pub(crate) coefficients: Vec<f64>,
@@ -69,7 +68,6 @@ fn dubiner_split_indices(cell: CellType, degree: u32) -> (Vec<usize>, Vec<usize>
 /// Builds an `L²`-orthonormal basis of simplex `N1curl_p` (`P_{p−1}^d ⊕ {q ∈ P̃_p^d : q · x = 0}`)
 /// or `RT_p` (`P_{p−1}^d ⊕ x P̃_{p−1}`) over `polyset(cell, p)` in `[dim][component][polyset]`
 /// layout.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn simplex_vector_span(
     family: Family,
     cell: CellType,
@@ -198,7 +196,6 @@ fn build_simplex_with_span(
 
 /// Constructs a simplex `N1curl` or `RaviartThomas` element directly from per-entity moment
 /// blocks without eagerly allocating the flat `dim × (m · tdim)` interpolation matrix.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn build_simplex_hcurl_hdiv(
     key: ElementKey,
     dim: usize,

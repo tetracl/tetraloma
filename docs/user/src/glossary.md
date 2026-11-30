@@ -463,6 +463,15 @@ Piece
 : One rank's part of a PVTU file: a VTU file with the rank's owned and ghost cells.
 See [PVTU output](tutorials/parallel-io.md#pvtu-output).
 
+Piola map
+: A reference-to-physical map for finite-element functions that incorporates the cell Jacobian $J$
+so that traces and differential operators are preserved on curved cells: the covariant Piola map
+$u = K^{\mathsf T} \hat u$ (tangential traces and curl or rot for $H(\mathrm{curl})$), the
+contravariant Piola map $u = J \hat u / \det J$ (normal traces and divergence for
+$H(\mathrm{div})$), and the $L^2$ Piola map $u = \hat u / \det J$ (integrals for discontinuous
+spaces in exact sequences).
+See [Elements and DOFs](fem/elements.md#elements-and-dofs).
+
 Plane, plane size
 : A group of units of a cube that execute in lockstep, a warp on NVIDIA GPUs. tetraloma's kernels
 are correct for every plane size, including the size 1 of the CPU runtime.

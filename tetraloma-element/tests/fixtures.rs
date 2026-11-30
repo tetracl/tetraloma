@@ -403,7 +403,6 @@ fn lagrange_base_transformations_match_ndelement() {
 /// M12 acceptance A1: for N1curl and RT on triangles, quadrilaterals, tetrahedra and hexahedra,
 /// p = 1–8, the number of DOFs on each sub-entity equals Symfem's.
 #[test]
-#[ignore = "pending M12.T7"]
 fn hcurl_hdiv_dofs_match_symfem() {
     let data = fixture("hcurl_hdiv_dofs_symfem.json");
     let families = data.as_object().unwrap();

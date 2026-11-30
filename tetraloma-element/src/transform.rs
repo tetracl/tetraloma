@@ -275,7 +275,6 @@ where
 /// Numerically computes the `n × n` base transformation matrix on one sub-entity of an `N1curl`
 /// or `RaviartThomas` element by evaluating the reoriented moment functionals
 /// (`moments::entity_moments`) on the sub-entity's DOF basis functions only.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 fn compute_moment_matrix<F>(
     key: ElementKey,
     ed: usize,
@@ -328,7 +327,6 @@ where
 
 /// Computes and classifies all base transformations of a validated `N1curl` or `RaviartThomas`
 /// element.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn build_hcurl_hdiv_transformations<F>(
     key: ElementKey,
     entity_dofs: &[Vec<Vec<usize>>],

@@ -5,7 +5,7 @@
 
 use tetraloma_dims::CellType;
 use tetraloma_refcell::{
-    gauss_rule, num_sub_entities, polyset, sub_entities, sub_entity_points_to_cell,
+    QuadratureRule, gauss_rule, num_sub_entities, polyset, sub_entities, sub_entity_points_to_cell,
     sub_entity_types, tdim, vertices,
 };
 
@@ -33,7 +33,6 @@ impl EntityMoments {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
     pub(crate) fn as_block(&self) -> FunctionalBlock<'_> {
         FunctionalBlock {
             points: &self.points,
@@ -106,6 +105,67 @@ fn push_scalar_dir_rows(
     }
 }
 
+/// Writes the tensor-cell interior moment weights for `Quadrilateral` or `Hexahedron`
+/// (`degree >= 2`) into `out` at row offset `dof_off` and column offset `col_off` (with row
+/// stride `row_len`), returning the number of interior DOFs written.
+#[expect(clippy::too_many_arguments)]
+fn write_tensor_interior_weights(
+    cell: CellType,
+    family: Family,
+    degree: u32,
+    rule: &QuadratureRule,
+    out: &mut [f64],
+    row_len: usize,
+    dof_off: usize,
+    col_off: usize,
+) -> usize {
+    let td = tdim(cell);
+    let p = degree as usize;
+    let m = rule.weights.len();
+    let p1d = tabulate_1d_axes(degree - 1, td, &rule.points);
+    let comp_dofs = match (family, td) {
+        (_, 2) => p * (p - 1),
+        (Family::N1curl, 3) => p * (p - 1) * (p - 1),
+        (Family::RaviartThomas, 3) => (p - 1) * p * p,
+        _ => unreachable!(),
+    };
+    for comp in 0..td {
+        // ADR-0080: RTCF comp 0 and NCF comp 1 carry -1 to match consistent facet normals.
+        let sign = if family == Family::RaviartThomas
+            && ((td == 2 && comp == 0) || (td == 3 && comp == 1))
+        {
+            -1.0
+        } else {
+            1.0
+        };
+        let n_dir: [usize; 3] = std::array::from_fn(|d| {
+            if d >= td {
+                1
+            } else if (family == Family::N1curl) == (d == comp) {
+                p
+            } else {
+                p - 1
+            }
+        });
+        debug_assert_eq!(n_dir[0] * n_dir[1] * n_dir[2], comp_dofs);
+        let base_dof = dof_off + comp * comp_dofs;
+        for lex in 0..comp_dofs {
+            let k0 = lex % n_dir[0];
+            let k1 = (lex / n_dir[0]) % n_dir[1];
+            let k2 = lex / (n_dir[0] * n_dir[1]);
+            let dst = &mut out[(base_dof + lex) * row_len + col_off..][..m * td];
+            for (q, &qw) in rule.weights.iter().enumerate() {
+                let mut val = sign * qw * p1d[0][k0 * m + q] * p1d[1][k1 * m + q];
+                if td == 3 {
+                    val *= p1d[2][k2 * m + q];
+                }
+                dst[q * td + comp] = val;
+            }
+        }
+    }
+    td * comp_dofs
+}
+
 /// Builds the interior (`d == tdim`) moment block on all four cells.
 fn interior_moments(cell: CellType, family: Family, degree: u32) -> EntityMoments {
     let td = tdim(cell);
@@ -143,7 +203,6 @@ fn interior_moments(cell: CellType, family: Family, degree: u32) -> EntityMoment
             }
             let rule = gauss_rule(cell, 2 * degree - 2);
             let m = rule.weights.len();
-            let p1d = tabulate_1d_axes(degree - 1, td, &rule.points);
             let comp_dofs = match (family, td) {
                 (_, 2) => p * (p - 1),
                 (Family::N1curl, 3) => p * (p - 1) * (p - 1),
@@ -152,40 +211,17 @@ fn interior_moments(cell: CellType, family: Family, degree: u32) -> EntityMoment
             };
             let num_dofs = td * comp_dofs;
             let mut weights = vec![0.0; num_dofs * m * td];
-            for comp in 0..td {
-                // ADR-0080: RTCF comp 0 and NCF comp 1 carry -1 to match consistent facet normals.
-                let sign = if family == Family::RaviartThomas
-                    && ((td == 2 && comp == 0) || (td == 3 && comp == 1))
-                {
-                    -1.0
-                } else {
-                    1.0
-                };
-                let n_dir: [usize; 3] = std::array::from_fn(|d| {
-                    if d >= td {
-                        1
-                    } else if (family == Family::N1curl) == (d == comp) {
-                        p
-                    } else {
-                        p - 1
-                    }
-                });
-                debug_assert_eq!(n_dir[0] * n_dir[1] * n_dir[2], comp_dofs);
-                let base = comp * comp_dofs * m * td;
-                for lex in 0..comp_dofs {
-                    let k0 = lex % n_dir[0];
-                    let k1 = (lex / n_dir[0]) % n_dir[1];
-                    let k2 = lex / (n_dir[0] * n_dir[1]);
-                    let dst = &mut weights[base + lex * m * td..base + (lex + 1) * m * td];
-                    for (q, &qw) in rule.weights.iter().enumerate() {
-                        let mut val = sign * qw * p1d[0][k0 * m + q] * p1d[1][k1 * m + q];
-                        if td == 3 {
-                            val *= p1d[2][k2 * m + q];
-                        }
-                        dst[q * td + comp] = val;
-                    }
-                }
-            }
+            let written = write_tensor_interior_weights(
+                cell,
+                family,
+                degree,
+                &rule,
+                &mut weights,
+                m * td,
+                0,
+                0,
+            );
+            debug_assert_eq!(written, num_dofs);
             EntityMoments {
                 num_dofs,
                 points: rule.points,
@@ -386,8 +422,67 @@ pub(crate) fn collect_interpolation_points(blocks: &[EntityMoments]) -> Vec<f64>
     points
 }
 
+/// Returns the concatenated reference sample points `[m][tdim]` of all non-empty moment blocks
+/// for `(family, cell, degree)` without allocating any moment weights.
+pub(crate) fn interpolation_points(family: Family, cell: CellType, degree: u32) -> Vec<f64> {
+    assert!(
+        matches!(family, Family::N1curl | Family::RaviartThomas)
+            && hcurl_hdiv_max_degree(cell).is_some_and(|max_p| degree >= 1 && degree <= max_p),
+        "interpolation_points: unsupported ({family:?}, {cell:?}, degree={degree})"
+    );
+    let td = tdim(cell);
+    let mut points = Vec::new();
+    // d = 0: vertices carry no N1curl or RaviartThomas DOFs.
+    // d = 1: edges (N1curl on all four cells; RaviartThomas on 2D cells).
+    if family == Family::N1curl || td == 2 {
+        let rule = gauss_rule(CellType::Interval, 2 * degree - 1);
+        for e in 0..num_sub_entities(cell, 1) {
+            let mapped = sub_entity_points_to_cell(cell, 1, e, &rule.points)
+                .expect("validated edge and quadrature points");
+            points.extend_from_slice(&mapped);
+        }
+    }
+    // d = 2 on 3D cells: faces.
+    if td == 3 && (family == Family::RaviartThomas || degree >= 2) {
+        let rule_deg = if family == Family::RaviartThomas {
+            2 * degree - 1
+        } else {
+            2 * degree - 2
+        };
+        for (e, &ety) in sub_entity_types(cell, 2).iter().enumerate() {
+            let rule = gauss_rule(ety, rule_deg);
+            let mapped = sub_entity_points_to_cell(cell, 2, e, &rule.points)
+                .expect("validated face and quadrature points");
+            points.extend_from_slice(&mapped);
+        }
+    }
+    // d = td: cell interior.
+    match cell {
+        CellType::Triangle | CellType::Tetrahedron => {
+            let min_deg = if cell == CellType::Tetrahedron && family == Family::N1curl {
+                3
+            } else {
+                2
+            };
+            if degree >= min_deg {
+                let rule = gauss_rule(cell, 2 * degree - min_deg);
+                points.extend_from_slice(&rule.points);
+            }
+        }
+        CellType::Quadrilateral | CellType::Hexahedron => {
+            if degree >= 2 {
+                let rule = gauss_rule(cell, 2 * degree - 2);
+                points.extend_from_slice(&rule.points);
+            }
+        }
+        _ => unreachable!("unsupported cell {cell:?}"),
+    }
+    points
+}
+
 /// Assembles the flat `(interpolation_points, interpolation_matrix)` (`[m][tdim]` and
 /// `[dim][m][tdim]`) from per-entity functional blocks.
+#[cfg(test)]
 pub(crate) fn assemble_interpolation_from_blocks(
     td: usize,
     dim: usize,
@@ -418,15 +513,62 @@ pub(crate) fn assemble_interpolation_from_blocks(
     (points, matrix)
 }
 
-/// Assembles the flat `[dim][m][tdim]` interpolation matrix on demand for lazy caching.
+/// Assembles the flat `[dim][m][tdim]` interpolation matrix block-by-block on demand for lazy
+/// caching, writing tensor-cell interior weights directly into the output matrix so peak memory
+/// stays at one dense table.
 pub(crate) fn assemble_interpolation_matrix(
     family: Family,
     cell: CellType,
     degree: u32,
     dim: usize,
 ) -> Vec<f64> {
-    let blocks = all_entity_moments(family, cell, degree);
-    assemble_interpolation_from_blocks(tdim(cell), dim, &blocks).1
+    let td = tdim(cell);
+    let row_len = interpolation_points(family, cell, degree).len();
+    debug_assert!(row_len.is_multiple_of(td));
+    let mut matrix = vec![0.0; dim * row_len];
+    let mut dof_off = 0usize;
+    let mut col_off = 0usize;
+    for d in 0..=td {
+        for e in 0..num_sub_entities(cell, d) {
+            if d == td && matches!(cell, CellType::Quadrilateral | CellType::Hexahedron) {
+                if degree >= 2 {
+                    let rule = gauss_rule(cell, 2 * degree - 2);
+                    let blk_cols = rule.points.len();
+                    dof_off += write_tensor_interior_weights(
+                        cell,
+                        family,
+                        degree,
+                        &rule,
+                        &mut matrix,
+                        row_len,
+                        dof_off,
+                        col_off,
+                    );
+                    col_off += blk_cols;
+                }
+                continue;
+            }
+            let blk = entity_moments(cell, family, degree, d, e, None);
+            if blk.num_dofs == 0 {
+                continue;
+            }
+            let blk_cols = blk.points.len();
+            for (r, w_row) in blk.weights.chunks_exact(blk_cols).enumerate() {
+                matrix[(dof_off + r) * row_len + col_off..][..blk_cols].copy_from_slice(w_row);
+            }
+            dof_off += blk.num_dofs;
+            col_off += blk_cols;
+        }
+    }
+    assert_eq!(
+        dof_off, dim,
+        "assemble_interpolation_matrix: blocks sum to {dof_off} DOFs, expected {dim}"
+    );
+    assert_eq!(
+        col_off, row_len,
+        "assemble_interpolation_matrix: blocks span {col_off} columns, expected {row_len}"
+    );
+    matrix
 }
 
 #[cfg(test)]
@@ -499,6 +641,11 @@ mod tests {
                         }
                     }
                     assert_eq!(idx, blocks.len());
+                    assert_eq!(
+                        interpolation_points(family, cell, degree),
+                        collect_interpolation_points(&blocks),
+                        "{key:?}: points-only collector"
+                    );
 
                     // Independent flat-matrix block-placement check on all four cells: apply the
                     // assembled matrix to `test_field(pts)` and compare row-by-row with direct
@@ -506,12 +653,11 @@ mod tests {
                     if degree <= 4 {
                         let (pts, mat) =
                             assemble_interpolation_from_blocks(td, layout.dim, &blocks);
-                        if degree == 2 {
-                            assert_eq!(
-                                mat,
-                                assemble_interpolation_matrix(family, cell, degree, layout.dim)
-                            );
-                        }
+                        assert_eq!(
+                            mat,
+                            assemble_interpolation_matrix(family, cell, degree, layout.dim),
+                            "{key:?}: streaming interpolation matrix"
+                        );
                         let m = pts.len() / td;
                         assert_eq!(mat.len(), layout.dim * m * td);
                         let u_flat: Vec<f64> = pts

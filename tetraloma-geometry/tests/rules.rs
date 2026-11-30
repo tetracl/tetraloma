@@ -443,10 +443,10 @@ fn tabulate_element_check<F: Real + DeviceScalar>(client: &Client) {
     let tested = tabulate_element_for::<F, D1>(client, &CELLS1)
         + tabulate_element_for::<F, D2>(client, &CELLS2)
         + tabulate_element_for::<F, D3>(client, &CELLS3);
-    // All 140 M11 Lagrange elements for p <= 6, plus M12 N1curl/RT once merged (ADR-0081).
-    assert!(
-        tested >= 140,
-        "expected >= 140 supported elements, tested {tested}"
+    // All 140 M11 Lagrange elements plus 48 M12 N1curl/RT elements for p <= 6 (ADR-0081).
+    assert_eq!(
+        tested, 188,
+        "expected 188 supported elements (140 Lagrange + 48 N1curl/RT), tested {tested}"
     );
 }
 
