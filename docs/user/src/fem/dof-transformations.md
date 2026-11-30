@@ -33,8 +33,8 @@ serves every edge or face of that type on the cell.
 
 `Element::base_transformation(entity, generator)` returns `None` if the cell has no
 lower-dimensional sub-entities of type `entity`, if the element places no interior DOFs on them
-(such as degree $0$ or $1$ Lagrange or `Variant::Legendre`), or if `generator` does not apply to
-`entity`. Otherwise it returns a
+(such as degree $0$ or $1$ Lagrange, Lagrange `Variant::Legendre`, or edges of 3D
+`RaviartThomas`), or if `generator` does not apply to `entity`. Otherwise it returns a
 [`BaseTransformation`](../api/tetraloma_element/enum.BaseTransformation.html) mapping canonical
 sub-entity DOFs $x$ to cell-local DOFs $y = M x$:
 
@@ -49,34 +49,39 @@ use tetraloma_element::{
     BaseTransformation, Element, ElementKey, Family, Generator, Variant,
 };
 
-let el = Element::get(ElementKey {
+let lag = Element::get(ElementKey {
     family: Family::Lagrange,
     cell: CellType::Tetrahedron,
     degree: 4,
     variant: Variant::Nodal(NodeFamily::Gll),
 })?;
 assert_eq!(
-    el.base_transformation(CellType::Interval, Generator::Reversal),
+    lag.base_transformation(CellType::Interval, Generator::Reversal),
     Some(&BaseTransformation::SignedPermutation {
         perm: vec![2, 1, 0],
         negate: vec![false, false, false],
     })
 );
+assert!(lag.base_transformation(CellType::Quadrilateral, Generator::Rotation).is_none());
+
+// Vector elements: signed permutations on edges (odd/even signs), dense blocks on tet faces (p >= 2).
+let curl = Element::get(ElementKey {
+    family: Family::N1curl,
+    cell: CellType::Tetrahedron,
+    degree: 2,
+    variant: Variant::Legendre,
+})?;
 assert_eq!(
-    el.base_transformation(CellType::Triangle, Generator::Rotation),
+    curl.base_transformation(CellType::Interval, Generator::Reversal),
     Some(&BaseTransformation::SignedPermutation {
-        perm: vec![2, 0, 1],
-        negate: vec![false, false, false],
+        perm: vec![0, 1],
+        negate: vec![true, false],
     })
 );
-assert_eq!(
-    el.base_transformation(CellType::Triangle, Generator::Reflection),
-    Some(&BaseTransformation::SignedPermutation {
-        perm: vec![0, 2, 1],
-        negate: vec![false, false, false],
-    })
-);
-assert!(el.base_transformation(CellType::Quadrilateral, Generator::Rotation).is_none());
+assert!(matches!(
+    curl.base_transformation(CellType::Triangle, Generator::Rotation),
+    Some(BaseTransformation::Dense { n: 2, .. })
+));
 # Ok::<(), tetraloma_element::ElementError>(())
 ```
 
@@ -86,17 +91,16 @@ assert!(el.base_transformation(CellType::Quadrilateral, Generator::Rotation).is_
 sub-entities as a [`TransformationKind`](../api/tetraloma_element/enum.TransformationKind.html):
 
 - **`Identity`**: every base transformation is trivial, or the element has no DOFs on shared
-  sub-entities. This holds for all intervals, all `Variant::Legendre` elements, and all nodal
-  Lagrange elements with $p \le 2$.
+  sub-entities. This holds for all intervals, all Lagrange `Variant::Legendre` elements, and all
+  nodal Lagrange elements with $p \le 2$.
 - **`SignedPermutation`**: every base transformation is a signed permutation and at least one is
   non-trivial. Nodal Lagrange elements on cells of dimension $2$ and $3$ for $p \ge 3$ fall here
-  (permutations without negation); tensor-product $H(\mathrm{curl})$ and $H(\mathrm{div})$ elements
-  on quadrilaterals and hexahedra will also fall here once supported (with sign flips from odd
-  Legendre moments).
+  (permutations without negation); `N1curl` and `RaviartThomas` on triangles, quadrilaterals and
+  hexahedra at every degree—and on tetrahedra at $p = 1$—also fall here (with sign flips from
+  edge reversals and odd Legendre moments).
 - **`Dense`**: at least one base transformation is a dense block, as on triangular faces of
-  higher-degree tetrahedral $H(\mathrm{curl})$ and $H(\mathrm{div})$ elements. `Family::N1curl`
-  and `Family::RaviartThomas` currently return `ElementError::Unsupported` from `Element::get`, so
-  no currently supported element produces `Dense`.
+  tetrahedral `N1curl` and `RaviartThomas` elements at $p \ge 2$ (edges of tetrahedral `N1curl`
+  remain signed permutations).
 
 Let $T_c$ map the reference basis to cell $c$'s basis ($\phi_c = T_c \phi_{\text{ref}}$), so its
 transpose $M_c = T_c^{\mathsf T}$ maps canonical global coefficients to cell-local coefficients
@@ -113,14 +117,15 @@ use tetraloma::{CellType, NodeFamily};
 use tetraloma_element::{Element, ElementKey, Family, TransformationKind, Variant};
 
 let gll = Variant::Nodal(NodeFamily::Gll);
-let kind = |cell, degree, variant| {
-    Element::get(ElementKey { family: Family::Lagrange, cell, degree, variant })
+let kind = |family, cell, degree, variant| {
+    Element::get(ElementKey { family, cell, degree, variant })
         .map(|el| el.transformation_kind())
 };
-assert_eq!(kind(CellType::Hexahedron, 2, gll)?, TransformationKind::Identity);
-assert_eq!(kind(CellType::Hexahedron, 3, gll)?, TransformationKind::SignedPermutation);
-assert_eq!(kind(CellType::Interval, 6, gll)?, TransformationKind::Identity);
-assert_eq!(kind(CellType::Hexahedron, 6, Variant::Legendre)?, TransformationKind::Identity);
+assert_eq!(kind(Family::Lagrange, CellType::Hexahedron, 2, gll)?, TransformationKind::Identity);
+assert_eq!(kind(Family::Lagrange, CellType::Hexahedron, 3, gll)?, TransformationKind::SignedPermutation);
+assert_eq!(kind(Family::N1curl, CellType::Hexahedron, 4, Variant::Legendre)?, TransformationKind::SignedPermutation);
+assert_eq!(kind(Family::RaviartThomas, CellType::Tetrahedron, 1, Variant::Legendre)?, TransformationKind::SignedPermutation);
+assert_eq!(kind(Family::RaviartThomas, CellType::Tetrahedron, 2, Variant::Legendre)?, TransformationKind::Dense);
 # Ok::<(), tetraloma_element::ElementError>(())
 ```
 
@@ -178,5 +183,26 @@ for s in [0.15, 0.42, 0.78] {
     let vb: f64 = cb.iter().zip(&tb.values).map(|(c, b)| c * b).sum();
     assert!((va - vb).abs() < 1e-13);
 }
+
+// Dense face block on tetrahedral Raviart-Thomas degree 2: verify M_R^3 = I on face DOFs.
+let rt2 = Element::get(ElementKey {
+    family: Family::RaviartThomas,
+    cell: CellType::Tetrahedron,
+    degree: 2,
+    variant: Variant::Legendre,
+})?;
+let Some(BaseTransformation::Dense { n, matrix }) =
+    rt2.base_transformation(CellType::Triangle, Generator::Rotation)
+else {
+    unreachable!();
+};
+let mut v = vec![1.0, -0.5, 0.75];
+assert_eq!(*n, v.len());
+for _ in 0..3 {
+    v = (0..*n)
+        .map(|i| (0..*n).map(|j| matrix[i * *n + j] * v[j]).sum())
+        .collect();
+}
+assert!(v.iter().zip([1.0, -0.5, 0.75]).all(|(a, b)| (a - b).abs() < 1e-13));
 # Ok::<(), tetraloma_element::ElementError>(())
 ```

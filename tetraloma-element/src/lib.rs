@@ -53,9 +53,8 @@ pub use tensor::{Factor1d, TensorFactors};
 ///
 /// One value names the family across every cell type. On quadrilaterals and hexahedra,
 /// `N1curl` and `RaviartThomas` are the tensor-product spaces (DefElement's RTCE, RTCF, NCE
-/// and NCF). `N1curl` and `RaviartThomas` are declared here and currently return
-/// [`ElementError::Unsupported`] from [`Element::get`]. See [Families and degrees] for the
-/// cells and degree ranges each family supports.
+/// and NCF). See [Families and degrees] for the cells, degree ranges and variants each family
+/// supports.
 ///
 /// [Families and degrees]: https://tetracl.github.io/tetraloma/fem/elements.html#families-and-degrees
 #[non_exhaustive]
@@ -78,7 +77,8 @@ pub enum Family {
 /// [Variants]: https://tetracl.github.io/tetraloma/fem/elements.html#variants
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Variant {
-    /// Point evaluations at a `tetraloma-refcell` point family (`Equispaced` or `Gll`).
+    /// Point evaluations at a `tetraloma-refcell` point family (`Equispaced` or `Gll`), offered
+    /// for [`Family::Lagrange`] only.
     ///
     /// At degree 0 there is one interior DOF, the value at the cell's midpoint, and the element
     /// is discontinuous only. `Nodal(NodeFamily::Gll)` is not offered on pyramids.
@@ -86,8 +86,9 @@ pub enum Variant {
     /// Integral moments against an orthonormal basis.
     ///
     /// For [`Family::Lagrange`], this gives an L²-orthonormal basis with all DOFs in the cell
-    /// interior (discontinuous only). For [`Family::N1curl`] and [`Family::RaviartThomas`], this
-    /// is the Legendre-moment variant on every sub-entity.
+    /// interior (`discontinuous_only()` is `true`). For [`Family::N1curl`] and
+    /// [`Family::RaviartThomas`], this is their only variant, with Legendre moments on every
+    /// sub-entity (`discontinuous_only()` is `false`).
     Legendre,
 }
 
@@ -128,9 +129,8 @@ pub enum TransformationKind {
     SignedPermutation,
     /// At least one sub-entity base transformation is a dense matrix block.
     ///
-    /// No currently supported element produces this variant (`Family::N1curl` and
-    /// `Family::RaviartThomas` currently return [`ElementError::Unsupported`] from
-    /// [`Element::get`]).
+    /// Produced on triangular faces of tetrahedral [`Family::N1curl`] and
+    /// [`Family::RaviartThomas`] elements at degree `p ≥ 2`.
     Dense,
 }
 
@@ -157,8 +157,8 @@ pub enum Generator {
 /// The key that uniquely identifies a reference finite element in [`Element::get`].
 ///
 /// `degree` uses the polyset-superdegree convention: degree 1 is the lowest-order continuous
-/// Lagrange element and degree 0 is the lowest-order discontinuous (piecewise-constant) element.
-/// See [Families and degrees].
+/// Lagrange, N1curl and Raviart–Thomas element, and degree 0 is the lowest-order discontinuous
+/// (piecewise-constant) Lagrange element. See [Families and degrees].
 ///
 /// [Families and degrees]: https://tetracl.github.io/tetraloma/fem/elements.html#families-and-degrees
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -294,19 +294,26 @@ impl Element {
     /// Repeated calls with the same `key` return clones of the same [`Arc<Element>`] from a
     /// process-wide thread-safe cache.
     ///
-    /// Across the supported Lagrange degree table, [`Variant::Nodal`] with `NodeFamily::Gll` and
-    /// [`Variant::Legendre`] are validated to `10⁻¹²` across every degree up to `p = 10`
-    /// (pyramids: `p = 8`, `Legendre` only) for interpolation identity (plus orthonormal mass
-    /// matrices for `Legendre` and base transformations for `Nodal(Gll)`), and at sampled higher
-    /// degrees (`p = 12, 15` on triangles, tetrahedra and prisms; `p = 12, 16, 20` on intervals,
-    /// quadrilaterals and hexahedra) for interpolation identity and degree-`p` polynomial
-    /// reproduction (on sampled rows for high-degree prisms and hexahedra, and through the 1D
-    /// tensor factors, tensor-product interpolation points and orthonormal basis for hexahedral
-    /// `Legendre` so dense tables remain lazy). [`Variant::Nodal`] with `NodeFamily::Equispaced`
-    /// is validated to `10⁻¹²` for interpolation identity up to `p = 6` and for base
-    /// transformations up to `p = 10` (pyramids: `p = 8`); higher equispaced degrees up to each
-    /// cell's maximum are also accepted, but lose conditioning as `p` grows. See
-    /// [Families and degrees].
+    /// Across the supported degree table:
+    ///
+    /// - [`Family::Lagrange`] with [`Variant::Nodal`] (`NodeFamily::Gll`) and
+    ///   [`Variant::Legendre`] are validated to `10⁻¹²` across every degree up to `p = 10`
+    ///   (pyramids: `p = 8`, `Legendre` only) for interpolation identity (plus orthonormal mass
+    ///   matrices for `Legendre` and base transformations for `Nodal(Gll)`), and at sampled higher
+    ///   degrees (`p = 12, 15` on triangles, tetrahedra and prisms; `p = 12, 16, 20` on intervals,
+    ///   quadrilaterals and hexahedra) for interpolation identity and degree-`p` polynomial
+    ///   reproduction (keeping dense tables lazy on high-degree hexahedra). `Nodal(Equispaced)` is
+    ///   validated to `10⁻¹²` for interpolation identity up to `p = 6` and for base
+    ///   transformations up to `p = 10` (pyramids: `p = 8`); higher equispaced degrees up to each
+    ///   cell's maximum are also accepted, but lose conditioning as `p` grows.
+    /// - [`Family::N1curl`] and [`Family::RaviartThomas`] (`Variant::Legendre`, `p = 1..=15` on
+    ///   triangles and tetrahedra; `p = 1..=20` on quadrilaterals and hexahedra) are validated to
+    ///   `10⁻¹²` for interpolation identity across every degree up to `p = 10` (and space
+    ///   reproduction to `10⁻¹¹`), de Rham inclusions and tensor-factor agreement up to `p = 8`,
+    ///   inter-element continuity up to `p = 6`, and at sampled higher degrees (`p = 12, 15` on
+    ///   simplices; `p = 12, 16, 20` on tensor cells, keeping dense tables lazy).
+    ///
+    /// See [Families and degrees].
     ///
     /// # Errors
     ///
@@ -317,9 +324,10 @@ impl Element {
     /// # Panics
     ///
     /// Panics if an internal construction invariant is violated—specifically, if a nodal Lagrange
-    /// base transformation does not classify as a pure permutation within the crate's internal
-    /// classification tolerance. Every supported Lagrange key in the table satisfies this
-    /// invariant.
+    /// base transformation does not classify as a pure permutation, or if an `N1curl` or
+    /// `RaviartThomas` base transformation on an edge, a quadrilateral face, or a degree-1
+    /// triangular face does not classify as a signed permutation within the crate's internal
+    /// classification tolerance. Every supported key in the table satisfies these invariants.
     ///
     /// # Example
     ///
@@ -509,7 +517,8 @@ impl Element {
 
     // Design: section 26 ("Finite elements"), Listing E1, "Map types".
     /// The push-forward and pull-back map type of this element ([`MapType::Identity`] for
-    /// Lagrange). See [Elements and DOFs].
+    /// [`Family::Lagrange`], [`MapType::CovariantPiola`] for [`Family::N1curl`], and
+    /// [`MapType::ContravariantPiola`] for [`Family::RaviartThomas`]). See [Elements and DOFs].
     ///
     /// # Example
     ///
@@ -518,13 +527,20 @@ impl Element {
     /// use tetraloma_element::{Element, ElementKey, Family, MapType, Variant};
     /// use tetraloma_refcell::NodeFamily;
     ///
-    /// let key = ElementKey {
+    /// let lag = Element::get(ElementKey {
     ///     family: Family::Lagrange,
     ///     cell: CellType::Triangle,
     ///     degree: 1,
     ///     variant: Variant::Nodal(NodeFamily::Equispaced),
-    /// };
-    /// assert_eq!(Element::get(key)?.map_type(), MapType::Identity);
+    /// })?;
+    /// let curl = Element::get(ElementKey {
+    ///     family: Family::N1curl,
+    ///     cell: CellType::Triangle,
+    ///     degree: 1,
+    ///     variant: Variant::Legendre,
+    /// })?;
+    /// assert_eq!(lag.map_type(), MapType::Identity);
+    /// assert_eq!(curl.map_type(), MapType::CovariantPiola);
     /// # Ok::<(), tetraloma_element::ElementError>(())
     /// ```
     ///
@@ -658,8 +674,9 @@ impl Element {
     }
 
     // Design: section 26 ("Finite elements"), Listing E1, "Variants"; ADR-0072.
-    /// Returns `true` if every DOF lies in the cell interior (`Variant::Legendre` at every degree
-    /// and nodal Lagrange at degree 0). See [Variants].
+    /// Returns `true` if every DOF lies in the cell interior ([`Family::Lagrange`] with
+    /// [`Variant::Legendre`] at every degree, and nodal [`Family::Lagrange`] at degree 0; always
+    /// `false` for [`Family::N1curl`] and [`Family::RaviartThomas`]). See [Variants].
     ///
     /// # Example
     ///
@@ -692,7 +709,8 @@ impl Element {
 
     // Design: section 26 ("Finite elements"), Listing E1.
     /// The smallest Lagrange degree whose space contains this element's space (equals
-    /// [`ElementKey::degree`] for Lagrange). See [Families and degrees].
+    /// [`ElementKey::degree`] for Lagrange, `N1curl` and `RaviartThomas`). See
+    /// [Families and degrees].
     ///
     /// # Example
     ///
@@ -718,9 +736,9 @@ impl Element {
 
     // Design: section 26 ("Finite elements"), Listing E1.
     /// Basis expansion coefficients in `tetraloma-refcell`'s orthonormal polynomial set,
-    /// row-major `[dim][polyset_dim · reference_value_size]`. On quadrilaterals and hexahedra,
-    /// this table is assembled from the 1D tensor factors on first use. See [Tabulation] and
-    /// [Tensor factors].
+    /// row-major `[dim][component][polyset]` (`[dim][reference_value_size · polyset_dim]`). On
+    /// quadrilaterals and hexahedra, this table is assembled from the 1D tensor factors on first
+    /// use. See [Tabulation] and [Tensor factors].
     ///
     /// # Example
     ///
@@ -833,10 +851,11 @@ impl Element {
     }
 
     // Design: section 26 ("Finite elements"), Listing E1.
-    /// Row-major interpolation matrix M of shape `[dim][m · reference_value_size]` mapping
-    /// samples `û(interpolation_points())` to DOF values. On quadrilaterals and hexahedra, this
-    /// table is assembled from the 1D tensor factors on first use. See [Interpolation] and
-    /// [Tensor factors].
+    /// Row-major interpolation matrix M of shape `[dim][point][component]`
+    /// (`[dim][m · reference_value_size]`) mapping samples `û(interpolation_points())` in
+    /// `[point][component]` order to DOF values. Assembled on first use for all quadrilateral and
+    /// hexahedral elements and for simplex `N1curl` and `RaviartThomas` elements. See
+    /// [Interpolation] and [Tensor factors].
     ///
     /// # Example
     ///
@@ -908,8 +927,15 @@ impl Element {
     ///     degree: 3,
     ///     variant: Variant::Nodal(NodeFamily::Gll),
     /// })?;
+    /// let tet_curl = Element::get(ElementKey {
+    ///     family: Family::N1curl,
+    ///     cell: CellType::Tetrahedron,
+    ///     degree: 2,
+    ///     variant: Variant::Legendre,
+    /// })?;
     /// assert_eq!(p2.transformation_kind(), TransformationKind::Identity);
     /// assert_eq!(p3.transformation_kind(), TransformationKind::SignedPermutation);
+    /// assert_eq!(tet_curl.transformation_kind(), TransformationKind::Dense);
     /// # Ok::<(), tetraloma_element::ElementError>(())
     /// ```
     ///
@@ -1066,14 +1092,14 @@ pub enum BaseTransformation {
     SignedPermutation {
         /// Source index in the canonical sub-entity DOF ordering for each local DOF `i`.
         perm: Vec<u32>,
-        /// Whether entry `i` is negated (`false` everywhere for Lagrange elements).
+        /// Whether entry `i` is negated (`false` everywhere for Lagrange elements; may be `true`
+        /// for `N1curl` and `RaviartThomas`).
         negate: Vec<bool>,
     },
     /// A row-major `n × n` dense matrix block: `y[i] = Σ_j matrix[i * n + j] * x[j]`.
     ///
-    /// No currently supported element constructs this variant (`Family::N1curl` and
-    /// `Family::RaviartThomas` currently return [`ElementError::Unsupported`] from
-    /// [`Element::get`]).
+    /// Constructed on triangular faces of tetrahedral [`Family::N1curl`] and
+    /// [`Family::RaviartThomas`] elements at degree `p ≥ 2`.
     Dense {
         /// Number of interior DOFs on the sub-entity.
         n: usize,
