@@ -67,6 +67,29 @@ fn check_cell<F: Real, TD: TopoDim + EmbeddedIn<TD>>(client: &Client, cell: TD::
             })
             .collect();
 
+        // Independently pin that Lagrange nodes 0..n_verts are the reference vertices and that
+        // each permuted cell's vertex connectivity entries equal `sym` directly, guarding against
+        // a shared direction bug in `affine_symmetry` and `permute_vertices`.
+        let verts = vertices(ct);
+        let n_verts = verts.len();
+        for (k, v) in verts.iter().enumerate() {
+            assert_eq!(
+                &ref_nodes[k * td..(k + 1) * td],
+                *v,
+                "{ct:?} p={degree}: Lagrange node {k} must be reference vertex {k}"
+            );
+        }
+        for (s, sym) in syms.iter().enumerate() {
+            assert_eq!(sym.len(), n_verts);
+            let cell_verts = &perm_conn[s * n_nodes..s * n_nodes + n_verts];
+            let expected: Vec<u32> = sym.iter().map(|&v| v as u32).collect();
+            assert_eq!(
+                cell_verts,
+                expected.as_slice(),
+                "{ct:?} p={degree}: permuted cell {s} vertex connectivity must equal {sym:?}"
+            );
+        }
+
         let elem = CoordinateElement::<TD> {
             cell,
             degree,
