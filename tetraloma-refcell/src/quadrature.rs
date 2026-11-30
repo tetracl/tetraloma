@@ -254,8 +254,8 @@ pub struct QuadratureRule {
 ///
 /// # Panics
 ///
-/// If the Newton iteration for a Gauss–Jacobi node does not converge (tested for up to 60
-/// points per direction, `degree` ≤ 119).
+/// If the Newton iteration for a Gauss–Jacobi node does not converge (tested for up to 120
+/// points per direction, `degree` ≤ 239).
 ///
 /// [Quadrature rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#quadrature-rules
 pub fn gauss_rule(cell: CellType, degree: u32) -> QuadratureRule {
@@ -664,5 +664,66 @@ mod tests {
         assert!((pyr.points[1] - 0.10447511730348066).abs() <= 1e-15);
         assert!((pyr.points[2] - 0.07299402407314973).abs() <= 1e-15);
         assert!((pyr.weights[0] - 0.012124719217969647).abs() <= 1e-15);
+    }
+
+    #[test]
+    fn gauss_rule_degrees_41_to_60_match_collapsed_factors() {
+        for degree in 41..=60u32 {
+            let m = degree as usize / 2 + 1;
+            let (g0_x, g0_w) = gauss_jacobi(m, 0.0);
+            let (g1_x, g1_w) = gauss_jacobi(m, 1.0);
+            let (g2_x, g2_w) = gauss_jacobi(m, 2.0);
+
+            for cell in [CellType::Tetrahedron, CellType::Prism, CellType::Pyramid] {
+                let rule = quadrature_rule(cell, degree, QuadratureType::Gauss).unwrap();
+                assert_eq!(
+                    rule,
+                    quadrature_rule(cell, degree, QuadratureType::Default).unwrap(),
+                    "{cell:?} d={degree}: Default must equal Gauss"
+                );
+                assert_eq!(rule.weights.len(), m * m * m);
+                assert_eq!(rule.points.len(), 3 * m * m * m);
+
+                let mut q = 0usize;
+                for k in 0..m {
+                    for j in 0..m {
+                        for i in 0..m {
+                            let (expected_pt, expected_w) = match cell {
+                                CellType::Tetrahedron => {
+                                    let s = 1.0 - g2_x[k];
+                                    (
+                                        [g0_x[i] * (1.0 - g1_x[j]) * s, g1_x[j] * s, g2_x[k]],
+                                        g0_w[i] * g1_w[j] * g2_w[k],
+                                    )
+                                }
+                                CellType::Prism => (
+                                    [g0_x[i] * (1.0 - g1_x[j]), g1_x[j], g0_x[k]],
+                                    g0_w[i] * g1_w[j] * g0_w[k],
+                                ),
+                                CellType::Pyramid => {
+                                    let s = 1.0 - g2_x[k];
+                                    (
+                                        [g0_x[i] * s, g0_x[j] * s, g2_x[k]],
+                                        g0_w[i] * g0_w[j] * g2_w[k],
+                                    )
+                                }
+                                _ => unreachable!(),
+                            };
+                            assert_eq!(
+                                rule.points[3 * q..3 * q + 3],
+                                expected_pt,
+                                "{cell:?} d={degree} q={q}"
+                            );
+                            assert_eq!(
+                                rule.weights[q].to_bits(),
+                                expected_w.to_bits(),
+                                "{cell:?} d={degree} q={q}"
+                            );
+                            q += 1;
+                        }
+                    }
+                }
+            }
+        }
     }
 }

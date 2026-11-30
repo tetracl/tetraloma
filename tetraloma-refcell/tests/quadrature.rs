@@ -281,6 +281,7 @@ fn check_tensor_product(cell: CellType, degree: u32, kind: QuadratureType, rule:
         "{kind:?} {cell:?} d={degree}"
     );
 
+    let mut max_rel_w_err = 0.0_f64;
     let mut idx = vec![0usize; td];
     for q in 0..total {
         let mut w_want = 1.0;
@@ -292,11 +293,13 @@ fn check_tensor_product(cell: CellType, degree: u32, kind: QuadratureType, rule:
             );
             w_want *= r1.weights[i];
         }
+        let rel_w_err = (rule.weights[q] - w_want).abs() / w_want;
         assert!(
-            (rule.weights[q] - w_want).abs() <= 1e-15 * w_want,
+            rel_w_err <= 1e-15,
             "{kind:?} {cell:?} d={degree} q={q}: w={} vs {w_want}",
             rule.weights[q]
         );
+        max_rel_w_err = max_rel_w_err.max(rel_w_err);
         for i in &mut idx {
             *i += 1;
             if *i < n1 {
@@ -306,35 +309,46 @@ fn check_tensor_product(cell: CellType, degree: u32, kind: QuadratureType, rule:
         }
     }
 
-    // Fubini check over all (degree + 1)^td tensor products of the 1D orthonormal polyset:
-    // |I_1[0]^td - 1| <= 9e-15 and, for any multi-index with at least one k > 0,
-    // |prod I_1[k_d]| <= max_{k>0}|I_1[k]| * max_k|I_1[k]|^(td-1) <= 9e-15
-    // (leaving 1e-15 slack for the relative tensor-weight check above, bounding td-D error by 1e-14).
+    // Fubini bound over all (degree + 1)^td tensor products of the 1D orthonormal polyset:
+    // if |W_q - prod_d w_{i_d}| <= eps_w * prod_d w_{i_d}, then by the triangle inequality
+    // |sum_q W_q prod_d psi_{k_d}(x_{i_d}) - prod_d I_1[k_d]| <= eps_w * prod_d L1[k_d],
+    // where L1[k] = sum_i w_i |psi_k(x_i)| is the discrete L^1 norm of psi_k in one direction
+    // and eps_w combines `max_rel_w_err` with the `(td - 1)` multiplications forming `w_want`.
     let nb1 = polyset::dim(CellType::Interval, degree);
     let table1 = polyset::tabulate(CellType::Interval, degree, &r1.points, 0);
-    let integrals1: Vec<f64> = (0..nb1)
-        .map(|k| {
-            table1[k * n1..(k + 1) * n1]
-                .iter()
-                .zip(&r1.weights)
-                .map(|(&v, &w)| w * v)
-                .sum()
-        })
-        .collect();
+    let mut integrals1 = Vec::with_capacity(nb1);
+    let mut l1_norms = Vec::with_capacity(nb1);
+    for k in 0..nb1 {
+        let row = &table1[k * n1..(k + 1) * n1];
+        let mut sum = 0.0_f64;
+        let mut l1 = 0.0_f64;
+        for (&v, &w) in row.iter().zip(&r1.weights) {
+            sum += w * v;
+            l1 += w * v.abs();
+        }
+        integrals1.push(sum);
+        l1_norms.push(l1);
+    }
+    let prod_round = (td - 1) as f64 * f64::EPSILON;
+    let eps_w = max_rel_w_err * (1.0 + prod_round) + prod_round;
     let p0_err = (integrals1[0].powi(td as i32) - 1.0).abs();
+    let p0_bound = p0_err + eps_w * l1_norms[0].powi(td as i32);
     assert!(
-        p0_err <= 9e-15,
-        "{kind:?} {cell:?} d={degree}: tensor Fubini psi_0 err {p0_err:e}"
+        p0_bound <= 1e-14,
+        "{kind:?} {cell:?} d={degree}: tensor Fubini psi_0 bound {p0_bound:e} (fubini {p0_err:e}, eps_w {eps_w:e}, l1_0 {})",
+        l1_norms[0]
     );
     let max_all = integrals1.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
     let max_nonzero = integrals1[1..]
         .iter()
         .map(|v| v.abs())
         .fold(0.0_f64, f64::max);
+    let max_l1 = l1_norms.iter().copied().fold(0.0_f64, f64::max);
     let prod_err = max_nonzero * max_all.powi(td as i32 - 1);
+    let prod_bound = prod_err + eps_w * max_l1.powi(td as i32);
     assert!(
-        prod_err <= 9e-15,
-        "{kind:?} {cell:?} d={degree}: tensor Fubini non-zero basis product err {prod_err:e}"
+        prod_bound <= 1e-14,
+        "{kind:?} {cell:?} d={degree}: tensor Fubini non-zero basis bound {prod_bound:e} (fubini {prod_err:e}, eps_w {eps_w:e}, max_l1 {max_l1})"
     );
 }
 
@@ -541,6 +555,222 @@ fn default_rule_has_fewer_points_than_gauss() {
                 def.weights.len(),
                 gauss.weights.len()
             );
+        }
+    }
+}
+
+/// Fubini check on `Prism` = `Triangle` × `Interval` for Gauss rules, bounding the full 3D
+/// orthonormal polyset integration error by `1e-14` using the 2D triangle and 1D interval
+/// discrete L¹ norms.
+fn check_prism_tensor_product(degree: u32, kind: QuadratureType, rule: &QuadratureRule) {
+    let r_tri = quadrature_rule(CellType::Triangle, degree, kind)
+        .unwrap_or_else(|e| panic!("Triangle {kind:?} d={degree}: {e}"));
+    let r_int = quadrature_rule(CellType::Interval, degree, kind)
+        .unwrap_or_else(|e| panic!("Interval {kind:?} d={degree}: {e}"));
+    let (n_tri, n_int) = (r_tri.weights.len(), r_int.weights.len());
+    let total = n_tri * n_int;
+    assert_eq!(rule.weights.len(), total, "{kind:?} Prism d={degree}");
+    assert_eq!(rule.points.len(), total * 3, "{kind:?} Prism d={degree}");
+
+    let mut max_rel_w_err = 0.0_f64;
+    for iz in 0..n_int {
+        for it in 0..n_tri {
+            let q = iz * n_tri + it;
+            assert_eq!(
+                rule.points[3 * q].to_bits(),
+                r_tri.points[2 * it].to_bits(),
+                "{kind:?} Prism d={degree} q={q} x"
+            );
+            assert_eq!(
+                rule.points[3 * q + 1].to_bits(),
+                r_tri.points[2 * it + 1].to_bits(),
+                "{kind:?} Prism d={degree} q={q} y"
+            );
+            assert_eq!(
+                rule.points[3 * q + 2].to_bits(),
+                r_int.points[iz].to_bits(),
+                "{kind:?} Prism d={degree} q={q} z"
+            );
+            let w_want = r_tri.weights[it] * r_int.weights[iz];
+            let rel_w_err = (rule.weights[q] - w_want).abs() / w_want;
+            assert!(
+                rel_w_err <= 1e-15,
+                "{kind:?} Prism d={degree} q={q}: w={} vs {w_want}",
+                rule.weights[q]
+            );
+            max_rel_w_err = max_rel_w_err.max(rel_w_err);
+        }
+    }
+
+    let factor_stats = |cell: CellType, r: &QuadratureRule| -> (Vec<f64>, Vec<f64>) {
+        let nb = polyset::dim(cell, degree);
+        let npts = r.weights.len();
+        let table = polyset::tabulate(cell, degree, &r.points, 0);
+        let mut integrals = Vec::with_capacity(nb);
+        let mut l1_norms = Vec::with_capacity(nb);
+        for k in 0..nb {
+            let row = &table[k * npts..(k + 1) * npts];
+            let (mut sum, mut l1) = (0.0_f64, 0.0_f64);
+            for (&v, &w) in row.iter().zip(&r.weights) {
+                sum += w * v;
+                l1 += w * v.abs();
+            }
+            integrals.push(sum);
+            l1_norms.push(l1);
+        }
+        (integrals, l1_norms)
+    };
+    let (int_tri, l1_tri) = factor_stats(CellType::Triangle, &r_tri);
+    let (int_int, l1_int) = factor_stats(CellType::Interval, &r_int);
+
+    let sqrt_vol = cell_volume(CellType::Prism).sqrt();
+    let eps_w = max_rel_w_err * (1.0 + f64::EPSILON) + f64::EPSILON;
+    let p0_bound =
+        ((int_tri[0] * int_int[0] - sqrt_vol).abs() + eps_w * l1_tri[0] * l1_int[0]) / sqrt_vol;
+    assert!(
+        p0_bound <= 1e-14,
+        "{kind:?} Prism d={degree}: Fubini psi_0 bound {p0_bound:e}"
+    );
+    let max_all_tri = int_tri.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let max_nz_tri = int_tri[1..].iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let max_all_int = int_int.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let max_nz_int = int_int[1..].iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let max_l1_tri = l1_tri.iter().copied().fold(0.0_f64, f64::max);
+    let max_l1_int = l1_int.iter().copied().fold(0.0_f64, f64::max);
+    let prod_err = (max_nz_tri * max_all_int).max(max_all_tri * max_nz_int);
+    let prod_bound = (prod_err + eps_w * max_l1_tri * max_l1_int) / sqrt_vol;
+    assert!(
+        prod_bound <= 1e-14,
+        "{kind:?} Prism d={degree}: Fubini non-zero basis bound {prod_bound:e}"
+    );
+}
+
+/// Neumaier compensated sum, avoiding O(n · ε) sequential rounding drift when summing up to
+/// 31³ = 29,791 quadrature terms at degrees 41–60.
+fn compensated_sum(iter: impl IntoIterator<Item = f64>) -> f64 {
+    let (mut sum, mut comp) = (0.0_f64, 0.0_f64);
+    for x in iter {
+        let t = sum + x;
+        if sum.abs() >= x.abs() {
+            comp += (sum - t) + x;
+        } else {
+            comp += (x - t) + sum;
+        }
+        sum = t;
+    }
+    sum + comp
+}
+
+/// Exactness checks for `Gauss` and `Default` across degrees 41–60 (beyond A1's 0–40 range):
+/// full orthonormal polyset integration (direct or Fubini) on Point, Interval, Triangle,
+/// Quadrilateral, Hexahedron and Prism, plus high-degree monomial/rationomial probes and volume
+/// exactness on Tetrahedron and Pyramid (complementing the 1D `α ∈ {0, 1, 2}` Gauss–Jacobi
+/// exactness test through `m = 60` and the collapsed-factor unit test).
+#[test]
+fn gauss_and_default_degrees_41_to_60_integrate_polyset() {
+    for degree in 41..=60u32 {
+        for cell in ALL_CELLS {
+            let gauss = quadrature_rule(cell, degree, QuadratureType::Gauss)
+                .unwrap_or_else(|e| panic!("Gauss {cell:?} d={degree}: {e}"));
+            let def = quadrature_rule(cell, degree, QuadratureType::Default)
+                .unwrap_or_else(|e| panic!("Default {cell:?} d={degree}: {e}"));
+            assert_eq!(def, gauss, "{cell:?} d={degree}: Default must equal Gauss");
+
+            match cell {
+                CellType::Point | CellType::Interval | CellType::Triangle => {
+                    check_polyset_direct(cell, degree, QuadratureType::Gauss, &gauss);
+                }
+                CellType::Quadrilateral | CellType::Hexahedron => {
+                    check_tensor_product(cell, degree, QuadratureType::Gauss, &gauss);
+                }
+                CellType::Prism => {
+                    check_prism_tensor_product(degree, QuadratureType::Gauss, &gauss);
+                }
+                CellType::Tetrahedron => {
+                    let vol = cell_volume(cell);
+                    let sum = compensated_sum(gauss.weights.iter().copied());
+                    assert!(
+                        ((sum - vol) / vol).abs() <= 1e-14,
+                        "Tetrahedron d={degree}: volume {sum} vs {vol}"
+                    );
+                    let a = degree / 3;
+                    let b = (degree - a) / 2;
+                    let c = degree - a - b;
+                    let probes = [
+                        [degree, 0, 0],
+                        [0, degree, 0],
+                        [0, 0, degree],
+                        [degree / 2, degree - degree / 2, 0],
+                        [0, degree / 2, degree - degree / 2],
+                        [a, b, c],
+                    ];
+                    for [ea, eb, ec] in probes {
+                        let exact = factorial(ea) * factorial(eb) * factorial(ec)
+                            / factorial(ea + eb + ec + 3);
+                        let approx = compensated_sum(
+                            gauss
+                                .points
+                                .as_chunks::<3>()
+                                .0
+                                .iter()
+                                .zip(&gauss.weights)
+                                .map(|(p, &w)| {
+                                    w * p[0].powi(ea as i32)
+                                        * p[1].powi(eb as i32)
+                                        * p[2].powi(ec as i32)
+                                }),
+                        );
+                        let err = (approx - exact).abs() / exact;
+                        assert!(
+                            err <= TOL,
+                            "Tetrahedron d={degree} x^{ea} y^{eb} z^{ec}: rel err {err:e}"
+                        );
+                    }
+                }
+                CellType::Pyramid => {
+                    let vol = cell_volume(cell);
+                    let sum = compensated_sum(gauss.weights.iter().copied());
+                    assert!(
+                        ((sum - vol) / vol).abs() <= 1e-14,
+                        "Pyramid d={degree}: volume {sum} vs {vol}"
+                    );
+                    let half = degree / 2;
+                    let probes = [
+                        [degree, 0, 0],
+                        [0, degree, 0],
+                        [0, 0, degree],
+                        [degree, degree, 0],
+                        [half, half, degree - half],
+                    ];
+                    for [ea, eb, ec] in probes {
+                        let m = ea.max(eb);
+                        let exact = factorial(ec) * factorial(m + 2)
+                            / factorial(ec + m + 3)
+                            / f64::from((ea + 1) * (eb + 1));
+                        let approx = compensated_sum(
+                            gauss
+                                .points
+                                .as_chunks::<3>()
+                                .0
+                                .iter()
+                                .zip(&gauss.weights)
+                                .map(|(p, &w)| {
+                                    let s = 1.0 - p[2];
+                                    let (xi, eta) = (p[0] / s, p[1] / s);
+                                    w * xi.powi(ea as i32)
+                                        * eta.powi(eb as i32)
+                                        * s.powi(m as i32)
+                                        * p[2].powi(ec as i32)
+                                }),
+                        );
+                        let err = (approx - exact).abs() / exact;
+                        assert!(
+                            err <= TOL,
+                            "Pyramid d={degree} xi^{ea} eta^{eb} (1-z)^{m} z^{ec}: rel err {err:e}"
+                        );
+                    }
+                }
+            }
         }
     }
 }
