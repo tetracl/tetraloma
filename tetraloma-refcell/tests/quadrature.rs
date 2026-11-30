@@ -667,7 +667,7 @@ fn compensated_sum(iter: impl IntoIterator<Item = f64>) -> f64 {
 /// exactness on Tetrahedron and Pyramid (complementing the 1D `α ∈ {0, 1, 2}` Gauss–Jacobi
 /// exactness test through `m = 60` and the collapsed-factor unit test).
 #[test]
-fn gauss_and_default_degrees_41_to_60_integrate_polyset() {
+fn gauss_and_default_degrees_41_to_60_exactness() {
     for degree in 41..=60u32 {
         for cell in ALL_CELLS {
             let gauss = quadrature_rule(cell, degree, QuadratureType::Gauss)
