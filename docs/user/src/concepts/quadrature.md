@@ -277,8 +277,12 @@ degree-$p$ space, exposed in `tetraloma_refcell` as
 [`polyset`](../api/tetraloma_refcell/polyset/index.html):
 
 - on intervals, normalised Legendre polynomials on $[0, 1]$;
-- on quadrilaterals and hexahedra, tensor products of those Legendre polynomials;
-- on triangles and tetrahedra, Dubiner's collapsed-coordinate Jacobi bases;
+- on quadrilaterals and hexahedra, $x$-fastest tensor products of those Legendre polynomials,
+  indexed by $j_0 + (p + 1) j_1$ and $j_0 + (p + 1)(j_1 + (p + 1) j_2)$ for $0 \le j_d \le p$;
+- on triangles and tetrahedra, Dubiner's collapsed-coordinate Jacobi bases in $(i, j)$ ($i$ outer,
+  $j$ inner, $i + j \le p$) and $(i, j, k)$ ($i$ outer, $j$ middle, $k$ inner, $i + j + k \le p$)
+  order, where the subset with total degree at most $p - 1$ matches the degree-$(p - 1)$ basis in
+  the same order;
 - on prisms, the triangle Dubiner basis times the interval Legendre basis;
 - on pyramids, orthonormal rational functions spanning the pyramid's Lagrange space.
 

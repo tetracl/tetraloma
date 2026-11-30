@@ -268,7 +268,7 @@ pub mod polyset {
         num_lagrange_nodes(cell, degree)
     }
 
-    // Design: section 26 ("Finite elements"), Listing E1; ADR-0072.
+    // Design: section 26 ("Finite elements"), Listing E1; ADR-0072, ADR-0083.
     /// Tabulates the orthonormal set of `degree` on `cell` at `points`, returning a flat table in
     /// `[derivative][basis][point]` order.
     ///
@@ -279,6 +279,15 @@ pub mod polyset {
     /// `(deriv * num_basis + basis) * num_points + point`. On a pyramid, the rational functions
     /// have no directional-independent derivative limit at the apex `(0, 0, 1)`; their values and
     /// derivatives there return the limit along the pyramid's axis (0).
+    ///
+    /// **Basis ordering:**
+    ///
+    /// - `Triangle` and `Tetrahedron`: Dubiner `(i, j)` (i outer, j inner, i + j ≤ p) and
+    ///   `(i, j, k)` (i outer, j middle, k inner, i + j + k ≤ p) order; the subset with total
+    ///   degree at most p − 1 matches `polyset::tabulate(cell, p − 1, …)` in the same order.
+    /// - `Quadrilateral` and `Hexahedron`: x-fastest tensor products of the 1D orthonormal
+    ///   Legendre polynomials, with index j₀ + (p + 1) j₁ on quadrilaterals and
+    ///   j₀ + (p + 1)(j₁ + (p + 1) j₂) on hexahedra (0 ≤ j_d ≤ p).
     ///
     /// See [Orthonormal polynomial sets] for the basis of each cell type.
     ///

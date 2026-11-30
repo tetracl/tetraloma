@@ -115,6 +115,207 @@ fn polyset_first_derivatives_have_expected_layout() {
 }
 
 #[test]
+fn polyset_basis_ordering_matches_dubiner_nesting_and_x_fastest_tensor_contract() {
+    // Interval: ascending degree j = 0..=p nests polyset(Interval, p - 1) as exact prefix.
+    let pts_1d = [0.0, 0.19, 0.53, 0.87, 1.0];
+    let npts_1d = pts_1d.len();
+    for p in 1..=6u32 {
+        let prev = polyset::tabulate(CellType::Interval, p - 1, &pts_1d, 1);
+        let curr = polyset::tabulate(CellType::Interval, p, &pts_1d, 1);
+        let (nb_prev, nb_curr) = (
+            polyset::dim(CellType::Interval, p - 1),
+            polyset::dim(CellType::Interval, p),
+        );
+        for d in 0..=1 {
+            for k in 0..nb_prev {
+                for q in 0..npts_1d {
+                    let g = curr[(d * nb_curr + k) * npts_1d + q];
+                    let w = prev[(d * nb_prev + k) * npts_1d + q];
+                    assert!((g - w).abs() <= 1e-14, "Interval p={p} d={d} k={k} q={q}");
+                }
+            }
+        }
+        // Pin Legendre sign/normalisation at ξ = 1: ψ_j(1) = +√(2j + 1).
+        for j in 0..nb_curr {
+            let at_one = curr[j * npts_1d + (npts_1d - 1)];
+            let want = ((2 * j + 1) as f64).sqrt();
+            assert!(
+                (at_one - want).abs() <= 1e-13,
+                "Interval p={p} j={j}: ψ_j(1) = {at_one} vs {want}"
+            );
+        }
+    }
+
+    // Closed-form Triangle p = 2 Dubiner basis in exact (i, j) order:
+    // (0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (2, 0), catching any same-degree swap.
+    let tri_p2 = polyset::tabulate(CellType::Triangle, 2, &[0.13, 0.27, 0.41, 0.37], 0);
+    for (q, &[x, y]) in [[0.13_f64, 0.27], [0.41, 0.37]].iter().enumerate() {
+        let s = 1.0 - y;
+        let a1 = 2.0 * x - s;
+        let want = [
+            2.0_f64.sqrt(),
+            2.0 * (3.0 * y - 1.0),
+            6.0_f64.sqrt() * (10.0 * y * y - 8.0 * y + 1.0),
+            2.0 * 3.0_f64.sqrt() * a1,
+            3.0 * 2.0_f64.sqrt() * a1 * (5.0 * y - 1.0),
+            30.0_f64.sqrt() * 0.5 * (3.0 * a1 * a1 - s * s),
+        ];
+        for (k, &w) in want.iter().enumerate() {
+            let g = tri_p2[k * 2 + q];
+            assert!(
+                (g - w).abs() <= 1e-14,
+                "Triangle p=2 basis {k} pt {q}: {g} vs {w}"
+            );
+        }
+    }
+
+    // Triangle & Tetrahedron: Dubiner (i, j) / (i, j, k) nesting — the degree <= p - 1 subset
+    // in (i, j[, k]) order equals polyset(cell, p - 1) for both values and first derivatives, and
+    // basis functions with i == 0 have zero x-derivative (and on Tetrahedron, i == 0 && j == 0
+    // also have zero y-derivative), pinning the axis nesting order.
+    let tri_pts = [0.0, 0.0, 0.13, 0.27, 0.41, 0.37, 0.71, 0.19, 0.0, 1.0];
+    let tet_pts = [
+        0.0, 0.0, 0.0, 0.11, 0.17, 0.23, 0.31, 0.29, 0.19, 0.53, 0.13, 0.21, 0.0, 0.0, 1.0,
+    ];
+    for (cell, pts) in [
+        (CellType::Triangle, tri_pts.as_slice()),
+        (CellType::Tetrahedron, tet_pts.as_slice()),
+    ] {
+        let td = tdim(cell);
+        let npts = pts.len() / td;
+        for p in 1..=6u32 {
+            let prev = polyset::tabulate(cell, p - 1, pts, 1);
+            let curr = polyset::tabulate(cell, p, pts, 1);
+            let (nb_prev, nb_curr) = (polyset::dim(cell, p - 1), polyset::dim(cell, p));
+            let pu = p as usize;
+            let mut low_in_p = Vec::with_capacity(nb_prev);
+            let mut zero_dx = Vec::new();
+            let mut zero_dy = Vec::new();
+            let mut idx = 0usize;
+            if cell == CellType::Triangle {
+                for i in 0..=pu {
+                    for j in 0..=(pu - i) {
+                        if i + j < pu {
+                            low_in_p.push(idx);
+                        }
+                        if i == 0 {
+                            zero_dx.push(idx);
+                        }
+                        idx += 1;
+                    }
+                }
+            } else {
+                for i in 0..=pu {
+                    for j in 0..=(pu - i) {
+                        for k in 0..=(pu - i - j) {
+                            if i + j + k < pu {
+                                low_in_p.push(idx);
+                            }
+                            if i == 0 {
+                                zero_dx.push(idx);
+                                if j == 0 {
+                                    zero_dy.push(idx);
+                                }
+                            }
+                            idx += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(idx, nb_curr);
+            assert_eq!(low_in_p.len(), nb_prev);
+            for d in 0..=td {
+                for (m, &k_p) in low_in_p.iter().enumerate() {
+                    for q in 0..npts {
+                        let g = curr[(d * nb_curr + k_p) * npts + q];
+                        let w = prev[(d * nb_prev + m) * npts + q];
+                        assert!(
+                            (g - w).abs() <= 1e-14,
+                            "{cell:?} p={p} d={d} m={m} k_p={k_p} q={q}: {g} vs {w}"
+                        );
+                    }
+                }
+            }
+            for &k_p in &zero_dx {
+                for q in 0..npts {
+                    let dx = curr[(nb_curr + k_p) * npts + q];
+                    assert!(dx.abs() <= 1e-14, "{cell:?} p={p} k_p={k_p} q={q}: dx={dx}");
+                }
+            }
+            for &k_p in &zero_dy {
+                for q in 0..npts {
+                    let dy = curr[(2 * nb_curr + k_p) * npts + q];
+                    assert!(dy.abs() <= 1e-14, "{cell:?} p={p} k_p={k_p} q={q}: dy={dy}");
+                }
+            }
+            // Pin that the first i == 1 basis function (index p + 1 on Triangle,
+            // (p + 1)(p + 2)/2 on Tetrahedron) has non-zero ∂/∂x at interior points.
+            let first_i1 = if cell == CellType::Triangle {
+                pu + 1
+            } else {
+                (pu + 1) * (pu + 2) / 2
+            };
+            let dx_i1 = curr[(nb_curr + first_i1) * npts + 1];
+            assert!(
+                dx_i1.abs() > 1.0,
+                "{cell:?} p={p}: expected non-zero dx at first i=1 index {first_i1}, got {dx_i1}"
+            );
+        }
+    }
+
+    // Quadrilateral & Hexahedron: x-fastest tensor product j_0 + (p + 1)(j_1 + (p + 1) j_2)
+    // of 1D orthonormal Legendre polynomials (values and first derivatives).
+    let quad_pts = [0.0, 0.0, 0.17, 0.83, 0.61, 0.29, 1.0, 0.43];
+    let hex_pts = [
+        0.0, 0.0, 0.0, 0.17, 0.41, 0.79, 0.67, 0.23, 0.53, 1.0, 0.89, 0.13,
+    ];
+    for (cell, pts) in [
+        (CellType::Quadrilateral, quad_pts.as_slice()),
+        (CellType::Hexahedron, hex_pts.as_slice()),
+    ] {
+        let td = tdim(cell);
+        let npts = pts.len() / td;
+        let axis_coords: Vec<Vec<f64>> = (0..td)
+            .map(|d| (0..npts).map(|q| pts[q * td + d]).collect())
+            .collect();
+        for p in 0..=5u32 {
+            let n1 = p as usize + 1;
+            let nb = polyset::dim(cell, p);
+            let tab = polyset::tabulate(cell, p, pts, 1);
+            let t1d: Vec<Vec<f64>> = axis_coords
+                .iter()
+                .map(|c| polyset::tabulate(CellType::Interval, p, c, 1))
+                .collect();
+            let val_1d = |axis: usize, deriv: usize, j: usize, q: usize| {
+                t1d[axis][(deriv * n1 + j) * npts + q]
+            };
+
+            for k in 0..nb {
+                let mut rem = k;
+                let mut j = [0usize; 3];
+                for jd in j.iter_mut().take(td) {
+                    *jd = rem % n1;
+                    rem /= n1;
+                }
+                for deriv in 0..=td {
+                    for q in 0..npts {
+                        let want: f64 = (0..td)
+                            .map(|d| val_1d(d, usize::from(deriv == 1 + d), j[d], q))
+                            .product();
+                        let got = tab[(deriv * nb + k) * npts + q];
+                        let scale = want.abs().max(1.0);
+                        assert!(
+                            (got - want).abs() <= 1e-13 * scale,
+                            "{cell:?} p={p} k={k} j={j:?} deriv={deriv} q={q}: {got} vs {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 #[should_panic(expected = "derivative order 2")]
 fn polyset_panics_above_first_derivative() {
     let _ = polyset::tabulate(CellType::Triangle, 1, &[0.2, 0.3], 2);

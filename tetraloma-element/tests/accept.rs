@@ -454,11 +454,13 @@ fn apply_cell_dof_transformations(el: &Element, bits: u32, coeffs: &mut [f64]) {
     }
 }
 
+/// Evaluation points on a shared entity: `gauss_rule(entity, 2 * degree)` is unisolvent on the
+/// degree-`degree` trace space by construction, augmented with asymmetric boundary/interior probes.
 fn shared_entity_points(entity: CellType, degree: u32) -> Vec<f64> {
     if entity == CellType::Point {
         return Vec::new();
     }
-    let mut pts = gauss_rule(entity, degree + 1).points;
+    let mut pts = gauss_rule(entity, 2 * degree).points;
     let extra: &[f64] = match entity {
         CellType::Interval => &[0.0, 0.17, 0.63, 1.0],
         CellType::Triangle => &[0.13, 0.29, 0.61, 0.11, 0.21, 0.67],
@@ -740,22 +742,33 @@ fn test_polynomial(cell: CellType, p: u32, pt: &[f64]) -> f64 {
     }
 }
 
-/// Deterministic test points per cell (interior and boundary) for cells with max degree > 10.
+/// Deterministic test points per cell (interior and boundary) for reproduction checks.
 fn reproduction_points(cell: CellType) -> &'static [f64] {
     match cell {
-        CellType::Interval => &[0.13, 0.37, 0.68, 0.91],
-        CellType::Triangle => &[0.11, 0.17, 0.31, 0.43, 0.59, 0.23, 0.0, 0.41],
-        CellType::Quadrilateral => &[0.11, 0.19, 0.37, 0.73, 0.83, 0.29, 0.0, 0.61],
+        CellType::Interval => &[0.13, 0.37, 0.68, 0.91, 0.0, 0.24, 0.52, 1.0],
+        CellType::Triangle => &[
+            0.11, 0.17, 0.31, 0.43, 0.59, 0.23, 0.0, 0.41, 0.21, 0.67, 0.47, 0.0, 0.38, 0.62, 0.19,
+            0.37,
+        ],
+        CellType::Quadrilateral => &[
+            0.11, 0.19, 0.37, 0.73, 0.83, 0.29, 0.0, 0.61, 0.59, 0.89, 0.47, 0.0, 1.0, 0.43, 0.23,
+            0.53,
+        ],
         CellType::Tetrahedron => &[
-            0.11, 0.13, 0.19, 0.27, 0.31, 0.17, 0.09, 0.41, 0.37, 0.23, 0.0, 0.29,
+            0.11, 0.13, 0.19, 0.27, 0.31, 0.17, 0.09, 0.41, 0.37, 0.23, 0.0, 0.29, 0.43, 0.17,
+            0.11, 0.13, 0.29, 0.41, 0.31, 0.23, 0.0, 0.21, 0.37, 0.42,
         ],
         CellType::Hexahedron => &[
-            0.11, 0.19, 0.29, 0.43, 0.67, 0.23, 0.79, 0.31, 0.83, 0.0, 0.53, 0.41,
+            0.11, 0.19, 0.29, 0.43, 0.67, 0.23, 0.79, 0.31, 0.83, 0.0, 0.53, 0.41, 0.61, 0.13,
+            0.71, 0.27, 0.89, 0.59, 0.37, 0.0, 0.63, 1.0, 0.47, 0.17,
         ],
         CellType::Prism => &[
-            0.11, 0.17, 0.23, 0.31, 0.41, 0.67, 0.53, 0.19, 0.89, 0.0, 0.37, 0.51,
+            0.11, 0.17, 0.23, 0.31, 0.41, 0.67, 0.53, 0.19, 0.89, 0.0, 0.37, 0.51, 0.21, 0.61,
+            0.13, 0.43, 0.0, 0.77, 0.37, 0.63, 0.41, 0.19, 0.29, 1.0,
         ],
-        CellType::Point | CellType::Pyramid => unreachable!("no degree > 10 element on {cell:?}"),
+        CellType::Point | CellType::Pyramid => {
+            unreachable!("reproduction_points does not cover {cell:?}")
+        }
     }
 }
 
