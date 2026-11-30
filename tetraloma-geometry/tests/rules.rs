@@ -394,10 +394,18 @@ fn check_element_tab<F: Real + DeviceScalar, TD: TopoDim>(
     }
 }
 
+#[derive(Default)]
+struct FamilyCounts {
+    lagrange: usize,
+    n1curl: usize,
+    raviart_thomas: usize,
+}
+
 fn tabulate_element_for<F: Real + DeviceScalar, TD: TopoDim>(
     client: &Client,
     cells: &[TD::Cell],
-) -> usize {
+    counts: &mut FamilyCounts,
+) {
     const FAMILIES: [Family; 3] = [Family::Lagrange, Family::N1curl, Family::RaviartThomas];
     const VARIANTS: [Variant; 3] = [
         Variant::Nodal(NodeFamily::Equispaced),
@@ -405,7 +413,6 @@ fn tabulate_element_for<F: Real + DeviceScalar, TD: TopoDim>(
         Variant::Legendre,
     ];
     let rule = QuadRule::<F, TD>::gauss(client, cells, 3).unwrap();
-    let mut tested = 0usize;
     for &cell in cells {
         let c: CellType = cell.into();
         let pts = tetraloma_testing::facet_rule::interior_points(c);
@@ -426,7 +433,12 @@ fn tabulate_element_for<F: Real + DeviceScalar, TD: TopoDim>(
                         ));
                         continue;
                     };
-                    tested += 1;
+                    match family {
+                        Family::Lagrange => counts.lagrange += 1,
+                        Family::N1curl => counts.n1curl += 1,
+                        Family::RaviartThomas => counts.raviart_thomas += 1,
+                        other => unreachable!("unexpected element family {other:?}"),
+                    }
                     for ps in [rule.get(cell).unwrap(), &custom] {
                         for nderivs in [0u32, 1] {
                             check_element_tab(ps, &el, nderivs, degree == 2);
@@ -436,17 +448,30 @@ fn tabulate_element_for<F: Real + DeviceScalar, TD: TopoDim>(
             }
         }
     }
-    tested
 }
 
 fn tabulate_element_check<F: Real + DeviceScalar>(client: &Client) {
-    let tested = tabulate_element_for::<F, D1>(client, &CELLS1)
-        + tabulate_element_for::<F, D2>(client, &CELLS2)
-        + tabulate_element_for::<F, D3>(client, &CELLS3);
-    // All 140 M11 Lagrange elements plus 48 M12 N1curl/RT elements for p <= 6 (ADR-0081).
+    let mut counts = FamilyCounts::default();
+    tabulate_element_for::<F, D1>(client, &CELLS1, &mut counts);
+    tabulate_element_for::<F, D2>(client, &CELLS2, &mut counts);
+    tabulate_element_for::<F, D3>(client, &CELLS3, &mut counts);
+    // All 140 M11 Lagrange elements (7 cells x 7 degrees for Equispaced and Legendre + 6 x 7 for
+    // GLL) plus 24 N1curl and 24 RaviartThomas M12 elements (4 cells x 6 degrees each) for p <= 6
+    // (ADR-0081).
     assert_eq!(
-        tested, 188,
-        "expected 188 supported elements (140 Lagrange + 48 N1curl/RT), tested {tested}"
+        counts.lagrange, 140,
+        "expected 140 supported Lagrange elements for p <= 6, tested {}",
+        counts.lagrange
+    );
+    assert_eq!(
+        counts.n1curl, 24,
+        "expected 24 supported N1curl elements for p <= 6, tested {}",
+        counts.n1curl
+    );
+    assert_eq!(
+        counts.raviart_thomas, 24,
+        "expected 24 supported RaviartThomas elements for p <= 6, tested {}",
+        counts.raviart_thomas
     );
 }
 
