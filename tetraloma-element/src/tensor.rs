@@ -9,6 +9,7 @@ use tetraloma_refcell::{
     NodeFamily, gauss_rule, polyset, sub_entities, sub_entity_types, tdim, vertices,
 };
 
+use crate::layout::{TensorScope, hcurl_hdiv_tensor_dir_counts, validate_key};
 use crate::{Element, ElementError, ElementKey, ElementTabulation, Family, Variant, ciarlet};
 
 // Design: section 26 ("Finite elements", "Tensor factors"), Listing E1; ADR-0072, ADR-0077.
@@ -392,17 +393,7 @@ fn hcurl_hdiv_lexicographic(
     let (td, p, verts) = (tdim(cell), degree as usize, vertices(cell));
     let is_curl = family == Family::N1curl;
     let n_dir: Vec<[usize; 3]> = (0..td)
-        .map(|comp| {
-            std::array::from_fn(|d| {
-                if d >= td {
-                    1
-                } else if is_curl == (d == comp) {
-                    p
-                } else {
-                    p + 1
-                }
-            })
-        })
+        .map(|comp| hcurl_hdiv_tensor_dir_counts(family, td, degree, comp, TensorScope::Full))
         .collect();
     let mut lex_to_dof: Vec<Vec<usize>> = n_dir
         .iter()
@@ -445,20 +436,21 @@ fn hcurl_hdiv_lexicographic(
             let ax_n = 3 - ax0 - ax1;
             if is_curl {
                 if degree >= 2 {
-                    for k1 in 0..(p - 1) {
-                        for k0 in 0..p {
-                            let mut idx = base;
-                            idx[ax0] = k0;
-                            idx[ax1] = 2 + k1;
-                            assign(ax0, idx);
-                        }
-                    }
-                    for k1 in 0..p {
-                        for k0 in 0..(p - 1) {
-                            let mut idx = base;
-                            idx[ax0] = 2 + k0;
-                            idx[ax1] = k1;
-                            assign(ax1, idx);
+                    for (comp, ax_comp) in [ax0, ax1].into_iter().enumerate() {
+                        let [n0, n1, _] = hcurl_hdiv_tensor_dir_counts(
+                            Family::N1curl,
+                            2,
+                            degree,
+                            comp,
+                            TensorScope::Interior,
+                        );
+                        for k1 in 0..n1 {
+                            for k0 in 0..n0 {
+                                let mut idx = base;
+                                idx[ax0] = if comp == 0 { k0 } else { 2 + k0 };
+                                idx[ax1] = if comp == 0 { 2 + k1 } else { k1 };
+                                assign(ax_comp, idx);
+                            }
                         }
                     }
                 }
@@ -478,15 +470,8 @@ fn hcurl_hdiv_lexicographic(
     // d = td: cell interior (p >= 2).
     if degree >= 2 {
         for comp in 0..td {
-            let m_dir: [usize; 3] = std::array::from_fn(|d| {
-                if d >= td {
-                    1
-                } else if is_curl == (d == comp) {
-                    p
-                } else {
-                    p - 1
-                }
-            });
+            let m_dir =
+                hcurl_hdiv_tensor_dir_counts(family, td, degree, comp, TensorScope::Interior);
             for flat in 0..(m_dir[0] * m_dir[1] * m_dir[2]) {
                 let k = [
                     flat % m_dir[0],
@@ -520,11 +505,10 @@ fn hcurl_hdiv_lexicographic(
 /// (`RTCF`, `NCF`) element on a quadrilateral or hexahedron (`p = 1..=20`), warming the 1D
 /// `MomentH1` factor cache.
 pub(crate) fn build_hcurl_hdiv_tensor_factors(key: ElementKey, dim: usize) -> TensorFactors {
-    assert!(
+    debug_assert!(
         matches!(key.family, Family::N1curl | Family::RaviartThomas)
             && is_tensor_cell(key.cell)
-            && key.variant == Variant::Legendre
-            && (1..=MOMENT_H1_MAX_DEGREE).contains(&key.degree),
+            && validate_key(key).is_ok(),
         "build_hcurl_hdiv_tensor_factors: unsupported key {key:?}"
     );
     let _ = moment_h1_coefficients(key.degree);
@@ -583,18 +567,27 @@ pub(crate) fn build_lagrange_tensor_factors(
     })
 }
 
+/// Output mapping for one component in [`write_tensor_product`].
+#[derive(Clone, Copy)]
+enum TensorTarget<'a> {
+    /// Full element tabulation via `lexicographic[comp]` (x-fastest multi-index to element DOF).
+    Full(&'a [usize]),
+    /// Subset tabulation via `(output_col, [a0, a1, a2])` active entries.
+    Subset(&'a [(usize, [usize; 3])]),
+}
+
 /// Writes the signed outer product of 2 or 3 1D factor slices into component `comp` of `out`
-/// (`[basis][value_size]`) via `lex_map` (x-fastest multi-index to element DOF).
+/// (`[basis][value_size]`) according to `target`.
 fn write_tensor_product(
     out: &mut [f64],
     value_size: usize,
     comp: usize,
     sign: f64,
-    lex_map: &[usize],
+    target: TensorTarget<'_>,
     f: &[&[f64]],
 ) {
-    match f {
-        [f0, f1] => {
+    match (target, f) {
+        (TensorTarget::Full(lex_map), [f0, f1]) => {
             let n0 = f0.len();
             for (a1, &y) in f1.iter().enumerate() {
                 let sy = sign * y;
@@ -604,7 +597,7 @@ fn write_tensor_product(
                 }
             }
         }
-        [f0, f1, f2] => {
+        (TensorTarget::Full(lex_map), [f0, f1, f2]) => {
             let (n0, n1) = (f0.len(), f1.len());
             for (a2, &z) in f2.iter().enumerate() {
                 let sz = sign * z;
@@ -617,8 +610,146 @@ fn write_tensor_product(
                 }
             }
         }
+        (TensorTarget::Subset(active), [f0, f1]) => {
+            for &(col, [a0, a1, _]) in active {
+                out[col * value_size + comp] = sign * f0[a0] * f1[a1];
+            }
+        }
+        (TensorTarget::Subset(active), [f0, f1, f2]) => {
+            for &(col, [a0, a1, a2]) in active {
+                out[col * value_size + comp] = sign * f0[a0] * f1[a1] * f2[a2];
+            }
+        }
         _ => unreachable!("write_tensor_product only handles 2 or 3 directions"),
     }
+}
+
+/// Core tabulation on a quadrilateral or hexahedron from 1D tensor factors for either all `dim`
+/// basis functions (`dofs == None`) or the distinct subset `dofs` (`Some`).
+fn tabulate_tensor_core(
+    cell: CellType,
+    dim: usize,
+    tf: &TensorFactors,
+    dofs: Option<&[usize]>,
+    points: &[f64],
+    nderivs: u32,
+) -> Result<ElementTabulation, ElementError> {
+    let num_points = ciarlet::validate_tabulate_args(cell, points, nderivs)?;
+    let td = tdim(cell);
+    let value_size = tf.factors.len();
+    debug_assert!(is_tensor_cell(cell));
+    debug_assert_eq!(tf.lexicographic.len(), value_size);
+    debug_assert_eq!(tf.negate.len(), value_size);
+    let dof_to_col = dofs.map(|dofs| {
+        let mut map = vec![usize::MAX; dim];
+        for (col, &dof) in dofs.iter().enumerate() {
+            assert!(
+                dof < dim,
+                "tabulate_dofs_tensor: dof {dof} out of range for dim {dim}"
+            );
+            assert_eq!(
+                map[dof],
+                usize::MAX,
+                "tabulate_dofs_tensor: duplicate dof {dof}"
+            );
+            map[dof] = col;
+        }
+        map
+    });
+    let n_out = dofs.map_or(dim, <[usize]>::len);
+    let num_derivs = if nderivs == 0 { 1 } else { 1 + td };
+    if num_points == 0 || n_out == 0 {
+        return Ok(ElementTabulation {
+            nderivs,
+            num_points,
+            dim: n_out,
+            value_size,
+            values: Vec::new(),
+        });
+    }
+
+    let coords: Vec<Vec<f64>> = (0..td)
+        .map(|d| (0..num_points).map(|q| points[q * td + d]).collect())
+        .collect();
+    let row_stride = n_out * value_size;
+    let block = num_points * row_stride;
+    let mut values = vec![0.0; num_derivs * block];
+
+    for comp in 0..value_size {
+        let n_dir: [usize; 3] = std::array::from_fn(|d| {
+            if d < td {
+                tf.factors[comp][d].1 as usize + 1
+            } else {
+                1
+            }
+        });
+        let active: Vec<(usize, [usize; 3])>;
+        let target = if let Some(dof_to_col) = &dof_to_col {
+            let n01 = n_dir[0] * n_dir[1];
+            active = tf.lexicographic[comp]
+                .iter()
+                .enumerate()
+                .filter_map(|(lex, &dof)| {
+                    let col = dof_to_col[dof];
+                    (col != usize::MAX).then_some((
+                        col,
+                        [lex % n_dir[0], (lex / n_dir[0]) % n_dir[1], lex / n01],
+                    ))
+                })
+                .collect();
+            if active.is_empty() {
+                continue;
+            }
+            TensorTarget::Subset(&active)
+        } else {
+            TensorTarget::Full(&tf.lexicographic[comp])
+        };
+
+        let t1d: Vec<Vec<f64>> = (0..td)
+            .map(|d| tf.tabulate_1d(comp, d, &coords[d], nderivs))
+            .collect();
+        let sign = if tf.negate[comp] { -1.0 } else { 1.0 };
+
+        for q in 0..num_points {
+            let mut vals: [&[f64]; 3] = [&[]; 3];
+            for d in 0..td {
+                vals[d] = &t1d[d][q * n_dir[d]..(q + 1) * n_dir[d]];
+            }
+            write_tensor_product(
+                &mut values[q * row_stride..(q + 1) * row_stride],
+                value_size,
+                comp,
+                sign,
+                target,
+                &vals[..td],
+            );
+            if nderivs == 1 {
+                for deriv_dir in 0..td {
+                    let mut f = vals;
+                    let nd = n_dir[deriv_dir];
+                    f[deriv_dir] =
+                        &t1d[deriv_dir][(num_points + q) * nd..(num_points + q + 1) * nd];
+                    let base = (1 + deriv_dir) * block + q * row_stride;
+                    write_tensor_product(
+                        &mut values[base..base + row_stride],
+                        value_size,
+                        comp,
+                        sign,
+                        target,
+                        &f[..td],
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(ElementTabulation {
+        nderivs,
+        num_points,
+        dim: n_out,
+        value_size,
+        values,
+    })
 }
 
 /// Tabulates a scalar or vector element on a quadrilateral or hexahedron from its 1D tensor
@@ -630,78 +761,7 @@ pub(crate) fn tabulate_tensor(
     points: &[f64],
     nderivs: u32,
 ) -> Result<ElementTabulation, ElementError> {
-    let num_points = ciarlet::validate_tabulate_args(cell, points, nderivs)?;
-    let td = tdim(cell);
-    let value_size = tf.factors.len();
-    debug_assert_eq!(tf.lexicographic.len(), value_size);
-    debug_assert_eq!(tf.negate.len(), value_size);
-    let num_derivs = if nderivs == 0 { 1 } else { 1 + td };
-    if num_points == 0 {
-        return Ok(ElementTabulation {
-            nderivs,
-            num_points: 0,
-            dim,
-            value_size,
-            values: Vec::new(),
-        });
-    }
-
-    let coords: Vec<Vec<f64>> = (0..td)
-        .map(|d| (0..num_points).map(|q| points[q * td + d]).collect())
-        .collect();
-    let row_stride = dim * value_size;
-    let block = num_points * row_stride;
-    let mut values = vec![0.0; num_derivs * block];
-
-    for comp in 0..value_size {
-        let t1d: Vec<Vec<f64>> = (0..td)
-            .map(|d| tf.tabulate_1d(comp, d, &coords[d], nderivs))
-            .collect();
-        let n_dir: Vec<usize> = (0..td)
-            .map(|d| tf.factors[comp][d].1 as usize + 1)
-            .collect();
-        let lex_map = &tf.lexicographic[comp];
-        let sign = if tf.negate[comp] { -1.0 } else { 1.0 };
-
-        for q in 0..num_points {
-            let vals: Vec<&[f64]> = (0..td)
-                .map(|d| &t1d[d][q * n_dir[d]..(q + 1) * n_dir[d]])
-                .collect();
-            write_tensor_product(
-                &mut values[q * row_stride..(q + 1) * row_stride],
-                value_size,
-                comp,
-                sign,
-                lex_map,
-                &vals,
-            );
-            if nderivs == 1 {
-                for deriv_dir in 0..td {
-                    let mut f = vals.clone();
-                    let nd = n_dir[deriv_dir];
-                    f[deriv_dir] =
-                        &t1d[deriv_dir][(num_points + q) * nd..(num_points + q + 1) * nd];
-                    let base = (1 + deriv_dir) * block + q * row_stride;
-                    write_tensor_product(
-                        &mut values[base..base + row_stride],
-                        value_size,
-                        comp,
-                        sign,
-                        lex_map,
-                        &f,
-                    );
-                }
-            }
-        }
-    }
-
-    Ok(ElementTabulation {
-        nderivs,
-        num_points,
-        dim,
-        value_size,
-        values,
-    })
+    tabulate_tensor_core(cell, dim, tf, None, points, nderivs)
 }
 
 /// Tabulates only the distinct basis functions listed in `dofs` (values only, `nderivs == 0`) on
@@ -714,78 +774,7 @@ pub(crate) fn tabulate_dofs_tensor(
     dofs: &[usize],
     points: &[f64],
 ) -> Result<Vec<f64>, ElementError> {
-    let num_points = ciarlet::validate_tabulate_args(cell, points, 0)?;
-    let td = tdim(cell);
-    let value_size = tf.factors.len();
-    debug_assert!(is_tensor_cell(cell));
-    debug_assert_eq!(tf.lexicographic.len(), value_size);
-    debug_assert_eq!(tf.negate.len(), value_size);
-    let mut dof_to_col = vec![usize::MAX; dim];
-    for (col, &dof) in dofs.iter().enumerate() {
-        assert!(
-            dof < dim,
-            "tabulate_dofs_tensor: dof {dof} out of range for dim {dim}"
-        );
-        assert_eq!(
-            dof_to_col[dof],
-            usize::MAX,
-            "tabulate_dofs_tensor: duplicate dof {dof}"
-        );
-        dof_to_col[dof] = col;
-    }
-    let n_dofs = dofs.len();
-    if num_points == 0 || n_dofs == 0 {
-        return Ok(Vec::new());
-    }
-
-    let coords: Vec<Vec<f64>> = (0..td)
-        .map(|d| (0..num_points).map(|q| points[q * td + d]).collect())
-        .collect();
-    let point_stride = n_dofs * value_size;
-    let mut values = vec![0.0; num_points * point_stride];
-
-    for comp in 0..value_size {
-        let n_dir: [usize; 3] = std::array::from_fn(|d| {
-            if d < td {
-                tf.factors[comp][d].1 as usize + 1
-            } else {
-                1
-            }
-        });
-        let n01 = n_dir[0] * n_dir[1];
-        let mut active: Vec<(usize, [usize; 3])> = Vec::new();
-        for (lex, &dof) in tf.lexicographic[comp].iter().enumerate() {
-            let col = dof_to_col[dof];
-            if col != usize::MAX {
-                active.push((
-                    col,
-                    [lex % n_dir[0], (lex / n_dir[0]) % n_dir[1], lex / n01],
-                ));
-            }
-        }
-        if active.is_empty() {
-            continue;
-        }
-        let t1d: Vec<Vec<f64>> = (0..td)
-            .map(|d| tf.tabulate_1d(comp, d, &coords[d], 0))
-            .collect();
-        let sign = if tf.negate[comp] { -1.0 } else { 1.0 };
-        for (q, out_q) in values.chunks_exact_mut(point_stride).enumerate() {
-            let f0 = &t1d[0][q * n_dir[0]..(q + 1) * n_dir[0]];
-            let f1 = &t1d[1][q * n_dir[1]..(q + 1) * n_dir[1]];
-            if td == 2 {
-                for &(col, [a0, a1, _]) in &active {
-                    out_q[col * value_size + comp] = sign * f0[a0] * f1[a1];
-                }
-            } else {
-                let f2 = &t1d[2][q * n_dir[2]..(q + 1) * n_dir[2]];
-                for &(col, [a0, a1, a2]) in &active {
-                    out_q[col * value_size + comp] = sign * f0[a0] * f1[a1] * f2[a2];
-                }
-            }
-        }
-    }
-    Ok(values)
+    tabulate_tensor_core(cell, dim, tf, Some(dofs), points, 0).map(|tab| tab.values)
 }
 
 /// Row-major `rows × cols` matrix view for rectangular Kronecker assembly.
@@ -923,42 +912,38 @@ pub(crate) fn assemble_coefficients(key: ElementKey, dim: usize, tf: &TensorFact
     out
 }
 
-/// Assembles the lazy `interpolation_matrix` table `[dim][point][component]` for a tensor-cell
+/// Assembles the lazy `interpolation_matrix` table `[dim][point]` for a tensor-cell Lagrange
 /// element.
-pub(crate) fn assemble_interpolation_matrix(key: ElementKey, dim: usize) -> Vec<f64> {
-    match key.family {
-        Family::Lagrange => match key.variant {
-            Variant::Nodal(_) => ciarlet::identity(dim),
-            Variant::Legendre => {
-                let td = tdim(key.cell);
-                let n = key.degree as usize + 1;
-                let (pts, m1) = ciarlet::lagrange_interpolation(
-                    CellType::Interval,
-                    key.degree,
-                    Variant::Legendre,
-                    n,
-                )
-                .expect("1D Legendre interpolation cannot fail");
-                assert_eq!(
-                    pts.len(),
-                    n,
-                    "1D Gauss rule for degree {} must have {n} points, got {}",
-                    2 * key.degree,
-                    pts.len()
-                );
-                let views = vec![Mat::new(&m1, n, n); td];
-                let mut out = vec![0.0; dim * dim];
-                let mut dst = Dst {
-                    data: &mut out,
-                    stride: dim,
-                    col_offset: 0,
-                };
-                kronecker_nd(&views, 1.0, &mut dst, |lex| lex);
-                out
-            }
-        },
-        Family::N1curl | Family::RaviartThomas => {
-            crate::moments::assemble_interpolation_matrix(key.family, key.cell, key.degree, dim)
+pub(crate) fn assemble_lagrange_interpolation_matrix(key: ElementKey, dim: usize) -> Vec<f64> {
+    debug_assert!(key.family == Family::Lagrange && is_tensor_cell(key.cell));
+    match key.variant {
+        Variant::Nodal(_) => ciarlet::identity(dim),
+        Variant::Legendre => {
+            let td = tdim(key.cell);
+            let n = key.degree as usize + 1;
+            let (pts, m1) = ciarlet::lagrange_interpolation(
+                CellType::Interval,
+                key.degree,
+                Variant::Legendre,
+                n,
+            )
+            .expect("1D Legendre interpolation cannot fail");
+            assert_eq!(
+                pts.len(),
+                n,
+                "1D Gauss rule for degree {} must have {n} points, got {}",
+                2 * key.degree,
+                pts.len()
+            );
+            let views = vec![Mat::new(&m1, n, n); td];
+            let mut out = vec![0.0; dim * dim];
+            let mut dst = Dst {
+                data: &mut out,
+                stride: dim,
+                col_offset: 0,
+            };
+            kronecker_nd(&views, 1.0, &mut dst, |lex| lex);
+            out
         }
     }
 }
@@ -1804,7 +1789,13 @@ mod tests {
                     let blocks = crate::moments::all_entity_moments(family, cell, degree);
                     let ipts = crate::moments::collect_interpolation_points(&blocks);
                     let m = ipts.len() / td;
-                    let imat = assemble_interpolation_matrix(key, dim);
+                    let imat = crate::moments::assemble_interpolation_matrix(
+                        family,
+                        cell,
+                        degree,
+                        dim,
+                        ipts.len(),
+                    );
                     assert_eq!(imat.len(), dim * m * td);
                     let b = tabulate_tensor(cell, dim, &tf, &ipts, 0).unwrap();
                     for i in 0..dim {

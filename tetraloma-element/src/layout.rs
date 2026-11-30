@@ -106,6 +106,57 @@ pub(crate) fn build_lagrange_layout(key: ElementKey) -> DofLayout {
     }
 }
 
+/// Whether tensor-cell per-component DOF counts span the full component or its cell interior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TensorScope {
+    /// All DOFs of one component (`p` in `LegendreL2` directions, `p + 1` in `MomentH1` directions).
+    Full,
+    /// Cell-interior DOFs of one component (`p` in `LegendreL2` directions, `p - 1` in `MomentH1`
+    /// directions).
+    Interior,
+}
+
+/// Per-direction basis counts `[n0, n1, n2]` (padded with `1` for `d >= td`) for component `comp`
+/// of a tensor-cell `N1curl` or `RaviartThomas` element (`td` is `2` or `3`, `degree >= 1`).
+pub(crate) fn hcurl_hdiv_tensor_dir_counts(
+    family: Family,
+    td: usize,
+    degree: u32,
+    comp: usize,
+    scope: TensorScope,
+) -> [usize; 3] {
+    debug_assert!(matches!(family, Family::N1curl | Family::RaviartThomas));
+    debug_assert!(td == 2 || td == 3);
+    debug_assert!(degree >= 1 && comp < td);
+    let p = degree as usize;
+    let is_curl = family == Family::N1curl;
+    let cont = match scope {
+        TensorScope::Full => p + 1,
+        TensorScope::Interior => p - 1,
+    };
+    std::array::from_fn(|d| {
+        if d >= td {
+            1
+        } else if is_curl == (d == comp) {
+            p
+        } else {
+            cont
+        }
+    })
+}
+
+/// Number of DOFs per component (`n0 * n1 * n2`, identical across all components) for a
+/// tensor-cell `N1curl` or `RaviartThomas` element.
+pub(crate) fn hcurl_hdiv_tensor_comp_dofs(
+    family: Family,
+    td: usize,
+    degree: u32,
+    scope: TensorScope,
+) -> usize {
+    let n = hcurl_hdiv_tensor_dir_counts(family, td, degree, 0, scope);
+    n[0] * n[1] * n[2]
+}
+
 /// Number of interior DOFs on each sub-entity of dimension `d` for a validated `N1curl` or
 /// `RaviartThomas` key.
 fn hcurl_hdiv_entity_dof_count(family: Family, cell: CellType, degree: u32, d: usize) -> usize {
@@ -125,13 +176,16 @@ fn hcurl_hdiv_entity_dof_count(family: Family, cell: CellType, degree: u32, d: u
         (Family::N1curl | Family::RaviartThomas, CellType::Triangle, 2)
         | (Family::N1curl, CellType::Tetrahedron, 2) => p * (p - 1),
         (Family::N1curl | Family::RaviartThomas, CellType::Quadrilateral, 2)
-        | (Family::N1curl, CellType::Hexahedron, 2) => 2 * p * (p - 1),
+        | (Family::N1curl, CellType::Hexahedron, 2) => {
+            2 * hcurl_hdiv_tensor_comp_dofs(family, 2, degree, TensorScope::Interior)
+        }
         (Family::RaviartThomas, CellType::Tetrahedron, 2) => p * (p + 1) / 2,
         (Family::RaviartThomas, CellType::Hexahedron, 2) => p * p,
         (Family::N1curl, CellType::Tetrahedron, 3) => p * (p - 1) * p.saturating_sub(2) / 2,
-        (Family::N1curl, CellType::Hexahedron, 3) => 3 * p * (p - 1) * (p - 1),
         (Family::RaviartThomas, CellType::Tetrahedron, 3) => p * (p - 1) * (p + 1) / 2,
-        (Family::RaviartThomas, CellType::Hexahedron, 3) => 3 * (p - 1) * p * p,
+        (Family::N1curl | Family::RaviartThomas, CellType::Hexahedron, 3) => {
+            3 * hcurl_hdiv_tensor_comp_dofs(family, 3, degree, TensorScope::Interior)
+        }
         _ => unreachable!("unsupported ({family:?}, {cell:?}, d={d})"),
     }
 }
@@ -141,11 +195,8 @@ fn hcurl_hdiv_entity_dof_count(family: Family, cell: CellType, degree: u32, d: u
 /// DOFs are assigned contiguously to sub-entities in ascending `(d, e)` order and partition
 /// `0..dim`.
 pub(crate) fn build_hcurl_hdiv_layout(key: ElementKey) -> DofLayout {
-    assert!(
-        matches!(key.family, Family::N1curl | Family::RaviartThomas)
-            && key.variant == Variant::Legendre
-            && hcurl_hdiv_max_degree(key.cell)
-                .is_some_and(|max_p| key.degree >= 1 && key.degree <= max_p),
+    debug_assert!(
+        matches!(key.family, Family::N1curl | Family::RaviartThomas) && validate_key(key).is_ok(),
         "build_hcurl_hdiv_layout: unsupported key {key:?}"
     );
     let td = tdim(key.cell);
@@ -512,6 +563,65 @@ mod tests {
         ] {
             let l = build_hcurl_hdiv_layout(make_key(fam, cell, deg, Variant::Legendre));
             assert_eq!(l.dim, want, "{fam:?} {cell:?} p={deg}");
+        }
+    }
+
+    #[test]
+    fn hcurl_hdiv_tensor_sizes_match_layout_and_directional_counts() {
+        for family in [Family::N1curl, Family::RaviartThomas] {
+            for cell in [CellType::Quadrilateral, CellType::Hexahedron] {
+                let td = tdim(cell);
+                for degree in [1u32, 2, 5, 20] {
+                    let p = degree as usize;
+                    let layout =
+                        build_hcurl_hdiv_layout(make_key(family, cell, degree, Variant::Legendre));
+                    for scope in [TensorScope::Full, TensorScope::Interior] {
+                        let comp_dofs = hcurl_hdiv_tensor_comp_dofs(family, td, degree, scope);
+                        for comp in 0..td {
+                            let n = hcurl_hdiv_tensor_dir_counts(family, td, degree, comp, scope);
+                            assert_eq!(n[0] * n[1] * n[2], comp_dofs);
+                            if td == 2 {
+                                assert_eq!(n[2], 1);
+                            }
+                        }
+                        // Independent literal counts (section 26 / DefElement) so neither scope
+                        // compares `hcurl_hdiv_tensor_comp_dofs` against itself.
+                        let want_literal = match (family, cell, scope) {
+                            (_, CellType::Quadrilateral, TensorScope::Full) => 2 * p * (p + 1),
+                            (_, CellType::Quadrilateral, TensorScope::Interior) => 2 * p * (p - 1),
+                            (Family::N1curl, CellType::Hexahedron, TensorScope::Full) => {
+                                3 * p * (p + 1) * (p + 1)
+                            }
+                            (Family::N1curl, CellType::Hexahedron, TensorScope::Interior) => {
+                                3 * p * (p - 1) * (p - 1)
+                            }
+                            (Family::RaviartThomas, CellType::Hexahedron, TensorScope::Full) => {
+                                3 * (p + 1) * p * p
+                            }
+                            (
+                                Family::RaviartThomas,
+                                CellType::Hexahedron,
+                                TensorScope::Interior,
+                            ) => 3 * (p - 1) * p * p,
+                            _ => unreachable!(),
+                        };
+                        let want_layout = match scope {
+                            TensorScope::Full => layout.dim,
+                            TensorScope::Interior => layout.entity_dofs[td][0].len(),
+                        };
+                        assert_eq!(
+                            td * comp_dofs,
+                            want_literal,
+                            "{family:?} {cell:?} p={degree} {scope:?}"
+                        );
+                        assert_eq!(
+                            td * comp_dofs,
+                            want_layout,
+                            "{family:?} {cell:?} p={degree} {scope:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

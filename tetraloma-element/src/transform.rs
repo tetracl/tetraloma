@@ -4,11 +4,10 @@
 
 use tetraloma_dims::CellType;
 use tetraloma_refcell::{
-    lagrange_entity_nodes, lagrange_points, reorient_sub_entity_points, sub_entity_points_to_cell,
-    sub_entity_types, tdim,
+    lagrange_entity_nodes, lagrange_points, sub_entity_points_to_cell, sub_entity_types, tdim,
 };
 
-use crate::moments::entity_moments;
+use crate::moments::{apply_generator, entity_moments};
 use crate::{
     BaseTransformation, ElementError, ElementKey, ElementTabulation, Family, Generator,
     TransformationKind, Variant,
@@ -60,22 +59,6 @@ impl BaseTransformations {
     ) -> Option<&BaseTransformation> {
         slot(entity, generator).and_then(|idx| self.tables[idx].as_ref())
     }
-}
-
-/// Applies the local → canonical reorientation map `Φ_G: K̂_entity → K̂_entity` of `generator`
-/// to flat reference points on `entity`, delegating to `tetraloma_refcell::reorient_sub_entity_points`.
-pub(crate) fn apply_generator(entity: CellType, generator: Generator, points: &[f64]) -> Vec<f64> {
-    // `reorient_sub_entity_points` applies canonical → local = (R⁻¹)^rot ∘ S^refl, whereas DOF
-    // base transformations apply local → canonical = S^refl ∘ R^rot with R = (R⁻¹)^{order - 1}.
-    let bits = match (entity, generator) {
-        (CellType::Interval, Generator::Reversal) => 0b001,
-        (CellType::Triangle, Generator::Rotation) => 0b010,
-        (CellType::Triangle | CellType::Quadrilateral, Generator::Reflection) => 0b100,
-        (CellType::Quadrilateral, Generator::Rotation) => 0b011,
-        _ => unreachable!("apply_generator called with unsupported ({entity:?}, {generator:?})"),
-    };
-    reorient_sub_entity_points(entity, bits, points)
-        .expect("apply_generator called with validated entity, bits and point shape")
 }
 
 /// Classifies a row-major `n × n` matrix as a `SignedPermutation` if every row and column has
@@ -335,9 +318,9 @@ pub(crate) fn build_hcurl_hdiv_transformations<F>(
 where
     F: Fn(&[usize], &[f64]) -> Result<Vec<f64>, ElementError>,
 {
-    assert!(
+    debug_assert!(
         matches!(key.family, Family::N1curl | Family::RaviartThomas)
-            && key.variant == Variant::Legendre,
+            && crate::layout::validate_key(key).is_ok(),
         "build_hcurl_hdiv_transformations: unsupported key {key:?}"
     );
     build_transformations(

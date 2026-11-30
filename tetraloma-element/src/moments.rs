@@ -5,14 +5,15 @@
 
 use tetraloma_dims::CellType;
 use tetraloma_refcell::{
-    QuadratureRule, gauss_rule, num_sub_entities, polyset, sub_entities, sub_entity_points_to_cell,
-    sub_entity_types, tdim, vertices,
+    QuadratureRule, gauss_rule, num_sub_entities, polyset, reorient_sub_entity_points,
+    sub_entities, sub_entity_points_to_cell, sub_entity_types, tdim, vertices,
 };
 
 use crate::ciarlet::FunctionalBlock;
-use crate::layout::hcurl_hdiv_max_degree;
-use crate::transform::apply_generator;
-use crate::{Family, Generator};
+use crate::layout::{
+    TensorScope, hcurl_hdiv_tensor_comp_dofs, hcurl_hdiv_tensor_dir_counts, validate_key,
+};
+use crate::{ElementKey, Family, Generator, Variant};
 
 /// One sub-entity's moment functional block.
 pub(crate) struct EntityMoments {
@@ -42,24 +43,49 @@ impl EntityMoments {
     }
 }
 
-/// Jacobian `(J_G, det(J_G))` of optional sub-entity generator `G` (`transform::apply_generator`),
-/// matching Appendix A.6 (`s_canon = G(s_local)`, so `D(E o G) = T J_G`).
+/// Applies the local → canonical reorientation map `Φ_G: K̂_entity → K̂_entity` of `generator`
+/// to flat reference points on `entity`, delegating to `tetraloma_refcell::reorient_sub_entity_points`.
+pub(crate) fn apply_generator(entity: CellType, generator: Generator, points: &[f64]) -> Vec<f64> {
+    // `reorient_sub_entity_points` applies canonical → local = (R⁻¹)^rot ∘ S^refl, whereas DOF
+    // base transformations apply local → canonical = S^refl ∘ R^rot with R = (R⁻¹)^{order - 1}.
+    let bits = match (entity, generator) {
+        (CellType::Interval, Generator::Reversal) => 0b001,
+        (CellType::Triangle, Generator::Rotation) => 0b010,
+        (CellType::Triangle | CellType::Quadrilateral, Generator::Reflection) => 0b100,
+        (CellType::Quadrilateral, Generator::Rotation) => 0b011,
+        _ => unreachable!("apply_generator called with unsupported ({entity:?}, {generator:?})"),
+    };
+    reorient_sub_entity_points(entity, bits, points)
+        .expect("apply_generator called with validated entity, bits and point shape")
+}
+
+/// Jacobian `(J_G, det(J_G))` of optional affine sub-entity generator `G` (`apply_generator`),
+/// derived by evaluating `G` on the reference vertices so `D(E o G) = T J_G` stays tied to one
+/// source of truth (`reorient_sub_entity_points`).
 fn generator_jacobian(entity: CellType, generator: Option<Generator>) -> ([[f64; 2]; 2], f64) {
     let Some(g) = generator else {
         return ([[1.0, 0.0], [0.0, 1.0]], 1.0);
     };
-    match (entity, g) {
-        (CellType::Interval, Generator::Reversal) => ([[-1.0, 0.0], [0.0, 0.0]], -1.0),
-        (CellType::Triangle, Generator::Rotation) => ([[0.0, 1.0], [-1.0, -1.0]], 1.0),
-        (CellType::Triangle | CellType::Quadrilateral, Generator::Reflection) => {
-            ([[0.0, 1.0], [1.0, 0.0]], -1.0)
+    match tdim(entity) {
+        1 => {
+            let img = apply_generator(entity, g, &[0.0, 1.0]);
+            let j00 = img[1] - img[0];
+            ([[j00, 0.0], [0.0, 0.0]], j00)
         }
-        (CellType::Quadrilateral, Generator::Rotation) => ([[0.0, 1.0], [-1.0, 0.0]], 1.0),
-        _ => panic!("entity_moments: generator {g:?} does not apply to {entity:?}"),
+        2 => {
+            let img = apply_generator(entity, g, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+            let jg = [
+                [img[2] - img[0], img[4] - img[0]],
+                [img[3] - img[1], img[5] - img[1]],
+            ];
+            let det = jg[0][0] * jg[1][1] - jg[0][1] * jg[1][0];
+            (jg, det)
+        }
+        _ => panic!("generator_jacobian: generator {g:?} does not apply to {entity:?}"),
     }
 }
 
-/// Applies optional sub-entity generator `G` via `transform::apply_generator` and returns
+/// Applies optional sub-entity generator `G` via `apply_generator` and returns
 /// `(G(points), J_G, det(J_G))`.
 fn reorient(
     entity: CellType,
@@ -105,6 +131,42 @@ fn push_scalar_dir_rows(
     }
 }
 
+/// Returns `(test_degree, quadrature_rule)` for moment functionals on sub-entities of dimension
+/// `d` of `cell` under `(family, degree)`, or `None` if those sub-entities carry no DOFs.
+///
+/// `test_degree` is the isotropic test-space degree (`degree - min_deg`, where `rule` has
+/// exactness `degree + test_degree = 2 * degree - min_deg`). For anisotropic tensor-cell faces and
+/// interiors, the directional degrees are `degree - 1` and `degree - 2`, whose product with the
+/// element space also has directional degree `2 * degree - 2 = degree + test_degree`.
+fn moment_quadrature_rule(
+    cell: CellType,
+    family: Family,
+    degree: u32,
+    d: usize,
+) -> Option<(u32, QuadratureRule)> {
+    let td = tdim(cell);
+    let min_deg = match (d, td, cell, family) {
+        (0, ..) | (1, 3, _, Family::RaviartThomas) => return None,
+        (1, ..) | (2, 3, _, Family::RaviartThomas) => 1,
+        (2, 3, _, Family::N1curl) => 2,
+        (d, td, CellType::Tetrahedron, Family::N1curl) if d == td => 3,
+        (d, td, _, _) if d == td => 2,
+        _ => unreachable!("moment_quadrature_rule: unsupported ({cell:?}, {family:?}, d={d})"),
+    };
+    let test_deg = degree.checked_sub(min_deg)?;
+    let entity_ty = if d == td {
+        cell
+    } else {
+        let types = sub_entity_types(cell, d);
+        debug_assert!(
+            types.iter().all(|&t| t == types[0]),
+            "moment_quadrature_rule assumes uniform sub-entity types for ({cell:?}, d={d})"
+        );
+        types[0]
+    };
+    Some((test_deg, gauss_rule(entity_ty, degree + test_deg)))
+}
+
 /// Writes the tensor-cell interior moment weights for `Quadrilateral` or `Hexahedron`
 /// (`degree >= 2`) into `out` at row offset `dof_off` and column offset `col_off` (with row
 /// stride `row_len`), returning the number of interior DOFs written.
@@ -120,15 +182,9 @@ fn write_tensor_interior_weights(
     col_off: usize,
 ) -> usize {
     let td = tdim(cell);
-    let p = degree as usize;
     let m = rule.weights.len();
     let p1d = tabulate_1d_axes(degree - 1, td, &rule.points);
-    let comp_dofs = match (family, td) {
-        (_, 2) => p * (p - 1),
-        (Family::N1curl, 3) => p * (p - 1) * (p - 1),
-        (Family::RaviartThomas, 3) => (p - 1) * p * p,
-        _ => unreachable!(),
-    };
+    let comp_dofs = hcurl_hdiv_tensor_comp_dofs(family, td, degree, TensorScope::Interior);
     for comp in 0..td {
         // ADR-0080: RTCF comp 0 and NCF comp 1 carry -1 to match consistent facet normals.
         let sign = if family == Family::RaviartThomas
@@ -138,15 +194,7 @@ fn write_tensor_interior_weights(
         } else {
             1.0
         };
-        let n_dir: [usize; 3] = std::array::from_fn(|d| {
-            if d >= td {
-                1
-            } else if (family == Family::N1curl) == (d == comp) {
-                p
-            } else {
-                p - 1
-            }
-        });
+        let n_dir = hcurl_hdiv_tensor_dir_counts(family, td, degree, comp, TensorScope::Interior);
         debug_assert_eq!(n_dir[0] * n_dir[1] * n_dir[2], comp_dofs);
         let base_dof = dof_off + comp * comp_dofs;
         for lex in 0..comp_dofs {
@@ -169,20 +217,12 @@ fn write_tensor_interior_weights(
 /// Builds the interior (`d == tdim`) moment block on all four cells.
 fn interior_moments(cell: CellType, family: Family, degree: u32) -> EntityMoments {
     let td = tdim(cell);
-    let p = degree as usize;
+    let Some((test_deg, rule)) = moment_quadrature_rule(cell, family, degree, td) else {
+        return EntityMoments::empty();
+    };
+    let m = rule.weights.len();
     match cell {
         CellType::Triangle | CellType::Tetrahedron => {
-            let min_deg = if cell == CellType::Tetrahedron && family == Family::N1curl {
-                3
-            } else {
-                2
-            };
-            if degree < min_deg {
-                return EntityMoments::empty();
-            }
-            let test_deg = degree - min_deg;
-            let rule = gauss_rule(cell, degree + test_deg);
-            let m = rule.weights.len();
             let psi = polyset::tabulate(cell, test_deg, &rule.points, 0);
             let n_comp = polyset::dim(cell, test_deg);
             let mut weights = Vec::with_capacity(td * n_comp * m * td);
@@ -198,18 +238,8 @@ fn interior_moments(cell: CellType, family: Family, degree: u32) -> EntityMoment
             }
         }
         CellType::Quadrilateral | CellType::Hexahedron => {
-            if degree == 1 {
-                return EntityMoments::empty();
-            }
-            let rule = gauss_rule(cell, 2 * degree - 2);
-            let m = rule.weights.len();
-            let comp_dofs = match (family, td) {
-                (_, 2) => p * (p - 1),
-                (Family::N1curl, 3) => p * (p - 1) * (p - 1),
-                (Family::RaviartThomas, 3) => (p - 1) * p * p,
-                _ => unreachable!(),
-            };
-            let num_dofs = td * comp_dofs;
+            let num_dofs =
+                td * hcurl_hdiv_tensor_comp_dofs(family, td, degree, TensorScope::Interior);
             let mut weights = vec![0.0; num_dofs * m * td];
             let written = write_tensor_interior_weights(
                 cell,
@@ -242,9 +272,15 @@ pub(crate) fn entity_moments(
     e: usize,
     generator: Option<Generator>,
 ) -> EntityMoments {
-    assert!(
+    debug_assert!(
         matches!(family, Family::N1curl | Family::RaviartThomas)
-            && hcurl_hdiv_max_degree(cell).is_some_and(|max_p| degree >= 1 && degree <= max_p),
+            && validate_key(ElementKey {
+                family,
+                cell,
+                degree,
+                variant: Variant::Legendre,
+            })
+            .is_ok(),
         "entity_moments: unsupported ({family:?}, {cell:?}, degree={degree})"
     );
     let td = tdim(cell);
@@ -268,20 +304,19 @@ pub(crate) fn entity_moments(
     }
 
     let entity_ty = sub_entity_types(cell, d)[e];
+    let Some((test_deg, rule)) = moment_quadrature_rule(cell, family, degree, d) else {
+        let _ = reorient(entity_ty, generator, &[]);
+        return EntityMoments::empty();
+    };
+    let m = rule.weights.len();
+    let (reor_pts, jg, det_jg) = reorient(entity_ty, generator, &rule.points);
+    let points = sub_entity_points_to_cell(cell, d, e, &reor_pts)
+        .expect("validated sub-entity and quadrature points");
     let verts = vertices(cell);
     let ev = sub_entities(cell, d)[e];
     let v0 = verts[ev[0]];
 
     if d == 1 {
-        if family == Family::RaviartThomas && td == 3 {
-            let _ = reorient(entity_ty, generator, &[]);
-            return EntityMoments::empty();
-        }
-        let rule = gauss_rule(CellType::Interval, 2 * degree - 1);
-        let m = rule.weights.len();
-        let (reor_pts, _, det_jg) = reorient(CellType::Interval, generator, &rule.points);
-        let points = sub_entity_points_to_cell(cell, 1, e, &reor_pts)
-            .expect("validated edge and quadrature points");
         let t: Vec<f64> = (0..td).map(|c| verts[ev[1]][c] - v0[c]).collect();
         let dir: Vec<f64> = match family {
             Family::N1curl => t.iter().map(|&x| det_jg * x).collect(),
@@ -289,7 +324,7 @@ pub(crate) fn entity_moments(
             Family::RaviartThomas => vec![-det_jg * t[1], det_jg * t[0]],
             Family::Lagrange => unreachable!(),
         };
-        let psi = polyset::tabulate(CellType::Interval, degree - 1, &rule.points, 0);
+        let psi = polyset::tabulate(CellType::Interval, test_deg, &rule.points, 0);
         let num_dofs = degree as usize;
         let mut weights = Vec::with_capacity(num_dofs * m * td);
         push_scalar_dir_rows(&mut weights, &psi, &rule.weights, &dir, m);
@@ -315,19 +350,14 @@ pub(crate) fn entity_moments(
 
     match family {
         Family::RaviartThomas => {
-            let rule = gauss_rule(entity_ty, 2 * degree - 1);
-            let m = rule.weights.len();
-            let (reor_pts, _, det_jg) = reorient(entity_ty, generator, &rule.points);
-            let points = sub_entity_points_to_cell(cell, 2, e, &reor_pts)
-                .expect("validated face and quadrature points");
             // ADR-0080: 3D consistent facet normal (v1 - v0) x (v2 - v0).
             let dir = [
                 det_jg * (t0[1] * t1[2] - t0[2] * t1[1]),
                 det_jg * (t0[2] * t1[0] - t0[0] * t1[2]),
                 det_jg * (t0[0] * t1[1] - t0[1] * t1[0]),
             ];
-            let psi = polyset::tabulate(entity_ty, degree - 1, &rule.points, 0);
-            let num_dofs = polyset::dim(entity_ty, degree - 1);
+            let psi = polyset::tabulate(entity_ty, test_deg, &rule.points, 0);
+            let num_dofs = polyset::dim(entity_ty, test_deg);
             let mut weights = Vec::with_capacity(num_dofs * m * 3);
             push_scalar_dir_rows(&mut weights, &psi, &rule.weights, &dir, m);
             EntityMoments {
@@ -337,21 +367,12 @@ pub(crate) fn entity_moments(
             }
         }
         Family::N1curl => {
-            if degree == 1 {
-                let _ = reorient(entity_ty, generator, &[]);
-                return EntityMoments::empty();
-            }
-            let rule = gauss_rule(entity_ty, 2 * degree - 2);
-            let m = rule.weights.len();
-            let (reor_pts, jg, _) = reorient(entity_ty, generator, &rule.points);
-            let points = sub_entity_points_to_cell(cell, 2, e, &reor_pts)
-                .expect("validated face and quadrature points");
             let b0: [f64; 3] = std::array::from_fn(|c| jg[0][0] * t0[c] + jg[1][0] * t1[c]);
             let b1: [f64; 3] = std::array::from_fn(|c| jg[0][1] * t0[c] + jg[1][1] * t1[c]);
 
             if entity_ty == CellType::Triangle {
-                let psi = polyset::tabulate(CellType::Triangle, degree - 2, &rule.points, 0);
-                let n_comp = polyset::dim(CellType::Triangle, degree - 2);
+                let psi = polyset::tabulate(CellType::Triangle, test_deg, &rule.points, 0);
+                let n_comp = polyset::dim(CellType::Triangle, test_deg);
                 let mut weights = Vec::with_capacity(2 * n_comp * m * 3);
                 push_scalar_dir_rows(&mut weights, &psi, &rule.weights, &b0, m);
                 push_scalar_dir_rows(&mut weights, &psi, &rule.weights, &b1, m);
@@ -362,11 +383,18 @@ pub(crate) fn entity_moments(
                 }
             } else {
                 // Quadrilateral face: Q_{p-1, p-2} along b0, Q_{p-2, p-1} along b1 (s0 fastest).
-                let p = degree as usize;
                 let p1d = tabulate_1d_axes(degree - 1, 2, &rule.points);
-                let n_comp = p * (p - 1);
+                let n_comp =
+                    hcurl_hdiv_tensor_comp_dofs(Family::N1curl, 2, degree, TensorScope::Interior);
                 let mut weights = Vec::with_capacity(2 * n_comp * m * 3);
-                for (b_vec, (n0, n1)) in [(b0, (p, p - 1)), (b1, (p - 1, p))] {
+                for (comp, b_vec) in [b0, b1].into_iter().enumerate() {
+                    let [n0, n1, _] = hcurl_hdiv_tensor_dir_counts(
+                        Family::N1curl,
+                        2,
+                        degree,
+                        comp,
+                        TensorScope::Interior,
+                    );
                     for k1 in 0..n1 {
                         for k0 in 0..n0 {
                             for (q, &qw) in rule.weights.iter().enumerate() {
@@ -425,57 +453,32 @@ pub(crate) fn collect_interpolation_points(blocks: &[EntityMoments]) -> Vec<f64>
 /// Returns the concatenated reference sample points `[m][tdim]` of all non-empty moment blocks
 /// for `(family, cell, degree)` without allocating any moment weights.
 pub(crate) fn interpolation_points(family: Family, cell: CellType, degree: u32) -> Vec<f64> {
-    assert!(
+    debug_assert!(
         matches!(family, Family::N1curl | Family::RaviartThomas)
-            && hcurl_hdiv_max_degree(cell).is_some_and(|max_p| degree >= 1 && degree <= max_p),
+            && validate_key(ElementKey {
+                family,
+                cell,
+                degree,
+                variant: Variant::Legendre,
+            })
+            .is_ok(),
         "interpolation_points: unsupported ({family:?}, {cell:?}, degree={degree})"
     );
     let td = tdim(cell);
     let mut points = Vec::new();
-    // d = 0: vertices carry no N1curl or RaviartThomas DOFs.
-    // d = 1: edges (N1curl on all four cells; RaviartThomas on 2D cells).
-    if family == Family::N1curl || td == 2 {
-        let rule = gauss_rule(CellType::Interval, 2 * degree - 1);
-        for e in 0..num_sub_entities(cell, 1) {
-            let mapped = sub_entity_points_to_cell(cell, 1, e, &rule.points)
-                .expect("validated edge and quadrature points");
-            points.extend_from_slice(&mapped);
-        }
-    }
-    // d = 2 on 3D cells: faces.
-    if td == 3 && (family == Family::RaviartThomas || degree >= 2) {
-        let rule_deg = if family == Family::RaviartThomas {
-            2 * degree - 1
-        } else {
-            2 * degree - 2
+    for d in 0..=td {
+        let Some((_, rule)) = moment_quadrature_rule(cell, family, degree, d) else {
+            continue;
         };
-        for (e, &ety) in sub_entity_types(cell, 2).iter().enumerate() {
-            let rule = gauss_rule(ety, rule_deg);
-            let mapped = sub_entity_points_to_cell(cell, 2, e, &rule.points)
-                .expect("validated face and quadrature points");
-            points.extend_from_slice(&mapped);
-        }
-    }
-    // d = td: cell interior.
-    match cell {
-        CellType::Triangle | CellType::Tetrahedron => {
-            let min_deg = if cell == CellType::Tetrahedron && family == Family::N1curl {
-                3
-            } else {
-                2
-            };
-            if degree >= min_deg {
-                let rule = gauss_rule(cell, 2 * degree - min_deg);
-                points.extend_from_slice(&rule.points);
+        if d == td {
+            points.extend_from_slice(&rule.points);
+        } else {
+            for e in 0..num_sub_entities(cell, d) {
+                let mapped = sub_entity_points_to_cell(cell, d, e, &rule.points)
+                    .expect("validated sub-entity and quadrature points");
+                points.extend_from_slice(&mapped);
             }
         }
-        CellType::Quadrilateral | CellType::Hexahedron => {
-            if degree >= 2 {
-                let rule = gauss_rule(cell, 2 * degree - 2);
-                points.extend_from_slice(&rule.points);
-            }
-        }
-        _ => unreachable!("unsupported cell {cell:?}"),
     }
     points
 }
@@ -515,15 +518,26 @@ pub(crate) fn assemble_interpolation_from_blocks(
 
 /// Assembles the flat `[dim][m][tdim]` interpolation matrix block-by-block on demand for lazy
 /// caching, writing tensor-cell interior weights directly into the output matrix so peak memory
-/// stays at one dense table.
+/// stays at one dense table. `row_len` is `interpolation_points.len()` (`m * tdim`).
 pub(crate) fn assemble_interpolation_matrix(
     family: Family,
     cell: CellType,
     degree: u32,
     dim: usize,
+    row_len: usize,
 ) -> Vec<f64> {
+    debug_assert!(
+        matches!(family, Family::N1curl | Family::RaviartThomas)
+            && validate_key(ElementKey {
+                family,
+                cell,
+                degree,
+                variant: Variant::Legendre,
+            })
+            .is_ok(),
+        "assemble_interpolation_matrix: unsupported ({family:?}, {cell:?}, degree={degree})"
+    );
     let td = tdim(cell);
-    let row_len = interpolation_points(family, cell, degree).len();
     debug_assert!(row_len.is_multiple_of(td));
     let mut matrix = vec![0.0; dim * row_len];
     let mut dof_off = 0usize;
@@ -531,8 +545,7 @@ pub(crate) fn assemble_interpolation_matrix(
     for d in 0..=td {
         for e in 0..num_sub_entities(cell, d) {
             if d == td && matches!(cell, CellType::Quadrilateral | CellType::Hexahedron) {
-                if degree >= 2 {
-                    let rule = gauss_rule(cell, 2 * degree - 2);
+                if let Some((_, rule)) = moment_quadrature_rule(cell, family, degree, td) {
                     let blk_cols = rule.points.len();
                     dof_off += write_tensor_interior_weights(
                         cell,
@@ -655,7 +668,13 @@ mod tests {
                             assemble_interpolation_from_blocks(td, layout.dim, &blocks);
                         assert_eq!(
                             mat,
-                            assemble_interpolation_matrix(family, cell, degree, layout.dim),
+                            assemble_interpolation_matrix(
+                                family,
+                                cell,
+                                degree,
+                                layout.dim,
+                                pts.len()
+                            ),
                             "{key:?}: streaming interpolation matrix"
                         );
                         let m = pts.len() / td;
@@ -957,6 +976,125 @@ mod tests {
                             (g_val - w_val).abs() <= 1e-13,
                             "N1curl {cell:?} f={f} {g:?} row {r}: {g_val} vs {w_val}"
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn generator_jacobian_derived_from_apply_generator_matches_appendix_a6() {
+        let cases = [
+            (CellType::Interval, None, [[1.0, 0.0], [0.0, 1.0]], 1.0),
+            (
+                CellType::Interval,
+                Some(Generator::Reversal),
+                [[-1.0, 0.0], [0.0, 0.0]],
+                -1.0,
+            ),
+            (
+                CellType::Triangle,
+                Some(Generator::Rotation),
+                [[0.0, 1.0], [-1.0, -1.0]],
+                1.0,
+            ),
+            (
+                CellType::Triangle,
+                Some(Generator::Reflection),
+                [[0.0, 1.0], [1.0, 0.0]],
+                -1.0,
+            ),
+            (
+                CellType::Quadrilateral,
+                Some(Generator::Rotation),
+                [[0.0, 1.0], [-1.0, 0.0]],
+                1.0,
+            ),
+            (
+                CellType::Quadrilateral,
+                Some(Generator::Reflection),
+                [[0.0, 1.0], [1.0, 0.0]],
+                -1.0,
+            ),
+        ];
+        for (entity, generator, want_jg, want_det) in cases {
+            let (jg, det) = generator_jacobian(entity, generator);
+            for r in 0..2 {
+                for c in 0..2 {
+                    assert!(
+                        (jg[r][c] - want_jg[r][c]).abs() <= 1e-15,
+                        "{entity:?} {generator:?} J[{r},{c}]: {} vs {}",
+                        jg[r][c],
+                        want_jg[r][c]
+                    );
+                }
+            }
+            assert!(
+                (det - want_det).abs() <= 1e-15,
+                "{entity:?} {generator:?} det: {det} vs {want_det}"
+            );
+        }
+    }
+
+    #[test]
+    fn moment_quadrature_rule_matches_dof_presence_and_exactness_bounds() {
+        for family in [Family::N1curl, Family::RaviartThomas] {
+            for cell in CELLS {
+                let td = tdim(cell);
+                let max_p = hcurl_hdiv_max_degree(cell).unwrap();
+                for degree in [1u32, 2, 3, max_p] {
+                    let layout = build_hcurl_hdiv_layout(ElementKey {
+                        family,
+                        cell,
+                        degree,
+                        variant: Variant::Legendre,
+                    });
+                    for d in 0..=td {
+                        let has_dofs = !layout.entity_dofs[d][0].is_empty();
+                        let got = moment_quadrature_rule(cell, family, degree, d);
+                        assert_eq!(
+                            got.is_some(),
+                            has_dofs,
+                            "{family:?} {cell:?} p={degree} d={d}"
+                        );
+                        if let Some((test_deg, rule)) = got {
+                            // Independent literal table of `(entity_ty, min_deg)` for each
+                            // `(cell, family, d)` so the test pins exact `test_deg` and requested
+                            // rule degree (not just the function's own `test_deg`).
+                            let (want_ety, want_min_deg) = match (cell, family, d) {
+                                (_, _, 1) => (CellType::Interval, 1u32),
+                                (CellType::Triangle, _, 2) => (CellType::Triangle, 2),
+                                (CellType::Quadrilateral, _, 2) => (CellType::Quadrilateral, 2),
+                                (CellType::Tetrahedron, Family::RaviartThomas, 2) => {
+                                    (CellType::Triangle, 1)
+                                }
+                                (CellType::Tetrahedron, Family::N1curl, 2) => {
+                                    (CellType::Triangle, 2)
+                                }
+                                (CellType::Hexahedron, Family::RaviartThomas, 2) => {
+                                    (CellType::Quadrilateral, 1)
+                                }
+                                (CellType::Hexahedron, Family::N1curl, 2) => {
+                                    (CellType::Quadrilateral, 2)
+                                }
+                                (CellType::Tetrahedron, Family::N1curl, 3) => {
+                                    (CellType::Tetrahedron, 3)
+                                }
+                                (CellType::Tetrahedron, Family::RaviartThomas, 3) => {
+                                    (CellType::Tetrahedron, 2)
+                                }
+                                (CellType::Hexahedron, _, 3) => (CellType::Hexahedron, 2),
+                                _ => unreachable!(),
+                            };
+                            let want_req_deg = 2 * degree - want_min_deg;
+                            assert_eq!(test_deg, degree - want_min_deg);
+                            assert_eq!(rule.cell, want_ety);
+                            assert_eq!(
+                                rule.points.len(),
+                                gauss_rule(want_ety, want_req_deg).points.len(),
+                                "{family:?} {cell:?} p={degree} d={d}"
+                            );
+                        }
                     }
                 }
             }

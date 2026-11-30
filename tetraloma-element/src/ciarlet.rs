@@ -415,14 +415,24 @@ pub(crate) fn validate_tabulate_args(
     Ok(points.len().checked_div(td).unwrap_or(1))
 }
 
-/// Tabulates an element with `value_size` reference components from its `polyset` expansion
-/// `coefficients` (`[dim][component][polyset]`) into `[derivative][point][basis][component]` order.
-pub(crate) fn tabulate_from_coefficients(
+/// Contracts one basis function's `value_size` polyset rows (`c_basis`: `[value_size][n_poly]`)
+/// against `p_row` (`[n_poly]`) into `out_basis` (`[value_size]`).
+fn contract_basis_row(out_basis: &mut [f64], c_basis: &[f64], p_row: &[f64], n_poly: usize) {
+    for (dst, c_comp) in out_basis.iter_mut().zip(c_basis.chunks_exact(n_poly)) {
+        *dst = c_comp.iter().zip(p_row).map(|(&c, &p)| c * p).sum();
+    }
+}
+
+/// Core tabulation from `polyset` expansion `coefficients` (`[dim][component][polyset]`) for
+/// either all `dim` basis functions (`dofs == None`) or the distinct subset `dofs` (`Some`).
+#[expect(clippy::too_many_arguments)]
+fn tabulate_coefficients_core(
     cell: CellType,
     degree: u32,
     dim: usize,
     value_size: usize,
     coefficients: &[f64],
+    dofs: Option<&[usize]>,
     points: &[f64],
     nderivs: u32,
 ) -> Result<ElementTabulation, ElementError> {
@@ -439,20 +449,35 @@ pub(crate) fn tabulate_from_coefficients(
         "tabulate_from_coefficients: expected {dim} x {value_size} x {n_poly} coefficients, got {}",
         coefficients.len()
     );
+    if let Some(dofs) = dofs {
+        let mut seen = vec![false; dim];
+        for &dof in dofs {
+            assert!(
+                dof < dim,
+                "tabulate_dofs_from_coefficients: dof {dof} out of range for dim {dim}"
+            );
+            assert!(
+                !seen[dof],
+                "tabulate_dofs_from_coefficients: duplicate dof {dof}"
+            );
+            seen[dof] = true;
+        }
+    }
+    let n_out = dofs.map_or(dim, <[usize]>::len);
     let td = tdim(cell);
     let num_derivs = if nderivs == 0 { 1 } else { 1 + td };
-    if num_points == 0 {
+    if num_points == 0 || n_out == 0 {
         return Ok(ElementTabulation {
             nderivs,
-            num_points: 0,
-            dim,
+            num_points,
+            dim: n_out,
             value_size,
             values: Vec::new(),
         });
     }
 
     let poly = polyset::tabulate(cell, degree, points, nderivs);
-    let point_stride = dim * value_size;
+    let point_stride = n_out * value_size;
     let deriv_stride = num_points * point_stride;
     let mut values = vec![0.0; num_derivs * deriv_stride];
     let mut poly_t = vec![0.0; num_points * n_poly];
@@ -468,12 +493,17 @@ pub(crate) fn tabulate_from_coefficients(
             .chunks_exact(n_poly)
             .zip(out_block.chunks_exact_mut(point_stride))
         {
-            for (out_basis, c_basis) in out_q
-                .chunks_exact_mut(value_size)
-                .zip(coefficients.chunks_exact(stride))
-            {
-                for (dst, c_comp) in out_basis.iter_mut().zip(c_basis.chunks_exact(n_poly)) {
-                    *dst = c_comp.iter().zip(p_row).map(|(&c, &p)| c * p).sum();
+            if let Some(dofs) = dofs {
+                for (out_basis, &dof) in out_q.chunks_exact_mut(value_size).zip(dofs) {
+                    let c_basis = &coefficients[dof * stride..(dof + 1) * stride];
+                    contract_basis_row(out_basis, c_basis, p_row, n_poly);
+                }
+            } else {
+                for (out_basis, c_basis) in out_q
+                    .chunks_exact_mut(value_size)
+                    .zip(coefficients.chunks_exact(stride))
+                {
+                    contract_basis_row(out_basis, c_basis, p_row, n_poly);
                 }
             }
         }
@@ -482,10 +512,33 @@ pub(crate) fn tabulate_from_coefficients(
     Ok(ElementTabulation {
         nderivs,
         num_points,
-        dim,
+        dim: n_out,
         value_size,
         values,
     })
+}
+
+/// Tabulates an element with `value_size` reference components from its `polyset` expansion
+/// `coefficients` (`[dim][component][polyset]`) into `[derivative][point][basis][component]` order.
+pub(crate) fn tabulate_from_coefficients(
+    cell: CellType,
+    degree: u32,
+    dim: usize,
+    value_size: usize,
+    coefficients: &[f64],
+    points: &[f64],
+    nderivs: u32,
+) -> Result<ElementTabulation, ElementError> {
+    tabulate_coefficients_core(
+        cell,
+        degree,
+        dim,
+        value_size,
+        coefficients,
+        None,
+        points,
+        nderivs,
+    )
 }
 
 /// Tabulates only the distinct basis functions listed in `dofs` (values only, `nderivs == 0`)
@@ -500,53 +553,17 @@ pub(crate) fn tabulate_dofs_from_coefficients(
     dofs: &[usize],
     points: &[f64],
 ) -> Result<Vec<f64>, ElementError> {
-    let num_points = validate_tabulate_args(cell, points, 0)?;
-    assert!(
-        value_size > 0,
-        "tabulate_dofs_from_coefficients: value_size must be positive"
-    );
-    let n_poly = polyset::dim(cell, degree);
-    let stride = value_size * n_poly;
-    assert_eq!(
-        coefficients.len(),
-        dim * stride,
-        "tabulate_dofs_from_coefficients: expected {dim} x {value_size} x {n_poly} coefficients, got {}",
-        coefficients.len()
-    );
-    let mut seen = vec![false; dim];
-    for &dof in dofs {
-        assert!(
-            dof < dim,
-            "tabulate_dofs_from_coefficients: dof {dof} out of range for dim {dim}"
-        );
-        assert!(
-            !seen[dof],
-            "tabulate_dofs_from_coefficients: duplicate dof {dof}"
-        );
-        seen[dof] = true;
-    }
-    let n_dofs = dofs.len();
-    if num_points == 0 || n_dofs == 0 {
-        return Ok(Vec::new());
-    }
-
-    let poly = polyset::tabulate(cell, degree, points, 0);
-    let mut poly_t = vec![0.0; num_points * n_poly];
-    transpose_block(&poly, n_poly, num_points, &mut poly_t);
-    let point_stride = n_dofs * value_size;
-    let mut values = vec![0.0; num_points * point_stride];
-    for (p_row, out_q) in poly_t
-        .chunks_exact(n_poly)
-        .zip(values.chunks_exact_mut(point_stride))
-    {
-        for (out_basis, &dof) in out_q.chunks_exact_mut(value_size).zip(dofs) {
-            let c_basis = &coefficients[dof * stride..(dof + 1) * stride];
-            for (dst, c_comp) in out_basis.iter_mut().zip(c_basis.chunks_exact(n_poly)) {
-                *dst = c_comp.iter().zip(p_row).map(|(&c, &p)| c * p).sum();
-            }
-        }
-    }
-    Ok(values)
+    tabulate_coefficients_core(
+        cell,
+        degree,
+        dim,
+        value_size,
+        coefficients,
+        Some(dofs),
+        points,
+        0,
+    )
+    .map(|tab| tab.values)
 }
 
 #[cfg(test)]

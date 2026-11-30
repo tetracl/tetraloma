@@ -8,7 +8,7 @@ use tetraloma_refcell::{gauss_rule, polyset, tdim};
 use crate::ciarlet::{
     FunctionalBlock, orthonormalise_vector_basis, solve_ciarlet_coefficients_from_blocks,
 };
-use crate::layout::hcurl_hdiv_max_degree;
+use crate::layout::validate_key;
 use crate::moments::{EntityMoments, all_entity_moments, collect_interpolation_points};
 use crate::{ElementError, ElementKey, Family, Variant};
 
@@ -74,10 +74,16 @@ pub(crate) fn simplex_vector_span(
     degree: u32,
     expected_dim: usize,
 ) -> Vec<f64> {
-    assert!(
+    debug_assert!(
         matches!(family, Family::N1curl | Family::RaviartThomas)
             && matches!(cell, CellType::Triangle | CellType::Tetrahedron)
-            && hcurl_hdiv_max_degree(cell).is_some_and(|max_p| degree >= 1 && degree <= max_p),
+            && validate_key(ElementKey {
+                family,
+                cell,
+                degree,
+                variant: Variant::Legendre,
+            })
+            .is_ok(),
         "simplex_vector_span: unsupported ({family:?}, {cell:?}, degree={degree})"
     );
     let td = tdim(cell);
@@ -200,10 +206,10 @@ pub(crate) fn build_simplex_hcurl_hdiv(
     key: ElementKey,
     dim: usize,
 ) -> Result<SimplexVectorData, ElementError> {
-    assert!(
+    debug_assert!(
         matches!(key.family, Family::N1curl | Family::RaviartThomas)
             && matches!(key.cell, CellType::Triangle | CellType::Tetrahedron)
-            && key.variant == Variant::Legendre,
+            && validate_key(key).is_ok(),
         "build_simplex_hcurl_hdiv: unsupported key {key:?}"
     );
     let span = simplex_vector_span(key.family, key.cell, key.degree, dim);
