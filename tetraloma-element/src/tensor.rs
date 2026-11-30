@@ -436,20 +436,21 @@ fn hcurl_hdiv_lexicographic(
             let ax_n = 3 - ax0 - ax1;
             if is_curl {
                 if degree >= 2 {
-                    for k1 in 0..(p - 1) {
-                        for k0 in 0..p {
-                            let mut idx = base;
-                            idx[ax0] = k0;
-                            idx[ax1] = 2 + k1;
-                            assign(ax0, idx);
-                        }
-                    }
-                    for k1 in 0..p {
-                        for k0 in 0..(p - 1) {
-                            let mut idx = base;
-                            idx[ax0] = 2 + k0;
-                            idx[ax1] = k1;
-                            assign(ax1, idx);
+                    for (comp, ax_comp) in [ax0, ax1].into_iter().enumerate() {
+                        let [n0, n1, _] = hcurl_hdiv_tensor_dir_counts(
+                            Family::N1curl,
+                            2,
+                            degree,
+                            comp,
+                            TensorScope::Interior,
+                        );
+                        for k1 in 0..n1 {
+                            for k0 in 0..n0 {
+                                let mut idx = base;
+                                idx[ax0] = if comp == 0 { k0 } else { 2 + k0 };
+                                idx[ax1] = if comp == 0 { 2 + k1 } else { k1 };
+                                assign(ax_comp, idx);
+                            }
                         }
                     }
                 }

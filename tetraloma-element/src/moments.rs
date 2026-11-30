@@ -157,7 +157,12 @@ fn moment_quadrature_rule(
     let entity_ty = if d == td {
         cell
     } else {
-        sub_entity_types(cell, d)[0]
+        let types = sub_entity_types(cell, d);
+        debug_assert!(
+            types.iter().all(|&t| t == types[0]),
+            "moment_quadrature_rule assumes uniform sub-entity types for ({cell:?}, d={d})"
+        );
+        types[0]
     };
     Some((test_deg, gauss_rule(entity_ty, degree + test_deg)))
 }
@@ -378,11 +383,18 @@ pub(crate) fn entity_moments(
                 }
             } else {
                 // Quadrilateral face: Q_{p-1, p-2} along b0, Q_{p-2, p-1} along b1 (s0 fastest).
-                let p = degree as usize;
                 let p1d = tabulate_1d_axes(degree - 1, 2, &rule.points);
-                let n_comp = p * (p - 1);
+                let n_comp =
+                    hcurl_hdiv_tensor_comp_dofs(Family::N1curl, 2, degree, TensorScope::Interior);
                 let mut weights = Vec::with_capacity(2 * n_comp * m * 3);
-                for (b_vec, (n0, n1)) in [(b0, (p, p - 1)), (b1, (p - 1, p))] {
+                for (comp, b_vec) in [b0, b1].into_iter().enumerate() {
+                    let [n0, n1, _] = hcurl_hdiv_tensor_dir_counts(
+                        Family::N1curl,
+                        2,
+                        degree,
+                        comp,
+                        TensorScope::Interior,
+                    );
                     for k1 in 0..n1 {
                         for k0 in 0..n0 {
                             for (q, &qw) in rule.weights.iter().enumerate() {
@@ -1046,17 +1058,41 @@ mod tests {
                             "{family:?} {cell:?} p={degree} d={d}"
                         );
                         if let Some((test_deg, rule)) = got {
-                            let want_ety = if d == td {
-                                cell
-                            } else {
-                                sub_entity_types(cell, d)[0]
+                            // Independent literal table of `(entity_ty, min_deg)` for each
+                            // `(cell, family, d)` so the test pins exact `test_deg` and requested
+                            // rule degree (not just the function's own `test_deg`).
+                            let (want_ety, want_min_deg) = match (cell, family, d) {
+                                (_, _, 1) => (CellType::Interval, 1u32),
+                                (CellType::Triangle, _, 2) => (CellType::Triangle, 2),
+                                (CellType::Quadrilateral, _, 2) => (CellType::Quadrilateral, 2),
+                                (CellType::Tetrahedron, Family::RaviartThomas, 2) => {
+                                    (CellType::Triangle, 1)
+                                }
+                                (CellType::Tetrahedron, Family::N1curl, 2) => {
+                                    (CellType::Triangle, 2)
+                                }
+                                (CellType::Hexahedron, Family::RaviartThomas, 2) => {
+                                    (CellType::Quadrilateral, 1)
+                                }
+                                (CellType::Hexahedron, Family::N1curl, 2) => {
+                                    (CellType::Quadrilateral, 2)
+                                }
+                                (CellType::Tetrahedron, Family::N1curl, 3) => {
+                                    (CellType::Tetrahedron, 3)
+                                }
+                                (CellType::Tetrahedron, Family::RaviartThomas, 3) => {
+                                    (CellType::Tetrahedron, 2)
+                                }
+                                (CellType::Hexahedron, _, 3) => (CellType::Hexahedron, 2),
+                                _ => unreachable!(),
                             };
+                            let want_req_deg = 2 * degree - want_min_deg;
+                            assert_eq!(test_deg, degree - want_min_deg);
                             assert_eq!(rule.cell, want_ety);
-                            assert!(
-                                rule.degree >= degree + test_deg,
-                                "{family:?} {cell:?} p={degree} d={d}: rule deg {} < {}",
-                                rule.degree,
-                                degree + test_deg
+                            assert_eq!(
+                                rule.points.len(),
+                                gauss_rule(want_ety, want_req_deg).points.len(),
+                                "{family:?} {cell:?} p={degree} d={d}"
                             );
                         }
                     }

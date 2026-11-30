@@ -572,6 +572,7 @@ mod tests {
             for cell in [CellType::Quadrilateral, CellType::Hexahedron] {
                 let td = tdim(cell);
                 for degree in [1u32, 2, 5, 20] {
+                    let p = degree as usize;
                     let layout =
                         build_hcurl_hdiv_layout(make_key(family, cell, degree, Variant::Legendre));
                     for scope in [TensorScope::Full, TensorScope::Interior] {
@@ -583,11 +584,41 @@ mod tests {
                                 assert_eq!(n[2], 1);
                             }
                         }
-                        let want_total = match scope {
+                        // Independent literal counts (section 26 / DefElement) so neither scope
+                        // compares `hcurl_hdiv_tensor_comp_dofs` against itself.
+                        let want_literal = match (family, cell, scope) {
+                            (_, CellType::Quadrilateral, TensorScope::Full) => 2 * p * (p + 1),
+                            (_, CellType::Quadrilateral, TensorScope::Interior) => 2 * p * (p - 1),
+                            (Family::N1curl, CellType::Hexahedron, TensorScope::Full) => {
+                                3 * p * (p + 1) * (p + 1)
+                            }
+                            (Family::N1curl, CellType::Hexahedron, TensorScope::Interior) => {
+                                3 * p * (p - 1) * (p - 1)
+                            }
+                            (Family::RaviartThomas, CellType::Hexahedron, TensorScope::Full) => {
+                                3 * (p + 1) * p * p
+                            }
+                            (
+                                Family::RaviartThomas,
+                                CellType::Hexahedron,
+                                TensorScope::Interior,
+                            ) => 3 * (p - 1) * p * p,
+                            _ => unreachable!(),
+                        };
+                        let want_layout = match scope {
                             TensorScope::Full => layout.dim,
                             TensorScope::Interior => layout.entity_dofs[td][0].len(),
                         };
-                        assert_eq!(td * comp_dofs, want_total, "{family:?} {cell:?} p={degree}");
+                        assert_eq!(
+                            td * comp_dofs,
+                            want_literal,
+                            "{family:?} {cell:?} p={degree} {scope:?}"
+                        );
+                        assert_eq!(
+                            td * comp_dofs,
+                            want_layout,
+                            "{family:?} {cell:?} p={degree} {scope:?}"
+                        );
                     }
                 }
             }
