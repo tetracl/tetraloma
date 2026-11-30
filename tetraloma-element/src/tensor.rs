@@ -1922,6 +1922,89 @@ mod tests {
     }
 
     #[test]
+    fn vector_tensor_coefficients_match_tabulate_at_higher_degrees() {
+        let quad_pts = [0.0, 0.37, 0.19, 0.73, 0.67, 0.23, 1.0, 0.61];
+        let hex_pts = [0.0, 0.37, 0.53, 0.23, 0.41, 0.79, 0.67, 0.83, 0.17];
+        let cases: &[(CellType, &[f64], &[u32])] = &[
+            (CellType::Quadrilateral, &quad_pts, &[5, 6, 7, 8, 20]),
+            (CellType::Hexahedron, &hex_pts, &[5, 6, 7, 8]),
+        ];
+
+        for &(cell, pts, degrees) in cases {
+            let td = tdim(cell);
+            let npts = pts.len() / td;
+            let nd = 1 + td;
+            for &degree in degrees {
+                let n_poly = polyset::dim(cell, degree);
+                let poly = polyset::tabulate(cell, degree, pts, 1);
+                assert_eq!(poly.len(), nd * n_poly * npts);
+
+                // Rearrange `poly` from [deriv][polyset][point] into contiguous
+                // [deriv][point][polyset] rows for dot products against `coefficients()`.
+                let mut poly_dpk = vec![0.0; nd * npts * n_poly];
+                for d in 0..nd {
+                    for k in 0..n_poly {
+                        for q in 0..npts {
+                            poly_dpk[(d * npts + q) * n_poly + k] =
+                                poly[(d * n_poly + k) * npts + q];
+                        }
+                    }
+                }
+
+                for family in [Family::N1curl, Family::RaviartThomas] {
+                    let key = ElementKey {
+                        family,
+                        cell,
+                        degree,
+                        variant: Variant::Legendre,
+                    };
+                    // Use fresh `Element::build` instances so the ~34 MB Hex p = 8 tables are
+                    // dropped after each iteration rather than kept in the process-wide cache.
+                    let el = Element::build(key).unwrap();
+                    let dim = el.dim();
+                    assert_eq!(el.lazy_tables_initialised(), (false, false), "{key:?}");
+
+                    let tab = el.tabulate(pts, 1).unwrap();
+                    assert_eq!(el.lazy_tables_initialised(), (false, false), "{key:?}");
+
+                    let coeffs = el.coefficients();
+                    assert_eq!(el.lazy_tables_initialised(), (true, false), "{key:?}");
+                    assert_eq!(coeffs.len(), dim * td * n_poly, "{key:?}");
+
+                    let block = npts * dim * td;
+                    let scales: Vec<f64> = (0..nd)
+                        .map(|d| {
+                            tab.values[d * block..(d + 1) * block]
+                                .iter()
+                                .fold(1.0_f64, |m, v| m.max(v.abs()))
+                        })
+                        .collect();
+
+                    for i in 0..dim {
+                        for c in 0..td {
+                            let c_row = &coeffs[(i * td + c) * n_poly..(i * td + c + 1) * n_poly];
+                            for d in 0..nd {
+                                for q in 0..npts {
+                                    let p_row = &poly_dpk
+                                        [(d * npts + q) * n_poly..(d * npts + q + 1) * n_poly];
+                                    let got: f64 =
+                                        c_row.iter().zip(p_row).map(|(&a, &b)| a * b).sum();
+                                    let want = tab.values[((d * npts + q) * dim + i) * td + c];
+                                    let err = (got - want).abs() / scales[d];
+                                    assert!(
+                                        err <= TOL,
+                                        "{key:?} deriv={d} q={q} dof={i} comp={c}: {got} vs {want} (rel err {err:e})"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn high_degree_vector_tensor_elements_reproduce_polynomials_and_duals() {
         // Sampled high-degree validation (M11 G8 carry-over): p = 12, 16, 20 on Quad and Hex,
         // verifying fresh `Element::build` instances keep both dense tables lazy through
