@@ -107,10 +107,13 @@ transpose $M_c = T_c^{\mathsf T}$ maps canonical global coefficients to cell-loc
 ($u_{\text{local}} = M_c u_{\text{global}} = T_c^{\mathsf T} u_{\text{global}}$). Applying $T_c$
 transforms basis data (tabulations and element vectors), applying $T_c^{\mathsf T} = M_c$ maps
 canonical global coefficients into cell $c$, and interpolation recovers canonical coefficients with
-$T_c^{-\mathsf T} = M_c^{-1}$. Because every signed permutation is orthogonal
-($T_c^{-\mathsf T} = T_c$ and $M_c^{-1} = M_c^{\mathsf T}$), basis transformation and interpolation
-use $T_c$ while global-to-local coefficient mapping uses $T_c^{\mathsf T} = M_c$, with no matrix
-solve.
+$T_c^{-\mathsf T} = M_c^{-1}$. Because every signed permutation is orthogonal ($T_c^{-\mathsf T} = T_c$ and
+$M_c^{-1} = M_c^{\mathsf T}$), signed-permutation blocks need no matrix solve: basis
+transformation and interpolation use $T_c$ while global-to-local coefficient mapping uses
+$T_c^{\mathsf T} = M_c$ through one signed index map. For `Dense` blocks (triangular faces of
+tetrahedral `N1curl` and `RaviartThomas` elements at $p \ge 2$), this no-solve shortcut does not
+apply: evaluation and element vectors apply the transpose $T_c = M_c^{\mathsf T}$, global-to-local
+mapping applies $M_c$, and interpolation requires $M_c^{-1}$.
 
 ```rust
 use tetraloma::{CellType, NodeFamily};
