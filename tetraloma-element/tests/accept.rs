@@ -766,7 +766,9 @@ fn reproduction_points(cell: CellType) -> &'static [f64] {
             0.11, 0.17, 0.23, 0.31, 0.41, 0.67, 0.53, 0.19, 0.89, 0.0, 0.37, 0.51, 0.21, 0.61,
             0.13, 0.43, 0.0, 0.77, 0.37, 0.63, 0.41, 0.19, 0.29, 1.0,
         ],
-        CellType::Point | CellType::Pyramid => unreachable!("no degree > 10 element on {cell:?}"),
+        CellType::Point | CellType::Pyramid => {
+            unreachable!("reproduction_points does not cover {cell:?}")
+        }
     }
 }
 

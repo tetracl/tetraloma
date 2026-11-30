@@ -282,15 +282,12 @@ pub mod polyset {
     ///
     /// **Basis ordering:**
     ///
-    /// - `Interval`: ascending degree j = 0, …, p of the L²-orthonormal Legendre polynomials
-    ///   ψⱼ(ξ) = √(2j + 1) Pⱼ(2ξ − 1) on [0, 1].
     /// - `Triangle` and `Tetrahedron`: Dubiner `(i, j)` (i outer, j inner, i + j ≤ p) and
     ///   `(i, j, k)` (i outer, j middle, k inner, i + j + k ≤ p) order; the subset with total
     ///   degree at most p − 1 matches `polyset::tabulate(cell, p − 1, …)` in the same order.
     /// - `Quadrilateral` and `Hexahedron`: x-fastest tensor products of the 1D orthonormal
     ///   Legendre polynomials, with index j₀ + (p + 1) j₁ on quadrilaterals and
     ///   j₀ + (p + 1)(j₁ + (p + 1) j₂) on hexahedra (0 ≤ j_d ≤ p).
-    /// - `Prism`: triangle Dubiner basis fastest, interval Legendre basis slowest.
     ///
     /// See [Orthonormal polynomial sets] for the basis of each cell type.
     ///

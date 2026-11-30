@@ -1924,7 +1924,10 @@ mod tests {
     #[test]
     fn vector_tensor_coefficients_match_tabulate_at_higher_degrees() {
         let quad_pts = [0.0, 0.37, 0.19, 0.73, 0.67, 0.23, 1.0, 0.61];
-        let hex_pts = [0.0, 0.37, 0.53, 0.23, 0.41, 0.79, 0.67, 0.83, 0.17];
+        let hex_pts = [
+            0.0, 0.37, 0.53, 0.23, 0.41, 0.79, 0.67, 0.83, 0.17, 0.13, 0.61, 0.29, 0.47, 0.19,
+            0.89, 0.81, 0.53, 0.37,
+        ];
         let cases: &[(CellType, &[f64], &[u32])] = &[
             (CellType::Quadrilateral, &quad_pts, &[5, 6, 7, 8, 20]),
             (CellType::Hexahedron, &hex_pts, &[5, 6, 7, 8]),

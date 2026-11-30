@@ -135,6 +135,38 @@ fn polyset_basis_ordering_matches_dubiner_nesting_and_x_fastest_tensor_contract(
                 }
             }
         }
+        // Pin Legendre sign/normalisation at ξ = 1: ψ_j(1) = +√(2j + 1).
+        for j in 0..nb_curr {
+            let at_one = curr[j * npts_1d + (npts_1d - 1)];
+            let want = ((2 * j + 1) as f64).sqrt();
+            assert!(
+                (at_one - want).abs() <= 1e-13,
+                "Interval p={p} j={j}: ψ_j(1) = {at_one} vs {want}"
+            );
+        }
+    }
+
+    // Closed-form Triangle p = 2 Dubiner basis in exact (i, j) order:
+    // (0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (2, 0), catching any same-degree swap.
+    let tri_p2 = polyset::tabulate(CellType::Triangle, 2, &[0.13, 0.27, 0.41, 0.37], 0);
+    for (q, &[x, y]) in [[0.13_f64, 0.27], [0.41, 0.37]].iter().enumerate() {
+        let s = 1.0 - y;
+        let a1 = 2.0 * x - s;
+        let want = [
+            2.0_f64.sqrt(),
+            2.0 * (3.0 * y - 1.0),
+            6.0_f64.sqrt() * (10.0 * y * y - 8.0 * y + 1.0),
+            2.0 * 3.0_f64.sqrt() * a1,
+            3.0 * 2.0_f64.sqrt() * a1 * (5.0 * y - 1.0),
+            30.0_f64.sqrt() * 0.5 * (3.0 * a1 * a1 - s * s),
+        ];
+        for (k, &w) in want.iter().enumerate() {
+            let g = tri_p2[k * 2 + q];
+            assert!(
+                (g - w).abs() <= 1e-14,
+                "Triangle p=2 basis {k} pt {q}: {g} vs {w}"
+            );
+        }
     }
 
     // Triangle & Tetrahedron: Dubiner (i, j) / (i, j, k) nesting — the degree <= p - 1 subset
