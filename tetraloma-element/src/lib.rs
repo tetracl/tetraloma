@@ -302,10 +302,12 @@ impl Element {
     ///   matrices for `Legendre` and base transformations for `Nodal(Gll)`), and at sampled higher
     ///   degrees (`p = 12, 15` on triangles, tetrahedra and prisms; `p = 12, 16, 20` on intervals,
     ///   quadrilaterals and hexahedra) for interpolation identity and degree-`p` polynomial
-    ///   reproduction (keeping dense tables lazy on high-degree hexahedra). `Nodal(Equispaced)` is
-    ///   validated to `10⁻¹²` for interpolation identity up to `p = 6` and for base
-    ///   transformations up to `p = 10` (pyramids: `p = 8`); higher equispaced degrees up to each
-    ///   cell's maximum are also accepted, but lose conditioning as `p` grows.
+    ///   reproduction (on sampled rows for high-degree prisms and hexahedra, and through the 1D
+    ///   tensor factors, tensor-product interpolation points and orthonormal basis for hexahedral
+    ///   `Legendre` so dense tables remain lazy). `Nodal(Equispaced)` is validated to `10⁻¹²` for
+    ///   interpolation identity up to `p = 6` and for base transformations up to `p = 10`
+    ///   (pyramids: `p = 8`); higher equispaced degrees up to each cell's maximum are also
+    ///   accepted, but lose conditioning as `p` grows.
     /// - [`Family::N1curl`] and [`Family::RaviartThomas`] (`Variant::Legendre`, `p = 1..=15` on
     ///   triangles and tetrahedra; `p = 1..=20` on quadrilaterals and hexahedra) are validated to
     ///   `10⁻¹²` for interpolation identity across every degree up to `p = 10` (and space
@@ -561,13 +563,20 @@ impl Element {
     /// use tetraloma_element::{Element, ElementKey, Family, Variant};
     /// use tetraloma_refcell::NodeFamily;
     ///
-    /// let key = ElementKey {
+    /// let lag = Element::get(ElementKey {
     ///     family: Family::Lagrange,
     ///     cell: CellType::Hexahedron,
     ///     degree: 2,
     ///     variant: Variant::Nodal(NodeFamily::Gll),
-    /// };
-    /// assert_eq!(Element::get(key)?.reference_value_size(), 1);
+    /// })?;
+    /// let curl = Element::get(ElementKey {
+    ///     family: Family::N1curl,
+    ///     cell: CellType::Hexahedron,
+    ///     degree: 1,
+    ///     variant: Variant::Legendre,
+    /// })?;
+    /// assert_eq!(lag.reference_value_size(), 1);
+    /// assert_eq!(curl.reference_value_size(), 3);
     /// # Ok::<(), tetraloma_element::ElementError>(())
     /// ```
     ///
@@ -800,6 +809,15 @@ impl Element {
     /// assert_eq!((tab.nderivs, tab.num_points, tab.dim, tab.value_size), (1, 1, 3, 1));
     /// assert!(tab.values[0..3].iter().all(|&v| (v - 1.0 / 3.0).abs() < 1e-14));
     /// assert!(tab.values[3..6].iter().zip([-1.0, 1.0, 0.0]).all(|(&g, w)| (g - w).abs() < 1e-14));
+    ///
+    /// let curl = Element::get(ElementKey {
+    ///     family: Family::N1curl,
+    ///     cell: CellType::Triangle,
+    ///     degree: 1,
+    ///     variant: Variant::Legendre,
+    /// })?;
+    /// let vtab = curl.tabulate(&[0.25, 0.25], 0)?;
+    /// assert_eq!((vtab.nderivs, vtab.num_points, vtab.dim, vtab.value_size), (0, 1, 3, 2));
     /// # Ok::<(), tetraloma_element::ElementError>(())
     /// ```
     ///
@@ -864,15 +882,21 @@ impl Element {
     /// use tetraloma_element::{Element, ElementKey, Family, Variant};
     ///
     /// let el = Element::get(ElementKey {
-    ///     family: Family::Lagrange,
+    ///     family: Family::N1curl,
     ///     cell: CellType::Triangle,
     ///     degree: 2,
     ///     variant: Variant::Legendre,
     /// })?;
-    /// let (dim, pts, mat) = (el.dim(), el.interpolation_points(), el.interpolation_matrix());
+    /// let (dim, vs) = (el.dim(), el.reference_value_size());
+    /// let (pts, mat) = (el.interpolation_points(), el.interpolation_matrix());
     /// let (m, tab) = (pts.len() / 2, el.tabulate(pts, 0)?);
     /// for i in 0..dim {
-    ///     let diag: f64 = (0..m).map(|q| mat[i * m + q] * tab.values[q * dim + i]).sum();
+    ///     let mut diag = 0.0;
+    ///     for q in 0..m {
+    ///         for c in 0..vs {
+    ///             diag += mat[(i * m + q) * vs + c] * tab.values[(q * dim + i) * vs + c];
+    ///         }
+    ///     }
     ///     assert!((diag - 1.0).abs() < 1e-12);
     /// }
     /// # Ok::<(), tetraloma_element::ElementError>(())
@@ -1014,6 +1038,16 @@ impl Element {
     /// })?;
     /// let tf = hex.tensor_factors().expect("hexahedron has tensor factors");
     /// assert_eq!(tf.factors[0], vec![(Factor1d::NodalH1(NodeFamily::Gll), 3); 3]);
+    ///
+    /// let rtcf = Element::get(ElementKey {
+    ///     family: Family::RaviartThomas,
+    ///     cell: CellType::Quadrilateral,
+    ///     degree: 2,
+    ///     variant: Variant::Legendre,
+    /// })?;
+    /// let rtf = rtcf.tensor_factors().expect("quadrilateral has tensor factors");
+    /// assert_eq!(rtf.factors[0], vec![(Factor1d::MomentH1, 2), (Factor1d::LegendreL2, 1)]);
+    /// assert_eq!(rtf.negate, vec![true, false]);
     ///
     /// let tri = Element::get(ElementKey {
     ///     family: Family::Lagrange,

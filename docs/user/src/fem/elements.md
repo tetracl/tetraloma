@@ -129,7 +129,9 @@ accuracy validated in `f64` as follows:
   orthonormal mass matrices for `Legendre`, and base transformations for `Nodal(Gll)`—and at
   sampled higher degrees up to each cell's maximum ($p = 12, 15$ on triangles, tetrahedra and
   prisms; $p = 12, 16, 20$ on intervals, quadrilaterals and hexahedra) for degree-$p$ polynomial
-  reproduction and interpolation identity (keeping dense tables lazy on high-degree hexahedra).
+  reproduction and interpolation identity (checked on sampled rows for high-degree prisms and
+  hexahedra, and through the 1D tensor factors, tensor-product interpolation points and
+  orthonormal basis for hexahedral `Legendre` so dense tables remain lazy).
 - **`Lagrange` with `Nodal(Equispaced)`**: validated to $10^{-12}$ for interpolation identity up
   to $p = 6$ and for base transformations up to $p = 10$ (pyramids: $p = 8$). Higher equispaced
   degrees up to the table's maximum are also offered, but the Lebesgue constant of equispaced
@@ -384,9 +386,12 @@ tensor product of one-dimensional elements along the reference coordinate axes.
 Because the element is constructed from its 1D factors, only small 1D dual matrices are ever
 inverted: `Element::tabulate` combines 1D tabulations directly, and the dense tables returned by
 `Element::coefficients` and `Element::interpolation_matrix` are assembled on first use rather
-than during `Element::get`. High-degree hexahedra (up to $p = 20$, where `NCE_20` has
+than during `Element::get`. High-degree hexahedra (up to $p = 20$, where a dense table would
+occupy 686 MB for `Lagrange` $\mathcal Q_{20}$ with `dim = 9261`, or about 5.9 GB for
+`coefficients()` and 6.8 GB for `interpolation_matrix()` on `N1curl` $\mathrm{NCE}_{20}$ with
 `dim = 26,460`) therefore build and tabulate quickly without allocating dense tables unless you
-explicitly request them.
+explicitly request them—note that once requested on a cached element, those tables persist for
+the lifetime of the process.
 
 [`TensorFactors`](../api/tetraloma_element/struct.TensorFactors.html) exposes three public fields
 and a 1D tabulator:

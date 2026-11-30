@@ -1049,6 +1049,30 @@ fn all_nodal_lagrange_keys_construct() {
     }
 }
 
+/// Every supported `N1curl` and `RaviartThomas` key in section 26's table constructs without
+/// panicking and classifies its base transformations as expected (`SignedPermutation` on
+/// triangles, quadrilaterals, hexahedra and degree-1 tetrahedra; `Dense` on tetrahedra for
+/// `p >= 2`), exhaustively backing `Element::get`'s `# Panics` invariant while keeping dense
+/// tables lazy.
+#[test]
+fn all_hcurl_hdiv_keys_construct() {
+    for family in HCURL_HDIV_FAMILIES {
+        for cell in HCURL_HDIV_CELLS {
+            let max_p = max_degree(cell);
+            for degree in 1..=max_p {
+                let key = hcurl_hdiv_key(family, cell, degree);
+                let el = Element::get(key).unwrap();
+                let want = if cell == CellType::Tetrahedron && degree >= 2 {
+                    TransformationKind::Dense
+                } else {
+                    TransformationKind::SignedPermutation
+                };
+                assert_eq!(el.transformation_kind(), want, "{key:?}");
+            }
+        }
+    }
+}
+
 const TOL_A4: f64 = 1e-11;
 const HCURL_HDIV_FAMILIES: [Family; 2] = [Family::N1curl, Family::RaviartThomas];
 const HCURL_HDIV_CELLS: [CellType; 4] = [

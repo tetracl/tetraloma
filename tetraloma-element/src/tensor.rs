@@ -1613,11 +1613,11 @@ mod tests {
         .unwrap()
     }
 
-    /// Internal builder hook for M12 A11 before `Element::get` enables `N1curl` and
-    /// `RaviartThomas` in T7.
+    /// Looks up a validated tensor-cell vector element through `Element::get` and returns its
+    /// dimension and cloned `TensorFactors`.
     fn hcurl_hdiv_factors_for_test(key: ElementKey) -> (usize, TensorFactors) {
-        let dim = crate::layout::build_hcurl_hdiv_layout(key).dim;
-        (dim, build_hcurl_hdiv_tensor_factors(key, dim))
+        let el = Element::get(key).unwrap();
+        (el.dim(), el.tensor_factors().unwrap().clone())
     }
 
     /// M12 acceptance A11: on quadrilaterals and hexahedra, the product of the tensor factors
