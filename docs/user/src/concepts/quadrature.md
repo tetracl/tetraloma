@@ -276,10 +276,14 @@ Every reference cell also has a host-side $L^2$-orthonormal polynomial set spann
 degree-$p$ space, exposed in `tetraloma_refcell` as
 [`polyset`](../api/tetraloma_refcell/polyset/index.html):
 
-- on intervals, normalised Legendre polynomials on $[0, 1]$;
-- on quadrilaterals and hexahedra, tensor products of those Legendre polynomials;
-- on triangles and tetrahedra, Dubiner's collapsed-coordinate Jacobi bases;
-- on prisms, the triangle Dubiner basis times the interval Legendre basis;
+- on intervals, normalised Legendre polynomials on $[0, 1]$ in ascending degree $j = 0, \dots, p$;
+- on quadrilaterals and hexahedra, $x$-fastest tensor products of those Legendre polynomials,
+  indexed by $j_0 + (p + 1) j_1$ and $j_0 + (p + 1)(j_1 + (p + 1) j_2)$ for $0 \le j_d \le p$;
+- on triangles and tetrahedra, Dubiner's collapsed-coordinate Jacobi bases in $(i, j)$ ($i$ outer,
+  $j$ inner, $i + j \le p$) and $(i, j, k)$ ($i$ outer, $j$ middle, $k$ inner, $i + j + k \le p$)
+  order, where the subset with total degree at most $p - 1$ matches the degree-$(p - 1)$ basis in
+  the same order;
+- on prisms, the triangle Dubiner basis (fastest) times the interval Legendre basis (slowest);
 - on pyramids, orthonormal rational functions spanning the pyramid's Lagrange space.
 
 `polyset::dim(cell, degree)` returns the number of basis functions (1 at degree 0 and on the
