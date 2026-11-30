@@ -117,7 +117,6 @@ pub(crate) fn lagrange_interpolation(
 /// (or whose original norm is zero) are dropped as linearly dependent.
 ///
 /// Returns `(num_basis, span)` with `span` in `[num_basis][value_size][n_poly]` layout.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn orthonormalise_vector_basis(
     cell: CellType,
     degree: u32,
@@ -492,7 +491,6 @@ pub(crate) fn tabulate_from_coefficients(
 /// Tabulates only the distinct basis functions listed in `dofs` (values only, `nderivs == 0`)
 /// from `coefficients` (`[dim][component][polyset]`), returning `[point][dof_idx][component]`
 /// where `dof_idx` indexes `dofs`.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn tabulate_dofs_from_coefficients(
     cell: CellType,
     degree: u32,

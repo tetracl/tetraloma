@@ -1110,7 +1110,6 @@ fn weighted_dot(weights: &[f64], a: &[f64], b: &[f64], vs: usize) -> f64 {
 /// M12 acceptance A3: for N1curl and RT on triangles, quadrilaterals, tetrahedra and hexahedra
 /// with p <= 10, applying the interpolation to the basis gives the identity to 1e-12.
 #[test]
-#[ignore = "pending M12.T7"]
 fn hcurl_hdiv_interpolation_of_basis_is_identity() {
     for family in HCURL_HDIV_FAMILIES {
         for cell in HCURL_HDIV_CELLS {
@@ -1293,7 +1292,6 @@ fn simplex_orthonormal_basis(
 /// with p <= 10, interpolation reproduces every member of an orthonormal basis of the space to
 /// 1e-11.
 #[test]
-#[ignore = "pending M12.T7"]
 fn hcurl_hdiv_interpolation_reproduces_orthonormal_basis() {
     for family in HCURL_HDIV_FAMILIES {
         for cell in HCURL_HDIV_CELLS {
@@ -1388,7 +1386,6 @@ fn hcurl_hdiv_interpolation_reproduces_orthonormal_basis() {
 /// with p <= 10 is classified as a signed permutation, and matches the raw transformation matrix
 /// evaluated from `Element::tabulate` to 1e-12.
 #[test]
-#[ignore = "pending M12.T7"]
 fn hcurl_hdiv_tensor_base_transformations_are_signed_permutations() {
     let entity_generators = [
         (CellType::Interval, Generator::Reversal),
@@ -1715,14 +1712,12 @@ fn check_vector_continuity(family: Family, seed: u64) {
 
 /// M12 acceptance A6: N1curl tangential continuity across shared entities to 1e-12 for p <= 6.
 #[test]
-#[ignore = "pending M12.T7"]
 fn n1curl_is_tangentially_continuous_across_shared_entities() {
     check_vector_continuity(Family::N1curl, 0x51a7_c0de_2026_0012);
 }
 
 /// M12 acceptance A7: RT normal continuity across shared entities to 1e-12 for p <= 6.
 #[test]
-#[ignore = "pending M12.T7"]
 fn rt_is_normally_continuous_across_shared_entities() {
     check_vector_continuity(Family::RaviartThomas, 0x51a7_c0de_2026_0112);
 }
@@ -1835,7 +1830,6 @@ fn check_de_rham_inclusion(src_key: ElementKey, dst_key: ElementKey, op: DiffOp)
 
 /// M12 acceptance A8: gradients of Lagrange_p lie in N1curl_p to 1e-12 for p <= 8.
 #[test]
-#[ignore = "pending M12.T7"]
 fn gradients_of_lagrange_lie_in_n1curl() {
     for cell in HCURL_HDIV_CELLS {
         for degree in 1..=8 {
@@ -1850,7 +1844,6 @@ fn gradients_of_lagrange_lie_in_n1curl() {
 
 /// M12 acceptance A9: curl (3D) or rot (2D) of N1curl_p lies in RT_p or DG_{p-1} to 1e-12, p <= 8.
 #[test]
-#[ignore = "pending M12.T7"]
 fn curl_or_rot_of_n1curl_lies_in_rt_or_dg() {
     for cell in HCURL_HDIV_CELLS {
         for degree in 1..=8 {
@@ -1873,7 +1866,6 @@ fn curl_or_rot_of_n1curl_lies_in_rt_or_dg() {
 
 /// M12 acceptance A10: divergence of RT_p lies in DG_{p-1} to 1e-12 for p <= 8.
 #[test]
-#[ignore = "pending M12.T7"]
 fn divergence_of_rt_lies_in_dg() {
     for cell in HCURL_HDIV_CELLS {
         for degree in 1..=8 {

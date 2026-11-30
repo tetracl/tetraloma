@@ -334,7 +334,6 @@ fn run_case(family: Family, cell: CellType, degree: u32) {
 /// p = 1–8, the span of the basis functions associated with each sub-entity closure equals
 /// ndelement's to 1e-10.
 #[test]
-#[ignore = "pending M12.T7"]
 fn closure_spans_match_ndelement() {
     // Schedule heaviest cases (Hexahedron high degree) first so bounded parallelism stays balanced.
     let mut cases = Vec::with_capacity(CELLS.len() * 2 * MAX_DEGREE as usize);

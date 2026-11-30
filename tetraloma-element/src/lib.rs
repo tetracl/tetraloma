@@ -35,7 +35,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use tetraloma_dims::CellType;
-use tetraloma_refcell::NodeFamily;
+use tetraloma_refcell::{NodeFamily, tdim};
 
 mod ciarlet;
 mod error;
@@ -413,7 +413,72 @@ impl Element {
                 }
             }
             Family::N1curl | Family::RaviartThomas => {
-                unreachable!("unsupported family {:?} passed validate_key", key.family)
+                let dofs = layout::build_hcurl_hdiv_layout(key);
+                let td = tdim(key.cell);
+                let map_type = match key.family {
+                    Family::N1curl => MapType::CovariantPiola,
+                    Family::RaviartThomas => MapType::ContravariantPiola,
+                    Family::Lagrange => unreachable!(),
+                };
+                if tensor::is_tensor_cell(key.cell) {
+                    let tf = tensor::build_hcurl_hdiv_tensor_factors(key, dofs.dim);
+                    let interpolation_points =
+                        moments::interpolation_points(key.family, key.cell, key.degree);
+                    let transformations = transform::build_hcurl_hdiv_transformations(
+                        key,
+                        &dofs.entity_dofs,
+                        |sub_dofs, pts| {
+                            tensor::tabulate_dofs_tensor(key.cell, dofs.dim, &tf, sub_dofs, pts)
+                        },
+                    )?;
+                    Ok(Self {
+                        key,
+                        map_type,
+                        reference_value_size: td,
+                        dim: dofs.dim,
+                        discontinuous_only: dofs.discontinuous_only,
+                        embedded_superdegree: key.degree,
+                        entity_dofs: dofs.entity_dofs,
+                        entity_closure_dofs: dofs.entity_closure_dofs,
+                        coefficients: OnceLock::new(),
+                        interpolation_points,
+                        interpolation_matrix: OnceLock::new(),
+                        transformations,
+                        tensor_factors: Some(tf),
+                    })
+                } else {
+                    let data = simplex::build_simplex_hcurl_hdiv(key, dofs.dim)?;
+                    let transformations = transform::build_hcurl_hdiv_transformations(
+                        key,
+                        &dofs.entity_dofs,
+                        |sub_dofs, pts| {
+                            ciarlet::tabulate_dofs_from_coefficients(
+                                key.cell,
+                                key.degree,
+                                dofs.dim,
+                                td,
+                                &data.coefficients,
+                                sub_dofs,
+                                pts,
+                            )
+                        },
+                    )?;
+                    Ok(Self {
+                        key,
+                        map_type,
+                        reference_value_size: td,
+                        dim: dofs.dim,
+                        discontinuous_only: dofs.discontinuous_only,
+                        embedded_superdegree: key.degree,
+                        entity_dofs: dofs.entity_dofs,
+                        entity_closure_dofs: dofs.entity_closure_dofs,
+                        coefficients: OnceLock::from(data.coefficients),
+                        interpolation_points: data.interpolation_points,
+                        interpolation_matrix: OnceLock::new(),
+                        transformations,
+                        tensor_factors: None,
+                    })
+                }
             }
         }
     }
@@ -797,13 +862,22 @@ impl Element {
     /// [Interpolation]: https://tetracl.github.io/tetraloma/fem/elements.html#interpolation
     /// [Tensor factors]: https://tetracl.github.io/tetraloma/fem/elements.html#tensor-factors
     pub fn interpolation_matrix(&self) -> &[f64] {
-        self.interpolation_matrix.get_or_init(|| {
-            let _ = self
-                .tensor_factors
-                .as_ref()
-                .expect("non-tensor element interpolation_matrix is initialised eagerly");
-            tensor::assemble_interpolation_matrix(self.key, self.dim)
-        })
+        self.interpolation_matrix
+            .get_or_init(|| match self.key.family {
+                Family::N1curl | Family::RaviartThomas => moments::assemble_interpolation_matrix(
+                    self.key.family,
+                    self.key.cell,
+                    self.key.degree,
+                    self.dim,
+                ),
+                Family::Lagrange => {
+                    let _ = self
+                        .tensor_factors
+                        .as_ref()
+                        .expect("non-tensor Lagrange interpolation_matrix is initialised eagerly");
+                    tensor::assemble_interpolation_matrix(self.key, self.dim)
+                }
+            })
     }
 
     // Design: section 26 ("Finite elements", "DOF transformations"), Listing E1.
@@ -1149,7 +1223,7 @@ mod tests {
     fn error_display_source_and_from_refcell() {
         let unsupported = Element::get(ElementKey {
             family: Family::N1curl,
-            cell: CellType::Triangle,
+            cell: CellType::Prism,
             degree: 1,
             variant: Variant::Legendre,
         })
@@ -1162,6 +1236,80 @@ mod tests {
         assert_eq!(wrapped, ElementError::RefCell(inner));
         assert_eq!(wrapped.to_string(), inner.to_string());
         assert!(wrapped.source().is_some());
+    }
+
+    #[test]
+    fn hcurl_hdiv_accessors_tensor_factors_and_lazy_tables() {
+        for family in [Family::N1curl, Family::RaviartThomas] {
+            let want_map = match family {
+                Family::N1curl => MapType::CovariantPiola,
+                Family::RaviartThomas => MapType::ContravariantPiola,
+                Family::Lagrange => unreachable!(),
+            };
+            for cell in [
+                CellType::Triangle,
+                CellType::Quadrilateral,
+                CellType::Tetrahedron,
+                CellType::Hexahedron,
+            ] {
+                let td = tdim(cell);
+                let is_tensor = tensor::is_tensor_cell(cell);
+                for degree in [1u32, 2, 3] {
+                    let key = ElementKey {
+                        family,
+                        cell,
+                        degree,
+                        variant: Variant::Legendre,
+                    };
+                    let fresh = Element::build(key).unwrap();
+                    assert_eq!(
+                        fresh.lazy_tables_initialised(),
+                        (!is_tensor, false),
+                        "{key:?}: before calling coefficients/interpolation_matrix"
+                    );
+                    let el = Element::get(key).unwrap();
+                    assert_eq!(el.key(), key);
+                    assert_eq!(el.map_type(), want_map);
+                    assert_eq!(el.reference_value_size(), td);
+                    assert_eq!(el.embedded_superdegree(), degree);
+                    assert!(!el.discontinuous_only());
+                    if is_tensor {
+                        assert_eq!(
+                            el.tensor_factors(),
+                            Some(&tensor::build_hcurl_hdiv_tensor_factors(key, el.dim())),
+                            "{key:?}: Element::get tensor_factors matches A11 builder"
+                        );
+                    } else {
+                        assert!(el.tensor_factors().is_none());
+                    }
+                    // Accessing interpolation_matrix initialises the lazy cache on both simplices
+                    // and tensor cells.
+                    let m = fresh.interpolation_points().len() / td;
+                    assert_eq!(fresh.interpolation_matrix().len(), fresh.dim() * m * td);
+                    assert_eq!(fresh.lazy_tables_initialised(), (!is_tensor, true));
+                    let _ = fresh.coefficients();
+                    assert_eq!(fresh.lazy_tables_initialised(), (true, true));
+                }
+            }
+            // High-degree simplex vector elements keep interpolation_matrix lazy even after build
+            // and tabulation.
+            for (cell, degree) in [(CellType::Triangle, 15), (CellType::Tetrahedron, 12)] {
+                let key = ElementKey {
+                    family,
+                    cell,
+                    degree,
+                    variant: Variant::Legendre,
+                };
+                let fresh = Element::build(key).unwrap();
+                let pt = vec![0.2; tdim(cell)];
+                let _ = fresh.tabulate(&pt, 0).unwrap();
+                assert_eq!(
+                    fresh.lazy_tables_initialised(),
+                    (true, false),
+                    "{key:?}: simplex interpolation_matrix stays lazy"
+                );
+            }
+        }
     }
 
     #[test]

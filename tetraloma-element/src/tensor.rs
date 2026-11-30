@@ -382,7 +382,6 @@ fn nodal_lexicographic(cell: CellType, degree: u32) -> Vec<usize> {
 /// Builds the per-component x-fastest tensor-index-to-DOF maps for `N1curl` (`RTCE`, `NCE`) and
 /// `RaviartThomas` (`RTCF`, `NCF`) on a quadrilateral or hexahedron, matching the sub-entity
 /// ordering of `layout::build_hcurl_hdiv_layout` and `moments::all_entity_moments`.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 fn hcurl_hdiv_lexicographic(
     family: Family,
     cell: CellType,
@@ -520,7 +519,6 @@ fn hcurl_hdiv_lexicographic(
 /// Builds the `TensorFactors` of a validated `N1curl` (`RTCE`, `NCE`) or `RaviartThomas`
 /// (`RTCF`, `NCF`) element on a quadrilateral or hexahedron (`p = 1..=20`), warming the 1D
 /// `MomentH1` factor cache.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn build_hcurl_hdiv_tensor_factors(key: ElementKey, dim: usize) -> TensorFactors {
     assert!(
         matches!(key.family, Family::N1curl | Family::RaviartThomas)
@@ -709,7 +707,6 @@ pub(crate) fn tabulate_tensor(
 /// Tabulates only the distinct basis functions listed in `dofs` (values only, `nderivs == 0`) on
 /// a quadrilateral or hexahedron from its 1D tensor factors, returning `[point][dof_idx][component]`
 /// where `dof_idx` indexes `dofs`.
-#[cfg_attr(not(test), expect(dead_code))] // wired in M12.T7
 pub(crate) fn tabulate_dofs_tensor(
     cell: CellType,
     dim: usize,
@@ -1927,9 +1924,8 @@ mod tests {
     #[test]
     fn high_degree_vector_tensor_elements_reproduce_polynomials_and_duals() {
         // Sampled high-degree validation (M11 G8 carry-over): p = 12, 16, 20 on Quad and Hex,
-        // using only 1D factors and `tabulate_tensor`. T7 verifies
-        // `Element::lazy_tables_initialised() == (false, false)` once `Element::build` supports
-        // `N1curl` and `RaviartThomas`.
+        // verifying fresh `Element::build` instances keep both dense tables lazy through
+        // `Element::tabulate` (`lazy_tables_initialised() == (false, false)`).
         let quad_pts = [0.23, 0.71, 0.67, 0.19];
         let hex_pts = [0.23, 0.41, 0.79, 0.67, 0.83, 0.17];
 
@@ -1958,10 +1954,13 @@ mod tests {
                         assert_eq!(dim, want_dim, "{key:?}");
                     }
 
-                    // Building factors and tabulating stays strictly 1D without calling
+                    // Building `Element` and tabulating stays strictly 1D without calling
                     // `assemble_coefficients` (~5.9 GB for NCE_20) or
                     // `assemble_interpolation_matrix` (~6.8 GB for NCE_20).
-                    let tf = build_hcurl_hdiv_tensor_factors(key, dim);
+                    let el = Element::build(key).unwrap();
+                    assert_eq!(el.dim(), dim, "{key:?}");
+                    assert_eq!(el.lazy_tables_initialised(), (false, false), "{key:?}");
+                    let tf = el.tensor_factors().unwrap();
 
                     let mut seen = vec![false; dim];
                     for comp in 0..td {
@@ -1974,7 +1973,8 @@ mod tests {
 
                     // Exact reproduction of sampled degree-p tensor Legendre modes (values and
                     // first derivatives) via sparse 1D dual coefficients.
-                    let tab = tabulate_tensor(cell, dim, &tf, pts, 1).unwrap();
+                    let tab = el.tabulate(pts, 1).unwrap();
+                    assert_eq!(el.lazy_tables_initialised(), (false, false), "{key:?}");
                     let p = degree as usize;
                     let n_poly_1d = p + 1;
                     let end_1d = polyset::tabulate(CellType::Interval, degree, &[0.0, 1.0], 0);
@@ -2094,9 +2094,7 @@ mod tests {
                         const CHUNK: usize = 32;
                         for q0 in (0..m_blk).step_by(CHUNK) {
                             let q1 = (q0 + CHUNK).min(m_blk);
-                            let sub =
-                                tabulate_tensor(cell, dim, &tf, &blk.points[q0 * td..q1 * td], 0)
-                                    .unwrap();
+                            let sub = el.tabulate(&blk.points[q0 * td..q1 * td], 0).unwrap();
                             for r in 0..blk.num_dofs {
                                 let w_row = &blk.weights[r * m_blk * td..(r + 1) * m_blk * td];
                                 let d_self = ent_dofs[r];
