@@ -1,7 +1,8 @@
 //! Static names of cell types, node families and quadrature types in `GridError`s, and the
-//! mapping of `RefCellError` onto `GridError` (ADR-0012; ADR-0081).
+//! mapping of `RefCellError` and `ElementError` onto `GridError` (ADR-0012; ADR-0081).
 
 use tetraloma_dims::CellType;
+use tetraloma_element::ElementError;
 use tetraloma_refcell::{NodeFamily, QuadratureType, RefCellError};
 use tetraloma_topology::GridError;
 
@@ -80,6 +81,20 @@ pub(crate) fn quadrature_error(e: RefCellError) -> GridError {
     }
 }
 
+/// `GridError` of an `Element::tabulate` error.
+///
+/// # Panics
+///
+/// On errors that a valid element and a well-shaped point array never produce.
+pub(crate) fn element_tabulation_error(e: ElementError) -> GridError {
+    match e {
+        ElementError::RefCell(RefCellError::UnsupportedDerivativeOrder(n)) => {
+            GridError::UnsupportedDerivativeOrder(n)
+        }
+        other => unreachable!("tetraloma-element returned {other}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +155,9 @@ mod tests {
                 degree: 61
             }
         ));
+        let e = element_tabulation_error(ElementError::RefCell(
+            RefCellError::UnsupportedDerivativeOrder(2),
+        ));
+        assert!(matches!(e, GridError::UnsupportedDerivativeOrder(2)));
     }
 }

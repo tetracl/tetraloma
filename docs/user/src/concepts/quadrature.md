@@ -12,7 +12,8 @@ $$
 with the pseudo-determinant in place of $\det J$ when the cell is a curve or surface (see
 [Geometric factors](geometric-factors.md#the-determinant)). Every geometric factor in tetraloma
 is evaluated at the points of such a rule. This chapter describes the rules, the rules on
-facets, and the tabulated basis functions that turn node coordinates into values at the points.
+facets, the tabulated basis functions that turn node coordinates into values at the points, and
+custom point sets.
 
 ## Quadrature rules
 
@@ -336,5 +337,76 @@ for i in 0..nb {
         assert!((val - want).abs() < 1e-12);
     }
 }
+# Ok(()) }
+```
+
+## Point sets
+
+Built-in rules cover polynomial integration, but boundary-element methods, singular quadrature
+and point probes often need caller-supplied reference coordinates.
+[`PointSet`](../api/tetraloma/struct.PointSet.html) supports arbitrary reference points through
+`PointSet::from_points(client, cell, points, weights)`, where `points` stores flat reference
+coordinates `[q][tdim]` in `f64` and `weights` is either empty or has one weight per point.
+Each custom point set keeps its own device tabulation cache, just like the point sets of
+built-in rules (each table is uploaded on first use and reused by later calls on that set), and
+works with geometric-factor kernels such as `physical_points_block`, `jacobians_block` and
+`detj_block`. Calling `measure_block` on a non-empty weightless point set returns
+`GridError::LengthMismatch`.
+
+Any point set — built-in or custom — can also tabulate an arbitrary finite element
+([`Element`](../api/tetraloma_element/struct.Element.html)) on the device via
+`tabulate_element(&element, nderivs)`. The host computes values (`nderivs == 0`) or values and
+first reference derivatives (`nderivs == 1`) in `f64` with layout
+`[derivative][q][k][component]`, narrows the buffer to `F`, uploads it once and caches it by
+`(element.key(), nderivs)`. Passing an element for a different reference cell returns
+`GridError::CellMismatch`, and `nderivs > 1` returns `GridError::UnsupportedDerivativeOrder`.
+
+When evaluation points differ from cell to cell — for example in singular quadrature or when
+tracking probes inside individual cells — [`CellPoints`](../api/tetraloma/struct.CellPoints.html)
+stores device-resident `(cells, points)` arrays for a single cell block `block`, where point $i$
+lies inside local cell `cells[i]` at reference coordinates `points[i * tdim .. (i + 1) * tdim]`.
+`CellPoints::new(client, block, cells, points)` checks that the device supports `F` and that
+`points.len() == cells.len() * tdim`, and exposes `block()`, `len()`, `is_empty()`, `cells()`,
+`points()` and `client()`. No geometric-factor or field-evaluation function accepts `CellPoints`
+yet; it currently provides the device container that downstream evaluators will consume.
+
+```rust
+use tetraloma::PointSet;
+use tetraloma::prelude::*;
+use tetraloma_element::{Element, ElementKey, Family, Variant};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let client = cubecl::Device::cpu()?.client();
+
+// A weightless custom point set on the reference triangle (centroid and one interior point).
+let ps = PointSet::<f64, D2>::from_points(
+    &client,
+    Cell2::Triangle,
+    vec![1.0 / 3.0, 1.0 / 3.0, 0.5, 0.25],
+    Vec::new(),
+)?;
+assert_eq!(ps.len(), 2);
+assert!(ps.weights().is_empty());
+
+// Tabulate a degree-2 Lagrange element (values and first derivatives) on the device.
+let el = Element::get(ElementKey {
+    family: Family::Lagrange,
+    cell: CellType::Triangle,
+    degree: 2,
+    variant: Variant::Nodal(NodeFamily::Equispaced),
+})?;
+let tab = ps.tabulate_element(&el, 1)?.to_host()?;
+// 3 derivative blocks (value, ∂/∂ξ₀, ∂/∂ξ₁) × 2 points × 6 basis functions × 1 component.
+assert_eq!(tab.len(), 3 * 2 * 6);
+// Values at each point form a partition of unity.
+for q in 0..2 {
+    let sum: f64 = tab[q * 6..(q + 1) * 6].iter().sum();
+    assert!((sum - 1.0).abs() < 1e-14);
+}
+
+// Per-cell reference points in cell block 0: point 0 in cell 0, point 1 in cell 3.
+let cells = DeviceBuffer::from_host(&client, &[0u32, 3])?;
+let coords = DeviceBuffer::from_host(&client, &[0.25f64, 0.25, 0.5, 0.1])?;
+let cp = CellPoints::<f64, D2>::new(&client, 0, cells, coords)?;
+assert_eq!((cp.block(), cp.len()), (0, 2));
 # Ok(()) }
 ```

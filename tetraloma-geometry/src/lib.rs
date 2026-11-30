@@ -8,8 +8,9 @@
 //!
 //! - [`CoordinateElement`] and [`GeometryBlock`] describe the Lagrange geometry of a cell block
 //!   ([Lagrange geometry]).
-//! - [`QuadRule`], [`FacetQuadRule`], [`QuadratureType`] and [`PointSet`] hold quadrature points
-//!   and weights on the reference cells, and tabulate coordinate elements at them ([Quadrature]).
+//! - [`QuadRule`], [`FacetQuadRule`], [`QuadratureType`], [`PointSet`] and [`CellPoints`] hold
+//!   quadrature points, custom point sets and per-cell reference points on the reference cells,
+//!   and tabulate coordinate and finite elements at them ([Quadrature]).
 //! - [`physical_points_block`], [`jacobians_block`], [`detj_block`], [`pseudo_inverse_block`],
 //!   [`normals_block`], [`facet_normals_block`] and [`measure_block`] compute the geometric
 //!   factors of one cell block on the device ([Geometric factors]); they return a
@@ -76,7 +77,6 @@ mod sumfact;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-#[doc(hidden)]
 pub use cell_points::CellPoints;
 pub use detj_pinv::{detj_block, pseudo_inverse_block};
 pub use element::{CoordinateElement, GeometryBlock};

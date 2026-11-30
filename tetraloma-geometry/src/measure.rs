@@ -117,7 +117,7 @@ fn fit(x: usize) -> Result<u32> {
 ///
 /// # Errors
 ///
-/// Allocation and device errors.
+/// `LengthMismatch` if `pts` is non-empty and has no weights; allocation and device errors.
 ///
 /// # Example
 ///
@@ -144,6 +144,12 @@ where
     GD: Dim,
     G: DeviceGrid<F = F, TD = TD, GD = GD>,
 {
+    if !pts.is_empty() && pts.weights().is_empty() {
+        return Err(GridError::LengthMismatch {
+            expected: pts.len(),
+            found: 0,
+        });
+    }
     let client = g.client();
     let owned = g.cell_blocks()[b].index_map.num_owned();
     if owned == 0 || pts.is_empty() {

@@ -451,7 +451,6 @@ fn tabulate_element_check<F: Real + DeviceScalar>(client: &Client) {
 }
 
 #[test]
-#[ignore = "pending M13.T5"]
 fn tabulate_element_matches_host_tabulation() {
     both_precisions!(tabulate_element_check);
 }
@@ -907,4 +906,118 @@ fn degree_above_tensor_element_cap<F: Real>(client: &Client) {
 #[test]
 fn degree_above_tensor_element_cap_falls_back_to_loops_and_orients() {
     both_precisions!(degree_above_tensor_element_cap);
+}
+
+fn custom_point_set_and_cell_points<F: Real + DeviceScalar>(client: &Client) {
+    use tetraloma::prelude::CellPoints;
+    use tetraloma_device::DeviceBuffer;
+    use tetraloma_geometry::{measure_block, pseudo_inverse_block};
+
+    let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 2)
+        .perturbed(0.05)
+        .build::<F, D2, D2>(client)
+        .unwrap();
+    let rule =
+        QuadRule::<F, D2>::new(client, &[Cell2::Triangle], 3, QuadratureType::Default).unwrap();
+    let built_in = rule.get(Cell2::Triangle).unwrap();
+
+    // Weightless custom point set: geometric factors match the built-in rule, measure_block fails.
+    let weightless = PointSet::<F, D2>::from_points(
+        client,
+        Cell2::Triangle,
+        built_in.points().to_vec(),
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(weightless.len(), built_in.len());
+    assert!(weightless.weights().is_empty());
+
+    let x_got = physical_points_block(&mesh, 0, &weightless)
+        .unwrap()
+        .to_host_cell_major()
+        .unwrap();
+    let x_want = physical_points_block(&mesh, 0, built_in)
+        .unwrap()
+        .to_host_cell_major()
+        .unwrap();
+    assert_eq!(x_got.len(), x_want.len());
+    for (i, (a, b)) in x_got.iter().zip(&x_want).enumerate() {
+        close_slice(a.as_ref(), b.as_ref(), &format!("custom x[{i}]"));
+    }
+
+    let j_got = jacobians_block(&mesh, 0, &weightless)
+        .unwrap()
+        .to_host_cell_major()
+        .unwrap();
+    let j_want = jacobians_block(&mesh, 0, built_in)
+        .unwrap()
+        .to_host_cell_major()
+        .unwrap();
+    assert_eq!(j_got.len(), j_want.len());
+    for (i, (a, b)) in j_got.iter().zip(&j_want).enumerate() {
+        for (c, (ca, cb)) in a.iter().zip(b).enumerate() {
+            close_slice(ca.as_ref(), cb.as_ref(), &format!("custom J[{i}][{c}]"));
+        }
+    }
+
+    let d_got = detj_block(&mesh, 0, &weightless)
+        .unwrap()
+        .to_host_cell_major()
+        .unwrap();
+    let d_want = detj_block(&mesh, 0, built_in)
+        .unwrap()
+        .to_host_cell_major()
+        .unwrap();
+    close_slice(&d_got, &d_want, "custom detJ");
+
+    let k_got = pseudo_inverse_block(&mesh, 0, &weightless)
+        .unwrap()
+        .to_host_cell_major()
+        .unwrap();
+    let k_want = pseudo_inverse_block(&mesh, 0, built_in)
+        .unwrap()
+        .to_host_cell_major()
+        .unwrap();
+    assert_eq!(k_got.len(), k_want.len());
+    for (i, (a, b)) in k_got.iter().zip(&k_want).enumerate() {
+        for (c, (ca, cb)) in a.iter().zip(b).enumerate() {
+            close_slice(ca.as_ref(), cb.as_ref(), &format!("custom K[{i}][{c}]"));
+        }
+    }
+
+    assert!(matches!(
+        measure_block(&mesh, 0, &weightless),
+        Err(GridError::LengthMismatch { expected, found: 0 }) if expected == weightless.len()
+    ));
+
+    // Empty weightless point set has zero measure.
+    let empty =
+        PointSet::<F, D2>::from_points(client, Cell2::Triangle, Vec::new(), Vec::new()).unwrap();
+    assert_eq!(measure_block(&mesh, 0, &empty).unwrap(), 0.0);
+
+    // Weighted custom point set reproduces the built-in measure.
+    let weighted = PointSet::<F, D2>::from_points(
+        client,
+        Cell2::Triangle,
+        built_in.points().to_vec(),
+        built_in.weights().to_vec(),
+    )
+    .unwrap();
+    let m_got = measure_block(&mesh, 0, &weighted).unwrap();
+    let m_want = measure_block(&mesh, 0, built_in).unwrap();
+    assert!(close(m_got, m_want, tol::<F>()), "{m_got} vs {m_want}");
+
+    // CellPoints via the facade prelude re-export in the active precision.
+    let cells = DeviceBuffer::from_host(client, &[0u32, 2]).unwrap();
+    let pts: Vec<F> = [0.25, 0.25, 0.5, 0.25].into_iter().map(F::narrow).collect();
+    let pts_buf = DeviceBuffer::from_host(client, &pts).unwrap();
+    let cp = CellPoints::<F, D2>::new(client, 0, cells, pts_buf).unwrap();
+    assert_eq!((cp.block(), cp.len(), cp.is_empty()), (0, 2, false));
+    assert_eq!(cp.cells().to_host().unwrap(), vec![0, 2]);
+    close_slice(&cp.points().to_host().unwrap(), &pts, "CellPoints points");
+}
+
+#[test]
+fn custom_point_sets_support_factors_guard_measure_and_cell_points_work() {
+    both_precisions!(custom_point_set_and_cell_points);
 }

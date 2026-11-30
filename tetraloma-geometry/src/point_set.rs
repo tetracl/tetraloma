@@ -4,14 +4,14 @@ use core::cell::RefCell;
 use std::collections::HashMap;
 
 use cubecl::prelude::Client;
-use tetraloma_device::{DeviceBuffer, Real};
+use tetraloma_device::{DeviceBuffer, Real, check_precision};
 use tetraloma_dims::{CellType, TopoDim};
-use tetraloma_element::Element;
+use tetraloma_element::{Element, ElementKey};
 use tetraloma_refcell::LagrangeElement;
-use tetraloma_topology::Result;
+use tetraloma_topology::{GridError, Result};
 
 use crate::CoordinateElement;
-use crate::names::element_error;
+use crate::names::{cell_name, element_error, element_tabulation_error};
 use crate::sumfact::TensorFactors;
 
 /// Which table of an element a cache entry holds.
@@ -25,19 +25,26 @@ enum Table {
     Tensor,
 }
 
-/// The uploaded tables of a point set, per element and table.
+/// The uploaded tables of a point set, per coordinate element and table.
 type TableCache<F, TD> = HashMap<(CoordinateElement<TD>, Table), DeviceBuffer<F>>;
 
-// Design: "Geometry", "Tabulation and quadrature", Listing B4b; ADR-0012.
-/// Points and weights on one reference cell, with the tabulations of coordinate elements at
-/// the points.
+/// The uploaded tables of a point set, per finite element and derivative order.
+type ElementTableCache<F> = HashMap<(ElementKey, u32), DeviceBuffer<F>>;
+
+// Design: "Geometry", "Tabulation and quadrature", Listing B4b; section 27, Listing Q1;
+// ADR-0012, ADR-0081.
+/// Points and optional weights on one reference cell, with cached device tabulations of
+/// coordinate and finite elements at the points.
 ///
-/// The points and weights stay on the host in f64. A tabulation, the values or first
-/// derivatives of an element's basis functions at the points, is computed on the host in f64,
-/// narrowed to `F` and uploaded the first time it is asked for; the point set keeps it, so
-/// later calls with the same element reuse it. [`QuadRule::get`](crate::QuadRule::get) and
-/// [`FacetPointSet::points`](crate::FacetPointSet::points) return point sets. See
-/// [Quadrature rules] and [Tabulation].
+/// The points and weights stay on the host in f64. A tabulation — the values or first
+/// derivatives of a coordinate element ([`tabulate`](Self::tabulate),
+/// [`tabulate_derivatives`](Self::tabulate_derivatives)) or of any finite element
+/// ([`tabulate_element`](Self::tabulate_element)) — is computed on the host in f64, narrowed
+/// to `F` and uploaded the first time it is asked for; the point set keeps it, so later calls
+/// with the same element reuse it. [`QuadRule::get`](crate::QuadRule::get),
+/// [`FacetPointSet::points`](crate::FacetPointSet::points) and
+/// [`PointSet::from_points`] return point sets. See [Quadrature rules], [Tabulation] and
+/// [Point sets].
 ///
 /// # Example
 ///
@@ -56,15 +63,18 @@ type TableCache<F, TD> = HashMap<(CoordinateElement<TD>, Table), DeviceBuffer<F>
 ///
 /// [Quadrature rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#quadrature-rules
 /// [Tabulation]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#tabulation
+/// [Point sets]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#point-sets
 pub struct PointSet<F: Real, TD: TopoDim> {
     cell: TD::Cell,
     points: Vec<f64>,
     weights: Vec<f64>,
     client: Client,
-    /// The weights narrowed to `F`, uploaded with the rule.
+    /// The weights narrowed to `F`, uploaded with the rule (empty when `weights` is empty).
     weights_device: DeviceBuffer<F>,
-    /// Uploaded tabulations, per element and table.
+    /// Uploaded tabulations, per coordinate element and table.
     cache: RefCell<TableCache<F, TD>>,
+    /// Uploaded tabulations, per finite element key and derivative order.
+    element_cache: RefCell<ElementTableCache<F>>,
     /// The tensor structure of the points, recorded by the rules that build tensor products
     /// (ADR-0042, item 5); `None` for every other point set.
     tensor: Option<TensorFactors>,
@@ -87,6 +97,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
             client: client.clone(),
             weights_device: DeviceBuffer::from_host(client, &narrowed)?,
             cache: RefCell::new(HashMap::new()),
+            element_cache: RefCell::new(HashMap::new()),
             tensor: None,
         })
     }
@@ -104,6 +115,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
             client: client.clone(),
             weights_device: DeviceBuffer::zeros(client, num_points)?,
             cache: RefCell::new(HashMap::new()),
+            element_cache: RefCell::new(HashMap::new()),
             tensor: None,
         })
     }
@@ -187,7 +199,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     ///
     /// [Quadrature rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#quadrature-rules
     pub fn len(&self) -> usize {
-        self.weights.len()
+        self.points.len() / TD::N
     }
 
     /// Whether the set has no points.
@@ -208,7 +220,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     ///
     /// [Quadrature rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#quadrature-rules
     pub fn is_empty(&self) -> bool {
-        self.weights.is_empty()
+        self.len() == 0
     }
 
     /// The reference coordinates ξ of the points, in f64: `tdim` values per point, point
@@ -234,10 +246,11 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
         &self.points
     }
 
-    /// The weights w_q, one per point, in f64.
+    /// The weights w_q, one per point, in f64 (or empty for a weightless point set built with
+    /// [`PointSet::from_points`]).
     ///
     /// The weights of a Gauss rule are positive and add up to the volume of the reference
-    /// cell; see [Quadrature rules].
+    /// cell; see [Quadrature rules] and [Point sets].
     ///
     /// # Example
     ///
@@ -253,6 +266,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// ```
     ///
     /// [Quadrature rules]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#quadrature-rules
+    /// [Point sets]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#point-sets
     pub fn weights(&self) -> &[f64] {
         &self.weights
     }
@@ -354,24 +368,143 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     }
 
     // Design: section 27 ("Quadrature rules and point sets"), Listing Q1; ADR-0081.
-    // Stub for M13.T0b; implemented and documented in M13.T5.
-    #[doc(hidden)]
+    /// A custom point set on `cell` with reference coordinates `points` (`[q][tdim]`, in f64)
+    /// and optional `weights` (either empty or one weight per point).
+    ///
+    /// Each custom point set keeps its own device tabulation cache, just like the point sets of
+    /// built-in quadrature rules (each table is uploaded on first use and reused by later calls
+    /// on that set), and works with geometric-factor kernels such as
+    /// [`physical_points_block`](crate::physical_points_block) and
+    /// [`jacobians_block`](crate::jacobians_block). Passing a non-empty weightless point set to
+    /// [`measure_block`](crate::measure_block) returns `LengthMismatch`. See [Point sets].
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedPrecision` if `client` does not support `F`; `LengthMismatch` if
+    /// `points.len()` is not a multiple of `TD::N` or if `weights` is non-empty and its length
+    /// does not equal the number of points; allocation and device errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma_dims::{Cell2, D2};
+    /// use tetraloma_geometry::PointSet;
+    ///
+    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// # let client = tetraloma_testing::test_client();
+    /// // Two custom points on the reference triangle, without weights.
+    /// let ps = PointSet::<f32, D2>::from_points(
+    ///     &client,
+    ///     Cell2::Triangle,
+    ///     vec![0.25, 0.25, 0.5, 0.25],
+    ///     Vec::new(),
+    /// )
+    /// .unwrap();
+    /// assert_eq!(ps.len(), 2);
+    /// assert!(ps.weights().is_empty());
+    /// ```
+    ///
+    /// [Point sets]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#point-sets
     pub fn from_points(
         client: &Client,
         cell: TD::Cell,
         points: Vec<f64>,
         weights: Vec<f64>,
     ) -> Result<Self> {
-        let _ = (client, cell, points, weights);
-        unimplemented!("pending M13.T5")
+        check_precision::<F>(client)?;
+        if !points.len().is_multiple_of(TD::N) {
+            return Err(GridError::LengthMismatch {
+                expected: points.len().next_multiple_of(TD::N),
+                found: points.len(),
+            });
+        }
+        let num_points = points.len() / TD::N;
+        if !weights.is_empty() && weights.len() != num_points {
+            return Err(GridError::LengthMismatch {
+                expected: num_points,
+                found: weights.len(),
+            });
+        }
+        let narrowed: Vec<F> = weights.iter().map(|&w| F::narrow(w)).collect();
+        Ok(Self {
+            cell,
+            points,
+            weights,
+            client: client.clone(),
+            weights_device: DeviceBuffer::from_host(client, &narrowed)?,
+            cache: RefCell::new(HashMap::new()),
+            element_cache: RefCell::new(HashMap::new()),
+            tensor: None,
+        })
     }
 
     // Design: section 27 ("Quadrature rules and point sets"), Listing Q1; ADR-0081.
-    // Stub for M13.T0b; implemented and documented in M13.T5.
-    #[doc(hidden)]
+    /// Tabulation of any finite element `e` at the points of this set, on the device:
+    /// `[derivative][q][k][component]`, computed on the host in f64, narrowed to `F` and cached
+    /// per `(e.key(), nderivs)`.
+    ///
+    /// Derivative block `0` holds values φ_k(ξ_q); when `nderivs == 1`, blocks `1..=tdim` hold
+    /// the first reference derivatives ∂φ_k/∂ξ_d(ξ_q). The first call computes and uploads the
+    /// table; later calls with the same element key and derivative order return a share of the
+    /// same buffer. See [Point sets] and [Tabulation].
+    ///
+    /// # Errors
+    ///
+    /// `CellMismatch` if `e.key().cell` differs from this point set's cell;
+    /// `UnsupportedDerivativeOrder` if `nderivs > 1`; allocation and device errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma_dims::{Cell2, CellType, D2};
+    /// use tetraloma_element::{Element, ElementKey, Family, Variant};
+    /// use tetraloma_geometry::{NodeFamily, PointSet};
+    ///
+    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// # let client = tetraloma_testing::test_client();
+    /// let ps = PointSet::<f32, D2>::from_points(
+    ///     &client,
+    ///     Cell2::Triangle,
+    ///     vec![1.0 / 3.0, 1.0 / 3.0],
+    ///     Vec::new(),
+    /// )
+    /// .unwrap();
+    /// let el = Element::get(ElementKey {
+    ///     family: Family::Lagrange,
+    ///     cell: CellType::Triangle,
+    ///     degree: 1,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    /// })
+    /// .unwrap();
+    /// // A copy to the host, for inspection: values at the centroid are all 1/3.
+    /// let values = ps.tabulate_element(&el, 0).unwrap().to_host().unwrap();
+    /// assert_eq!(values.len(), 3);
+    /// assert!(values.iter().all(|&v| (v - 1.0 / 3.0).abs() < 1e-6));
+    /// ```
+    ///
+    /// [Point sets]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#point-sets
+    /// [Tabulation]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#tabulation
     pub fn tabulate_element(&self, e: &Element, nderivs: u32) -> Result<DeviceBuffer<F>> {
-        let _ = (e, nderivs);
-        unimplemented!("pending M13.T5")
+        let expected: CellType = self.cell.into();
+        let found = e.key().cell;
+        if found != expected {
+            return Err(GridError::CellMismatch {
+                expected: cell_name(expected),
+                found: cell_name(found),
+            });
+        }
+        let key = (e.key(), nderivs);
+        if let Some(buffer) = self.element_cache.borrow().get(&key) {
+            return Ok(buffer.share());
+        }
+        let tab = e
+            .tabulate(&self.points, nderivs)
+            .map_err(element_tabulation_error)?;
+        let narrowed: Vec<F> = tab.values.iter().map(|&v| F::narrow(v)).collect();
+        let buffer = DeviceBuffer::from_host(&self.client, &narrowed)?;
+        let share = buffer.share();
+        self.element_cache.borrow_mut().insert(key, buffer);
+        Ok(share)
     }
 
     /// A share of the cached table of `e`, computed and uploaded on first use.
@@ -423,7 +556,8 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
 
 #[cfg(test)]
 mod tests {
-    use tetraloma_dims::{Cell2, D2};
+    use tetraloma_dims::{Cell2, Cell3, D2, D3};
+    use tetraloma_element::{Element, ElementKey, Family, Variant};
     use tetraloma_refcell::NodeFamily;
 
     use super::*;
@@ -434,6 +568,7 @@ mod tests {
         let ps =
             PointSet::<f32, D2>::new(&client, Cell2::Triangle, Vec::new(), Vec::new()).unwrap();
         assert!(ps.is_empty());
+        assert_eq!(ps.len(), 0);
         let e = CoordinateElement::<D2> {
             cell: Cell2::Triangle,
             degree: 2,
@@ -441,5 +576,156 @@ mod tests {
         };
         assert_eq!(ps.tabulate(&e).unwrap().len(), 0);
         assert_eq!(ps.tabulate_derivatives(&e).unwrap().len(), 0);
+
+        let el = Element::get(ElementKey {
+            family: Family::Lagrange,
+            cell: CellType::Triangle,
+            degree: 2,
+            variant: Variant::Nodal(NodeFamily::Equispaced),
+        })
+        .unwrap();
+        assert_eq!(ps.tabulate_element(&el, 0).unwrap().len(), 0);
+        assert_eq!(ps.tabulate_element(&el, 1).unwrap().len(), 0);
+        assert!(matches!(
+            ps.tabulate_element(&el, 2),
+            Err(GridError::UnsupportedDerivativeOrder(2))
+        ));
+    }
+
+    #[test]
+    fn from_points_validates_lengths_and_supports_weightless_sets() {
+        let client = tetraloma_testing::test_client();
+        let ps = PointSet::<f32, D2>::from_points(
+            &client,
+            Cell2::Triangle,
+            vec![0.1, 0.2, 0.3, 0.4],
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(ps.len(), 2);
+        assert!(!ps.is_empty());
+        assert!(ps.weights().is_empty());
+        assert_eq!(ps.weights_device().len(), 0);
+
+        let empty =
+            PointSet::<f32, D2>::from_points(&client, Cell2::Triangle, Vec::new(), Vec::new())
+                .unwrap();
+        assert_eq!(empty.len(), 0);
+        assert!(empty.is_empty());
+
+        assert!(matches!(
+            PointSet::<f32, D2>::from_points(
+                &client,
+                Cell2::Triangle,
+                vec![0.1, 0.2, 0.3],
+                Vec::new(),
+            ),
+            Err(GridError::LengthMismatch {
+                expected: 4,
+                found: 3
+            })
+        ));
+        assert!(matches!(
+            PointSet::<f32, D3>::from_points(
+                &client,
+                Cell3::Tetrahedron,
+                vec![0.1, 0.2, 0.3, 0.4],
+                Vec::new(),
+            ),
+            Err(GridError::LengthMismatch {
+                expected: 6,
+                found: 4
+            })
+        ));
+        assert!(matches!(
+            PointSet::<f32, D2>::from_points(
+                &client,
+                Cell2::Triangle,
+                vec![0.1, 0.2, 0.3, 0.4],
+                vec![0.5],
+            ),
+            Err(GridError::LengthMismatch {
+                expected: 2,
+                found: 1
+            })
+        ));
+        assert!(matches!(
+            PointSet::<f32, D2>::from_points(&client, Cell2::Triangle, Vec::new(), vec![1.0]),
+            Err(GridError::LengthMismatch {
+                expected: 0,
+                found: 1
+            })
+        ));
+        if !tetraloma_testing::supports::<f64>(&client) {
+            assert!(matches!(
+                PointSet::<f64, D2>::from_points(&client, Cell2::Triangle, Vec::new(), Vec::new()),
+                Err(GridError::UnsupportedPrecision { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn tabulate_element_checks_errors_and_caches_per_key_and_nderivs() {
+        let client = tetraloma_testing::test_client();
+        let ps = PointSet::<f32, D2>::from_points(
+            &client,
+            Cell2::Triangle,
+            vec![1.0 / 3.0, 1.0 / 3.0],
+            Vec::new(),
+        )
+        .unwrap();
+        let tri = Element::get(ElementKey {
+            family: Family::Lagrange,
+            cell: CellType::Triangle,
+            degree: 1,
+            variant: Variant::Nodal(NodeFamily::Equispaced),
+        })
+        .unwrap();
+        let quad = Element::get(ElementKey {
+            family: Family::Lagrange,
+            cell: CellType::Quadrilateral,
+            degree: 1,
+            variant: Variant::Nodal(NodeFamily::Equispaced),
+        })
+        .unwrap();
+        let tet = Element::get(ElementKey {
+            family: Family::Lagrange,
+            cell: CellType::Tetrahedron,
+            degree: 1,
+            variant: Variant::Nodal(NodeFamily::Equispaced),
+        })
+        .unwrap();
+
+        assert!(matches!(
+            ps.tabulate_element(&quad, 0),
+            Err(GridError::CellMismatch {
+                expected: "Triangle",
+                found: "Quadrilateral"
+            })
+        ));
+        assert!(matches!(
+            ps.tabulate_element(&tet, 0),
+            Err(GridError::CellMismatch {
+                expected: "Triangle",
+                found: "Tetrahedron"
+            })
+        ));
+        assert!(matches!(
+            ps.tabulate_element(&tri, 2),
+            Err(GridError::UnsupportedDerivativeOrder(2))
+        ));
+
+        // nderivs = 0 and nderivs = 1 occupy distinct cache entries.
+        let mut buf0 = ps.tabulate_element(&tri, 0).unwrap();
+        let want1 = ps.tabulate_element(&tri, 1).unwrap().to_host().unwrap();
+        tetraloma_device::fill(&mut buf0, 7.0f32).unwrap();
+        assert_eq!(
+            ps.tabulate_element(&tri, 0).unwrap().to_host().unwrap(),
+            vec![7.0f32; 3]
+        );
+        assert_eq!(
+            ps.tabulate_element(&tri, 1).unwrap().to_host().unwrap(),
+            want1
+        );
     }
 }
