@@ -926,6 +926,36 @@ fn degree_above_tensor_element_cap<F: Real>(client: &Client) {
         .unwrap();
     assert!(!n.is_empty());
     assert!(n.iter().all(|v| (v[2].widen() + 1.0).abs() < t));
+
+    // Curve mesh in 2D of geometry degree 40 (GLL nodes): orient integrates at Gauss degree
+    // 3p = 120 (m = 61 > 60 points per direction). Initial normal of [0, 1] × {0} is (0, -1),
+    // so Towards(0.5, 1.0) must flip it to (0, +1).
+    let curve_elem = CoordinateElement::<D1> {
+        cell: Cell1::Interval,
+        degree: 40,
+        family: NodeFamily::Gll,
+    };
+    let nodes_1d =
+        tetraloma_refcell::lagrange_points(CellType::Interval, 40, NodeFamily::Gll).unwrap();
+    let curve_nodes: Vec<f64> = nodes_1d.iter().flat_map(|&x| [x, 0.0]).collect();
+    let curve_cells: Vec<u32> = (0..nodes_1d.len() as u32).collect();
+    let mut curve = tetraloma::MeshBuilder::<F, D1, D2>::new(client)
+        .nodes(&curve_nodes, None)
+        .cell_block(curve_elem, &curve_cells, None)
+        .build()
+        .unwrap();
+    curve
+        .orient(OrientationRule::Towards([0.5, 1.0, 0.0]))
+        .unwrap();
+    let curve_rule = QuadRule::<F, D1>::gauss(client, &[Cell1::Interval], 2).unwrap();
+    let cn = curve.normals(&curve_rule).unwrap().blocks[0]
+        .to_host_cell_major()
+        .unwrap();
+    assert!(!cn.is_empty());
+    assert!(
+        cn.iter()
+            .all(|v| v[0].widen().abs() < t && (v[1].widen() - 1.0).abs() < t)
+    );
 }
 
 #[test]

@@ -247,17 +247,52 @@ mod tests {
         assert_close(w[0], 0.5 - w1, 1e-15);
     }
 
+    /// Checks that an `m`-point Gauss–Jacobi rule integrates every orthonormal Jacobi polynomial
+    /// φ_k(x) = √(2k + α + 1) P_k^(α, 0)(2x − 1) for `k = 0..=2m − 1` against `(1 − x)^α` with
+    /// relative error at most `tol` (exact integral `1 / √(α + 1)` for `k = 0` and `0` for
+    /// `1 ≤ k ≤ 2m − 1`).
+    fn assert_orthonormal_jacobi_exact(alpha: u32, m: usize, x: &[f64], w: &[f64], tol: f64) {
+        let alpha_f = f64::from(alpha);
+        let norm0 = 1.0 / (alpha_f + 1.0).sqrt();
+        let deg = 2 * m - 1;
+        let mut ortho = vec![0.0_f64; deg + 1];
+        for (&xi, &wi) in x.iter().zip(w) {
+            let vals = crate::polynomials::scaled_jacobi(deg, alpha_f, 0.0, 2.0 * xi - 1.0, 1.0);
+            for (k, (acc, q)) in ortho.iter_mut().zip(&vals).enumerate() {
+                let scale = (2.0 * k as f64 + alpha_f + 1.0).sqrt();
+                *acc += wi * scale * q.v;
+            }
+        }
+        for (k, &approx) in ortho.iter().enumerate() {
+            let err = if k == 0 {
+                (approx - norm0).abs()
+            } else {
+                approx.abs()
+            } / norm0;
+            assert!(
+                err <= tol,
+                "α = {alpha}, m = {m}, φ_{k}: {approx} (rel err {err:e})"
+            );
+        }
+    }
+
     #[test]
     fn gauss_jacobi_is_exact_to_degree_2m_minus_1() {
         for alpha in [0u32, 1, 2] {
-            for m in 1..=15 {
-                let (x, w) = gauss_jacobi(m, f64::from(alpha));
+            let alpha_f = f64::from(alpha);
+            let alpha_fact = factorial(alpha);
+            // Covers every public `QuadratureType::Gauss` rule (degree ≤ 60 ⇒ m ≤ 31) and
+            // up to degree 119 (m = 60).
+            for m in 1..=60 {
+                let (x, w) = gauss_jacobi(m, alpha_f);
                 assert!(x.windows(2).all(|p| p[0] < p[1]), "ascending");
                 assert!(x[0] > 0.0 && x[m - 1] < 1.0, "interior");
                 assert!(w.iter().all(|&wi| wi > 0.0), "positive weights");
-                for k in 0..2 * m as u32 {
-                    // ∫₀¹ x^k (1 − x)^α dx = k! α! / (k + α + 1)!
-                    let exact = factorial(k) * factorial(alpha) / factorial(k + alpha + 1);
+                let deg = 2 * m - 1;
+                for k in 0..=deg as u32 {
+                    // ∫₀¹ x^k (1 − x)^α dx = α! / ((k + 1)⋯(k + α + 1)).
+                    let denom: f64 = (k + 1..=k + alpha + 1).map(f64::from).product();
+                    let exact = alpha_fact / denom;
                     let approx: f64 = x
                         .iter()
                         .zip(&w)
@@ -268,20 +303,25 @@ mod tests {
                         "α = {alpha}, m = {m}, x^{k}: {approx} vs {exact}"
                     );
                 }
+                assert_orthonormal_jacobi_exact(alpha, m, &x, &w, 1e-14);
             }
         }
     }
 
-    /// The Newton iterations converge (their asserts hold) well beyond the rules M1b uses
-    /// (m ≤ 11 for `gauss_rule` degree 20), with distinct ascending nodes.
+    /// The Newton iterations converge (their asserts hold) well beyond the public degree-60 cap
+    /// (`m ≤ 31`) and cover `orient`'s internal degree-`3p` rules through `p = 79` (`degree ≤ 239`,
+    /// `m ≤ 120`), with distinct ascending interior nodes, positive weights, and full orthonormal
+    /// Jacobi exactness to degree `2m − 1`.
     #[test]
     fn gauss_jacobi_newton_converges_for_large_m() {
         for alpha in [0u32, 1, 2] {
-            for m in 16..=60 {
-                let (x, w) = gauss_jacobi(m, f64::from(alpha));
+            let alpha_f = f64::from(alpha);
+            for m in 61..=120 {
+                let (x, w) = gauss_jacobi(m, alpha_f);
                 assert!(x.windows(2).all(|p| p[0] < p[1]), "α = {alpha}, m = {m}");
                 assert!(x[0] > 0.0 && x[m - 1] < 1.0, "α = {alpha}, m = {m}");
                 assert!(w.iter().all(|&wi| wi > 0.0), "α = {alpha}, m = {m}");
+                assert_orthonormal_jacobi_exact(alpha, m, &x, &w, 1e-13);
             }
         }
     }
