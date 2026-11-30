@@ -285,13 +285,13 @@ where
         }
     };
 
-    // The Gauss degree, 3 · max p over the blocks of every rank: collective, so it is agreed
-    // here, where ranks without owned cells take part too.
-    let degree = (0..blocks.len())
+    // The Gauss degree, 3 · max p over the blocks of every rank: collective, so max_p is agreed
+    // here before checking for overflow and before the owned-only branch.
+    let max_p = (0..blocks.len())
         .map(|b| g.geometry_block(b).element.degree)
         .max()
         .unwrap_or(1);
-    let degree = comm.max(3 * degree);
+    let degree = orient_gauss_degree(comm.max(max_p))?;
 
     let (records, sorted) = if owned > 0 {
         let parts = parts::<F, TD, GD, G>(g, state, num_cells, degree)?;
@@ -634,4 +634,35 @@ fn rendezvous(comm: &dyn CommDyn, rule: OrientationRule, records: &Records) -> R
         flips[i] = f;
     }
     Ok(flips)
+}
+
+/// The Gauss degree `3p` for `orient`'s direction sums, returning `GridError::TooLarge` on `u32`
+/// overflow.
+fn orient_gauss_degree(max_p: u32) -> Result<u32> {
+    max_p.checked_mul(3).ok_or(GridError::TooLarge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orient_gauss_degree_checks_overflow() {
+        assert_eq!(orient_gauss_degree(1).unwrap(), 3);
+        assert_eq!(orient_gauss_degree(21).unwrap(), 63);
+        assert_eq!(orient_gauss_degree(40).unwrap(), 120);
+        assert_eq!(orient_gauss_degree(79).unwrap(), 237);
+        assert_eq!(
+            orient_gauss_degree(u32::MAX / 3).unwrap(),
+            (u32::MAX / 3) * 3
+        );
+        assert!(matches!(
+            orient_gauss_degree(u32::MAX / 3 + 1),
+            Err(GridError::TooLarge)
+        ));
+        assert!(matches!(
+            orient_gauss_degree(u32::MAX),
+            Err(GridError::TooLarge)
+        ));
+    }
 }

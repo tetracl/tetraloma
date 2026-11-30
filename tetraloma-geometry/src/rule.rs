@@ -210,7 +210,9 @@ impl<F: Real, TD: TopoDim> QuadRule<F, TD> {
     }
 
     /// Gauss rules of `degree` without the `QuadRule::new` degree-60 cap, for internal callers
-    /// (such as `orient`, which integrates at Gauss degree 3p for arbitrary geometry degree p).
+    /// (such as `orient`, which integrates at Gauss degree `3p` for arbitrary geometry degree `p`;
+    /// `tetraloma_refcell::gauss_rule` is tested for Newton convergence through `degree <= 239`,
+    /// `m <= 120`, covering `p <= 79`).
     pub(crate) fn for_grid_gauss_unbounded<G: DeviceGrid<F = F, TD = TD>>(
         grid: &G,
         degree: u32,
