@@ -371,8 +371,9 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// A custom point set on `cell` with reference coordinates `points` (`[q][tdim]`, in f64)
     /// and optional `weights` (either empty or one weight per point).
     ///
-    /// Custom point sets share the same device tabulation cache as built-in quadrature rules
-    /// and work with geometric-factor kernels such as
+    /// Each custom point set keeps its own device tabulation cache, just like the point sets of
+    /// built-in quadrature rules (each table is uploaded on first use and reused by later calls
+    /// on that set), and works with geometric-factor kernels such as
     /// [`physical_points_block`](crate::physical_points_block) and
     /// [`jacobians_block`](crate::jacobians_block). Passing a non-empty weightless point set to
     /// [`measure_block`](crate::measure_block) returns `LengthMismatch`. See [Point sets].

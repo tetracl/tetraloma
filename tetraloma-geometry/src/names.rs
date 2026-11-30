@@ -1,5 +1,5 @@
 //! Static names of cell types, node families and quadrature types in `GridError`s, and the
-//! mapping of `RefCellError` onto `GridError` (ADR-0012; ADR-0081).
+//! mapping of `RefCellError` and `ElementError` onto `GridError` (ADR-0012; ADR-0081).
 
 use tetraloma_dims::CellType;
 use tetraloma_element::ElementError;

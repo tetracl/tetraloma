@@ -13,7 +13,8 @@ use tetraloma_topology::{GridError, Result};
 ///
 /// Unlike a [`PointSet`](crate::PointSet), which evaluates every cell at the same reference
 /// points, `CellPoints` associates each point with its own cell in a single block (for example
-/// for singular quadrature or probe evaluation). See [Point sets].
+/// for singular quadrature or probe evaluation). It is a device-side storage container; no
+/// geometric-factor or field-evaluation function accepts `CellPoints` yet. See [Point sets].
 ///
 /// # Example
 ///

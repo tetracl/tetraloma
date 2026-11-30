@@ -12,7 +12,8 @@ $$
 with the pseudo-determinant in place of $\det J$ when the cell is a curve or surface (see
 [Geometric factors](geometric-factors.md#the-determinant)). Every geometric factor in tetraloma
 is evaluated at the points of such a rule. This chapter describes the rules, the rules on
-facets, and the tabulated basis functions that turn node coordinates into values at the points.
+facets, the tabulated basis functions that turn node coordinates into values at the points, and
+custom point sets.
 
 ## Quadrature rules
 
@@ -346,9 +347,11 @@ and point probes often need caller-supplied reference coordinates.
 [`PointSet`](../api/tetraloma/struct.PointSet.html) supports arbitrary reference points through
 `PointSet::from_points(client, cell, points, weights)`, where `points` stores flat reference
 coordinates `[q][tdim]` in `f64` and `weights` is either empty or has one weight per point.
-A custom point set shares the same device tabulation cache as built-in rules and works with
-geometric-factor kernels such as `physical_points_block`, `jacobians_block` and `detj_block`.
-Calling `measure_block` on a non-empty weightless point set returns `GridError::LengthMismatch`.
+Each custom point set keeps its own device tabulation cache, just like the point sets of
+built-in rules (each table is uploaded on first use and reused by later calls on that set), and
+works with geometric-factor kernels such as `physical_points_block`, `jacobians_block` and
+`detj_block`. Calling `measure_block` on a non-empty weightless point set returns
+`GridError::LengthMismatch`.
 
 Any point set — built-in or custom — can also tabulate an arbitrary finite element
 ([`Element`](../api/tetraloma_element/struct.Element.html)) on the device via
@@ -364,7 +367,8 @@ stores device-resident `(cells, points)` arrays for a single cell block `block`,
 lies inside local cell `cells[i]` at reference coordinates `points[i * tdim .. (i + 1) * tdim]`.
 `CellPoints::new(client, block, cells, points)` checks that the device supports `F` and that
 `points.len() == cells.len() * tdim`, and exposes `block()`, `len()`, `is_empty()`, `cells()`,
-`points()` and `client()`.
+`points()` and `client()`. No geometric-factor or field-evaluation function accepts `CellPoints`
+yet; it currently provides the device container that downstream evaluators will consume.
 
 ```rust
 use tetraloma::PointSet;
