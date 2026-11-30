@@ -5,13 +5,12 @@
 
 use tetraloma_dims::CellType;
 use tetraloma_refcell::{
-    QuadratureRule, gauss_rule, num_sub_entities, polyset, sub_entities, sub_entity_points_to_cell,
-    sub_entity_types, tdim, vertices,
+    QuadratureRule, gauss_rule, num_sub_entities, polyset, reorient_sub_entity_points,
+    sub_entities, sub_entity_points_to_cell, sub_entity_types, tdim, vertices,
 };
 
 use crate::ciarlet::FunctionalBlock;
 use crate::layout::hcurl_hdiv_max_degree;
-use crate::transform::apply_generator;
 use crate::{Family, Generator};
 
 /// One sub-entity's moment functional block.
@@ -42,24 +41,49 @@ impl EntityMoments {
     }
 }
 
-/// Jacobian `(J_G, det(J_G))` of optional sub-entity generator `G` (`transform::apply_generator`),
-/// matching Appendix A.6 (`s_canon = G(s_local)`, so `D(E o G) = T J_G`).
+/// Applies the local → canonical reorientation map `Φ_G: K̂_entity → K̂_entity` of `generator`
+/// to flat reference points on `entity`, delegating to `tetraloma_refcell::reorient_sub_entity_points`.
+pub(crate) fn apply_generator(entity: CellType, generator: Generator, points: &[f64]) -> Vec<f64> {
+    // `reorient_sub_entity_points` applies canonical → local = (R⁻¹)^rot ∘ S^refl, whereas DOF
+    // base transformations apply local → canonical = S^refl ∘ R^rot with R = (R⁻¹)^{order - 1}.
+    let bits = match (entity, generator) {
+        (CellType::Interval, Generator::Reversal) => 0b001,
+        (CellType::Triangle, Generator::Rotation) => 0b010,
+        (CellType::Triangle | CellType::Quadrilateral, Generator::Reflection) => 0b100,
+        (CellType::Quadrilateral, Generator::Rotation) => 0b011,
+        _ => unreachable!("apply_generator called with unsupported ({entity:?}, {generator:?})"),
+    };
+    reorient_sub_entity_points(entity, bits, points)
+        .expect("apply_generator called with validated entity, bits and point shape")
+}
+
+/// Jacobian `(J_G, det(J_G))` of optional affine sub-entity generator `G` (`apply_generator`),
+/// derived by evaluating `G` on the reference vertices so `D(E o G) = T J_G` stays tied to one
+/// source of truth (`reorient_sub_entity_points`).
 fn generator_jacobian(entity: CellType, generator: Option<Generator>) -> ([[f64; 2]; 2], f64) {
     let Some(g) = generator else {
         return ([[1.0, 0.0], [0.0, 1.0]], 1.0);
     };
-    match (entity, g) {
-        (CellType::Interval, Generator::Reversal) => ([[-1.0, 0.0], [0.0, 0.0]], -1.0),
-        (CellType::Triangle, Generator::Rotation) => ([[0.0, 1.0], [-1.0, -1.0]], 1.0),
-        (CellType::Triangle | CellType::Quadrilateral, Generator::Reflection) => {
-            ([[0.0, 1.0], [1.0, 0.0]], -1.0)
+    match tdim(entity) {
+        1 => {
+            let img = apply_generator(entity, g, &[0.0, 1.0]);
+            let j00 = img[1] - img[0];
+            ([[j00, 0.0], [0.0, 0.0]], j00)
         }
-        (CellType::Quadrilateral, Generator::Rotation) => ([[0.0, 1.0], [-1.0, 0.0]], 1.0),
-        _ => panic!("entity_moments: generator {g:?} does not apply to {entity:?}"),
+        2 => {
+            let img = apply_generator(entity, g, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+            let jg = [
+                [img[2] - img[0], img[4] - img[0]],
+                [img[3] - img[1], img[5] - img[1]],
+            ];
+            let det = jg[0][0] * jg[1][1] - jg[0][1] * jg[1][0];
+            (jg, det)
+        }
+        _ => panic!("generator_jacobian: generator {g:?} does not apply to {entity:?}"),
     }
 }
 
-/// Applies optional sub-entity generator `G` via `transform::apply_generator` and returns
+/// Applies optional sub-entity generator `G` via `apply_generator` and returns
 /// `(G(points), J_G, det(J_G))`.
 fn reorient(
     entity: CellType,
@@ -960,6 +984,60 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn generator_jacobian_derived_from_apply_generator_matches_appendix_a6() {
+        let cases = [
+            (CellType::Interval, None, [[1.0, 0.0], [0.0, 1.0]], 1.0),
+            (
+                CellType::Interval,
+                Some(Generator::Reversal),
+                [[-1.0, 0.0], [0.0, 0.0]],
+                -1.0,
+            ),
+            (
+                CellType::Triangle,
+                Some(Generator::Rotation),
+                [[0.0, 1.0], [-1.0, -1.0]],
+                1.0,
+            ),
+            (
+                CellType::Triangle,
+                Some(Generator::Reflection),
+                [[0.0, 1.0], [1.0, 0.0]],
+                -1.0,
+            ),
+            (
+                CellType::Quadrilateral,
+                Some(Generator::Rotation),
+                [[0.0, 1.0], [-1.0, 0.0]],
+                1.0,
+            ),
+            (
+                CellType::Quadrilateral,
+                Some(Generator::Reflection),
+                [[0.0, 1.0], [1.0, 0.0]],
+                -1.0,
+            ),
+        ];
+        for (entity, generator, want_jg, want_det) in cases {
+            let (jg, det) = generator_jacobian(entity, generator);
+            for r in 0..2 {
+                for c in 0..2 {
+                    assert!(
+                        (jg[r][c] - want_jg[r][c]).abs() <= 1e-15,
+                        "{entity:?} {generator:?} J[{r},{c}]: {} vs {}",
+                        jg[r][c],
+                        want_jg[r][c]
+                    );
+                }
+            }
+            assert!(
+                (det - want_det).abs() <= 1e-15,
+                "{entity:?} {generator:?} det: {det} vs {want_det}"
+            );
         }
     }
 }
