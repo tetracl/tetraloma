@@ -1,0 +1,26 @@
+[package]
+name = "tetraloma-defelement-verify"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "CLI bridge exposing tetraloma-element to DefElement verification"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tetracl/tetraloma"
+
+# Outside the tetraloma workspace (same isolation as conformance/ and tools/env-check/).
+[workspace]
+
+[lints.rust]
+missing_docs = "deny"
+
+[dependencies]
+tetraloma-dims = { path = "../../tetraloma-dims" }
+tetraloma-element = { path = "../../tetraloma-element" }
+tetraloma-refcell = { path = "../../tetraloma-refcell" }
+
+[profile.dev.package.tetraloma-refcell]
+opt-level = 3
+
+[profile.dev.package.tetraloma-element]
+opt-level = 3

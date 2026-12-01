@@ -23,7 +23,7 @@ members = [
     "tetraloma-examples",
 ]
 # Outside the workspace (docs/design.md, "Workspace layout", dependency rule 6).
-exclude = ["conformance", "tools/env-check"]
+exclude = ["conformance", "tools/env-check", "tools/defelement-verify"]
 
 [workspace.package]
 version = "0.1.0"
