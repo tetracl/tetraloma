@@ -1,6 +1,6 @@
 # ADR-0085: M14, rules the design leaves open: Listing F1/F2 contracts, `KernelKind` policy parsing, facade re-exports and M13 gate follow-ups
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-01
 Decision issue: #204
 Raised by: the plan of M14 (`docs/plans/M14.md`) and M13 gate findings G7, G9, G13, G14 and G15 (`docs/reviews/M13.md`)
@@ -112,4 +112,6 @@ For Option 2. Every edit carries the marker `(ADR-0085)`.
 
 ## Decision
 
-> Pending the maintainer's decision on this pull request.
+> acxept adr 85 with option 2, 2026-12-01, said to the agent in a session.
+
+Option 2 (the recommendation) applies as written. The design and ADR index edits are applied in this pull request; `docs/plans/M14.md` already reflects these rules on PR #206.
