@@ -1,6 +1,6 @@
 # ADR-0084: DefElement verification bridge, §18 layout and CI
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-01
 Decision issue: #202
 Raised by: #188 (M12 gate finding G15; draft PR #201 Round 1 review: Adversarial F1, F2; Fidelity F1, F2, F3)
@@ -37,7 +37,7 @@ Option 2. `tools/defelement-verify` has zero external dependencies, builds and t
   - `docs/design.md` §18 ("Workspace layout" table): add row for `tools/defelement-verify (outside the workspace)` depending on `tetraloma-dims`, `tetraloma-refcell`, and `tetraloma-element` (path), zero external crates.
   - `docs/design.md` §18 ("Dependency rules", rule 6): update `exclude = ["conformance", "tools/env-check"]` to `exclude = ["conformance", "tools/env-check", "tools/defelement-verify"]`.
   - `docs/design.md` §18 ("CI matrix", `conformance` row) *(Option 2 only)*: note that the `conformance` job also triggers on `tools/defelement-verify/` and runs `fmt`, `clippy`, and `test` on `tools/defelement-verify/Cargo.toml`.
-  - `docs/design.md` Appendix A.10 ("Oracles for elements and grid functions", "DefElement verification" bullet): document `tools/defelement-verify` (`tetraloma-defelement-verify`), its `cargo install --locked --git` installation, its CLI subcommands (`--version`, `entity-dofs`, `tabulate`), its `[point][component][basis]` output layout, and its exit-code contract (`0` ok, `1` internal/I/O, `2` usage/malformed stdin, `3` `ElementError::Unsupported`).
+  - `docs/design.md` Appendix A.10 ("Conformance setup", "CI" bullet; "Oracles for elements and grid functions", "DefElement verification" bullet): update the conformance CI trigger/checks line for `tools/defelement-verify` *(Option 2)*, and document `tools/defelement-verify` (`tetraloma-defelement-verify`), its `cargo install --locked --git` installation, its CLI subcommands (`--version`, `entity-dofs`, `tabulate`), its `[point][component][basis]` output layout, and its exit-code contract (`0` ok, `1` internal/I/O, `2` usage/malformed stdin, `3` `ElementError::Unsupported`).
   - `docs/adr/README.md`: add row for ADR-0084.
 - Interfaces and tests:
   - No published crate API changes; `tools/defelement-verify` is unpublished (`publish = false`).
@@ -49,4 +49,4 @@ Option 2. `tools/defelement-verify` has zero external dependencies, builds and t
 
 ## Decision
 
-> Pending maintainer decision.
+> "(Recommended) Option 2: Accept ADR-0084 — record tools/defelement-verify in §18 and Appendix A.10, and wire its fmt/clippy/test checks into .github/workflows/conformance.yml (PR #201 carries conformance.yml)", 2026-12-01, said to the agent in a session.
