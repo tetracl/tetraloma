@@ -25,11 +25,11 @@ pub(crate) mod pull_back;
 pub(crate) mod tensor;
 
 use tetraloma_dims::CellType;
-use tetraloma_element::{Element, ElementError, ElementKey, Family, Variant};
+use tetraloma_element::{Element, ElementKey, Family, Variant};
 use tetraloma_refcell::{LagrangeElement, NodeFamily, QuadratureType, quadrature_rule};
 use tetraloma_topology::{GridError, Result};
 
-use crate::names::{cell_name, element_error, quadrature_error};
+use crate::names::{element_error, element_get_error, quadrature_error};
 
 /// One factor of a [`TensorBlock`]: a direction, or the triangle (directions 0 and 1) of a prism.
 #[derive(Clone, Debug, PartialEq)]
@@ -404,14 +404,7 @@ fn permutation(cell: CellType, degree: u32, family: NodeFamily) -> Result<Vec<us
         degree,
         variant: Variant::Nodal(family),
     };
-    let element = Element::get(key).map_err(|e| match e {
-        ElementError::Unsupported { cell, degree, .. } => GridError::UnsupportedDegree {
-            cell: cell_name(cell),
-            degree,
-        },
-        ElementError::RefCell(e) => element_error(e),
-        other => unreachable!("tetraloma-element returned {other}"),
-    })?;
+    let element = Element::get(key).map_err(element_get_error)?;
     Ok(element
         .tensor_factors()
         .expect("quadrilateral and hexahedron Lagrange elements have tensor factors")

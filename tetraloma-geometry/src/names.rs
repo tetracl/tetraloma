@@ -81,6 +81,22 @@ pub(crate) fn quadrature_error(e: RefCellError) -> GridError {
     }
 }
 
+/// `GridError` of an `Element::get` error for a Lagrange coordinate element.
+///
+/// # Panics
+///
+/// On errors that a Lagrange coordinate element lookup never produces.
+pub(crate) fn element_get_error(e: ElementError) -> GridError {
+    match e {
+        ElementError::Unsupported { cell, degree, .. } => GridError::UnsupportedDegree {
+            cell: cell_name(cell),
+            degree,
+        },
+        ElementError::RefCell(e) => element_error(e),
+        other => unreachable!("tetraloma-element returned {other}"),
+    }
+}
+
 /// `GridError` of an `Element::tabulate` error.
 ///
 /// # Panics
@@ -159,5 +175,40 @@ mod tests {
             RefCellError::UnsupportedDerivativeOrder(2),
         ));
         assert!(matches!(e, GridError::UnsupportedDerivativeOrder(2)));
+        let e = element_get_error(ElementError::Unsupported {
+            family: tetraloma_element::Family::Lagrange,
+            cell: CellType::Quadrilateral,
+            degree: 21,
+            variant: tetraloma_element::Variant::Nodal(NodeFamily::Equispaced),
+        });
+        assert!(matches!(
+            e,
+            GridError::UnsupportedDegree {
+                cell: "Quadrilateral",
+                degree: 21
+            }
+        ));
+        let e = element_get_error(ElementError::RefCell(RefCellError::UnsupportedNodeFamily {
+            cell: CellType::Pyramid,
+            family: NodeFamily::Gll,
+        }));
+        assert!(matches!(
+            e,
+            GridError::UnsupportedNodeFamily {
+                cell: "Pyramid",
+                family: "Gll"
+            }
+        ));
+        let e = element_get_error(ElementError::RefCell(RefCellError::UnsupportedDegree {
+            cell: CellType::Hexahedron,
+            degree: 0,
+        }));
+        assert!(matches!(
+            e,
+            GridError::UnsupportedDegree {
+                cell: "Hexahedron",
+                degree: 0
+            }
+        ));
     }
 }
