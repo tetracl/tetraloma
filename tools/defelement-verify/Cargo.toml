@@ -8,7 +8,7 @@ description = "CLI bridge exposing tetraloma-element to DefElement verification"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tetracl/tetraloma"
 
-# Outside the tetraloma workspace (same isolation as conformance/ and tools/env-check/).
+# Outside the tetraloma workspace (docs/design.md, §18 dependency rule 6; ADR-0084).
 [workspace]
 
 [lints.rust]

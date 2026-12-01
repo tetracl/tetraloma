@@ -1,5 +1,5 @@
-# tetraloma-conformance against ndelement at the pinned commit (docs/design.md, A.10).
-# Nightly, on changes to conformance/, tetraloma-refcell/, tetraloma-element/ or tetraloma-dims/, and by hand.
+# tetraloma-conformance against ndelement at the pinned commit, and tools/defelement-verify (docs/design.md, §18, A.10; ADR-0084).
+# Nightly, on changes to conformance/, tools/defelement-verify/, tetraloma-refcell/, tetraloma-element/ or tetraloma-dims/, and by hand.
 name: conformance
 
 on:
@@ -8,6 +8,7 @@ on:
   push:
     paths:
       - "conformance/**"
+      - "tools/defelement-verify/**"
       - "tetraloma-refcell/**"
       - "tetraloma-element/**"
       - "tetraloma-dims/**"
@@ -33,7 +34,7 @@ jobs:
       - name: Rust toolchain from rust-toolchain.toml
         run: |
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
-            --profile minimal
+            --profile minimal --component rustfmt,clippy
           rustc --version
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -43,3 +44,8 @@ jobs:
       - run: cargo test --manifest-path conformance/Cargo.toml
       - name: Fixtures match a fresh export
         run: cargo run --manifest-path conformance/Cargo.toml --bin export-fixtures -- --check
+      - name: DefElement verification CLI (ADR-0084)
+        run: |
+          cargo fmt --manifest-path tools/defelement-verify/Cargo.toml -- --check
+          cargo clippy --manifest-path tools/defelement-verify/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path tools/defelement-verify/Cargo.toml
