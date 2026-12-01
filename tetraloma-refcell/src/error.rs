@@ -211,11 +211,68 @@ impl fmt::Display for RefCellError {
 
 impl std::error::Error for RefCellError {}
 
+/// Validates a flat point array of coordinate dimension `dim` and returns the number of points.
+///
+/// For `dim == 0` (the point cell or a vertex sub-entity), `points` must be empty and stands for
+/// one 0-dimensional point (`Ok(1)`). For `dim > 0`, `points.len()` must be a multiple of `dim`
+/// and `Ok(points.len() / dim)` is returned.
+pub(crate) fn check_points(dim: usize, points: &[f64]) -> Result<usize, RefCellError> {
+    if dim == 0 {
+        if points.is_empty() {
+            Ok(1)
+        } else {
+            Err(RefCellError::PointsShape {
+                len: points.len(),
+                tdim: 0,
+            })
+        }
+    } else if points.len().is_multiple_of(dim) {
+        Ok(points.len() / dim)
+    } else {
+        Err(RefCellError::PointsShape {
+            len: points.len(),
+            tdim: dim,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::RefCellError;
+    use super::{RefCellError, check_points};
     use crate::QuadratureType;
     use tetraloma_dims::CellType;
+
+    #[test]
+    fn check_points_validates_dim_and_length() {
+        assert_eq!(check_points(0, &[]), Ok(1));
+        assert_eq!(
+            check_points(0, &[0.0]),
+            Err(RefCellError::PointsShape { len: 1, tdim: 0 })
+        );
+        assert_eq!(
+            check_points(0, &[0.0, 1.0]),
+            Err(RefCellError::PointsShape { len: 2, tdim: 0 })
+        );
+        assert_eq!(check_points(1, &[]), Ok(0));
+        assert_eq!(check_points(1, &[0.5]), Ok(1));
+        assert_eq!(check_points(1, &[0.1, 0.2]), Ok(2));
+        assert_eq!(check_points(2, &[]), Ok(0));
+        assert_eq!(check_points(2, &[0.1, 0.2, 0.3, 0.4]), Ok(2));
+        assert_eq!(
+            check_points(2, &[0.1]),
+            Err(RefCellError::PointsShape { len: 1, tdim: 2 })
+        );
+        assert_eq!(
+            check_points(2, &[0.1, 0.2, 0.3]),
+            Err(RefCellError::PointsShape { len: 3, tdim: 2 })
+        );
+        assert_eq!(check_points(3, &[]), Ok(0));
+        assert_eq!(check_points(3, &[0.1, 0.2, 0.3]), Ok(1));
+        assert_eq!(
+            check_points(3, &[0.1, 0.2]),
+            Err(RefCellError::PointsShape { len: 2, tdim: 3 })
+        );
+    }
 
     #[test]
     fn m13_variants_display() {

@@ -7,7 +7,9 @@
 use tetraloma_dims::CellType;
 
 use crate::lu::DenseLu;
-use crate::{NodeFamily, RefCellError, lagrange_points, num_lagrange_nodes, polynomials, tdim};
+use crate::{
+    NodeFamily, RefCellError, check_points, lagrange_points, num_lagrange_nodes, polynomials, tdim,
+};
 
 /// A Lagrange element on a reference cell: its nodes and the coefficients of its basis in an
 /// orthonormal polynomial set, found with tetraloma-refcell's own dense LU.
@@ -268,18 +270,7 @@ impl LagrangeElement {
             return Err(RefCellError::UnsupportedDerivativeOrder(nderivs));
         }
         let td = tdim(self.cell);
-        let shape_ok = if td == 0 {
-            points.is_empty()
-        } else {
-            points.len().is_multiple_of(td)
-        };
-        if !shape_ok {
-            return Err(RefCellError::PointsShape {
-                len: points.len(),
-                tdim: td,
-            });
-        }
-        let num_points = points.len().checked_div(td).unwrap_or(1);
+        let num_points = check_points(td, points)?;
         let num_derivs = if nderivs == 0 { 1 } else { 1 + td };
         let n = self.dim();
         let phi = polynomials::tabulate(self.cell, self.degree as usize, points, nderivs as usize);

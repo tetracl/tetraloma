@@ -2,7 +2,9 @@
 
 use tetraloma_dims::CellType;
 
-use crate::{QuadratureRule, RefCellError, sub_entities, sub_entity_types, tdim, vertices};
+use crate::{
+    QuadratureRule, RefCellError, check_points, sub_entities, sub_entity_types, tdim, vertices,
+};
 
 // Design: Appendix A, A.6 (including its worked example).
 /// The permutation info of a cell: one bit per edge, then three bits per face, with
@@ -247,13 +249,8 @@ pub fn rule_permutation(
         });
     }
     let td = tdim(entity);
+    let count = check_points(td, &rule.points)?;
     let nq = rule.weights.len();
-    if nq.checked_mul(td) != Some(rule.points.len()) {
-        return Err(RefCellError::PointsShape {
-            len: rule.points.len(),
-            tdim: td,
-        });
-    }
     if td == 0 {
         if !rule.weights.iter().all(|w| w.is_finite()) {
             return Err(RefCellError::UnsymmetricRule { entity });
@@ -261,6 +258,12 @@ pub fn rule_permutation(
         return Ok((0..nq)
             .map(|q| u32::try_from(q).expect("quadrature point index fits in u32"))
             .collect());
+    }
+    if count != nq {
+        return Err(RefCellError::PointsShape {
+            len: rule.points.len(),
+            tdim: td,
+        });
     }
     let mapped = reorient_sub_entity_points(entity, bits, &rule.points)?;
     let mut perm = Vec::with_capacity(nq);
@@ -342,20 +345,9 @@ pub fn permute_vertices(
         return Err(RefCellError::InvalidVertexPermutation { cell });
     }
     let td = tdim(cell);
+    check_points(td, points)?;
     if td == 0 {
-        if !points.is_empty() {
-            return Err(RefCellError::PointsShape {
-                len: points.len(),
-                tdim: 0,
-            });
-        }
         return Ok(Vec::new());
-    }
-    if !points.len().is_multiple_of(td) {
-        return Err(RefCellError::PointsShape {
-            len: points.len(),
-            tdim: td,
-        });
     }
     let verts = vertices(cell);
     // Axis vertices v_{axes[k]} - v_0 = e_k on every reference cell (A.1).
@@ -408,20 +400,9 @@ pub fn reorient_sub_entity_points(
 ) -> Result<Vec<f64>, RefCellError> {
     validate_orientation_bits(entity, bits)?;
     let td = tdim(entity);
+    check_points(td, points)?;
     if td == 0 {
-        if !points.is_empty() {
-            return Err(RefCellError::PointsShape {
-                len: points.len(),
-                tdim: 0,
-            });
-        }
         return Ok(Vec::new());
-    }
-    if !points.len().is_multiple_of(td) {
-        return Err(RefCellError::PointsShape {
-            len: points.len(),
-            tdim: td,
-        });
     }
     let mut out = Vec::with_capacity(points.len());
     match entity {
@@ -1093,6 +1074,26 @@ mod tests {
         assert_eq!(
             rule_permutation(Triangle, &bad_shape, 0),
             Err(RefCellError::PointsShape { len: 3, tdim: 2 })
+        );
+        let mismatched_count = QuadratureRule {
+            cell: Triangle,
+            degree: 1,
+            points: vec![0.1, 0.2],
+            weights: vec![0.25, 0.25],
+        };
+        assert_eq!(
+            rule_permutation(Triangle, &mismatched_count, 0),
+            Err(RefCellError::PointsShape { len: 2, tdim: 2 })
+        );
+        let bad_point_shape = QuadratureRule {
+            cell: Point,
+            degree: 0,
+            points: vec![0.1],
+            weights: vec![1.0],
+        };
+        assert_eq!(
+            rule_permutation(Point, &bad_point_shape, 0),
+            Err(RefCellError::PointsShape { len: 1, tdim: 0 })
         );
     }
 
