@@ -32,15 +32,39 @@ fn run(args: &[&str], stdin_data: Option<&str>) -> Output {
 }
 
 #[test]
-fn prints_version() {
-    let out = run(&["--version"], None);
-    assert!(
-        out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(stdout.trim(), env!("CARGO_PKG_VERSION"));
+fn prints_version_matching_workspace() {
+    let manifest_path = format!("{}/../../Cargo.toml", env!("CARGO_MANIFEST_DIR"));
+    let root_manifest = std::fs::read_to_string(&manifest_path).expect("read root Cargo.toml");
+    let mut in_workspace_pkg = false;
+    let mut workspace_version = None;
+    for line in root_manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_workspace_pkg = trimmed == "[workspace.package]";
+        } else if in_workspace_pkg && let Some(rest) = trimmed.strip_prefix("version") {
+            let val = rest.trim().strip_prefix('=').expect("version =").trim();
+            workspace_version = Some(val.trim_matches('"').to_owned());
+            break;
+        }
+    }
+    let workspace_version =
+        workspace_version.expect("[workspace.package] version in root Cargo.toml");
+    assert_eq!(env!("CARGO_PKG_VERSION"), workspace_version);
+
+    for flag in ["--version", "-V"] {
+        let out = run(&[flag], None);
+        assert!(
+            out.status.success(),
+            "flag {flag} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(stdout.trim(), workspace_version);
+    }
+
+    let help = run(&["--help"], None);
+    assert!(help.status.success());
+    assert!(String::from_utf8(help.stdout).unwrap().contains("Usage:"));
 }
 
 #[test]
@@ -253,8 +277,8 @@ fn tabulate_transposes_vector_element_to_defelement_layout() {
                 let got = parsed[(p * value_size + c) * dim + b];
                 // tetraloma layout: [point][basis][component]
                 let want = tab.values[(p * dim + b) * value_size + c];
-                assert!(
-                    (got - want).abs() <= 1e-15,
+                assert_eq!(
+                    got, want,
                     "mismatch at (p={p}, c={c}, b={b}): got {got}, want {want}"
                 );
             }
@@ -377,6 +401,63 @@ fn exit_codes_for_unsupported_and_invalid_inputs() {
         Some("1 1\n0.5 0.6\n"),
     );
     assert_eq!(out.status.code(), Some(2));
+
+    // Malformed huge point counts on stdin -> exit code 2 (no capacity-overflow panic or OOM).
+    for huge in [
+        "2000000000000000000 1\n0.5\n",
+        "1000000000000000000 1\n0.5\n",
+    ] {
+        let out = run(
+            &[
+                "tabulate",
+                "--family",
+                "Lagrange",
+                "--cell",
+                "interval",
+                "--degree",
+                "1",
+                "--variant",
+                "equispaced",
+            ],
+            Some(huge),
+        );
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+
+    // Duplicate flag -> exit code 2.
+    let out = run(
+        &[
+            "entity-dofs",
+            "--family",
+            "Lagrange",
+            "--family",
+            "Lagrange",
+            "--cell",
+            "interval",
+            "--degree",
+            "1",
+            "--variant",
+            "equispaced",
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(2));
+
+    // Missing required flag -> exit code 2.
+    let out = run(
+        &[
+            "entity-dofs",
+            "--family",
+            "Lagrange",
+            "--cell",
+            "interval",
+            "--degree",
+            "1",
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(2));
 }
 
 #[test]
@@ -417,7 +498,5 @@ fn tabulate_scalar_lagrange_matches_crate() {
     .unwrap();
     let tab = el.tabulate(&pts, 0).unwrap();
     assert_eq!(got.len(), tab.values.len());
-    for (g, w) in got.iter().zip(&tab.values) {
-        assert!((g - w).abs() <= 1e-15);
-    }
+    assert_eq!(got, tab.values);
 }

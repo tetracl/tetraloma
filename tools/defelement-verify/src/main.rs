@@ -25,7 +25,7 @@ Usage:
   tetraloma-defelement-verify tabulate    --family <F> --cell <C> --degree <P> --variant <V>
 
 Options:
-  --family <F>   Lagrange | N1curl | RaviartThomas (or lagrange | n1curl | raviart-thomas)
+  --family <F>   Lagrange | N1curl | RaviartThomas
   --cell <C>     interval | triangle | quadrilateral | tetrahedron | hexahedron | prism | pyramid
   --degree <P>   non-negative integer superdegree
   --variant <V>  equispaced | gll | legendre
@@ -73,9 +73,9 @@ impl CliError {
 
 fn parse_family(s: &str) -> Result<Family, CliError> {
     match s {
-        "Lagrange" | "lagrange" => Ok(Family::Lagrange),
-        "N1curl" | "n1curl" => Ok(Family::N1curl),
-        "RaviartThomas" | "raviart-thomas" => Ok(Family::RaviartThomas),
+        "Lagrange" => Ok(Family::Lagrange),
+        "N1curl" => Ok(Family::N1curl),
+        "RaviartThomas" => Ok(Family::RaviartThomas),
         other => Err(CliError::usage(format!("unknown family '{other}'"))),
     }
 }
@@ -221,7 +221,9 @@ fn read_points(expected_tdim: usize) -> Result<(usize, Vec<f64>), CliError> {
         .checked_mul(expected_tdim)
         .ok_or_else(|| CliError::usage("point count overflow"))?;
 
-    let mut points = Vec::with_capacity(expected_floats);
+    // Bound initial reservation by stdin length so a malformed header with a huge point count
+    // cannot trigger capacity overflow or OOM before token-count validation returns exit code 2.
+    let mut points = Vec::with_capacity(expected_floats.min(input.len() / 2 + 1));
     for raw in tokens {
         let val = raw
             .parse::<f64>()
@@ -249,19 +251,24 @@ fn write_tabulation(el: &Element, cell: CellType) -> Result<(), CliError> {
     let value_size = el.reference_value_size();
     let dim = el.dim();
 
+    let tab = if n_points == 0 {
+        None
+    } else {
+        let t = el.tabulate(&points, 0).map_err(CliError::from_element)?;
+        debug_assert_eq!(t.num_points, n_points);
+        debug_assert_eq!(t.value_size, value_size);
+        debug_assert_eq!(t.dim, dim);
+        Some(t)
+    };
+
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     writeln!(out, "{n_points} {value_size} {dim}")
         .map_err(|e| CliError::internal(e.to_string()))?;
 
-    if n_points == 0 {
+    let Some(tab) = tab else {
         return out.flush().map_err(|e| CliError::internal(e.to_string()));
-    }
-
-    let tab = el.tabulate(&points, 0).map_err(CliError::from_element)?;
-    debug_assert_eq!(tab.num_points, n_points);
-    debug_assert_eq!(tab.value_size, value_size);
-    debug_assert_eq!(tab.dim, dim);
+    };
 
     // Transpose tetraloma's [point][basis][component] layout to DefElement's
     // [point][component][basis] layout.
