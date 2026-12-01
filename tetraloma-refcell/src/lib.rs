@@ -66,6 +66,7 @@ mod tabulation;
 
 pub use cell::{num_sub_entities, sub_entities, sub_entity_types, tdim, vertices};
 pub use error::RefCellError;
+pub(crate) use error::check_points;
 pub use facet::{facet_points_to_cell, reference_facet_normals, sub_entity_points_to_cell};
 pub use lagrange::{
     NodeFamily, lagrange_entity_nodes, lagrange_points, num_interior_lagrange_nodes,

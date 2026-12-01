@@ -81,6 +81,47 @@ pub struct PointSet<F: Real, TD: TopoDim> {
 }
 
 impl<F: Real, TD: TopoDim> PointSet<F, TD> {
+    /// Assembles a `PointSet` from its validated host arrays and device weight buffer.
+    fn from_parts(
+        client: &Client,
+        cell: TD::Cell,
+        points: Vec<f64>,
+        weights: Vec<f64>,
+        weights_device: DeviceBuffer<F>,
+    ) -> Self {
+        debug_assert!(points.len().is_multiple_of(TD::N));
+        debug_assert!(weights.is_empty() || weights.len() == points.len() / TD::N);
+        debug_assert_eq!(weights_device.len(), weights.len());
+        Self {
+            cell,
+            points,
+            weights,
+            client: client.clone(),
+            weights_device,
+            cache: RefCell::new(HashMap::new()),
+            element_cache: RefCell::new(HashMap::new()),
+            tensor: None,
+        }
+    }
+
+    /// Narrows host weights to `F`, uploads them, and builds the point set.
+    fn from_uploaded(
+        client: &Client,
+        cell: TD::Cell,
+        points: Vec<f64>,
+        weights: Vec<f64>,
+    ) -> Result<Self> {
+        let narrowed: Vec<F> = weights.iter().map(|&w| F::narrow(w)).collect();
+        let weights_device = DeviceBuffer::from_host(client, &narrowed)?;
+        Ok(Self::from_parts(
+            client,
+            cell,
+            points,
+            weights,
+            weights_device,
+        ))
+    }
+
     /// A point set of `cell` with points `[q][tdim]` and one weight per point.
     pub(crate) fn new(
         client: &Client,
@@ -89,17 +130,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
         weights: Vec<f64>,
     ) -> Result<Self> {
         debug_assert_eq!(points.len(), weights.len() * TD::N);
-        let narrowed: Vec<F> = weights.iter().map(|&w| F::narrow(w)).collect();
-        Ok(Self {
-            cell,
-            points,
-            weights,
-            client: client.clone(),
-            weights_device: DeviceBuffer::from_host(client, &narrowed)?,
-            cache: RefCell::new(HashMap::new()),
-            element_cache: RefCell::new(HashMap::new()),
-            tensor: None,
-        })
+        Self::from_uploaded(client, cell, points, weights)
     }
 
     /// A point set of `cell` with points `[q][tdim]` and zero weights, made on the device
@@ -108,16 +139,14 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     pub(crate) fn lattice(client: &Client, cell: TD::Cell, points: Vec<f64>) -> Result<Self> {
         debug_assert!(points.len().is_multiple_of(TD::N));
         let num_points = points.len() / TD::N;
-        Ok(Self {
+        let weights_device = DeviceBuffer::zeros(client, num_points)?;
+        Ok(Self::from_parts(
+            client,
             cell,
             points,
-            weights: vec![0.0; num_points],
-            client: client.clone(),
-            weights_device: DeviceBuffer::zeros(client, num_points)?,
-            cache: RefCell::new(HashMap::new()),
-            element_cache: RefCell::new(HashMap::new()),
-            tensor: None,
-        })
+            vec![0.0; num_points],
+            weights_device,
+        ))
     }
 
     /// The point set with the tensor structure `factors` recorded.
@@ -425,17 +454,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
                 found: weights.len(),
             });
         }
-        let narrowed: Vec<F> = weights.iter().map(|&w| F::narrow(w)).collect();
-        Ok(Self {
-            cell,
-            points,
-            weights,
-            client: client.clone(),
-            weights_device: DeviceBuffer::from_host(client, &narrowed)?,
-            cache: RefCell::new(HashMap::new()),
-            element_cache: RefCell::new(HashMap::new()),
-            tensor: None,
-        })
+        Self::from_uploaded(client, cell, points, weights)
     }
 
     // Design: section 27 ("Quadrature rules and point sets"), Listing Q1; ADR-0081.
@@ -661,6 +680,61 @@ mod tests {
                 PointSet::<f64, D2>::from_points(&client, Cell2::Triangle, Vec::new(), Vec::new()),
                 Err(GridError::UnsupportedPrecision { .. })
             ));
+        }
+
+        let weighted = PointSet::<f32, D2>::from_points(
+            &client,
+            Cell2::Triangle,
+            vec![0.1, 0.2, 0.3, 0.4],
+            vec![0.25, 0.75],
+        )
+        .unwrap();
+        assert_eq!(weighted.weights(), &[0.25, 0.75]);
+        assert_eq!(
+            weighted.weights_device().to_host().unwrap(),
+            vec![0.25, 0.75]
+        );
+        assert!(weighted.tensor().is_none());
+
+        if tetraloma_testing::supports::<f64>(&client) {
+            let weighted64 = PointSet::<f64, D2>::from_points(
+                &client,
+                Cell2::Triangle,
+                vec![0.1, 0.2, 0.3, 0.4],
+                vec![0.25, 0.75],
+            )
+            .unwrap();
+            assert_eq!(weighted64.weights(), &[0.25, 0.75]);
+            assert_eq!(
+                weighted64.weights_device().to_host().unwrap(),
+                vec![0.25, 0.75]
+            );
+            assert!(weighted64.tensor().is_none());
+        }
+    }
+
+    #[test]
+    fn lattice_initialises_zero_weights_on_device() {
+        let client = tetraloma_testing::test_client();
+        let lattice =
+            PointSet::<f32, D2>::lattice(&client, Cell2::Triangle, vec![0.1, 0.2, 0.3, 0.4])
+                .unwrap();
+        assert_eq!(lattice.len(), 2);
+        assert_eq!(lattice.weights(), &[0.0, 0.0]);
+        assert_eq!(lattice.weights_device().to_host().unwrap(), vec![0.0, 0.0]);
+        assert!(lattice.tensor().is_none());
+
+        if tetraloma_testing::supports::<f64>(&client) {
+            let lattice64 =
+                PointSet::<f64, D2>::lattice(&client, Cell2::Triangle, vec![0.1, 0.2, 0.3, 0.4])
+                    .unwrap();
+            assert_eq!(lattice64.len(), 2);
+            assert_eq!(lattice64.weights(), &[0.0, 0.0]);
+            assert_eq!(
+                lattice64.weights_device().to_host().unwrap(),
+                vec![0.0, 0.0]
+            );
+            assert!(lattice64.tensor().is_none());
         }
     }
 

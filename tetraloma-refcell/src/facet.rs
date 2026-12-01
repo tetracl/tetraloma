@@ -3,7 +3,7 @@
 
 use tetraloma_dims::CellType;
 
-use crate::{RefCellError, sub_entities, tdim, vertices};
+use crate::{RefCellError, check_points, sub_entities, tdim, vertices};
 
 /// The centroid of the vertices `list` of `cell`.
 fn centroid(cell: CellType, list: &[usize]) -> Vec<f64> {
@@ -182,21 +182,10 @@ pub fn sub_entity_points_to_cell(
             dim: d,
             index: e,
         })?;
+    let n = check_points(d, points)?;
     let verts = vertices(cell);
     if d == 0 {
-        if !points.is_empty() {
-            return Err(RefCellError::PointsShape {
-                len: points.len(),
-                tdim: 0,
-            });
-        }
         return Ok(verts[list[0]].to_vec());
-    }
-    if !points.len().is_multiple_of(d) {
-        return Err(RefCellError::PointsShape {
-            len: points.len(),
-            tdim: d,
-        });
     }
     if d == td {
         return Ok(points.to_vec());
@@ -204,7 +193,7 @@ pub fn sub_entity_points_to_cell(
     let v0 = verts[list[0]];
     // For 0 < d < td, every sub-entity is an interval, triangle or tensor-ordered quadrilateral,
     // so its reference axes are v_{list[k+1]} - v_{list[0]} for k = 0..d.
-    let mut out = Vec::with_capacity(points.len() / d * td);
+    let mut out = Vec::with_capacity(n * td);
     for t in points.chunks_exact(d) {
         for i in 0..td {
             let x = v0[i]
