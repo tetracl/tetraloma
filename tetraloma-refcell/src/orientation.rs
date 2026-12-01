@@ -249,6 +249,9 @@ pub fn rule_permutation(
         });
     }
     let td = tdim(entity);
+    // For `td == 0`, `check_points` validates that `rule.points` is empty and returns `1`,
+    // whereas a `Point` rule may hold any number of weights `nq` (since `nq * 0 == 0`).
+    // Compare `count != nq` only after the `td == 0` branch.
     let count = check_points(td, &rule.points)?;
     let nq = rule.weights.len();
     if td == 0 {
@@ -1094,6 +1097,34 @@ mod tests {
         assert_eq!(
             rule_permutation(Point, &bad_point_shape, 0),
             Err(RefCellError::PointsShape { len: 1, tdim: 0 })
+        );
+        // Point rules with empty coordinates and any number of finite weights are accepted.
+        let empty_point = QuadratureRule {
+            cell: Point,
+            degree: 0,
+            points: vec![],
+            weights: vec![],
+        };
+        assert_eq!(rule_permutation(Point, &empty_point, 0), Ok(vec![]));
+        let two_weight_point = QuadratureRule {
+            cell: Point,
+            degree: 0,
+            points: vec![],
+            weights: vec![0.5, 0.5],
+        };
+        assert_eq!(
+            rule_permutation(Point, &two_weight_point, 0),
+            Ok(vec![0, 1])
+        );
+        let non_finite_point = QuadratureRule {
+            cell: Point,
+            degree: 0,
+            points: vec![],
+            weights: vec![f64::NAN],
+        };
+        assert_eq!(
+            rule_permutation(Point, &non_finite_point, 0),
+            Err(RefCellError::UnsymmetricRule { entity: Point })
         );
     }
 

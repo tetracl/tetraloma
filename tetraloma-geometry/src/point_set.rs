@@ -696,6 +696,26 @@ mod tests {
         );
         assert!(weighted.tensor().is_none());
 
+        if tetraloma_testing::supports::<f64>(&client) {
+            let weighted64 = PointSet::<f64, D2>::from_points(
+                &client,
+                Cell2::Triangle,
+                vec![0.1, 0.2, 0.3, 0.4],
+                vec![0.25, 0.75],
+            )
+            .unwrap();
+            assert_eq!(weighted64.weights(), &[0.25, 0.75]);
+            assert_eq!(
+                weighted64.weights_device().to_host().unwrap(),
+                vec![0.25, 0.75]
+            );
+            assert!(weighted64.tensor().is_none());
+        }
+    }
+
+    #[test]
+    fn lattice_initialises_zero_weights_on_device() {
+        let client = tetraloma_testing::test_client();
         let lattice =
             PointSet::<f32, D2>::lattice(&client, Cell2::Triangle, vec![0.1, 0.2, 0.3, 0.4])
                 .unwrap();
@@ -703,6 +723,19 @@ mod tests {
         assert_eq!(lattice.weights(), &[0.0, 0.0]);
         assert_eq!(lattice.weights_device().to_host().unwrap(), vec![0.0, 0.0]);
         assert!(lattice.tensor().is_none());
+
+        if tetraloma_testing::supports::<f64>(&client) {
+            let lattice64 =
+                PointSet::<f64, D2>::lattice(&client, Cell2::Triangle, vec![0.1, 0.2, 0.3, 0.4])
+                    .unwrap();
+            assert_eq!(lattice64.len(), 2);
+            assert_eq!(lattice64.weights(), &[0.0, 0.0]);
+            assert_eq!(
+                lattice64.weights_device().to_host().unwrap(),
+                vec![0.0, 0.0]
+            );
+            assert!(lattice64.tensor().is_none());
+        }
     }
 
     #[test]

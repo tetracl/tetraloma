@@ -323,20 +323,15 @@ pub mod polyset {
             "polyset::tabulate: derivative order {nderivs} is not supported (0 or 1)"
         );
         let td = tdim(cell);
-        let shape_ok = if td == 0 {
-            points.is_empty()
-        } else {
-            points.len().is_multiple_of(td)
-        };
-        assert!(
-            shape_ok,
-            "polyset::tabulate: point array of length {} is not a whole number of points of dimension {td}",
-            points.len()
-        );
+        let npts = crate::check_points(td, points).unwrap_or_else(|_| {
+            panic!(
+                "polyset::tabulate: point array of length {} is not a whole number of points of dimension {td}",
+                points.len()
+            )
+        });
         let nb = dim(cell, degree);
         let p = usize::try_from(degree)
             .unwrap_or_else(|_| panic!("polyset::tabulate: degree {degree} overflows usize"));
-        let npts = points.len().checked_div(td).unwrap_or(1);
         let nd = if nderivs == 0 { 1 } else { 1 + td };
         let len = nd
             .checked_mul(nb)
