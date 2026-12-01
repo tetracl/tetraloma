@@ -21,9 +21,22 @@ cargo install --locked --path tools/defelement-verify
 
 ## CLI contract
 
-### `--version`
+### `--version` / `-V`
 
-Prints the package version (matching `tetraloma-element`) followed by a newline.
+Prints the package version (matching root `[workspace.package].version`) followed by a newline.
+Rejects extra arguments with exit code `2`.
+
+### `--help` / `-h`
+
+Prints usage information and exits `0`. Rejects extra arguments with exit code `2`.
+
+### Degree convention
+
+`--degree <p>` uses `tetraloma-element`'s polyset-superdegree convention (`docs/design.md`, §26):
+`1` is the lowest-order continuous `Lagrange`, `N1curl` (including RTCE on quadrilaterals and NCE
+on hexahedra) and `RaviartThomas` (including RTCF on quadrilaterals and NCF on hexahedra) element,
+and `0` is the lowest-order discontinuous `Lagrange` element. (In DefElement `.def` files,
+`nedelec1` and `raviart-thomas` therefore use `DEGREEMAP=k+1`.)
 
 ### `entity-dofs`
 

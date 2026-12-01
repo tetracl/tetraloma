@@ -11,7 +11,7 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_tetraloma-defelement-verify")
 }
 
-fn run(args: &[&str], stdin_data: Option<&str>) -> Output {
+fn run_bytes(args: &[&str], stdin_data: Option<&[u8]>) -> Output {
     let mut cmd = Command::new(bin());
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     if stdin_data.is_some() {
@@ -25,10 +25,14 @@ fn run(args: &[&str], stdin_data: Option<&str>) -> Output {
             .stdin
             .take()
             .expect("stdin piped")
-            .write_all(data.as_bytes())
+            .write_all(data)
             .expect("write stdin");
     }
     child.wait_with_output().expect("wait for binary")
+}
+
+fn run(args: &[&str], stdin_data: Option<&str>) -> Output {
+    run_bytes(args, stdin_data.map(str::as_bytes))
 }
 
 #[test]
@@ -65,6 +69,9 @@ fn prints_version_matching_workspace() {
     let help = run(&["--help"], None);
     assert!(help.status.success());
     assert!(String::from_utf8(help.stdout).unwrap().contains("Usage:"));
+
+    let bad_help = run(&["--help", "extra"], None);
+    assert_eq!(bad_help.status.code(), Some(2));
 }
 
 #[test]
@@ -149,6 +156,31 @@ fn entity_dofs_discontinuous_lagrange_variants() {
 
 #[test]
 fn entity_dofs_n1curl_and_rt_match_crate() {
+    // Hard-coded DefElement layout check: N1curl triangle p = 1 has 1 DOF on each of the 3 edges.
+    let n1_tri = run(
+        &[
+            "entity-dofs",
+            "--family",
+            "N1curl",
+            "--cell",
+            "triangle",
+            "--degree",
+            "1",
+            "--variant",
+            "legendre",
+        ],
+        None,
+    );
+    assert!(
+        n1_tri.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&n1_tri.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(n1_tri.stdout).unwrap().trim(),
+        "[[[],[],[]],[[0],[1],[2]],[[]]]"
+    );
+
     let cases = [
         ("N1curl", Family::N1curl, "triangle", CellType::Triangle, 1),
         (
@@ -458,6 +490,24 @@ fn exit_codes_for_unsupported_and_invalid_inputs() {
         None,
     );
     assert_eq!(out.status.code(), Some(2));
+
+    // Invalid UTF-8 bytes on stdin -> exit code 2 (malformed stdin, not internal error 1).
+    let out = run_bytes(
+        &[
+            "tabulate",
+            "--family",
+            "Lagrange",
+            "--cell",
+            "interval",
+            "--degree",
+            "1",
+            "--variant",
+            "equispaced",
+        ],
+        Some(b"1 1\n\xff\n"),
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
 }
 
 #[test]

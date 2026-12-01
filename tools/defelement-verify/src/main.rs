@@ -191,10 +191,12 @@ fn write_entity_dofs(el: &Element, cell: CellType) -> Result<(), CliError> {
 }
 
 fn read_points(expected_tdim: usize) -> Result<(usize, Vec<f64>), CliError> {
-    let mut input = String::new();
+    let mut raw_bytes = Vec::new();
     io::stdin()
-        .read_to_string(&mut input)
+        .read_to_end(&mut raw_bytes)
         .map_err(|e| CliError::internal(format!("failed to read stdin: {e}")))?;
+    let input =
+        String::from_utf8(raw_bytes).map_err(|_| CliError::usage("stdin is not valid UTF-8"))?;
 
     let mut tokens = input.split_whitespace();
     let n_points_raw = tokens
@@ -303,6 +305,9 @@ fn run(args: &[String]) -> Result<(), CliError> {
             Ok(())
         }
         "--help" | "-h" => {
+            if args.len() != 1 {
+                return Err(CliError::usage("--help takes no extra arguments"));
+            }
             print!("{USAGE}");
             Ok(())
         }
