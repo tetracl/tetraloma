@@ -4613,6 +4613,7 @@ name = "tetraloma-testing"
 version = "0.1.0"
 dependencies = [
  "cubecl",
+ "num-complex 0.4.6",
  "proptest",
  "serde_json",
  "tetraloma",

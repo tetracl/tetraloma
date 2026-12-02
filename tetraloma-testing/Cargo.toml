@@ -28,6 +28,7 @@ mpi = ["tetraloma/mpi", "tetraloma-testing-base/mpi"]
 
 [dependencies]
 cubecl.workspace = true
+num-complex = { workspace = true, features = ["bytemuck"] }
 tetraloma = { path = "../tetraloma" }
 tetraloma-testing-base = { path = "../tetraloma-testing-base", default-features = false }
 tetraloma-device = { path = "../tetraloma-device", features = ["testing"] }
