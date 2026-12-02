@@ -16,7 +16,7 @@ use tetraloma_function::{Continuity, ElementFamily, FieldScalar, FunctionSpace, 
 use tetraloma_refcell::{num_sub_entities, sub_entity_types};
 
 use crate::parallel::{self, ClientKey, SerialCache, client_key, decode_ids, entity_rows};
-use crate::{HostMesh, cube_box, mixed_box, mixed_surface, square_box, supports};
+use crate::{HostMesh, TOL_F32, TOL_F64, cube_box, mixed_box, mixed_surface, square_box, supports};
 
 type DofEntityKey = (u8, Vec<i64>, u32);
 type StridedHost = (usize, Vec<u32>);
@@ -311,11 +311,12 @@ fn check_count_invariance_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C
     for ghosts in BIJ_MODES {
         let mesh = build_mesh::<F, TD, GD, C>(comm, client, host, ghosts);
         for (&(fam, cont), &want) in cases.iter().zip(serial.iter()) {
+            let ctx = format!("{name} {ghosts:?} {fam:?} {cont:?} r{}", comm.rank());
             let sp = FunctionSpace::new(&mesh, fam, cont, &[]).unwrap();
             assert_eq!(
                 (sp.num_global_dofs(), sp.index_map().size_global() as u64),
                 (want, want),
-                "{name} {fam:?}"
+                "{ctx}"
             );
         }
     }
@@ -610,13 +611,31 @@ where
         }
 
         let r = comm.rank() as i64;
-        for (g, &gid) in im.ghosts().iter().enumerate() {
+        let mut by_owner_gid: Vec<Vec<i64>> = vec![Vec::new(); comm.size()];
+        let mut by_owner_val: Vec<Vec<f64>> = vec![Vec::new(); comm.size()];
+        for (g, (&gid, &owner)) in im.ghosts().iter().zip(im.ghost_owners()).enumerate() {
+            let u = usize::try_from(owner).unwrap();
+            by_owner_gid[u].push(gid);
             for c in 0..bs {
                 let idx = (owned + g) * bs + c;
                 let rv = F::narrow(((r + 1) * 3 + gid.rem_euclid(17) + c as i64 + 1) as f64 / 10.0);
                 let iv =
                     F::narrow(-(((r + 1) * 5 + gid.rem_euclid(13) + c as i64 + 1) as f64 / 30.0));
                 (re_h[idx], im_h[idx], cx_h[idx * 2], cx_h[idx * 2 + 1]) = (rv, iv, rv, iv);
+                by_owner_val[u].extend([rv.widen(), iv.widen()]);
+            }
+        }
+        let gcounts: Vec<usize> = by_owner_gid.iter().map(Vec::len).collect();
+        let vcounts: Vec<usize> = by_owner_val.iter().map(Vec::len).collect();
+        let (recv_gid, _) = comm.all_to_all_v(&by_owner_gid.concat(), &gcounts).unwrap();
+        let (recv_val, _) = comm.all_to_all_v(&by_owner_val.concat(), &vcounts).unwrap();
+        let mut want_re: Vec<f64> = re_h[..owned * bs].iter().map(|v| v.widen()).collect();
+        let mut want_im: Vec<f64> = im_h[..owned * bs].iter().map(|v| v.widen()).collect();
+        for (k, &gid) in recv_gid.iter().enumerate() {
+            let loc = usize::try_from(gid - begin).unwrap();
+            for c in 0..bs {
+                want_re[loc * bs + c] += recv_val[(k * bs + c) * 2];
+                want_im[loc * bs + c] += recv_val[(k * bs + c) * 2 + 1];
             }
         }
         (
@@ -638,10 +657,27 @@ where
                 assert_bits_eq(v, zero, &ctx);
             }
         }
+        let tol = if size_of::<F>() == 4 {
+            TOL_F32
+        } else {
+            TOL_F64
+        };
         let mut changed = false;
         for i in 0..owned * bs {
             assert_bits_eq(acc_cx[i * 2], acc_re[i], &ctx);
             assert_bits_eq(acc_cx[i * 2 + 1], acc_im[i], &ctx);
+            assert!(
+                (acc_re[i].widen() - want_re[i]).abs() <= tol * (1.0 + want_re[i].abs()),
+                "{ctx}: acc_re[{i}]={} want={}",
+                acc_re[i].widen(),
+                want_re[i]
+            );
+            assert!(
+                (acc_im[i].widen() - want_im[i]).abs() <= tol * (1.0 + want_im[i].abs()),
+                "{ctx}: acc_im[{i}]={} want={}",
+                acc_im[i].widen(),
+                want_im[i]
+            );
             changed |= acc_re[i].widen().to_bits() != re_h[i].widen().to_bits()
                 || acc_im[i].widen().to_bits() != im_h[i].widen().to_bits();
         }
@@ -718,6 +754,31 @@ mod tests {
         );
         assert_eq!(
             cp(&lag3, 2, CellType::Quadrilateral, 0b101 << hs, 4),
+            [1, 0, 3, 2]
+        );
+
+        // Non-zero sub-entity indices check A.6 bit offsets (edges 0..n_e, faces n_e + 3*f).
+        assert_eq!(
+            compose_perm(&lag4, 1, CellType::Interval, 1 << 5, 5, 3),
+            [2, 1, 0]
+        );
+        assert_eq!(
+            compose_perm(&lag4, 2, CellType::Triangle, 0b101 << (ts + 3 * 3), 3, 3),
+            [1, 0, 2]
+        );
+        assert_eq!(
+            compose_perm(&lag3, 1, CellType::Interval, 1 << 11, 11, 2),
+            [1, 0]
+        );
+        assert_eq!(
+            compose_perm(
+                &lag3,
+                2,
+                CellType::Quadrilateral,
+                0b101 << (hs + 3 * 5),
+                5,
+                4
+            ),
             [1, 0, 3, 2]
         );
 
