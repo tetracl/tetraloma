@@ -551,6 +551,7 @@ impl VectorPolicy {
             .get("vector_size")
             .and_then(|v| v.as_table())
             .ok_or_else(|| format!("no table [{c}.vector_size]"))?;
+        reject_unknown_kinds(sizes, &format!("[{c}.vector_size]"))?;
         let mut vector_sizes = HashMap::new();
         for kind in KernelKind::ALL {
             let what = format!("[{c}.vector_size] {}", kind.name());
@@ -616,6 +617,7 @@ fn parse_cpu_table<T>(
             let table = table
                 .as_table()
                 .ok_or_else(|| format!("[{c}.{key}] is not a table"))?;
+            reject_unknown_kinds(table, &format!("[{c}.{key}]"))?;
             let mut out = HashMap::new();
             for kind in KernelKind::ALL {
                 let what = format!("[{c}.{key}] {}", kind.name());
@@ -638,6 +640,18 @@ fn integer(
             .ok_or("not a non-negative integer")?;
         check(n).map_err(|e| format!("{n} is {e}"))
     }
+}
+
+/// Rejects any key in `table` that is not a known [`KernelKind`] name so a misspelled optional
+/// function-kind row cannot be silently dropped.
+fn reject_unknown_kinds(table: &toml::Table, section: &str) -> Result<(), String> {
+    if let Some(other) = table
+        .keys()
+        .find(|k| !KernelKind::ALL.iter().any(|kind| kind.name() == k.as_str()))
+    {
+        return Err(format!("{section}: unknown kernel kind {other}"));
+    }
+    Ok(())
 }
 
 /// The row of `kind` in the per-kind table `table`, by scalar size, through `check`.
@@ -930,6 +944,30 @@ mod tests {
         assert!(bench_set.is_disjoint(&fn_set));
         assert_eq!(all_set.len(), bench_set.len() + fn_set.len());
         assert!(bench_set.is_subset(&all_set) && fn_set.is_subset(&all_set));
+        // Exhaustive match (no wildcard) ensures every enum variant is listed in `ALL`.
+        for kind in KernelKind::ALL {
+            match kind {
+                KernelKind::Fill
+                | KernelKind::Copy
+                | KernelKind::Reduce
+                | KernelKind::ScanTile
+                | KernelKind::SortDigits
+                | KernelKind::Gather
+                | KernelKind::Pack
+                | KernelKind::TopologyKeys
+                | KernelKind::PermutationInfo
+                | KernelKind::EVector
+                | KernelKind::GeomFactors
+                | KernelKind::PullBack
+                | KernelKind::FunctionGather
+                | KernelKind::DofTransform
+                | KernelKind::FunctionEval
+                | KernelKind::FunctionEvalComplex
+                | KernelKind::FunctionAccumulate
+                | KernelKind::Interpolate
+                | KernelKind::Scalar => assert!(all_set.contains(&kind)),
+            }
+        }
 
         for class in DeviceClass::ALL {
             let policy = VectorPolicy::parse(POLICY_TOML, class).unwrap();
@@ -1046,5 +1084,45 @@ mod tests {
             1,
         );
         assert!(VectorPolicy::parse(&bad_opt, DeviceClass::Cpu).is_err());
+
+        // Non-table optional row, bad optional cpu_block and cpu_units, and misspelled optional
+        // kind keys in every per-kind table are rejected rather than silently ignored.
+        let non_table = base.replacen(
+            "[Cpu.vector_size]\n",
+            "[Cpu.vector_size]\nFunctionGather = 4\n",
+            1,
+        );
+        assert!(
+            VectorPolicy::parse(&non_table, DeviceClass::Cpu)
+                .unwrap_err()
+                .contains("not a table")
+        );
+        let bad_block = base.replacen(
+            "[Cpu.cpu_block]\n",
+            "[Cpu.cpu_block]\nFunctionGather = { 4 = 3, 8 = 4 }\n",
+            1,
+        );
+        assert!(VectorPolicy::parse(&bad_block, DeviceClass::Cpu).is_err());
+        let bad_units = base.replacen(
+            "[Cpu.cpu_units]\n",
+            "[Cpu.cpu_units]\nFunctionGather = { 4 = \"efficiency\", 8 = \"all\" }\n",
+            1,
+        );
+        assert!(VectorPolicy::parse(&bad_units, DeviceClass::Cpu).is_err());
+        for (header, row) in [
+            ("[Cpu.vector_size]\n", "FunctionGater = { 4 = 4, 8 = 2 }\n"),
+            ("[Cpu.cpu_block]\n", "FunctionGater = { 4 = 4, 8 = 4 }\n"),
+            (
+                "[Cpu.cpu_units]\n",
+                "FunctionGater = { 4 = \"all\", 8 = \"all\" }\n",
+            ),
+        ] {
+            let typo = base.replacen(header, &format!("{header}{row}"), 1);
+            let err = VectorPolicy::parse(&typo, DeviceClass::Cpu).unwrap_err();
+            assert!(
+                err.contains("unknown kernel kind FunctionGater"),
+                "{header}: {err}"
+            );
+        }
     }
 }
