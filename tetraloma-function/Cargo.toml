@@ -1,0 +1,40 @@
+[package]
+name = "tetraloma-function"
+description = "Function spaces, dofmaps and grid functions of tetraloma"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+# Test support, not part of the stable API: reserved for strategy overrides (docs/design.md,
+# "Cargo features"; ADR-0071). tetraloma-testing turns it on for every workspace test.
+testing = []
+
+[dependencies]
+bytemuck.workspace = true
+cubecl.workspace = true
+num-complex = { workspace = true, features = ["bytemuck"] }
+tetraloma-device = { path = "../tetraloma-device" }
+tetraloma-dims = { path = "../tetraloma-dims" }
+tetraloma-element = { path = "../tetraloma-element" }
+tetraloma-geometry = { path = "../tetraloma-geometry" }
+tetraloma-parallel = { path = "../tetraloma-parallel" }
+tetraloma-refcell = { path = "../tetraloma-refcell" }
+tetraloma-topology = { path = "../tetraloma-topology" }
+
+[dev-dependencies]
+proptest.workspace = true
+tetraloma = { path = "../tetraloma" }
+tetraloma-testing = { path = "../tetraloma-testing" }
+
+# The test files are modules of one test executable (tests/main.rs): one link of the
+# dependencies instead of one per file (disk space and link time).
+[[test]]
+name = "integration"
+path = "tests/main.rs"

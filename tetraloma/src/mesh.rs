@@ -674,6 +674,16 @@ where
         self.topology.create_entities(&self.comm, dim)
     }
 
+    // Listing F1; unhidden and documented in M14.T1.
+    #[doc(hidden)]
+    pub fn create_entities_for(
+        &mut self,
+        _family: &tetraloma_function::ElementFamily,
+        _continuity: tetraloma_function::Continuity,
+    ) -> Result<()> {
+        unimplemented!("pending M14.T1")
+    }
+
     /// Creates the connectivity `from` → `to`, and the entities it needs.
     ///
     /// [Connectivity] explains downward and upward connectivity, and [the tutorial] shows how to

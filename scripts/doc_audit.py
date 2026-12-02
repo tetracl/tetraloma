@@ -75,6 +75,7 @@ LIBRARY_CRATES = [
     "tetraloma-partition",
     "tetraloma-io",
     "tetraloma-element",
+    "tetraloma-function",
 ]
 BOOK_DIR = ROOT / "docs/user"
 ALLOWLIST = BOOK_DIR / "doc-audit-allow.toml"

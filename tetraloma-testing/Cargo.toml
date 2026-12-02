@@ -32,6 +32,7 @@ tetraloma = { path = "../tetraloma" }
 tetraloma-testing-base = { path = "../tetraloma-testing-base", default-features = false }
 tetraloma-device = { path = "../tetraloma-device", features = ["testing"] }
 tetraloma-dims = { path = "../tetraloma-dims" }
+tetraloma-function = { path = "../tetraloma-function", features = ["testing"] }
 tetraloma-geometry = { path = "../tetraloma-geometry", features = ["testing"] }
 tetraloma-refcell = { path = "../tetraloma-refcell" }
 # Exact float parsing: the oracles print f32 values that must compare bitwise.

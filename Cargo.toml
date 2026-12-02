@@ -11,6 +11,7 @@ members = [
     "tetraloma-partition",
     "tetraloma-io",
     "tetraloma-element",
+    "tetraloma-function",
     "tetraloma",
     "ptscotch-sys",
     "parmetis-sys",

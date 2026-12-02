@@ -308,6 +308,12 @@ results are bitwise reproducible.
 TETRALOMA_VECTOR_SIZE=scalar cargo run --release -p tetraloma-examples --example first_program
 ```
 
+The six function-space kernel families of
+[`KernelKind`](api/tetraloma_device/enum.KernelKind.html) (`FunctionGather`, `DofTransform`,
+`FunctionEval`, `FunctionEvalComplex`, `FunctionAccumulate` and `Interpolate`) default to vector
+size 1 (and 16 KiB blocks across all threads on the CPU runtime) until their built-in policy
+entries are measured, and `TETRALOMA_VECTOR_SIZE` overrides them like any other vectorised family.
+
 Other choices are yours to make in the program: the polynomial degree of quadrature rules, and,
 for distributed meshes, the partitioner and the cell ordering ([Distributed
 meshes](tutorials/distributed.md)). Large meshes on one device are limited by the largest

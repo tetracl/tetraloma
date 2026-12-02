@@ -54,12 +54,26 @@ pub enum KernelKind {
     GeomFactors,
     /// The Newton iteration of the pull-back.
     PullBack,
+    // ADR-0071, ADR-0085.
+    /// Gather of a function's coefficients into per-cell arrays, with orientation signs applied.
+    FunctionGather,
+    /// Dense sub-entity basis transformations on per-cell coefficient arrays.
+    DofTransform,
+    /// Evaluation of real grid functions and their transpose against basis functions.
+    FunctionEval,
+    /// Evaluation of complex grid functions and their transpose against basis functions.
+    FunctionEvalComplex,
+    /// Fixed-order sum of per-cell contributions back into a function's coefficients.
+    FunctionAccumulate,
+    /// Interpolation of a function onto a space's degrees of freedom.
+    Interpolate,
     /// Kernels that are not vectorised: always vector size 1.
     Scalar,
 }
 
 impl KernelKind {
-    pub(crate) const ALL: [KernelKind; 13] = [
+    /// The benchmarked kernel families that `vector-policy.toml` must list (ADR-0085).
+    pub(crate) const BENCHMARKED: [KernelKind; 13] = [
         KernelKind::Fill,
         KernelKind::Copy,
         KernelKind::Reduce,
@@ -74,6 +88,33 @@ impl KernelKind {
         KernelKind::PullBack,
         KernelKind::Scalar,
     ];
+
+    pub(crate) const ALL: [KernelKind; 19] = [
+        KernelKind::Fill,
+        KernelKind::Copy,
+        KernelKind::Reduce,
+        KernelKind::ScanTile,
+        KernelKind::SortDigits,
+        KernelKind::Gather,
+        KernelKind::Pack,
+        KernelKind::TopologyKeys,
+        KernelKind::PermutationInfo,
+        KernelKind::EVector,
+        KernelKind::GeomFactors,
+        KernelKind::PullBack,
+        KernelKind::FunctionGather,
+        KernelKind::DofTransform,
+        KernelKind::FunctionEval,
+        KernelKind::FunctionEvalComplex,
+        KernelKind::FunctionAccumulate,
+        KernelKind::Interpolate,
+        KernelKind::Scalar,
+    ];
+
+    /// Whether `vector-policy.toml` must contain a row for `self` (ADR-0085).
+    fn is_required(self) -> bool {
+        Self::BENCHMARKED.contains(&self)
+    }
 
     /// The key of the family in vector-policy.toml.
     fn name(self) -> &'static str {
@@ -90,6 +131,12 @@ impl KernelKind {
             KernelKind::EVector => "EVector",
             KernelKind::GeomFactors => "GeomFactors",
             KernelKind::PullBack => "PullBack",
+            KernelKind::FunctionGather => "FunctionGather",
+            KernelKind::DofTransform => "DofTransform",
+            KernelKind::FunctionEval => "FunctionEval",
+            KernelKind::FunctionEvalComplex => "FunctionEvalComplex",
+            KernelKind::FunctionAccumulate => "FunctionAccumulate",
+            KernelKind::Interpolate => "Interpolate",
             KernelKind::Scalar => "Scalar",
         }
     }
@@ -314,10 +361,11 @@ fn read_env(var: &str) -> Option<String> {
 /// The built-in performance settings of tetraloma's kernels: vector sizes, the tile width of
 /// fields at quadrature points, and the block size and threads of CPU launches.
 ///
-/// The values were chosen from benchmarks per [`KernelKind`], [`DeviceClass`] and scalar size,
-/// and are compiled into the library from the file `vector-policy.toml` of tetraloma-device.
-/// The environment variables `TETRALOMA_VECTOR_SIZE` and `TETRALOMA_QUAD_TILE` override them
-/// ([Compute devices](https://tetracl.github.io/tetraloma/devices.html#performance-settings)).
+/// The values for benchmarked families were chosen from benchmarks per [`KernelKind`],
+/// [`DeviceClass`] and scalar size, and are compiled into the library from the file
+/// `vector-policy.toml` of tetraloma-device; unbenchmarked families use the default settings until
+/// measured. The environment variables `TETRALOMA_VECTOR_SIZE` and `TETRALOMA_QUAD_TILE` override
+/// them ([Compute devices](https://tetracl.github.io/tetraloma/devices.html#performance-settings)).
 ///
 /// # Example
 ///
@@ -371,8 +419,8 @@ impl VectorPolicy {
 
     // From the M3s benchmarks, docs/perf/vectorization.md.
     /// The preferred vector size of the kernel family `kind` for scalars of `elem_bytes` bytes; 1
-    /// for scalar sizes the policy does not list. A [`LaunchPlan`](crate::LaunchPlan) may choose a
-    /// smaller one ([Compute
+    /// for kinds and scalar sizes the policy does not list (including function-space families until
+    /// they are measured). A [`LaunchPlan`](crate::LaunchPlan) may choose a smaller one ([Compute
     /// devices](https://tetracl.github.io/tetraloma/devices.html#performance-settings)).
     ///
     /// # Example
@@ -503,12 +551,14 @@ impl VectorPolicy {
             .get("vector_size")
             .and_then(|v| v.as_table())
             .ok_or_else(|| format!("no table [{c}.vector_size]"))?;
+        reject_unknown_kinds(sizes, &format!("[{c}.vector_size]"))?;
         let mut vector_sizes = HashMap::new();
         for kind in KernelKind::ALL {
             let what = format!("[{c}.vector_size] {}", kind.name());
             let row = parse_kind_row(
                 sizes,
                 kind,
+                kind.is_required(),
                 &what,
                 integer(|n| {
                     if !is_vector_size(n) {
@@ -567,10 +617,11 @@ fn parse_cpu_table<T>(
             let table = table
                 .as_table()
                 .ok_or_else(|| format!("[{c}.{key}] is not a table"))?;
+            reject_unknown_kinds(table, &format!("[{c}.{key}]"))?;
             let mut out = HashMap::new();
             for kind in KernelKind::ALL {
                 let what = format!("[{c}.{key}] {}", kind.name());
-                let row = parse_kind_row(table, kind, &what, &check)?;
+                let row = parse_kind_row(table, kind, kind.is_required(), &what, &check)?;
                 out.extend(row.into_iter().map(|(bytes, v)| ((kind, bytes), v)));
             }
             Ok(Some(out))
@@ -591,18 +642,35 @@ fn integer(
     }
 }
 
+/// Rejects any key in `table` that is not a known [`KernelKind`] name so a misspelled optional
+/// function-kind row cannot be silently dropped.
+fn reject_unknown_kinds(table: &toml::Table, section: &str) -> Result<(), String> {
+    if let Some(other) = table
+        .keys()
+        .find(|k| !KernelKind::ALL.iter().any(|kind| kind.name() == k.as_str()))
+    {
+        return Err(format!("{section}: unknown kernel kind {other}"));
+    }
+    Ok(())
+}
+
 /// The row of `kind` in the per-kind table `table`, by scalar size, through `check`.
+/// Unbenchmarked function kinds (`!required`) are optional and return an empty map when absent.
 fn parse_kind_row<T>(
     table: &toml::Table,
     kind: KernelKind,
+    required: bool,
     what: &str,
     check: impl Fn(&toml::Value) -> Result<T, String>,
 ) -> Result<HashMap<usize, T>, String> {
-    let row = table
-        .get(kind.name())
-        .and_then(|v| v.as_table())
-        .ok_or_else(|| format!("{what}: missing"))?;
-    parse_sizes(row, what, check)
+    match table.get(kind.name()) {
+        Some(v) => {
+            let row = v.as_table().ok_or_else(|| format!("{what}: not a table"))?;
+            parse_sizes(row, what, check)
+        }
+        None if !required => Ok(HashMap::new()),
+        None => Err(format!("{what}: missing")),
+    }
 }
 
 /// A table `{ <scalar size> = <value> }`, each value through `check`.
@@ -627,10 +695,12 @@ fn parse_sizes<T>(
 mod tests {
     use super::*;
 
-    /// M3s acceptance (bullet 4), for the two classes of ADR-0058: every kind and class has
-    /// `vector_size` and per-size `quad_tile` entries, and every CPU class `cpu_block` and
-    /// `cpu_units` entries; every numeric value is a power of two from 1 to 16, every `cpu_units`
-    /// value is `all` or `performance` (ADR-0017), and `Scalar` runs at vector size 1.
+    /// M3s acceptance (bullet 4), for the two classes of ADR-0058: every benchmarked kind and
+    /// class has `vector_size` and per-size `quad_tile` entries, and every CPU class `cpu_block`
+    /// and `cpu_units` entries; every numeric value is a power of two from 1 to 16, every
+    /// `cpu_units` value is `all` or `performance` (ADR-0017), and `Scalar` runs at vector size 1.
+    /// The six unbenchmarked function-space kinds are optional in `vector-policy.toml` and covered
+    /// by `unbenchmarked_function_kinds_default_and_plan` (ADR-0085).
     #[test]
     fn policy_covers_every_kind_and_class() {
         let table: toml::Table = POLICY_TOML.parse().unwrap();
@@ -671,7 +741,7 @@ mod tests {
             for bytes in ["4", "8"] {
                 entry(&quad_tile, bytes, &format!("[{}] quad_tile", class.name()));
             }
-            for kind in KernelKind::ALL {
+            for kind in KernelKind::BENCHMARKED {
                 let what = format!("[{}.vector_size] {}", class.name(), kind.name());
                 let row = sub(&sizes, kind.name(), &what);
                 for bytes in [4usize, 8] {
@@ -722,7 +792,7 @@ mod tests {
     fn uniform_toml() -> String {
         fn table(out: &mut String, class: DeviceClass, name: &str, value: &str) {
             out.push_str(&format!("[{}.{name}]\n", class.name()));
-            for kind in KernelKind::ALL {
+            for kind in KernelKind::BENCHMARKED {
                 out.push_str(&format!(
                     "{} = {{ 4 = {value}, 8 = {value} }}\n",
                     kind.name()
@@ -847,6 +917,212 @@ mod tests {
             assert_eq!(DeviceClass::from_properties(&props), DeviceClass::Gpu);
             props.hardware.num_cpu_cores = Some(8);
             assert_eq!(DeviceClass::from_properties(&props), DeviceClass::Cpu);
+        }
+    }
+
+    /// The six unbenchmarked function-space kernel kinds (ADR-0071, ADR-0085) are optional in
+    /// `vector-policy.toml`, default to vector size 1, 16 KiB CPU block and `CpuUnits::All`,
+    /// work with `LaunchPlan` and `with_kind_vector_size`, and are validated when present in TOML.
+    #[test]
+    fn unbenchmarked_function_kinds_default_and_plan() {
+        let function_kinds = [
+            KernelKind::FunctionGather,
+            KernelKind::DofTransform,
+            KernelKind::FunctionEval,
+            KernelKind::FunctionEvalComplex,
+            KernelKind::FunctionAccumulate,
+            KernelKind::Interpolate,
+        ];
+        // `ALL` is the disjoint union of `BENCHMARKED` and the six unbenchmarked function kinds.
+        let all_set: std::collections::HashSet<KernelKind> = KernelKind::ALL.into_iter().collect();
+        let bench_set: std::collections::HashSet<KernelKind> =
+            KernelKind::BENCHMARKED.into_iter().collect();
+        let fn_set: std::collections::HashSet<KernelKind> = function_kinds.into_iter().collect();
+        assert_eq!(all_set.len(), KernelKind::ALL.len());
+        assert_eq!(bench_set.len(), KernelKind::BENCHMARKED.len());
+        assert_eq!(fn_set.len(), function_kinds.len());
+        assert!(bench_set.is_disjoint(&fn_set));
+        assert_eq!(all_set.len(), bench_set.len() + fn_set.len());
+        assert!(bench_set.is_subset(&all_set) && fn_set.is_subset(&all_set));
+        // Exhaustive match (no wildcard) ensures every enum variant is listed in `ALL`.
+        for kind in KernelKind::ALL {
+            match kind {
+                KernelKind::Fill
+                | KernelKind::Copy
+                | KernelKind::Reduce
+                | KernelKind::ScanTile
+                | KernelKind::SortDigits
+                | KernelKind::Gather
+                | KernelKind::Pack
+                | KernelKind::TopologyKeys
+                | KernelKind::PermutationInfo
+                | KernelKind::EVector
+                | KernelKind::GeomFactors
+                | KernelKind::PullBack
+                | KernelKind::FunctionGather
+                | KernelKind::DofTransform
+                | KernelKind::FunctionEval
+                | KernelKind::FunctionEvalComplex
+                | KernelKind::FunctionAccumulate
+                | KernelKind::Interpolate
+                | KernelKind::Scalar => assert!(all_set.contains(&kind)),
+            }
+        }
+
+        for class in DeviceClass::ALL {
+            let policy = VectorPolicy::parse(POLICY_TOML, class).unwrap();
+            for kind in function_kinds {
+                for bytes in [4usize, 8] {
+                    assert_eq!(
+                        policy.vector_size(kind, bytes),
+                        1,
+                        "{class:?} {kind:?} {bytes}"
+                    );
+                    if class.is_cpu() {
+                        assert_eq!(
+                            policy.cpu_block_bytes(kind, bytes),
+                            Some(16 << 10),
+                            "{class:?} {kind:?} {bytes}"
+                        );
+                        assert_eq!(
+                            policy.cpu_units(kind, bytes),
+                            Some(CpuUnits::All),
+                            "{class:?} {kind:?} {bytes}"
+                        );
+                    } else {
+                        assert_eq!(policy.cpu_block_bytes(kind, bytes), None, "{kind:?}");
+                        assert_eq!(policy.cpu_units(kind, bytes), None, "{kind:?}");
+                    }
+                }
+            }
+        }
+
+        // LaunchPlan and with_kind_vector_size work for every function kind.
+        // Inject max_vector_size >= 2 so the override check is never vacuous on a scalar-only device.
+        let client = tetraloma_testing_base::test_client();
+        let mut props = client.properties().clone();
+        props.hardware.max_vector_size = props.hardware.max_vector_size.max(2);
+        testing::with_properties(props, || {
+            for kind in function_kinds {
+                let (plan, recorded) = testing::record_plans(|| {
+                    testing::with_vector_size(VectorSizeOverride::Policy, || {
+                        crate::LaunchPlan::elementwise(&client, kind, 100, 4, VECTOR_PAD, 2)
+                    })
+                });
+                let plan = plan.unwrap();
+                assert_eq!(plan.vector_size, 1, "{kind:?}");
+                assert_eq!(recorded.len(), 1);
+                assert_eq!(recorded[0].0, kind);
+
+                let overridden = testing::with_vector_size(VectorSizeOverride::Policy, || {
+                    testing::with_kind_vector_size(kind, VectorSizeOverride::Fixed(2), || {
+                        crate::LaunchPlan::elementwise(&client, kind, 100, 4, VECTOR_PAD, 2)
+                    })
+                })
+                .unwrap();
+                assert_eq!(overridden.vector_size, 2, "{kind:?}");
+
+                // Overriding one function kind does not affect another.
+                let other = if kind == KernelKind::FunctionGather {
+                    KernelKind::FunctionAccumulate
+                } else {
+                    KernelKind::FunctionGather
+                };
+                let unaffected = testing::with_vector_size(VectorSizeOverride::Policy, || {
+                    testing::with_kind_vector_size(kind, VectorSizeOverride::Fixed(2), || {
+                        crate::LaunchPlan::elementwise(&client, other, 100, 4, VECTOR_PAD, 2)
+                    })
+                })
+                .unwrap();
+                assert_eq!(unaffected.vector_size, 1, "{kind:?} vs {other:?}");
+            }
+        });
+
+        // Optional entries in TOML are parsed when valid and rejected when malformed.
+        let base = uniform_toml();
+        let with_opt = base
+            .replacen(
+                "[Cpu.vector_size]\n",
+                "[Cpu.vector_size]\nFunctionGather = { 4 = 4, 8 = 2 }\n",
+                1,
+            )
+            .replacen(
+                "[Cpu.cpu_block]\n",
+                "[Cpu.cpu_block]\nFunctionGather = { 4 = 8, 8 = 2 }\n",
+                1,
+            )
+            .replacen(
+                "[Cpu.cpu_units]\n",
+                "[Cpu.cpu_units]\nFunctionGather = { 4 = \"performance\", 8 = \"all\" }\n",
+                1,
+            );
+        let parsed = VectorPolicy::parse(&with_opt, DeviceClass::Cpu).unwrap();
+        assert_eq!(parsed.vector_size(KernelKind::FunctionGather, 4), 4);
+        assert_eq!(parsed.vector_size(KernelKind::FunctionGather, 8), 2);
+        assert_eq!(
+            parsed.cpu_block_bytes(KernelKind::FunctionGather, 4),
+            Some(32 << 10)
+        );
+        assert_eq!(
+            parsed.cpu_block_bytes(KernelKind::FunctionGather, 8),
+            Some(8 << 10)
+        );
+        assert_eq!(
+            parsed.cpu_units(KernelKind::FunctionGather, 4),
+            Some(CpuUnits::Performance)
+        );
+        assert_eq!(
+            parsed.cpu_units(KernelKind::FunctionGather, 8),
+            Some(CpuUnits::All)
+        );
+        // Unspecified optional kinds still default.
+        assert_eq!(parsed.vector_size(KernelKind::FunctionAccumulate, 4), 1);
+
+        let bad_opt = base.replacen(
+            "[Cpu.vector_size]\n",
+            "[Cpu.vector_size]\nFunctionGather = { 4 = 3, 8 = 1 }\n",
+            1,
+        );
+        assert!(VectorPolicy::parse(&bad_opt, DeviceClass::Cpu).is_err());
+
+        // Non-table optional row, bad optional cpu_block and cpu_units, and misspelled optional
+        // kind keys in every per-kind table are rejected rather than silently ignored.
+        let non_table = base.replacen(
+            "[Cpu.vector_size]\n",
+            "[Cpu.vector_size]\nFunctionGather = 4\n",
+            1,
+        );
+        assert!(
+            VectorPolicy::parse(&non_table, DeviceClass::Cpu)
+                .unwrap_err()
+                .contains("not a table")
+        );
+        let bad_block = base.replacen(
+            "[Cpu.cpu_block]\n",
+            "[Cpu.cpu_block]\nFunctionGather = { 4 = 3, 8 = 4 }\n",
+            1,
+        );
+        assert!(VectorPolicy::parse(&bad_block, DeviceClass::Cpu).is_err());
+        let bad_units = base.replacen(
+            "[Cpu.cpu_units]\n",
+            "[Cpu.cpu_units]\nFunctionGather = { 4 = \"efficiency\", 8 = \"all\" }\n",
+            1,
+        );
+        assert!(VectorPolicy::parse(&bad_units, DeviceClass::Cpu).is_err());
+        for (header, row) in [
+            ("[Cpu.vector_size]\n", "FunctionGater = { 4 = 4, 8 = 2 }\n"),
+            ("[Cpu.cpu_block]\n", "FunctionGater = { 4 = 4, 8 = 4 }\n"),
+            (
+                "[Cpu.cpu_units]\n",
+                "FunctionGater = { 4 = \"all\", 8 = \"all\" }\n",
+            ),
+        ] {
+            let typo = base.replacen(header, &format!("{header}{row}"), 1);
+            let err = VectorPolicy::parse(&typo, DeviceClass::Cpu).unwrap_err();
+            assert!(
+                err.contains("unknown kernel kind FunctionGater"),
+                "{header}: {err}"
+            );
         }
     }
 }
