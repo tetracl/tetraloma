@@ -1,0 +1,424 @@
+//! M14 single-rank acceptance tests A6, A7, A8, A12 and A14 for `FunctionSpace` and
+//! `Mesh::create_entities_for`.
+
+use cubecl::prelude::Client;
+use tetraloma::{
+    Cell2, Cell3, CellType, Comm, CommDyn, CoordinateElement, D1, D2, D3, DeviceGrid, Dim,
+    EmbeddedIn, GhostMode, GridError, Mesh, MeshBuilder, NodeFamily, Real, TopoDim,
+};
+use tetraloma_element::{Family, MapType, Variant};
+use tetraloma_function::{Continuity, ElementFamily, FunctionSpace};
+use tetraloma_testing::{
+    HostMesh, ThreadComm, cube_box, interval_box, mixed_box, mixed_surface, square_box, test_client,
+};
+
+use crate::{ef, run_real};
+
+fn lag(p: u32) -> ElementFamily {
+    ef(
+        Family::Lagrange,
+        p,
+        Variant::Nodal(NodeFamily::Equispaced),
+        None,
+    )
+}
+
+fn check_a6<F: Real>(client: &Client) {
+    let n1 = ef(Family::N1curl, 1, Variant::Legendre, None);
+    let rt1 = ef(Family::RaviartThomas, 1, Variant::Legendre, None);
+    let expect_missing = |err: Option<GridError>, d: usize, ctx: &str| {
+        assert!(
+            matches!(err, Some(GridError::EntitiesNotCreated(x)) if x == d),
+            "{ctx}: {err:?}"
+        );
+    };
+    for cell in [Cell2::Triangle, Cell2::Quadrilateral] {
+        let m: Mesh<F, D2, D2> = square_box(cell, 2, 1).build(client).unwrap();
+        for f in [lag(2), n1, rt1] {
+            expect_missing(
+                FunctionSpace::new(&m, f, Continuity::Continuous, &[]).err(),
+                1,
+                "2D",
+            );
+        }
+    }
+    for cell in [Cell3::Tetrahedron, Cell3::Hexahedron] {
+        let mut m: Mesh<F, D3, D3> = cube_box(cell, 2, 1).build(client).unwrap();
+        for f in [lag(2), lag(3), n1] {
+            expect_missing(
+                FunctionSpace::new(&m, f, Continuity::Continuous, &[]).err(),
+                1,
+                "3D",
+            );
+        }
+        // RT1 in 3D needs faces (d = 2) only, not edges.
+        expect_missing(
+            FunctionSpace::new(&m, rt1, Continuity::Continuous, &[]).err(),
+            2,
+            "3D RT1",
+        );
+        m.create_entities(1).unwrap();
+        for f in [lag(3), rt1] {
+            expect_missing(
+                FunctionSpace::new(&m, f, Continuity::Continuous, &[]).err(),
+                2,
+                "3D d=1",
+            );
+        }
+    }
+}
+
+/// M14 A6: `FunctionSpace::new` returns `EntitiesNotCreated(d)` for a mesh lacking a needed `d`.
+#[test]
+#[ignore = "pending M14.T2"]
+fn new_returns_entities_not_created() {
+    run_real!(check_a6);
+}
+
+fn check_create_for<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
+    client: &Client,
+    host: &HostMesh,
+    cases: &[(ElementFamily, Continuity, &[usize])],
+) {
+    for &(f, cont, want) in cases {
+        let mut m: Mesh<F, TD, GD> = host.build(client).unwrap();
+        let cells: Vec<CellType> = m.cell_blocks().iter().map(|b| b.cell.into()).collect();
+        assert_eq!(f.dof_dimensions(&cells, cont), want, "{f:?} {cont:?}");
+        m.create_entities_for(&f, cont).unwrap();
+        let _sp = FunctionSpace::new(&m, f, cont, &[]).unwrap();
+        for d in 0..TD::N {
+            if want.contains(&d) {
+                assert!(m.entity_blocks(d).is_ok(), "{f:?}: dim {d} missing");
+            } else {
+                assert!(
+                    matches!(m.entity_blocks(d), Err(GridError::EntitiesNotCreated(x)) if x == d)
+                );
+            }
+        }
+    }
+}
+
+fn check_a7<F: Real>(client: &Client) {
+    let (c, dc) = (Continuity::Continuous, Continuity::Discontinuous);
+    let n1 = |p| ef(Family::N1curl, p, Variant::Legendre, None);
+    let rt = |p| ef(Family::RaviartThomas, p, Variant::Legendre, None);
+
+    check_create_for::<F, D1, D1>(
+        client,
+        &interval_box(2, 1),
+        &[
+            (lag(1), c, &[]),
+            (lag(2), c, &[]),
+            (lag(3), c, &[]),
+            (lag(2), dc, &[]),
+        ],
+    );
+    let cases_2d = [
+        (lag(1), c, &[][..]),
+        (lag(2), c, &[1][..]),
+        (lag(3), c, &[1][..]),
+        (n1(1), c, &[1][..]),
+        (n1(2), c, &[1][..]),
+        (rt(1), c, &[1][..]),
+        (rt(2), c, &[1][..]),
+        (lag(2), dc, &[][..]),
+    ];
+    check_create_for::<F, D2, D2>(client, &square_box(Cell2::Triangle, 2, 1), &cases_2d);
+    check_create_for::<F, D2, D3>(client, &mixed_surface(0, 1), &cases_2d);
+    check_create_for::<F, D3, D3>(
+        client,
+        &cube_box(Cell3::Tetrahedron, 2, 1),
+        &[
+            (lag(1), c, &[]),
+            (lag(2), c, &[1]),
+            (lag(3), c, &[1, 2]),
+            (n1(1), c, &[1]),
+            (n1(2), c, &[1, 2]),
+            (rt(1), c, &[2]),
+            (rt(2), c, &[2]),
+            (lag(2), dc, &[]),
+        ],
+    );
+    check_create_for::<F, D3, D3>(
+        client,
+        &cube_box(Cell3::Hexahedron, 2, 1),
+        &[
+            (lag(1), c, &[]),
+            (lag(2), c, &[1, 2]),
+            (lag(3), c, &[1, 2]),
+            (n1(1), c, &[1]),
+            (n1(2), c, &[1, 2]),
+            (rt(1), c, &[2]),
+            (rt(2), c, &[2]),
+            (n1(2), dc, &[]),
+        ],
+    );
+    check_create_for::<F, D3, D3>(
+        client,
+        &mixed_box(2, 1),
+        &[
+            (lag(1), c, &[]),
+            (lag(2), c, &[1, 2]),
+            (lag(3), c, &[1, 2]),
+            (lag(2), dc, &[]),
+        ],
+    );
+}
+
+/// M14 A7: after `create_entities_for`, `FunctionSpace::new` succeeds and no extra entity
+/// dimension outside `dof_dimensions` exists.
+#[test]
+#[ignore = "pending M14.T4a"]
+fn create_entities_for_creates_exact_dof_dimensions() {
+    run_real!(check_a7);
+}
+
+fn check_dg_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
+    client: &Client,
+    host: &HostMesh,
+    has_gll: bool,
+    has_vec: bool,
+) {
+    let m: Mesh<F, TD, GD> = host.build(client).unwrap();
+    for d in 0..TD::N {
+        assert!(m.entity_blocks(d).is_err());
+    }
+    let mut variants = vec![Variant::Nodal(NodeFamily::Equispaced), Variant::Legendre];
+    if has_gll {
+        variants.push(Variant::Nodal(NodeFamily::Gll));
+    }
+    for v in variants {
+        for map in [None, Some(MapType::L2Piola)] {
+            for p in 0..=4 {
+                FunctionSpace::new(
+                    &m,
+                    ef(Family::Lagrange, p, v, map),
+                    Continuity::Discontinuous,
+                    &[],
+                )
+                .unwrap();
+            }
+        }
+    }
+    if has_vec {
+        for fam in [Family::N1curl, Family::RaviartThomas] {
+            for p in 1..=4 {
+                FunctionSpace::new(
+                    &m,
+                    ef(fam, p, Variant::Legendre, None),
+                    Continuity::Discontinuous,
+                    &[],
+                )
+                .unwrap();
+            }
+        }
+    }
+    for d in 0..TD::N {
+        assert!(matches!(m.entity_blocks(d), Err(GridError::EntitiesNotCreated(x)) if x == d));
+    }
+}
+
+fn check_a8<F: Real>(client: &Client) {
+    check_dg_mesh::<F, D1, D1>(client, &interval_box(2, 1), true, false);
+    check_dg_mesh::<F, D2, D2>(client, &square_box(Cell2::Triangle, 2, 1), true, true);
+    check_dg_mesh::<F, D2, D2>(client, &square_box(Cell2::Quadrilateral, 2, 1), true, true);
+    check_dg_mesh::<F, D2, D3>(client, &mixed_surface(0, 1), true, true);
+    check_dg_mesh::<F, D3, D3>(client, &cube_box(Cell3::Tetrahedron, 1, 1), true, true);
+    check_dg_mesh::<F, D3, D3>(client, &cube_box(Cell3::Hexahedron, 1, 1), true, true);
+    check_dg_mesh::<F, D3, D3>(client, &cube_box(Cell3::Prism, 1, 1), true, false);
+    check_dg_mesh::<F, D3, D3>(client, &cube_box(Cell3::Pyramid, 1, 1), false, false);
+    check_dg_mesh::<F, D3, D3>(client, &mixed_box(2, 1), false, false);
+}
+
+/// M14 A8: a discontinuous space is created on a mesh without created entities.
+#[test]
+#[ignore = "pending M14.T2"]
+fn discontinuous_space_needs_no_entities() {
+    run_real!(check_a8);
+}
+
+fn check_geom_on_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
+    m: &Mesh<F, TD, GD, C>,
+    p: u32,
+    nf: NodeFamily,
+) {
+    let sp = FunctionSpace::geometry(m).unwrap();
+    assert_eq!(
+        (sp.block_shape(), sp.block_size(), sp.continuity()),
+        (&[GD::N][..], GD::N, Continuity::Continuous)
+    );
+    assert_eq!(
+        sp.family(),
+        ef(Family::Lagrange, p, Variant::Nodal(nf), None)
+    );
+    for b in 0..m.cell_blocks().len() {
+        let (dm, gb) = (sp.dofmap(b), m.geometry_block(b));
+        assert_eq!(
+            (dm.dofs.stride, dm.dofs.data.len()),
+            (gb.dofmap.stride, gb.dofmap.data.len())
+        );
+        assert_eq!(
+            dm.dofs.data.handle().clone().binding().claim_key(),
+            gb.dofmap.data.handle().clone().binding().claim_key(),
+        );
+        assert_eq!(
+            dm.dofs.data.to_host().unwrap(),
+            gb.dofmap.data.to_host().unwrap()
+        );
+        assert!(dm.signs.is_none() && !dm.dense_transforms);
+    }
+    let (sim, nim) = (sp.index_map(), m.node_index_map());
+    assert_eq!(
+        (
+            sim.owned_range(),
+            sim.ghosts(),
+            sim.ghost_owners(),
+            sim.size_global(),
+            sp.num_global_dofs()
+        ),
+        (
+            nim.owned_range(),
+            nim.ghosts(),
+            nim.ghost_owners(),
+            nim.size_global(),
+            nim.size_global() as u64
+        ),
+    );
+    for d in 0..TD::N {
+        assert!(m.entity_blocks(d).is_err());
+    }
+}
+
+fn check_geom_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
+    client: &Client,
+    host: &HostMesh,
+    p: u32,
+    nf: NodeFamily,
+) {
+    let m: Mesh<F, TD, GD> = host.build(client).unwrap();
+    check_geom_on_mesh(&m, p, nf);
+}
+
+fn check_a12<F: Real>(client: &Client) {
+    for p in [1, 2, 3] {
+        for nf in [NodeFamily::Equispaced, NodeFamily::Gll] {
+            let f = |h: HostMesh| h.with_node_family(nf);
+            check_geom_mesh::<F, D1, D1>(client, &f(interval_box(2, p)), p, nf);
+            check_geom_mesh::<F, D2, D2>(client, &f(square_box(Cell2::Triangle, 2, p)), p, nf);
+            check_geom_mesh::<F, D2, D2>(client, &f(square_box(Cell2::Quadrilateral, 2, p)), p, nf);
+            check_geom_mesh::<F, D2, D3>(client, &f(mixed_surface(0, p)), p, nf);
+            check_geom_mesh::<F, D3, D3>(client, &f(cube_box(Cell3::Tetrahedron, 1, p)), p, nf);
+            check_geom_mesh::<F, D3, D3>(client, &f(cube_box(Cell3::Hexahedron, 1, p)), p, nf);
+        }
+        check_geom_mesh::<F, D3, D3>(client, &mixed_box(2, p), p, NodeFamily::Equispaced);
+    }
+    // Multi-rank check so non-empty `ghosts()` and `ghost_owners()` are compared against
+    // `node_index_map()`.
+    let tet2 = cube_box(Cell3::Tetrahedron, 2, 2);
+    for n_ranks in [2, 3, 4] {
+        let ghosts: usize = ThreadComm::run(n_ranks, |comm| {
+            let c = test_client();
+            let m = tet2
+                .chunk(comm.rank(), comm.size())
+                .builder::<F, D3, D3>(&c)
+                .unwrap()
+                .ghosts(GhostMode::SharedFacet)
+                .build_on(comm)
+                .unwrap();
+            check_geom_on_mesh(&m, 2, NodeFamily::Equispaced);
+            m.node_index_map().ghosts().len()
+        })
+        .into_iter()
+        .sum();
+        assert!(
+            ghosts > 0,
+            "n_ranks={n_ranks}: expected non-empty node ghosts"
+        );
+    }
+    // Mixed-degree mesh (P1 triangle + P2 quadrilateral) must return SpaceMismatch.
+    let q2 = square_box(Cell2::Quadrilateral, 1, 2);
+    let mut nodes = vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    nodes.extend(
+        q2.nodes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|xy| [xy[0] + 2.0, xy[1]]),
+    );
+    let q_cells: Vec<u32> = q2.blocks[0].cells.iter().map(|&i| i + 3).collect();
+    let ce = |cell, degree| CoordinateElement {
+        cell,
+        degree,
+        family: NodeFamily::Equispaced,
+    };
+    let mixed_deg = MeshBuilder::<F, D2, D2>::new(client)
+        .nodes(&nodes, None)
+        .cell_block(ce(Cell2::Triangle, 1), &[0, 1, 2], None)
+        .cell_block(ce(Cell2::Quadrilateral, 2), &q_cells, None)
+        .build()
+        .unwrap();
+    assert!(matches!(
+        FunctionSpace::geometry(&mixed_deg),
+        Err(GridError::SpaceMismatch(_))
+    ));
+}
+
+/// M14 A12: the geometry space's dofmaps and `IndexMap` are the geometry blocks' and node map.
+#[test]
+#[ignore = "pending M14.T3"]
+fn geometry_space_shares_geometry_blocks_and_node_map() {
+    run_real!(check_a12);
+}
+
+fn check_a14<F: Real>(client: &Client) {
+    let mut m: Mesh<F, D2, D2> = square_box(Cell2::Triangle, 2, 1).build(client).unwrap();
+    m.create_entities(1).unwrap();
+    let (c, dc) = (Continuity::Continuous, Continuity::Discontinuous);
+    let (eq, gll, leg) = (
+        Variant::Nodal(NodeFamily::Equispaced),
+        Variant::Nodal(NodeFamily::Gll),
+        Variant::Legendre,
+    );
+    let expect_mm = |f, cont, shape: &[usize]| {
+        assert!(
+            matches!(
+                FunctionSpace::new(&m, f, cont, shape),
+                Err(GridError::SpaceMismatch(_))
+            ),
+            "{f:?} {cont:?} {shape:?}"
+        );
+    };
+    for p in 0..=4 {
+        expect_mm(ef(Family::Lagrange, p, leg, None), c, &[]);
+    }
+    for v in [eq, gll] {
+        expect_mm(ef(Family::Lagrange, 0, v, None), c, &[]);
+    }
+    for (v, p) in [(eq, 1), (eq, 2), (gll, 1), (leg, 0), (leg, 1)] {
+        expect_mm(ef(Family::Lagrange, p, v, Some(MapType::L2Piola)), c, &[]);
+    }
+    for f in [
+        ef(Family::Lagrange, 1, eq, Some(MapType::CovariantPiola)),
+        ef(Family::Lagrange, 1, eq, Some(MapType::ContravariantPiola)),
+        ef(Family::Lagrange, 1, eq, Some(MapType::Identity)),
+        ef(Family::N1curl, 1, leg, Some(MapType::L2Piola)),
+        ef(Family::RaviartThomas, 1, leg, Some(MapType::L2Piola)),
+    ] {
+        for cont in [c, dc] {
+            expect_mm(f, cont, &[]);
+        }
+    }
+    for shape in [&[0][..], &[4][..], &[2, 0][..], &[1, 4][..], &[1, 1, 1][..]] {
+        for cont in [c, dc] {
+            expect_mm(lag(1), cont, shape);
+        }
+    }
+}
+
+/// M14 A14: `Legendre` Lagrange or `map = Some(L2Piola)` in a continuous space (and invalid map
+/// overrides or block shapes) return `SpaceMismatch`.
+#[test]
+#[ignore = "pending M14.T2"]
+fn legendre_or_l2_piola_continuous_returns_space_mismatch() {
+    run_real!(check_a14);
+}
