@@ -77,7 +77,7 @@ fn collect_syms(cur: &mut [usize], i: usize, edges: &[(usize, usize)], out: &mut
 }
 
 /// Randomises origin ids and permutes each P1 cell's local vertex order by a cell symmetry.
-fn with_permuted_vertices(mesh: &HostMesh, mut s: u64) -> HostMesh {
+pub fn with_permuted_vertices(mesh: &HostMesh, mut s: u64) -> HostMesh {
     let mut out = mesh.with_shuffled_ids(s);
     for block in &mut out.blocks {
         assert_eq!(block.degree, 1, "expected P1 block");

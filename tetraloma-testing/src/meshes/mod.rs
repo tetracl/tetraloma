@@ -17,7 +17,8 @@ mod surface;
 
 pub use ball::ball;
 pub use boxes::{
-    cube_box, hex_prism_pyramid_box, interval_box, mixed_box, square_box, triangle_strip,
+    BoxKind, box_counts, cube_box, hex_prism_pyramid_box, interval_box, mixed_box, square_box,
+    triangle_strip,
 };
 pub use chunk::{HostChunk, HostChunkBlock, HostTags};
 pub use manifold::{book, circle, hemisphere, mobius_strip, y_junction};

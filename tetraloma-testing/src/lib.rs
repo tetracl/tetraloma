@@ -28,10 +28,11 @@ pub mod parallel;
 pub mod partition;
 pub mod reference;
 
+pub use facet_rule::with_permuted_vertices;
 pub use meshes::{
-    HostBlock, HostChunk, HostChunkBlock, HostMesh, HostTags, ball, book, circle, cube_box,
-    hemisphere, hex_prism_pyramid_box, interval_box, mixed_box, mixed_surface, mobius_strip,
-    sphere, square_box, triangle_strip, y_junction,
+    BoxKind, HostBlock, HostChunk, HostChunkBlock, HostMesh, HostTags, ball, book, box_counts,
+    circle, cube_box, hemisphere, hex_prism_pyramid_box, interval_box, mixed_box, mixed_surface,
+    mobius_strip, sphere, square_box, triangle_strip, y_junction,
 };
 #[cfg(feature = "cpu")]
 pub use tetraloma_testing_base::cpu_client;

@@ -344,6 +344,127 @@ pub fn triangle_strip(num_cells: usize) -> HostMesh {
     h
 }
 
+/// The kind of structured box mesh produced by [`interval_box`], [`square_box`], [`cube_box`],
+/// [`mixed_box`] or [`hex_prism_pyramid_box`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxKind {
+    /// 1D interval box (`interval_box`).
+    Interval,
+    /// 2D triangle square box (`square_box(Cell2::Triangle, ..)`).
+    Triangle,
+    /// 2D quadrilateral square box (`square_box(Cell2::Quadrilateral, ..)`).
+    Quadrilateral,
+    /// 3D tetrahedron cube box (`cube_box(Cell3::Tetrahedron, ..)`).
+    Tetrahedron,
+    /// 3D hexahedron cube box (`cube_box(Cell3::Hexahedron, ..)`).
+    Hexahedron,
+    /// 3D prism cube box (`cube_box(Cell3::Prism, ..)`).
+    Prism,
+    /// 3D pyramid cube box (`cube_box(Cell3::Pyramid, ..)`).
+    Pyramid,
+    /// 3D mixed tetrahedron/pyramid/hexahedron box (`mixed_box`).
+    Mixed,
+    /// 3D hexahedron/prism/pyramid box (`hex_prism_pyramid_box`).
+    HexPrismPyramid,
+}
+
+/// Closed-form entity counts of a structured box with `n` subcells per direction: entities per
+/// dimension `0..=tdim`, and `(dimension, type, count)` for intermediate dimensions `1..tdim`.
+pub fn box_counts(kind: BoxKind, n: usize) -> (Vec<usize>, Vec<(usize, CellType, usize)>) {
+    use CellType::{Interval, Quadrilateral, Triangle};
+    let v1 = n + 1;
+    let hex_v = v1 * v1 * v1;
+    let hex_e = 3 * n * v1 * v1;
+    let hex_f = 3 * n * n * v1;
+    let n3 = n * n * n;
+    match kind {
+        BoxKind::Interval => (vec![v1, n], vec![]),
+        BoxKind::Quadrilateral => {
+            let e = 2 * n * v1;
+            (vec![v1 * v1, e, n * n], vec![(1, Interval, e)])
+        }
+        BoxKind::Triangle => {
+            let e = 2 * n * v1 + n * n;
+            (vec![v1 * v1, e, 2 * n * n], vec![(1, Interval, e)])
+        }
+        BoxKind::Hexahedron => (
+            vec![hex_v, hex_e, hex_f, n3],
+            vec![(1, Interval, hex_e), (2, Quadrilateral, hex_f)],
+        ),
+        BoxKind::Tetrahedron => {
+            let e = hex_e + hex_f + n3;
+            let f = 2 * hex_f + 6 * n3;
+            (
+                vec![hex_v, e, f, 6 * n3],
+                vec![(1, Interval, e), (2, Triangle, f)],
+            )
+        }
+        BoxKind::Prism => {
+            let z_faces = n * n * v1;
+            let e = hex_e + z_faces;
+            let tri = 2 * z_faces;
+            let quad = 2 * n * n * v1 + n3;
+            (
+                vec![hex_v, e, tri + quad, 2 * n3],
+                vec![
+                    (1, Interval, e),
+                    (2, Triangle, tri),
+                    (2, Quadrilateral, quad),
+                ],
+            )
+        }
+        BoxKind::Pyramid => {
+            let e = hex_e + 8 * n3;
+            let tri = 12 * n3;
+            (
+                vec![hex_v + n3, e, hex_f + tri, 6 * n3],
+                vec![
+                    (1, Interval, e),
+                    (2, Triangle, tri),
+                    (2, Quadrilateral, hex_f),
+                ],
+            )
+        }
+        BoxKind::Mixed => {
+            let split = n3.div_ceil(2);
+            let at_x0 = (n * n).div_ceil(2);
+            let e = hex_e + 8 * split + at_x0;
+            let tri = 12 * split + 3 * at_x0;
+            let quad = hex_f - at_x0;
+            let cells = n3 + 5 * split + at_x0;
+            (
+                vec![hex_v + split, e, tri + quad, cells],
+                vec![
+                    (1, Interval, e),
+                    (2, Triangle, tri),
+                    (2, Quadrilateral, quad),
+                ],
+            )
+        }
+        BoxKind::HexPrismPyramid => {
+            // m prism columns; `split` subcells with an even index sum outside them.
+            let m = n / 3;
+            let split = (m..n)
+                .flat_map(|i| (0..n * n).map(move |jk| i + jk / n + jk % n))
+                .filter(|s| s % 2 == 0)
+                .count();
+            let z_diagonals = m * n * v1;
+            let e = hex_e + z_diagonals + 8 * split;
+            let tri = 2 * z_diagonals + 12 * split;
+            let quad = hex_f - z_diagonals + m * n * n;
+            let cells = 2 * m * n * n + 6 * split + (n - m) * n * n - split;
+            (
+                vec![hex_v + split, e, tri + quad, cells],
+                vec![
+                    (1, Interval, e),
+                    (2, Triangle, tri),
+                    (2, Quadrilateral, quad),
+                ],
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};
@@ -358,21 +479,9 @@ mod tests {
     use super::super::HostMesh;
     use super::super::lattice::{PointGrid, SplitMix64};
     use super::{
-        cube_box, hex_prism_pyramid_box, interval_box, mixed_box, square_box, triangle_strip,
+        BoxKind as Kind, box_counts, cube_box, hex_prism_pyramid_box, interval_box, mixed_box,
+        square_box, triangle_strip,
     };
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Kind {
-        Interval,
-        Triangle,
-        Quadrilateral,
-        Tetrahedron,
-        Hexahedron,
-        Prism,
-        Pyramid,
-        Mixed,
-        HexPrismPyramid,
-    }
 
     const ALL: [Kind; 9] = [
         Kind::Interval,
@@ -405,103 +514,6 @@ mod tests {
             Kind::Interval => 1,
             Kind::Triangle | Kind::Quadrilateral => 2,
             _ => 3,
-        }
-    }
-
-    /// The closed-form counts of tetraloma/tests/common/mod.rs (`box_counts`): entities per
-    /// dimension, and (dimension, type, count) for dimensions 1..tdim.
-    fn box_counts(kind: Kind, n: usize) -> (Vec<usize>, Vec<(usize, CellType, usize)>) {
-        use CellType::{Interval, Quadrilateral, Triangle};
-        let v1 = n + 1;
-        let hex_v = v1 * v1 * v1;
-        let hex_e = 3 * n * v1 * v1;
-        let hex_f = 3 * n * n * v1;
-        let n3 = n * n * n;
-        match kind {
-            Kind::Interval => (vec![v1, n], vec![]),
-            Kind::Quadrilateral => {
-                let e = 2 * n * v1;
-                (vec![v1 * v1, e, n * n], vec![(1, Interval, e)])
-            }
-            Kind::Triangle => {
-                let e = 2 * n * v1 + n * n;
-                (vec![v1 * v1, e, 2 * n * n], vec![(1, Interval, e)])
-            }
-            Kind::Hexahedron => (
-                vec![hex_v, hex_e, hex_f, n3],
-                vec![(1, Interval, hex_e), (2, Quadrilateral, hex_f)],
-            ),
-            Kind::Tetrahedron => {
-                let e = hex_e + hex_f + n3;
-                let f = 2 * hex_f + 6 * n3;
-                (
-                    vec![hex_v, e, f, 6 * n3],
-                    vec![(1, Interval, e), (2, Triangle, f)],
-                )
-            }
-            Kind::Prism => {
-                let z_faces = n * n * v1;
-                let e = hex_e + z_faces;
-                let tri = 2 * z_faces;
-                let quad = 2 * n * n * v1 + n3;
-                (
-                    vec![hex_v, e, tri + quad, 2 * n3],
-                    vec![
-                        (1, Interval, e),
-                        (2, Triangle, tri),
-                        (2, Quadrilateral, quad),
-                    ],
-                )
-            }
-            Kind::Pyramid => {
-                let e = hex_e + 8 * n3;
-                let tri = 12 * n3;
-                (
-                    vec![hex_v + n3, e, hex_f + tri, 6 * n3],
-                    vec![
-                        (1, Interval, e),
-                        (2, Triangle, tri),
-                        (2, Quadrilateral, hex_f),
-                    ],
-                )
-            }
-            Kind::Mixed => {
-                let split = n3.div_ceil(2);
-                let at_x0 = (n * n).div_ceil(2);
-                let e = hex_e + 8 * split + at_x0;
-                let tri = 12 * split + 3 * at_x0;
-                let quad = hex_f - at_x0;
-                let cells = n3 + 5 * split + at_x0;
-                (
-                    vec![hex_v + split, e, tri + quad, cells],
-                    vec![
-                        (1, Interval, e),
-                        (2, Triangle, tri),
-                        (2, Quadrilateral, quad),
-                    ],
-                )
-            }
-            Kind::HexPrismPyramid => {
-                // m prism columns; `split` subcells with an even index sum outside them.
-                let m = n / 3;
-                let split = (m..n)
-                    .flat_map(|i| (0..n * n).map(move |jk| i + jk / n + jk % n))
-                    .filter(|s| s % 2 == 0)
-                    .count();
-                let z_diagonals = m * n * v1;
-                let e = hex_e + z_diagonals + 8 * split;
-                let tri = 2 * z_diagonals + 12 * split;
-                let quad = hex_f - z_diagonals + m * n * n;
-                let cells = 2 * m * n * n + 6 * split + (n - m) * n * n - split;
-                (
-                    vec![hex_v + split, e, tri + quad, cells],
-                    vec![
-                        (1, Interval, e),
-                        (2, Triangle, tri),
-                        (2, Quadrilateral, quad),
-                    ],
-                )
-            }
         }
     }
 
