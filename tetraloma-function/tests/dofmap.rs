@@ -11,8 +11,8 @@ use tetraloma_element::{BaseTransformation, Element, Family, Generator, Variant}
 use tetraloma_function::{Continuity, ElementFamily, FunctionSpace};
 use tetraloma_refcell::{num_sub_entities, sub_entity_types};
 use tetraloma_testing::{
-    BoxKind, HostMesh, ThreadComm, box_counts, cube_box, interval_box, mixed_box, mixed_surface,
-    square_box, test_client, with_permuted_vertices,
+    BoxMeshKind, HostMesh, ThreadComm, box_counts, cube_box, interval_box, mixed_box,
+    mixed_surface, square_box, test_client, with_permuted_vertices,
 };
 
 use crate::{ef, run_real};
@@ -116,19 +116,19 @@ fn cell_total_dofs_formula(family: Family, cell: CellType, p: usize) -> usize {
 
 type EntityCounts = Vec<(CellType, usize)>;
 
-fn counts_for_box(kind: BoxKind, n: usize) -> (EntityCounts, EntityCounts) {
+fn counts_for_box(kind: BoxMeshKind, n: usize) -> (EntityCounts, EntityCounts) {
     let (per_dim, per_type) = box_counts(kind, n);
     let mut lower = vec![(CellType::Point, per_dim[0])];
     lower.extend(per_type.into_iter().map(|(_, ct, c)| (ct, c)));
     let cells = match kind {
-        BoxKind::Interval => vec![(CellType::Interval, per_dim[1])],
-        BoxKind::Triangle => vec![(CellType::Triangle, per_dim[2])],
-        BoxKind::Quadrilateral => vec![(CellType::Quadrilateral, per_dim[2])],
-        BoxKind::Tetrahedron => vec![(CellType::Tetrahedron, per_dim[3])],
-        BoxKind::Hexahedron => vec![(CellType::Hexahedron, per_dim[3])],
-        BoxKind::Prism => vec![(CellType::Prism, per_dim[3])],
-        BoxKind::Pyramid => vec![(CellType::Pyramid, per_dim[3])],
-        BoxKind::Mixed => {
+        BoxMeshKind::Interval => vec![(CellType::Interval, per_dim[1])],
+        BoxMeshKind::Triangle => vec![(CellType::Triangle, per_dim[2])],
+        BoxMeshKind::Quadrilateral => vec![(CellType::Quadrilateral, per_dim[2])],
+        BoxMeshKind::Tetrahedron => vec![(CellType::Tetrahedron, per_dim[3])],
+        BoxMeshKind::Hexahedron => vec![(CellType::Hexahedron, per_dim[3])],
+        BoxMeshKind::Prism => vec![(CellType::Prism, per_dim[3])],
+        BoxMeshKind::Pyramid => vec![(CellType::Pyramid, per_dim[3])],
+        BoxMeshKind::Mixed => {
             let (n3, split, at_x0) = (n * n * n, (n * n * n).div_ceil(2), (n * n).div_ceil(2));
             let c = vec![
                 (CellType::Tetrahedron, 2 * at_x0),
@@ -138,7 +138,7 @@ fn counts_for_box(kind: BoxKind, n: usize) -> (EntityCounts, EntityCounts) {
             assert_eq!(c.iter().map(|&(_, k)| k).sum::<usize>(), per_dim[3]);
             c
         }
-        BoxKind::HexPrismPyramid => unreachable!(),
+        BoxMeshKind::HexPrismPyramid => unreachable!(),
     };
     (lower, cells)
 }
@@ -204,11 +204,11 @@ fn check_a1_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
 
 fn check_a1<F: Real>(client: &Client) {
     for n in 1..=3 {
-        let (l, c) = counts_for_box(BoxKind::Interval, n);
+        let (l, c) = counts_for_box(BoxMeshKind::Interval, n);
         check_a1_mesh::<F, D1, D1>(client, &interval_box(n, 1), &l, &c, true, false);
         for (cell, kind) in [
-            (Cell2::Triangle, BoxKind::Triangle),
-            (Cell2::Quadrilateral, BoxKind::Quadrilateral),
+            (Cell2::Triangle, BoxMeshKind::Triangle),
+            (Cell2::Quadrilateral, BoxMeshKind::Quadrilateral),
         ] {
             let (l, c) = counts_for_box(kind, n);
             check_a1_mesh::<F, D2, D2>(client, &square_box(cell, n, 1), &l, &c, true, true);
@@ -229,15 +229,15 @@ fn check_a1<F: Real>(client: &Client) {
             true,
         );
         for (cell, kind, gll, vec) in [
-            (Cell3::Tetrahedron, BoxKind::Tetrahedron, true, true),
-            (Cell3::Hexahedron, BoxKind::Hexahedron, true, true),
-            (Cell3::Prism, BoxKind::Prism, true, false),
-            (Cell3::Pyramid, BoxKind::Pyramid, false, false),
+            (Cell3::Tetrahedron, BoxMeshKind::Tetrahedron, true, true),
+            (Cell3::Hexahedron, BoxMeshKind::Hexahedron, true, true),
+            (Cell3::Prism, BoxMeshKind::Prism, true, false),
+            (Cell3::Pyramid, BoxMeshKind::Pyramid, false, false),
         ] {
             let (l, c) = counts_for_box(kind, n);
             check_a1_mesh::<F, D3, D3>(client, &cube_box(cell, n, 1), &l, &c, gll, vec);
         }
-        let (l, c) = counts_for_box(BoxKind::Mixed, n);
+        let (l, c) = counts_for_box(BoxMeshKind::Mixed, n);
         check_a1_mesh::<F, D3, D3>(client, &mixed_box(n, 1), &l, &c, false, false);
     }
 }

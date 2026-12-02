@@ -347,7 +347,7 @@ pub fn triangle_strip(num_cells: usize) -> HostMesh {
 /// The kind of structured box mesh produced by [`interval_box`], [`square_box`], [`cube_box`],
 /// [`mixed_box`] or [`hex_prism_pyramid_box`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BoxKind {
+pub enum BoxMeshKind {
     /// 1D interval box (`interval_box`).
     Interval,
     /// 2D triangle square box (`square_box(Cell2::Triangle, ..)`).
@@ -370,7 +370,7 @@ pub enum BoxKind {
 
 /// Closed-form entity counts of a structured box with `n` subcells per direction: entities per
 /// dimension `0..=tdim`, and `(dimension, type, count)` for intermediate dimensions `1..tdim`.
-pub fn box_counts(kind: BoxKind, n: usize) -> (Vec<usize>, Vec<(usize, CellType, usize)>) {
+pub fn box_counts(kind: BoxMeshKind, n: usize) -> (Vec<usize>, Vec<(usize, CellType, usize)>) {
     use CellType::{Interval, Quadrilateral, Triangle};
     let v1 = n + 1;
     let hex_v = v1 * v1 * v1;
@@ -378,20 +378,20 @@ pub fn box_counts(kind: BoxKind, n: usize) -> (Vec<usize>, Vec<(usize, CellType,
     let hex_f = 3 * n * n * v1;
     let n3 = n * n * n;
     match kind {
-        BoxKind::Interval => (vec![v1, n], vec![]),
-        BoxKind::Quadrilateral => {
+        BoxMeshKind::Interval => (vec![v1, n], vec![]),
+        BoxMeshKind::Quadrilateral => {
             let e = 2 * n * v1;
             (vec![v1 * v1, e, n * n], vec![(1, Interval, e)])
         }
-        BoxKind::Triangle => {
+        BoxMeshKind::Triangle => {
             let e = 2 * n * v1 + n * n;
             (vec![v1 * v1, e, 2 * n * n], vec![(1, Interval, e)])
         }
-        BoxKind::Hexahedron => (
+        BoxMeshKind::Hexahedron => (
             vec![hex_v, hex_e, hex_f, n3],
             vec![(1, Interval, hex_e), (2, Quadrilateral, hex_f)],
         ),
-        BoxKind::Tetrahedron => {
+        BoxMeshKind::Tetrahedron => {
             let e = hex_e + hex_f + n3;
             let f = 2 * hex_f + 6 * n3;
             (
@@ -399,7 +399,7 @@ pub fn box_counts(kind: BoxKind, n: usize) -> (Vec<usize>, Vec<(usize, CellType,
                 vec![(1, Interval, e), (2, Triangle, f)],
             )
         }
-        BoxKind::Prism => {
+        BoxMeshKind::Prism => {
             let z_faces = n * n * v1;
             let e = hex_e + z_faces;
             let tri = 2 * z_faces;
@@ -413,7 +413,7 @@ pub fn box_counts(kind: BoxKind, n: usize) -> (Vec<usize>, Vec<(usize, CellType,
                 ],
             )
         }
-        BoxKind::Pyramid => {
+        BoxMeshKind::Pyramid => {
             let e = hex_e + 8 * n3;
             let tri = 12 * n3;
             (
@@ -425,7 +425,7 @@ pub fn box_counts(kind: BoxKind, n: usize) -> (Vec<usize>, Vec<(usize, CellType,
                 ],
             )
         }
-        BoxKind::Mixed => {
+        BoxMeshKind::Mixed => {
             let split = n3.div_ceil(2);
             let at_x0 = (n * n).div_ceil(2);
             let e = hex_e + 8 * split + at_x0;
@@ -441,7 +441,7 @@ pub fn box_counts(kind: BoxKind, n: usize) -> (Vec<usize>, Vec<(usize, CellType,
                 ],
             )
         }
-        BoxKind::HexPrismPyramid => {
+        BoxMeshKind::HexPrismPyramid => {
             // m prism columns; `split` subcells with an even index sum outside them.
             let m = n / 3;
             let split = (m..n)
@@ -479,7 +479,7 @@ mod tests {
     use super::super::HostMesh;
     use super::super::lattice::{PointGrid, SplitMix64};
     use super::{
-        BoxKind as Kind, box_counts, cube_box, hex_prism_pyramid_box, interval_box, mixed_box,
+        BoxMeshKind as Kind, box_counts, cube_box, hex_prism_pyramid_box, interval_box, mixed_box,
         square_box, triangle_strip,
     };
 

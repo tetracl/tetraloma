@@ -30,7 +30,7 @@ pub mod reference;
 
 pub use facet_rule::with_permuted_vertices;
 pub use meshes::{
-    BoxKind, HostBlock, HostChunk, HostChunkBlock, HostMesh, HostTags, ball, book, box_counts,
+    BoxMeshKind, HostBlock, HostChunk, HostChunkBlock, HostMesh, HostTags, ball, book, box_counts,
     circle, cube_box, hemisphere, hex_prism_pyramid_box, interval_box, mixed_box, mixed_surface,
     mobius_strip, sphere, square_box, triangle_strip, y_junction,
 };
