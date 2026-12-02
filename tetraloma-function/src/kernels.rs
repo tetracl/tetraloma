@@ -1,6 +1,6 @@
-// Design: section 29, Listing F2; ADR-0071, ADR-0085.
+// Design: section 29, Listing F2; ADR-0071, ADR-0085. Stubbed in M14.T0b and implemented in M14.T5.
 //! Internal L-vector ↔ E-vector gather (`FunctionGather`) and accumulation (`FunctionAccumulate`)
-//! device kernels. Stubbed in M14.T0b and implemented in M14.T5.
+//! device kernels.
 
 use tetraloma_device::{DeviceBuffer, Real};
 use tetraloma_geometry::{DeviceGrid, QuadChunk};
@@ -164,21 +164,44 @@ mod tests {
 
         let (mut lhs, mut rhs) = ((0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0));
         for (b, (gch, ech)) in gu.blocks.iter().zip(&e_hosts).enumerate() {
-            let dim = space.dofmap(b).element.dim();
+            let dm = space.dofmap(b);
+            let dim = dm.element.dim();
+            let (dofs, ds) = (dm.dofs.data.to_host().unwrap(), dm.dofs.stride as usize);
+            let signs = dm
+                .signs
+                .as_ref()
+                .map(|s| (s.stride as usize, s.data.to_host().unwrap()));
             for (ch, eh) in gch.iter().zip(ech) {
                 let (gh, padded) = (
                     ch.data.to_host().unwrap(),
                     ch.num_cells.next_multiple_of(VECTOR_PAD),
                 );
-                for k in 0..dim * bs {
-                    for c in 0..ch.num_cells {
-                        let base = k * parts * padded + c;
-                        let (gi, ei) = if parts == 2 {
-                            (gh[base + padded].widen(), eh[base + padded].widen())
-                        } else {
-                            (0.0, 0.0)
-                        };
-                        acc_inner(&mut lhs, gh[base].widen(), gi, eh[base].widen(), ei);
+                for k in 0..dim {
+                    for comp in 0..bs {
+                        let kc = k * bs + comp;
+                        for c in 0..ch.num_cells {
+                            let gc = ch.first_cell + c;
+                            let dof = dofs[gc * ds + k] as usize;
+                            let neg = signs.as_ref().is_some_and(|(ss, sd)| {
+                                ((sd[gc * ss + k / 32] >> (k % 32)) & 1) != 0
+                            });
+                            let base = kc * parts * padded + c;
+                            for part in 0..parts {
+                                let raw = u_host[(dof * bs + comp) * parts + part].widen();
+                                let want = if neg { -raw } else { raw };
+                                let got = gh[base + part * padded].widen();
+                                assert!(
+                                    got.to_bits() == want.to_bits() || (got == 0.0 && want == 0.0),
+                                    "{what} b={b} c={gc} k={k} comp={comp} part={part}: gathered {got} != {want}"
+                                );
+                            }
+                            let (gi, ei) = if parts == 2 {
+                                (gh[base + padded].widen(), eh[base + padded].widen())
+                            } else {
+                                (0.0, 0.0)
+                            };
+                            acc_inner(&mut lhs, gh[base].widen(), gi, eh[base].widen(), ei);
+                        }
                     }
                 }
             }

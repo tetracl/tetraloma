@@ -3,12 +3,14 @@
 
 use cubecl::prelude::Client;
 use tetraloma::{
-    Cell2, Cell3, CellType, CoordinateElement, D1, D2, D3, DeviceGrid, Dim, EmbeddedIn, GridError,
-    Mesh, MeshBuilder, NodeFamily, Real, TopoDim,
+    Cell2, Cell3, CellType, Comm, CommDyn, CoordinateElement, D1, D2, D3, DeviceGrid, Dim,
+    EmbeddedIn, GhostMode, GridError, Mesh, MeshBuilder, NodeFamily, Real, TopoDim,
 };
 use tetraloma_element::{Family, MapType, Variant};
 use tetraloma_function::{Continuity, ElementFamily, FunctionSpace};
-use tetraloma_testing::{HostMesh, cube_box, interval_box, mixed_box, mixed_surface, square_box};
+use tetraloma_testing::{
+    HostMesh, ThreadComm, cube_box, interval_box, mixed_box, mixed_surface, square_box, test_client,
+};
 
 use crate::{ef, run_real};
 
@@ -235,14 +237,12 @@ fn discontinuous_space_needs_no_entities() {
     run_real!(check_a8);
 }
 
-fn check_geom_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
-    client: &Client,
-    host: &HostMesh,
+fn check_geom_on_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
+    m: &Mesh<F, TD, GD, C>,
     p: u32,
     nf: NodeFamily,
 ) {
-    let m: Mesh<F, TD, GD> = host.build(client).unwrap();
-    let sp = FunctionSpace::geometry(&m).unwrap();
+    let sp = FunctionSpace::geometry(m).unwrap();
     assert_eq!(
         (sp.block_shape(), sp.block_size(), sp.continuity()),
         (&[GD::N][..], GD::N, Continuity::Continuous)
@@ -289,6 +289,16 @@ fn check_geom_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
     }
 }
 
+fn check_geom_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
+    client: &Client,
+    host: &HostMesh,
+    p: u32,
+    nf: NodeFamily,
+) {
+    let m: Mesh<F, TD, GD> = host.build(client).unwrap();
+    check_geom_on_mesh(&m, p, nf);
+}
+
 fn check_a12<F: Real>(client: &Client) {
     for p in [1, 2, 3] {
         for nf in [NodeFamily::Equispaced, NodeFamily::Gll] {
@@ -301,6 +311,29 @@ fn check_a12<F: Real>(client: &Client) {
             check_geom_mesh::<F, D3, D3>(client, &f(cube_box(Cell3::Hexahedron, 1, p)), p, nf);
         }
         check_geom_mesh::<F, D3, D3>(client, &mixed_box(2, p), p, NodeFamily::Equispaced);
+    }
+    // Multi-rank check so non-empty `ghosts()` and `ghost_owners()` are compared against
+    // `node_index_map()`.
+    let tet2 = cube_box(Cell3::Tetrahedron, 2, 2);
+    for n_ranks in [2, 3, 4] {
+        let ghosts: usize = ThreadComm::run(n_ranks, |comm| {
+            let c = test_client();
+            let m = tet2
+                .chunk(comm.rank(), comm.size())
+                .builder::<F, D3, D3>(&c)
+                .unwrap()
+                .ghosts(GhostMode::SharedFacet)
+                .build_on(comm)
+                .unwrap();
+            check_geom_on_mesh(&m, 2, NodeFamily::Equispaced);
+            m.node_index_map().ghosts().len()
+        })
+        .into_iter()
+        .sum();
+        assert!(
+            ghosts > 0,
+            "n_ranks={n_ranks}: expected non-empty node ghosts"
+        );
     }
     // Mixed-degree mesh (P1 triangle + P2 quadrilateral) must return SpaceMismatch.
     let q2 = square_box(Cell2::Quadrilateral, 1, 2);
