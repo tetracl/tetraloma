@@ -55,15 +55,15 @@ pub enum KernelKind {
     /// The Newton iteration of the pull-back.
     PullBack,
     // ADR-0071, ADR-0085.
-    /// L-vector to E-vector gather of function coefficients with folded signs.
+    /// Gather of a function's coefficients into per-cell arrays, with orientation signs applied.
     FunctionGather,
-    /// Dense sub-entity DOF transformations on an E-vector.
+    /// Dense sub-entity basis transformations on per-cell coefficient arrays.
     DofTransform,
     /// Evaluation of real grid functions and their transpose against basis functions.
     FunctionEval,
     /// Evaluation of complex grid functions and their transpose against basis functions.
     FunctionEvalComplex,
-    /// E-vector to L-vector accumulation of function contributions in fixed order.
+    /// Fixed-order sum of per-cell contributions back into a function's coefficients.
     FunctionAccumulate,
     /// Interpolation of a function onto a space's degrees of freedom.
     Interpolate,
@@ -361,10 +361,11 @@ fn read_env(var: &str) -> Option<String> {
 /// The built-in performance settings of tetraloma's kernels: vector sizes, the tile width of
 /// fields at quadrature points, and the block size and threads of CPU launches.
 ///
-/// The values were chosen from benchmarks per [`KernelKind`], [`DeviceClass`] and scalar size,
-/// and are compiled into the library from the file `vector-policy.toml` of tetraloma-device.
-/// The environment variables `TETRALOMA_VECTOR_SIZE` and `TETRALOMA_QUAD_TILE` override them
-/// ([Compute devices](https://tetracl.github.io/tetraloma/devices.html#performance-settings)).
+/// The values for benchmarked families were chosen from benchmarks per [`KernelKind`],
+/// [`DeviceClass`] and scalar size, and are compiled into the library from the file
+/// `vector-policy.toml` of tetraloma-device; unbenchmarked families use the default settings until
+/// measured. The environment variables `TETRALOMA_VECTOR_SIZE` and `TETRALOMA_QUAD_TILE` override
+/// them ([Compute devices](https://tetracl.github.io/tetraloma/devices.html#performance-settings)).
 ///
 /// # Example
 ///
@@ -418,8 +419,8 @@ impl VectorPolicy {
 
     // From the M3s benchmarks, docs/perf/vectorization.md.
     /// The preferred vector size of the kernel family `kind` for scalars of `elem_bytes` bytes; 1
-    /// for scalar sizes the policy does not list. A [`LaunchPlan`](crate::LaunchPlan) may choose a
-    /// smaller one ([Compute
+    /// for kinds and scalar sizes the policy does not list (including function-space families until
+    /// they are measured). A [`LaunchPlan`](crate::LaunchPlan) may choose a smaller one ([Compute
     /// devices](https://tetracl.github.io/tetraloma/devices.html#performance-settings)).
     ///
     /// # Example
@@ -680,10 +681,12 @@ fn parse_sizes<T>(
 mod tests {
     use super::*;
 
-    /// M3s acceptance (bullet 4), for the two classes of ADR-0058: every kind and class has
-    /// `vector_size` and per-size `quad_tile` entries, and every CPU class `cpu_block` and
-    /// `cpu_units` entries; every numeric value is a power of two from 1 to 16, every `cpu_units`
-    /// value is `all` or `performance` (ADR-0017), and `Scalar` runs at vector size 1.
+    /// M3s acceptance (bullet 4), for the two classes of ADR-0058: every benchmarked kind and
+    /// class has `vector_size` and per-size `quad_tile` entries, and every CPU class `cpu_block`
+    /// and `cpu_units` entries; every numeric value is a power of two from 1 to 16, every
+    /// `cpu_units` value is `all` or `performance` (ADR-0017), and `Scalar` runs at vector size 1.
+    /// The six unbenchmarked function-space kinds are optional in `vector-policy.toml` and covered
+    /// by `unbenchmarked_function_kinds_default_and_plan` (ADR-0085).
     #[test]
     fn policy_covers_every_kind_and_class() {
         let table: toml::Table = POLICY_TOML.parse().unwrap();
@@ -916,6 +919,18 @@ mod tests {
             KernelKind::FunctionAccumulate,
             KernelKind::Interpolate,
         ];
+        // `ALL` is the disjoint union of `BENCHMARKED` and the six unbenchmarked function kinds.
+        let all_set: std::collections::HashSet<KernelKind> = KernelKind::ALL.into_iter().collect();
+        let bench_set: std::collections::HashSet<KernelKind> =
+            KernelKind::BENCHMARKED.into_iter().collect();
+        let fn_set: std::collections::HashSet<KernelKind> = function_kinds.into_iter().collect();
+        assert_eq!(all_set.len(), KernelKind::ALL.len());
+        assert_eq!(bench_set.len(), KernelKind::BENCHMARKED.len());
+        assert_eq!(fn_set.len(), function_kinds.len());
+        assert!(bench_set.is_disjoint(&fn_set));
+        assert_eq!(all_set.len(), bench_set.len() + fn_set.len());
+        assert!(bench_set.is_subset(&all_set) && fn_set.is_subset(&all_set));
+
         for class in DeviceClass::ALL {
             let policy = VectorPolicy::parse(POLICY_TOML, class).unwrap();
             for kind in function_kinds {
@@ -928,7 +943,7 @@ mod tests {
                     if class.is_cpu() {
                         assert_eq!(
                             policy.cpu_block_bytes(kind, bytes),
-                            Some(DEFAULT_CPU_BLOCK_BYTES),
+                            Some(16 << 10),
                             "{class:?} {kind:?} {bytes}"
                         );
                         assert_eq!(
@@ -945,42 +960,45 @@ mod tests {
         }
 
         // LaunchPlan and with_kind_vector_size work for every function kind.
+        // Inject max_vector_size >= 2 so the override check is never vacuous on a scalar-only device.
         let client = tetraloma_testing_base::test_client();
-        let max_v = client.properties().hardware.max_vector_size.min(VECTOR_PAD);
-        for kind in function_kinds {
-            let (plan, recorded) = testing::record_plans(|| {
-                testing::with_vector_size(VectorSizeOverride::Policy, || {
-                    crate::LaunchPlan::elementwise(&client, kind, 100, 4, VECTOR_PAD, 2)
-                })
-            });
-            let plan = plan.unwrap();
-            assert_eq!(plan.vector_size, 1, "{kind:?}");
-            assert_eq!(recorded.len(), 1);
-            assert_eq!(recorded[0].0, kind);
+        let mut props = client.properties().clone();
+        props.hardware.max_vector_size = props.hardware.max_vector_size.max(2);
+        testing::with_properties(props, || {
+            for kind in function_kinds {
+                let (plan, recorded) = testing::record_plans(|| {
+                    testing::with_vector_size(VectorSizeOverride::Policy, || {
+                        crate::LaunchPlan::elementwise(&client, kind, 100, 4, VECTOR_PAD, 2)
+                    })
+                });
+                let plan = plan.unwrap();
+                assert_eq!(plan.vector_size, 1, "{kind:?}");
+                assert_eq!(recorded.len(), 1);
+                assert_eq!(recorded[0].0, kind);
 
-            let want_v = 2.min(max_v);
-            let overridden = testing::with_vector_size(VectorSizeOverride::Policy, || {
-                testing::with_kind_vector_size(kind, VectorSizeOverride::Fixed(want_v), || {
-                    crate::LaunchPlan::elementwise(&client, kind, 100, 4, VECTOR_PAD, 2)
+                let overridden = testing::with_vector_size(VectorSizeOverride::Policy, || {
+                    testing::with_kind_vector_size(kind, VectorSizeOverride::Fixed(2), || {
+                        crate::LaunchPlan::elementwise(&client, kind, 100, 4, VECTOR_PAD, 2)
+                    })
                 })
-            })
-            .unwrap();
-            assert_eq!(overridden.vector_size, want_v, "{kind:?}");
+                .unwrap();
+                assert_eq!(overridden.vector_size, 2, "{kind:?}");
 
-            // Overriding one function kind does not affect another.
-            let other = if kind == KernelKind::FunctionGather {
-                KernelKind::FunctionAccumulate
-            } else {
-                KernelKind::FunctionGather
-            };
-            let unaffected = testing::with_vector_size(VectorSizeOverride::Policy, || {
-                testing::with_kind_vector_size(kind, VectorSizeOverride::Fixed(want_v), || {
-                    crate::LaunchPlan::elementwise(&client, other, 100, 4, VECTOR_PAD, 2)
+                // Overriding one function kind does not affect another.
+                let other = if kind == KernelKind::FunctionGather {
+                    KernelKind::FunctionAccumulate
+                } else {
+                    KernelKind::FunctionGather
+                };
+                let unaffected = testing::with_vector_size(VectorSizeOverride::Policy, || {
+                    testing::with_kind_vector_size(kind, VectorSizeOverride::Fixed(2), || {
+                        crate::LaunchPlan::elementwise(&client, other, 100, 4, VECTOR_PAD, 2)
+                    })
                 })
-            })
-            .unwrap();
-            assert_eq!(unaffected.vector_size, 1, "{kind:?} vs {other:?}");
-        }
+                .unwrap();
+                assert_eq!(unaffected.vector_size, 1, "{kind:?} vs {other:?}");
+            }
+        });
 
         // Optional entries in TOML are parsed when valid and rejected when malformed.
         let base = uniform_toml();
