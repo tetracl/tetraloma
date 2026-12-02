@@ -261,6 +261,21 @@ pub enum GridError {
         /// The name of the cell type given.
         found: &'static str,
     },
+    // Design: sections 7 and 28; ADR-0074, ADR-0085.
+    /// The combination of finite-element family, cell type, degree and variant is not offered.
+    UnsupportedElement {
+        /// The name of the finite-element family.
+        family: &'static str,
+        /// The name of the cell type.
+        cell: &'static str,
+        /// The polyset superdegree asked for.
+        degree: u32,
+        /// The name of the element variant.
+        variant: &'static str,
+    },
+    // Design: sections 7 and 28; ADR-0074, ADR-0085.
+    /// Two function-space settings or arguments are incompatible; the payload says why.
+    SpaceMismatch(&'static str),
 }
 
 impl fmt::Display for GridError {
@@ -366,6 +381,16 @@ impl fmt::Display for GridError {
             GridError::CellMismatch { expected, found } => {
                 write!(f, "cell mismatch: expected {expected}, found {found}")
             }
+            GridError::UnsupportedElement {
+                family,
+                cell,
+                degree,
+                variant,
+            } => write!(
+                f,
+                "unsupported element: {family} of degree {degree} ({variant}) on {cell} cells"
+            ),
+            GridError::SpaceMismatch(reason) => write!(f, "space mismatch: {reason}"),
         }
     }
 }
@@ -458,6 +483,29 @@ impl From<ParallelError> for GridError {
 #[cfg(test)]
 mod tests {
     use super::GridError;
+
+    /// The `Display` lines of the M14 variants (ADR-0074, ADR-0085).
+    #[test]
+    fn m14_variants_display() {
+        let cases = [
+            (
+                GridError::UnsupportedElement {
+                    family: "Lagrange",
+                    cell: "Pyramid",
+                    degree: 2,
+                    variant: "Nodal(Gll)",
+                },
+                "unsupported element: Lagrange of degree 2 (Nodal(Gll)) on Pyramid cells",
+            ),
+            (
+                GridError::SpaceMismatch("Legendre Lagrange requires Discontinuous"),
+                "space mismatch: Legendre Lagrange requires Discontinuous",
+            ),
+        ];
+        for (e, want) in cases {
+            assert_eq!(e.to_string(), want);
+        }
+    }
 
     /// The `Display` lines of the M13 variants (ADR-0081).
     #[test]
