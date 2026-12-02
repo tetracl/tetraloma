@@ -48,3 +48,13 @@ pub use crate::{
     Result, ReverseOp, ScatterNumeric, Scatterer, Serial, SurfaceMesh, TagRegistry, TopoDim,
     Transport, VolumeMesh, VtkWriter, gmsh, local_gpu_index, vtk, with_mesh,
 };
+// Added to prelude and unhidden in M14.T1, T4b and T6 (ADR-0085).
+#[doc(hidden)]
+pub use crate::GridFunction;
+#[doc(hidden)]
+pub use crate::{
+    Continuity, Element, ElementFamily, ElementKey, FacetPointSet, Family, FieldScalar, MapType,
+    PointSet, Variant,
+};
+#[doc(hidden)]
+pub use crate::{DofMap, FunctionSpace};

@@ -121,9 +121,21 @@ pub use tetraloma_comm::{
     Comm, CommDyn, CommError, CommExt, CommScalar, DType, Neighbourhood, Serial, local_gpu_index,
 };
 pub use tetraloma_device::{DeviceBuffer, DeviceCsr, DeviceError, DeviceStrided, Real, VECTOR_PAD};
+// Re-exports of FieldScalar, tetraloma-element and tetraloma-function; unhidden in M14.T1, T4b and T6.
 pub use tetraloma_dims::{
     Cell1, Cell2, Cell3, CellType, Codim0, Codim1, D0, D1, D2, D3, Dim, EmbeddedIn, TopoDim,
 };
+#[doc(hidden)]
+pub use tetraloma_element::{
+    BaseTransformation, Element, ElementError, ElementKey, ElementTabulation, Factor1d, Family,
+    Generator, MapType, TensorFactors, TransformationKind, Variant,
+};
+#[doc(hidden)]
+pub use tetraloma_function::GridFunction;
+#[doc(hidden)]
+pub use tetraloma_function::{Continuity, ElementFamily, FieldScalar};
+#[doc(hidden)]
+pub use tetraloma_function::{DofMap, FunctionSpace};
 pub use tetraloma_geometry::{
     BlockFields, CellPoints, CoordinateElement, DeviceGrid, EVector, FacetPointSet, FacetQuadRule,
     FieldShape, GeomLayout, GeometryBlock, JacShape, NodeFamily, OrientationRule, PinvShape,

@@ -4409,6 +4409,8 @@ dependencies = [
  "tetraloma-comm",
  "tetraloma-device",
  "tetraloma-dims",
+ "tetraloma-element",
+ "tetraloma-function",
  "tetraloma-geometry",
  "tetraloma-io",
  "tetraloma-parallel",
@@ -4491,6 +4493,7 @@ dependencies = [
  "mpi",
  "tetraloma",
  "tetraloma-element",
+ "tetraloma-function",
  "tetraloma-refcell",
  "tetraloma-testing",
 ]
@@ -4503,6 +4506,25 @@ dependencies = [
  "tetraloma-device",
  "tetraloma-parallel",
  "tetraloma-testing-base",
+]
+
+[[package]]
+name = "tetraloma-function"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "cubecl",
+ "num-complex 0.4.6",
+ "proptest",
+ "tetraloma",
+ "tetraloma-device",
+ "tetraloma-dims",
+ "tetraloma-element",
+ "tetraloma-geometry",
+ "tetraloma-parallel",
+ "tetraloma-refcell",
+ "tetraloma-testing",
+ "tetraloma-topology",
 ]
 
 [[package]]
@@ -4596,6 +4618,7 @@ dependencies = [
  "tetraloma",
  "tetraloma-device",
  "tetraloma-dims",
+ "tetraloma-function",
  "tetraloma-geometry",
  "tetraloma-refcell",
  "tetraloma-testing-base",
