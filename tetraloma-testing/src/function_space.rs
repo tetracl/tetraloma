@@ -3,20 +3,20 @@
 //! `tetraloma-function/tests/parallel.rs` runs these checks on [`ThreadComm`](crate::ThreadComm)
 //! (1–4 ranks); `tetraloma-mpi-tests` runs them on `Mpi` (targets `function_space_bijection`,
 //! `function_space_count_invariance`, `function_space_ghosts`, `function_space_writers` and
-//! `function_complex_halo`).
+//! `function_complex_halo`, registered in M14.T4b and M14.T6).
 
 use cubecl::prelude::Client;
 use num_complex::Complex;
 use tetraloma::{
     BaseTransformation, Cell2, Cell3, CellType, Comm, CommExt, ConnKey, Connectivity, D2, D3,
-    DeviceBuffer, DeviceGrid, Dim, Element, EmbeddedIn, Family, Generator, GhostMode, IndexMap,
-    Mesh, NodeFamily, Real, Serial, TopoDim, Variant,
+    DeviceBuffer, DeviceGrid, DeviceStrided, Dim, Element, EmbeddedIn, Family, Generator,
+    GhostMode, IndexMap, Mesh, NodeFamily, Real, Serial, TopoDim, Variant,
 };
 use tetraloma_function::{Continuity, ElementFamily, FieldScalar, FunctionSpace, GridFunction};
 use tetraloma_refcell::{num_sub_entities, sub_entity_types};
 
 use crate::parallel::{self, ClientKey, SerialCache, client_key, decode_ids, entity_rows};
-use crate::{HostMesh, cube_box, mixed_box, square_box, supports};
+use crate::{HostMesh, cube_box, mixed_box, mixed_surface, square_box, supports};
 
 type DofEntityKey = (u8, Vec<i64>, u32);
 type StridedHost = (usize, Vec<u32>);
@@ -26,8 +26,11 @@ const SHARED_MODES: [GhostMode; 2] = [
     GhostMode::SharedVertex { layers: 1 },
 ];
 const BIJ_MODES: [GhostMode; 2] = [GhostMode::SharedFacet, GhostMode::None];
-
 static SERIAL_COUNTS: SerialCache<(ClientKey, usize, &'static str), Vec<u64>> = SerialCache::new();
+
+fn dl(s: &DeviceStrided<u32>) -> StridedHost {
+    (s.stride as usize, s.data.to_host().unwrap())
+}
 
 struct MeshMeta {
     vert_ids: Vec<i64>,
@@ -38,39 +41,27 @@ struct MeshMeta {
 }
 
 impl MeshMeta {
-    fn of<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
-        mesh: &Mesh<F, TD, GD, C>,
-    ) -> Self {
-        let host_s =
-            |s: &tetraloma::DeviceStrided<u32>| (s.stride as usize, s.data.to_host().unwrap());
-        let vert_ids = decode_ids(&mesh.vertex_origin_ids().to_host().unwrap());
-        let ent_rows = (1..=TD::N).map(|d| entity_rows(mesh, d).unwrap()).collect();
+    fn of<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(m: &Mesh<F, TD, GD, C>) -> Self {
         let down = (1..TD::N)
             .map(|d| {
                 let k = ConnKey {
                     from: TD::N as u8,
                     to: d as u8,
                 };
-                match mesh.connectivity(k).unwrap() {
-                    Connectivity::Downward(dr) => dr.iter().map(host_s).collect(),
-                    _ => unreachable!(),
-                }
+                let Connectivity::Downward(dr) = m.connectivity(k).unwrap() else {
+                    unreachable!()
+                };
+                dr.iter().map(dl).collect()
             })
             .collect();
-        let perms = (0..mesh.cell_blocks().len())
-            .map(|b| mesh.permutation_info(b).unwrap().to_host().unwrap())
-            .collect();
-        let cb_verts = mesh
-            .cell_blocks()
-            .iter()
-            .map(|cb| host_s(&cb.vertices))
-            .collect();
         Self {
-            vert_ids,
-            ent_rows,
+            vert_ids: decode_ids(&m.vertex_origin_ids().to_host().unwrap()),
+            ent_rows: (1..=TD::N).map(|d| entity_rows(m, d).unwrap()).collect(),
             down,
-            perms,
-            cb_verts,
+            perms: (0..m.cell_blocks().len())
+                .map(|b| m.permutation_info(b).unwrap().to_host().unwrap())
+                .collect(),
+            cb_verts: m.cell_blocks().iter().map(|cb| dl(&cb.vertices)).collect(),
         }
     }
 }
@@ -92,15 +83,15 @@ fn space_cases(has_vec: bool) -> Vec<(ElementFamily, Continuity)> {
             (Family::RaviartThomas, Variant::Legendre),
         ]);
     }
-    let mut out = Vec::with_capacity(fams.len() * 6);
-    for (fam, var) in fams {
-        for p in 1..=3 {
-            for cont in [Continuity::Continuous, Continuity::Discontinuous] {
-                out.push((ef(fam, p, var), cont));
-            }
-        }
-    }
-    out
+    fams.into_iter()
+        .flat_map(|(f, v)| {
+            (1..=3).flat_map(move |p| {
+                [Continuity::Continuous, Continuity::Discontinuous]
+                    .into_iter()
+                    .map(move |c| (ef(f, p, v), c))
+            })
+        })
+        .collect()
 }
 
 fn build_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
@@ -109,7 +100,7 @@ fn build_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
     host: &HostMesh,
     ghosts: GhostMode,
 ) -> Mesh<F, TD, GD, C> {
-    let mut mesh = host
+    let mut m = host
         .chunk(comm.rank(), comm.size())
         .builder::<F, TD, GD>(client)
         .unwrap()
@@ -117,9 +108,9 @@ fn build_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
         .build_on(comm.clone())
         .unwrap();
     for d in 1..TD::N {
-        mesh.create_entities(d).unwrap();
+        m.create_entities(d).unwrap();
     }
-    mesh
+    m
 }
 
 fn global_of(im: &IndexMap, local: u32) -> i64 {
@@ -183,22 +174,24 @@ fn compose_perm(
 
 macro_rules! run_all_meshes {
     ($comm:expr, $client:expr, $fn:ident) => {{
-        let meshes2 = [
+        let m2 = [
             ("tri_box", square_box(Cell2::Triangle, 3, 1)),
             ("quad_box", square_box(Cell2::Quadrilateral, 3, 1)),
         ];
-        let meshes3 = [
+        let ms = mixed_surface(1, 1);
+        let m3 = [
             ("tet_box", cube_box(Cell3::Tetrahedron, 2, 1), true),
             ("hex_box", cube_box(Cell3::Hexahedron, 2, 1), true),
             ("mixed_box", mixed_box(2, 1), false),
         ];
         macro_rules! run_f {
             ($f:ty) => {
-                for (name, host) in &meshes2 {
-                    $fn::<$f, D2, D2, _>($comm, $client, name, host, true);
+                for (name, h) in &m2 {
+                    $fn::<$f, D2, D2, _>($comm, $client, name, h, true);
                 }
-                for (name, host, has_vec) in &meshes3 {
-                    $fn::<$f, D3, D3, _>($comm, $client, name, host, *has_vec);
+                $fn::<$f, D2, D3, _>($comm, $client, "mixed_surface", &ms, true);
+                for (name, h, v) in &m3 {
+                    $fn::<$f, D3, D3, _>($comm, $client, name, h, *v);
                 }
             };
         }
@@ -216,33 +209,40 @@ fn check_bijection_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>
     host: &HostMesh,
     has_vec: bool,
 ) {
-    let cases = space_cases(has_vec);
     for ghosts in BIJ_MODES {
         let mesh = build_mesh::<F, TD, GD, C>(comm, client, host, ghosts);
-        for &(fam, cont) in &cases {
+        for (fam, cont) in space_cases(has_vec) {
             let ctx = format!("{name} {ghosts:?} {fam:?} {cont:?} r{}", comm.rank());
             let sp = FunctionSpace::new(&mesh, fam, cont, &[]).unwrap();
             let im = sp.index_map();
-            let n = sp.num_global_dofs() as i64;
+            let (n, (begin, end)) = (sp.num_global_dofs() as i64, im.owned_range());
             assert_eq!(
                 (im.size_global(), comm.min(n), comm.max(n)),
                 (n, n, n),
                 "{ctx}"
             );
-            let (begin, end) = im.owned_range();
-            assert!(0 <= begin && begin <= end && end <= n, "{ctx}");
-            assert_eq!((end - begin) as usize, im.num_owned(), "{ctx}");
-            assert!(im.ghosts().iter().all(|&g| 0 <= g && g < n), "{ctx}");
+            assert!(
+                0 <= begin && begin <= end && end <= n && (end - begin) as usize == im.num_owned(),
+                "{ctx}"
+            );
+            let mut gsorted = im.ghosts().to_vec();
+            gsorted.sort_unstable();
+            gsorted.dedup();
+            assert_eq!(gsorted.len(), im.ghosts().len(), "{ctx}: dup ghosts");
+            assert!(
+                im.ghosts()
+                    .iter()
+                    .all(|&g| (0..begin).contains(&g) || (end..n).contains(&g)),
+                "{ctx}"
+            );
 
             let mut refs = Vec::new();
             for (b, cb) in mesh.cell_blocks().iter().enumerate() {
                 let dm = sp.dofmap(b);
-                let (dim, ds) = (dm.element.dim(), dm.dofs.stride as usize);
-                assert!(ds >= dim, "{ctx}: b={b}");
-                let dofs = dm.dofs.data.to_host().unwrap();
+                let (dim, (ds, dofs)) = (dm.element.dim(), dl(&dm.dofs));
+                assert!(ds >= dim, "{ctx}");
                 for c in 0..cb.index_map.num_local() {
-                    for slot in 0..dim {
-                        let local = dofs[c * ds + slot];
+                    for &local in &dofs[c * ds..c * ds + dim] {
                         assert!((local as usize) < im.num_local(), "{ctx}");
                         let g = global_of(im, local);
                         assert!(0 <= g && g < n, "{ctx}");
@@ -252,10 +252,10 @@ fn check_bijection_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>
             }
             refs.sort_unstable();
             refs.dedup();
-            let raw_ranges = parallel::gather_to_root(comm, &[begin, end]).unwrap();
+            let raw = parallel::gather_to_root(comm, &[begin, end]).unwrap();
             let mut all_refs = parallel::gather_to_root(comm, &refs).unwrap();
             if comm.rank() == 0 {
-                let mut ranges: Vec<_> = raw_ranges
+                let mut ranges: Vec<_> = raw
                     .as_chunks::<2>()
                     .0
                     .iter()
@@ -263,11 +263,14 @@ fn check_bijection_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>
                     .collect();
                 assert_eq!(ranges.len(), comm.size(), "{ctx}");
                 ranges.sort_unstable();
-                let end_all = ranges.into_iter().fold(0i64, |cur, (b, e)| {
-                    assert_eq!(b, cur, "{ctx}: ({b}, {e})");
-                    e
-                });
-                assert_eq!(end_all, n, "{ctx}");
+                assert_eq!(
+                    ranges.into_iter().fold(0i64, |cur, (b, e)| {
+                        assert_eq!(b, cur, "{ctx}");
+                        e
+                    }),
+                    n,
+                    "{ctx}"
+                );
                 all_refs.sort_unstable();
                 all_refs.dedup();
                 assert_eq!(all_refs.len() as i64, n, "{ctx}");
@@ -283,8 +286,8 @@ fn check_bijection_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>
     }
 }
 
-/// M14 A2: verifies owned global DOF ranges partition `[0, N)` without gaps or overlaps, every
-/// local DOF maps into `[0, N)`, and the distinct referenced global DOF numbers equal `[0, N)`.
+/// M14 A2: verifies owned global DOF ranges partition `[0, N)` without gaps or overlaps, each
+/// rank's local-to-global map is injective into `[0, N)`, and distinct referenced DOFs equal `[0, N)`.
 pub fn check_bijection<C: Comm>(comm: &C, client: &Client) {
     run_all_meshes!(comm, client, check_bijection_mesh);
 }
@@ -304,16 +307,15 @@ fn check_count_invariance_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C
             .map(|&(f, c)| FunctionSpace::new(&s, f, c, &[]).unwrap().num_global_dofs())
             .collect()
     });
-    let serial_counts = cell.get().unwrap();
+    let serial = cell.get().unwrap();
     for ghosts in BIJ_MODES {
         let mesh = build_mesh::<F, TD, GD, C>(comm, client, host, ghosts);
-        for (&(fam, cont), &want) in cases.iter().zip(serial_counts.iter()) {
-            let ctx = format!("{name} {ghosts:?} {fam:?} {cont:?} r{}", comm.rank());
+        for (&(fam, cont), &want) in cases.iter().zip(serial.iter()) {
             let sp = FunctionSpace::new(&mesh, fam, cont, &[]).unwrap();
             assert_eq!(
                 (sp.num_global_dofs(), sp.index_map().size_global() as u64),
                 (want, want),
-                "{ctx}"
+                "{name} {fam:?}"
             );
         }
     }
@@ -341,27 +343,20 @@ fn collect_dof_entities<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>
     for (b, cb) in mesh.cell_blocks().iter().enumerate() {
         let dm = sp.dofmap(b);
         let (el, n_cells, cell_ty) = (&dm.element, cb.index_map.num_local(), cb.cell.into());
-        let (dofs, ds) = (dm.dofs.data.to_host().unwrap(), dm.dofs.stride as usize);
+        let (ds, dofs) = dl(&dm.dofs);
         if cont == Continuity::Discontinuous {
             for c in 0..n_cells {
-                let verts = &mm.ent_rows[TD::N - 1][cell_flat + c];
-                for slot in 0..el.dim() {
-                    rec(
-                        dofs[c * ds + slot] as usize,
-                        (TD::N as u8, verts.clone(), slot as u32),
-                    );
+                let v = &mm.ent_rows[TD::N - 1][cell_flat + c];
+                for (slot, &d) in dofs[c * ds..c * ds + el.dim()].iter().enumerate() {
+                    rec(d as usize, (TD::N as u8, v.clone(), slot as u32));
                 }
             }
         } else {
             let (vs, ref vdata) = mm.cb_verts[b];
             for (le, _) in sub_entity_types(cell_ty, 0).iter().enumerate() {
-                let slots = el.entity_dofs(0, le);
-                if slots.is_empty() {
-                    continue;
-                }
                 for c in 0..n_cells {
                     let v = mm.vert_ids[vdata[c * vs + le] as usize];
-                    for (i, &slot) in slots.iter().enumerate() {
+                    for (i, &slot) in el.entity_dofs(0, le).iter().enumerate() {
                         rec(dofs[c * ds + slot] as usize, (0, vec![v], i as u32));
                     }
                 }
@@ -374,27 +369,21 @@ fn collect_dof_entities<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>
                         continue;
                     }
                     for c in 0..n_cells {
-                        let verts = &mm.ent_rows[d - 1][ddata[c * st + le] as usize];
+                        let v = &mm.ent_rows[d - 1][ddata[c * st + le] as usize];
                         let perm = compose_perm(el, d, e_ty, mm.perms[b][c], le, slots.len());
                         for (i, &slot) in slots.iter().enumerate() {
-                            rec(
-                                dofs[c * ds + slot] as usize,
-                                (d as u8, verts.clone(), perm[i]),
-                            );
+                            rec(dofs[c * ds + slot] as usize, (d as u8, v.clone(), perm[i]));
                         }
                     }
                 }
             }
-            let cell_slots = el.entity_dofs(TD::N, 0);
-            if !cell_slots.is_empty() {
-                for c in 0..n_cells {
-                    let verts = &mm.ent_rows[TD::N - 1][cell_flat + c];
-                    for (i, &slot) in cell_slots.iter().enumerate() {
-                        rec(
-                            dofs[c * ds + slot] as usize,
-                            (TD::N as u8, verts.clone(), i as u32),
-                        );
-                    }
+            for c in 0..n_cells {
+                let v = &mm.ent_rows[TD::N - 1][cell_flat + c];
+                for (i, &slot) in el.entity_dofs(TD::N, 0).iter().enumerate() {
+                    rec(
+                        dofs[c * ds + slot] as usize,
+                        (TD::N as u8, v.clone(), i as u32),
+                    );
                 }
             }
         }
@@ -412,70 +401,63 @@ fn check_ghosts_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
     host: &HostMesh,
     has_vec: bool,
 ) {
-    let cases = space_cases(has_vec);
     for ghosts in SHARED_MODES {
         let mesh = build_mesh::<F, TD, GD, C>(comm, client, host, ghosts);
         let mm = MeshMeta::of(&mesh);
-        for &(fam, cont) in &cases {
+        for (fam, cont) in space_cases(has_vec) {
             let ctx = format!("{name} {ghosts:?} {fam:?} {cont:?} r{}", comm.rank());
             let sp = FunctionSpace::new(&mesh, fam, cont, &[]).unwrap();
             let im = sp.index_map();
             let (owned, local, (begin, end)) = (im.num_owned(), im.num_local(), im.owned_range());
+            let total_ghosts = comm.sum(im.ghosts().len() as u64);
             if comm.size() > 1 {
-                assert!(comm.sum(im.ghosts().len() as u64) > 0, "{ctx}: no ghosts");
+                assert!(total_ghosts > 0, "{ctx}: no ghosts");
             }
 
-            // Forward u32 scatter through IndexMap::scatterer(client, 1).
             let mut host_ids = vec![u32::MAX; local];
-            for (i, s) in host_ids.iter_mut().enumerate().take(owned) {
+            for (i, s) in host_ids[..owned].iter_mut().enumerate() {
                 *s = u32::try_from(begin + i as i64).unwrap();
             }
             let mut buf = DeviceBuffer::from_host(client, &host_ids).unwrap();
             im.scatterer(client, 1).unwrap().forward(&mut buf).unwrap();
-            let scattered = buf.to_host().unwrap();
-            for (i, &got) in scattered.iter().enumerate().take(owned) {
-                assert_eq!(i64::from(got), begin + i as i64, "{ctx}: owned {i}");
+            let got = buf.to_host().unwrap();
+            for (i, &v) in got[..owned].iter().enumerate() {
+                assert_eq!(i64::from(v), begin + i as i64, "{ctx}");
             }
             for (g, &want) in im.ghosts().iter().enumerate() {
-                assert_eq!(i64::from(scattered[owned + g]), want, "{ctx}: ghost {g}");
+                assert_eq!(i64::from(got[owned + g]), want, "{ctx}");
             }
 
-            // Verify each ghost against its owner by canonical entity vertex origin ids and DOF.
             let meta = collect_dof_entities(&mesh, &sp, cont, &mm, &ctx);
-            let mut by_owner: Vec<Vec<i64>> = vec![Vec::new(); comm.size()];
+            let mut by_owner = vec![Vec::<i64>::new(); comm.size()];
             for (g, (&gid, &owner)) in im.ghosts().iter().zip(im.ghost_owners()).enumerate() {
-                let owner_u = usize::try_from(owner).unwrap();
-                assert!(owner_u < comm.size() && owner_u != comm.rank(), "{ctx}");
+                let u = usize::try_from(owner).unwrap();
+                assert!(u < comm.size() && u != comm.rank(), "{ctx}");
                 let (d, ref verts, sub_idx) = meta[owned + g];
-                by_owner[owner_u].extend([
-                    gid,
-                    i64::from(d),
-                    i64::from(sub_idx),
-                    verts.len() as i64,
-                ]);
-                by_owner[owner_u].extend_from_slice(verts);
+                by_owner[u].extend([gid, i64::from(d), i64::from(sub_idx), verts.len() as i64]);
+                by_owner[u].extend_from_slice(verts);
             }
-            let counts: Vec<usize> = by_owner.iter().map(Vec::len).collect();
+            let counts: Vec<_> = by_owner.iter().map(Vec::len).collect();
             let (recv, _) = comm.all_to_all_v(&by_owner.concat(), &counts).unwrap();
-            let mut pos = 0;
+            let (mut pos, mut n_recv) = (0usize, 0u64);
             while pos < recv.len() {
-                let (gid, d, sub_idx, n_v) = (
+                let (gid, d, sub, nv) = (
                     recv[pos],
                     recv[pos + 1] as u8,
                     recv[pos + 2] as u32,
                     recv[pos + 3] as usize,
                 );
-                let verts = &recv[pos + 4..pos + 4 + n_v];
-                pos += 4 + n_v;
-                assert!(begin <= gid && gid < end, "{ctx}: gid {gid}");
-                let (od, ref overts, osub) = meta[(gid - begin) as usize];
+                let verts = &recv[pos + 4..pos + 4 + nv];
+                (pos, n_recv) = (pos + 4 + nv, n_recv + 1);
+                assert!(begin <= gid && gid < end, "{ctx}");
+                let (od, ref ov, osub) = meta[(gid - begin) as usize];
                 assert_eq!(
-                    (od, overts.as_slice(), osub),
-                    (d, verts, sub_idx),
+                    (od, ov.as_slice(), osub),
+                    (d, verts, sub),
                     "{ctx}: gid {gid}"
                 );
             }
-            assert_eq!(pos, recv.len(), "{ctx}");
+            assert_eq!(comm.sum(n_recv), total_ghosts, "{ctx}: record count");
         }
     }
 }
@@ -493,10 +475,9 @@ fn check_writers_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
     host: &HostMesh,
     has_vec: bool,
 ) {
-    let cases = space_cases(has_vec);
     for ghosts in SHARED_MODES {
         let mesh = build_mesh::<F, TD, GD, C>(comm, client, host, ghosts);
-        for &(fam, cont) in &cases {
+        for (fam, cont) in space_cases(has_vec) {
             let ctx = format!("{name} {ghosts:?} {fam:?} {cont:?} r{}", comm.rank());
             let sp = FunctionSpace::new(&mesh, fam, cont, &[]).unwrap();
             let (num_owned, num_local) = (sp.index_map().num_owned(), sp.index_map().num_local());
@@ -510,22 +491,19 @@ fn check_writers_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
                     cb.index_map.num_local(),
                     cb.index_map.num_owned(),
                 );
-                let (dofs, ds) = (dm.dofs.data.to_host().unwrap(), dm.dofs.stride as usize);
-                let (writers, ws) = (
-                    dm.writers.data.to_host().unwrap(),
-                    dm.writers.stride as usize,
-                );
-                assert_eq!(ws, dim.div_ceil(32), "{ctx}: b={b}");
+                let ((ds, dofs), (ws, writers)) = (dl(&dm.dofs), dl(&dm.writers));
+                assert_eq!(ws, dim.div_ceil(32), "{ctx}");
                 if dim % 32 != 0 {
                     let mask = !((1u32 << (dim % 32)) - 1);
-                    for c in 0..n_cells {
-                        assert_eq!(writers[c * ws + ws - 1] & mask, 0, "{ctx}: b={b} c={c}");
-                    }
+                    assert!(
+                        (0..n_cells).all(|c| writers[c * ws + ws - 1] & mask == 0),
+                        "{ctx}"
+                    );
                 }
                 for c in 0..n_cells {
                     let is_ghost = c >= n_owned;
-                    for slot in 0..dim {
-                        let dof = dofs[c * ds + slot] as usize;
+                    for (slot, &dof_u) in dofs[c * ds..c * ds + dim].iter().enumerate() {
+                        let dof = dof_u as usize;
                         assert!(dof < num_local, "{ctx}");
                         let key = (is_ghost, b, c, slot);
                         minimal[dof] = Some(minimal[dof].map_or(key, |p| p.min(key)));
@@ -537,14 +515,11 @@ fn check_writers_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
                 }
             }
             for dof in 0..num_owned {
-                assert_eq!(count[dof], 1, "{ctx}: owned dof {dof}");
+                assert_eq!(count[dof], 1, "{ctx}: dof {dof}");
                 let fk = flagged[dof].unwrap();
                 assert!(!fk.0 && Some(fk) == minimal[dof], "{ctx}: dof {dof}");
             }
-            assert!(
-                count[num_owned..].iter().all(|&n| n == 0),
-                "{ctx}: ghost writer"
-            );
+            assert!(count[num_owned..].iter().all(|&n| n == 0), "{ctx}");
         }
     }
 }
@@ -588,12 +563,11 @@ where
             im.owned_range().0,
         );
         if comm.size() > 1 {
-            assert!(comm.sum(im.ghosts().len() as u64) > 0, "{ctx}: no ghosts");
+            assert!(comm.sum(im.ghosts().len() as u64) > 0, "{ctx}");
         }
-        let val_re =
-            |g: i64, c: usize| F::narrow(((g * 7 + c as i64 * 13 + 3) as f64) * 0.125 - 1.5);
-        let val_im =
-            |g: i64, c: usize| F::narrow(((g * 11 - c as i64 * 5 + 1) as f64) * 0.25 + 0.75);
+        // Non-dyadic values so partial sums round differently if addition order changes.
+        let val_re = |g: i64, c: usize| F::narrow(((g * 7 + c as i64 * 13 + 3) as f64) / 3.0 - 1.7);
+        let val_im = |g: i64, c: usize| F::narrow(((g * 11 - c as i64 * 5 + 1) as f64) / 7.0 + 0.3);
 
         let (mut re_h, mut im_h) = (vec![sent_re; local * bs], vec![sent_im; local * bs]);
         let mut cx_h = vec![zero; local * bs * 2];
@@ -602,12 +576,14 @@ where
         }
         for i in 0..owned {
             for c in 0..bs {
-                let (rv, iv) = (val_re(begin + i as i64, c), val_im(begin + i as i64, c));
-                let k = i * bs + c;
+                let (rv, iv, k) = (
+                    val_re(begin + i as i64, c),
+                    val_im(begin + i as i64, c),
+                    i * bs + c,
+                );
                 (re_h[k], im_h[k], cx_h[k * 2], cx_h[k * 2 + 1]) = (rv, iv, rv, iv);
             }
         }
-
         let buf = |v: &[F]| DeviceBuffer::from_host(client, v).unwrap();
         let mut gf_re = GridFunction::<_, F>::from_coefficients(&sp, buf(&re_h)).unwrap();
         let mut gf_im = GridFunction::<_, F>::from_coefficients(&sp, buf(&im_h)).unwrap();
@@ -633,22 +609,21 @@ where
             }
         }
 
-        // Distinct non-zero ghost values (positive real, negative imag) for accumulate_ghosts.
         let r = comm.rank() as i64;
         for (g, &gid) in im.ghosts().iter().enumerate() {
             for c in 0..bs {
                 let idx = (owned + g) * bs + c;
-                let rv =
-                    F::narrow(((r + 1) * 3 + gid.rem_euclid(17) + c as i64 + 1) as f64 * 0.0625);
-                let iv = F::narrow(
-                    -(((r + 1) * 5 + gid.rem_euclid(13) + c as i64 + 1) as f64 * 0.03125),
-                );
+                let rv = F::narrow(((r + 1) * 3 + gid.rem_euclid(17) + c as i64 + 1) as f64 / 10.0);
+                let iv =
+                    F::narrow(-(((r + 1) * 5 + gid.rem_euclid(13) + c as i64 + 1) as f64 / 30.0));
                 (re_h[idx], im_h[idx], cx_h[idx * 2], cx_h[idx * 2 + 1]) = (rv, iv, rv, iv);
             }
         }
-        *gf_re.coefficients_mut() = buf(&re_h);
-        *gf_im.coefficients_mut() = buf(&im_h);
-        *gf_cx.coefficients_mut() = buf(&cx_h);
+        (
+            *gf_re.coefficients_mut(),
+            *gf_im.coefficients_mut(),
+            *gf_cx.coefficients_mut(),
+        ) = (buf(&re_h), buf(&im_h), buf(&cx_h));
         gf_re.accumulate_ghosts().unwrap();
         gf_im.accumulate_ghosts().unwrap();
         gf_cx.accumulate_ghosts().unwrap();
@@ -671,11 +646,7 @@ where
                 || acc_im[i].widen().to_bits() != im_h[i].widen().to_bits();
         }
         if comm.size() > 1 {
-            assert_eq!(
-                comm.max(u32::from(changed)),
-                1,
-                "{ctx}: no ghost contribution"
-            );
+            assert_eq!(comm.max(u32::from(changed)), 1, "{ctx}");
         }
     }
 }
@@ -684,9 +655,11 @@ where
 /// (`accumulate_ghosts`, with strict `+0.0` ghost zeroing) halo exchanges are bitwise identical to
 /// two real `GridFunction<_, F>`s in `f32` and (where supported) `f64`.
 pub fn check_complex_halo<C: Comm>(comm: &C, client: &Client) {
-    let tri = square_box(Cell2::Triangle, 3, 1);
-    let tet = cube_box(Cell3::Tetrahedron, 2, 1);
-    let hex = cube_box(Cell3::Hexahedron, 2, 1);
+    let (tri, tet, hex) = (
+        square_box(Cell2::Triangle, 3, 1),
+        cube_box(Cell3::Tetrahedron, 2, 1),
+        cube_box(Cell3::Hexahedron, 2, 1),
+    );
     macro_rules! run_f {
         ($f:ty) => {
             check_complex_halo_mesh::<$f, D2, D2, C>(comm, client, "tri_box", &tri);
@@ -706,54 +679,53 @@ mod tests {
     use tetraloma::{CellType, Element, ElementKey, Family, NodeFamily, Variant};
     use tetraloma_refcell::num_sub_entities;
 
-    fn is_bijection(p: &[u32]) -> bool {
-        let mut s = p.to_vec();
-        s.sort_unstable();
-        s.iter().enumerate().all(|(i, &v)| v as usize == i)
-    }
-
     #[test]
     fn compose_perm_handles_signed_permutation_and_dense_faces() {
-        let lag4_tet = Element::get(ElementKey {
-            family: Family::Lagrange,
-            cell: CellType::Tetrahedron,
-            degree: 4,
-            variant: Variant::Nodal(NodeFamily::Equispaced),
-        })
-        .unwrap();
-        assert_eq!(
-            compose_perm(&lag4_tet, 1, CellType::Interval, 1, 0, 3),
-            vec![2, 1, 0]
-        );
-        let fshift = num_sub_entities(CellType::Tetrahedron, 1);
-        for refl in 0..2u32 {
-            for rot in 0..3u32 {
-                let word = ((refl << 2) | rot) << fshift;
-                let p = compose_perm(&lag4_tet, 2, CellType::Triangle, word, 0, 3);
-                assert!(is_bijection(&p), "rot={rot} refl={refl}: {p:?}");
-            }
-        }
+        let get = |family, cell, degree, variant| {
+            Element::get(ElementKey {
+                family,
+                cell,
+                degree,
+                variant,
+            })
+            .unwrap()
+        };
+        let eq = Variant::Nodal(NodeFamily::Equispaced);
+        let cp = |el: &Element, d, ty, w, k| compose_perm(el, d, ty, w, 0, k);
 
-        let n1_2_tet = Element::get(ElementKey {
-            family: Family::N1curl,
-            cell: CellType::Tetrahedron,
-            degree: 2,
-            variant: Variant::Legendre,
-        })
-        .unwrap();
+        // Lagrange P4 tet: edge reversal [2, 1, 0]; triangle face R=[2,0,1], S=[0,2,1] => R^2=[1,2,0], M_R M_S=[1,0,2].
+        let lag4 = get(Family::Lagrange, CellType::Tetrahedron, 4, eq);
+        let ts = num_sub_entities(CellType::Tetrahedron, 1);
+        assert_eq!(cp(&lag4, 1, CellType::Interval, 1, 3), [2, 1, 0]);
+        assert_eq!(cp(&lag4, 2, CellType::Triangle, 1 << ts, 3), [2, 0, 1]);
+        assert_eq!(cp(&lag4, 2, CellType::Triangle, 2 << ts, 3), [1, 2, 0]);
+        assert_eq!(cp(&lag4, 2, CellType::Triangle, 0b101 << ts, 3), [1, 0, 2]);
+
+        // Lagrange P3 hex: quad face R=[2,0,3,1], S=[0,2,1,3] => R^2=[3,2,1,0], R^3=[1,3,0,2], M_R M_S=[1,0,3,2].
+        let lag3 = get(Family::Lagrange, CellType::Hexahedron, 3, eq);
+        let hs = num_sub_entities(CellType::Hexahedron, 1);
         assert_eq!(
-            compose_perm(&n1_2_tet, 1, CellType::Interval, 1, 0, 2),
-            vec![0, 1]
+            cp(&lag3, 2, CellType::Quadrilateral, 1 << hs, 4),
+            [2, 0, 3, 1]
         );
-        // Dense triangular face stays in canonical identity order across all 6 orientations.
-        for refl in 0..2u32 {
-            for rot in 0..3u32 {
-                let word = ((refl << 2) | rot) << fshift;
-                assert_eq!(
-                    compose_perm(&n1_2_tet, 2, CellType::Triangle, word, 0, 2),
-                    vec![0, 1]
-                );
-            }
+        assert_eq!(
+            cp(&lag3, 2, CellType::Quadrilateral, 2 << hs, 4),
+            [3, 2, 1, 0]
+        );
+        assert_eq!(
+            cp(&lag3, 2, CellType::Quadrilateral, 3 << hs, 4),
+            [1, 3, 0, 2]
+        );
+        assert_eq!(
+            cp(&lag3, 2, CellType::Quadrilateral, 0b101 << hs, 4),
+            [1, 0, 3, 2]
+        );
+
+        // N1curl P2 tet: Legendre edge reversal keeps [0, 1]; Dense triangle face stays identity.
+        let n1 = get(Family::N1curl, CellType::Tetrahedron, 2, Variant::Legendre);
+        assert_eq!(cp(&n1, 1, CellType::Interval, 1, 2), [0, 1]);
+        for bits in 0..6u32 {
+            assert_eq!(cp(&n1, 2, CellType::Triangle, bits << ts, 2), [0, 1]);
         }
     }
 }
