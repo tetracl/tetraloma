@@ -30,6 +30,8 @@ use tetraloma_geometry::DeviceGrid;
 use tetraloma_parallel::IndexMap;
 use tetraloma_topology::Result;
 
+mod kernels;
+
 pub use tetraloma_device::FieldScalar;
 
 // Stubs of Listing F1 and M14's Listing F2 subset; unhidden and documented as T1, T4b and T6 land.
