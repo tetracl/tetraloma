@@ -22,6 +22,8 @@
 //! };
 //! assert_eq!(p2.dof_dimensions(&[CellType::Triangle], Continuity::Continuous), [1]);
 //! assert_eq!(<f32 as FieldScalar>::PARTS, 1);
+//! assert_eq!(<f64 as FieldScalar>::PARTS, 1);
+//! assert_eq!(<Complex<f32> as FieldScalar>::PARTS, 2);
 //! assert_eq!(<Complex<f64> as FieldScalar>::PARTS, 2);
 //! ```
 //!
@@ -44,7 +46,7 @@ mod kernels;
 pub use family::{Continuity, ElementFamily};
 pub use tetraloma_device::FieldScalar;
 
-// Stubs of Listing F1 and M14's Listing F2 subset; unhidden and documented as T1, T4b and T6 land.
+// Stubs of Listing F1 and M14's Listing F2 subset; unhidden and documented as T4b and T6 land.
 
 #[doc(hidden)]
 pub struct DofMap {

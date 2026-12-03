@@ -735,10 +735,30 @@ where
             .collect();
         let valid: Result<()> = (|| {
             let cont = continuity == tetraloma_function::Continuity::Continuous;
-            if cont && family.map == Some(tetraloma_element::MapType::L2Piola) {
-                return Err(GridError::SpaceMismatch(
-                    "MapType::L2Piola requires Continuity::Discontinuous",
-                ));
+            match (family.family, family.map) {
+                (_, None) => {}
+                (
+                    tetraloma_element::Family::Lagrange,
+                    Some(tetraloma_element::MapType::L2Piola),
+                ) if !cont => {}
+                (
+                    tetraloma_element::Family::Lagrange,
+                    Some(tetraloma_element::MapType::L2Piola),
+                ) => {
+                    return Err(GridError::SpaceMismatch(
+                        "MapType::L2Piola requires Continuity::Discontinuous",
+                    ));
+                }
+                (_, Some(tetraloma_element::MapType::L2Piola)) => {
+                    return Err(GridError::SpaceMismatch(
+                        "MapType::L2Piola override is supported for Family::Lagrange only",
+                    ));
+                }
+                (_, Some(_)) => {
+                    return Err(GridError::SpaceMismatch(
+                        "ElementFamily::map must be None or Some(MapType::L2Piola) for Family::Lagrange",
+                    ));
+                }
             }
             for &cell in &cells {
                 let el = family.element(cell)?;
@@ -1457,6 +1477,22 @@ mod tests {
             })
         ));
         assert!((0..3).all(|d| mixed.entity_blocks(d).is_err()));
+
+        // Zero-cell-block mesh still validates `map` and continuity.
+        let mut empty: Mesh<F, D2, D2> = MeshBuilder::new(client).nodes(&[], None).build().unwrap();
+        for f in [
+            ef(Family::Lagrange, 1, eq, Some(MapType::CovariantPiola)),
+            ef(Family::N1curl, 1, leg, Some(MapType::L2Piola)),
+            ef(Family::Lagrange, 1, eq, Some(MapType::L2Piola)),
+        ] {
+            assert!(matches!(
+                empty.create_entities_for(&f, c),
+                Err(GridError::SpaceMismatch(_))
+            ));
+        }
+        empty
+            .create_entities_for(&ef(Family::Lagrange, 1, eq, Some(MapType::L2Piola)), dc)
+            .unwrap();
     }
 
     #[test]
@@ -1468,20 +1504,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn create_entities_for_thread_comm_and_reexports() {
-        let _ = <f32 as FieldScalar>::PARTS;
-        let _ = std::any::type_name::<(
-            Element,
-            ElementKey,
-            Family,
-            Variant,
-            MapType,
-            PointSet<f32, D2>,
-            FacetPointSet<f32, D2>,
-            Continuity,
-            ElementFamily,
-        )>();
+    fn check_create_entities_for_thread_comm<F: Real>() {
         let n1 = ElementFamily {
             family: Family::N1curl,
             degree: 2,
@@ -1505,7 +1528,7 @@ mod tests {
         };
         tetraloma_testing::ThreadComm::run(2, |comm| {
             let client = tetraloma_testing::test_client();
-            let mut b = MeshBuilder::<f32, D3, D3>::new(&client);
+            let mut b = MeshBuilder::<F, D3, D3>::new(&client);
             b = if comm.rank() == 0 {
                 b.nodes(&coords, None)
                     .cell_block(tet, &[0, 1, 2, 3, 1, 2, 3, 4], None)
@@ -1525,5 +1548,26 @@ mod tests {
                     && m.entity_blocks(2).is_ok()
             );
         });
+    }
+
+    #[test]
+    fn create_entities_for_thread_comm_and_reexports() {
+        let _ = <f32 as FieldScalar>::PARTS;
+        let _ = std::any::type_name::<(
+            Element,
+            ElementKey,
+            Family,
+            Variant,
+            MapType,
+            PointSet<f32, D2>,
+            FacetPointSet<f32, D2>,
+            Continuity,
+            ElementFamily,
+        )>();
+        let client = tetraloma_testing::test_client();
+        check_create_entities_for_thread_comm::<f32>();
+        if tetraloma_testing::supports::<f64>(&client) {
+            check_create_entities_for_thread_comm::<f64>();
+        }
     }
 }

@@ -21,7 +21,7 @@ pyramids and hexahedra), a function space is specified by an
   [`Element`](../api/tetraloma/struct.Element.html) for each cell type of a mesh, returning
   `GridError::UnsupportedElement` when a cell type, degree or variant is outside the table in
   [Families and degrees](elements.md#families-and-degrees).
-- **`map`** defaults to `None`, which uses the family's natural map (`Identity` for Lagrange,
+- **`map`** is `None` for the family's natural map (`Identity` for Lagrange,
   `CovariantPiola` for `N1curl`, `ContravariantPiola` for `RaviartThomas`). The only supported
   override is `Some(MapType::L2Piola)` on discontinuous `Family::Lagrange` spaces (used in exact
   sequences); any other `Some(_)` returns `GridError::SpaceMismatch`.

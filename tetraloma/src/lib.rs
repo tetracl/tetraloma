@@ -57,9 +57,9 @@
 //! - [`QuadRule`], [`FacetQuadRule`], [`PointSet`] and [`FacetPointSet`] hold quadrature and
 //!   custom point sets; the geometric data comes back as [`BlockFields`], one field per cell
 //!   block, on the device ([Geometric data]).
-//! - [`Element`], [`ElementFamily`], [`Continuity`] and [`FieldScalar`] define reference finite
-//!   elements and element families over real and complex scalars ([Finite elements], [Function
-//!   spaces]).
+//! - [`Element`], [`ElementFamily`] and [`Continuity`] define reference finite elements and
+//!   element families, and [`FieldScalar`] names the real and complex coefficient scalar types
+//!   ([Finite elements], [Function spaces]).
 //! - [`TagRegistry`], [`MeshTags`] and [`Codim`] select tagged cells and facets for submeshes
 //!   ([Tags and submeshes]).
 //! - [`DeviceGrid`] is the view of a mesh that kernels of your own read ([Writing kernels]).

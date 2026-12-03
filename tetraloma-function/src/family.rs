@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tetraloma_dims::CellType;
 use tetraloma_element::{Element, ElementError, ElementKey, Family, MapType, Variant};
 use tetraloma_geometry::{cell_name, node_family_name};
-use tetraloma_refcell::{NodeFamily, QuadratureType, RefCellError, num_sub_entities, tdim};
+use tetraloma_refcell::{NodeFamily, RefCellError, num_sub_entities, tdim};
 use tetraloma_topology::{GridError, Result};
 
 // Design: section 28, Listing F1.
@@ -103,7 +103,8 @@ impl ElementFamily {
     /// - [`GridError::SpaceMismatch`] if [`map`](Self::map) is `Some(_)` other than
     ///   `Some(MapType::L2Piola)` on [`Family::Lagrange`].
     /// - [`GridError::UnsupportedElement`] if `(family, cell, degree, variant)` is outside the
-    ///   supported element table.
+    ///   supported element table or cannot be constructed, or the matching reference-cell
+    ///   `GridError` variant if reference-cell validation fails.
     ///
     /// # Example
     ///
@@ -128,13 +129,13 @@ impl ElementFamily {
     /// [Element families and continuity]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#element-families-and-continuity
     pub fn element(&self, cell: CellType) -> Result<Arc<Element>> {
         validate_map(self.family, self.map)?;
-        Element::get(ElementKey {
+        let key = ElementKey {
             family: self.family,
             cell,
             degree: self.degree,
             variant: self.variant,
-        })
-        .map_err(map_element_error)
+        };
+        Element::get(key).map_err(|err| map_element_error(key, err))
     }
 
     // Design: section 28, Listing F1; ADR-0085.
@@ -216,16 +217,6 @@ fn variant_name(variant: Variant) -> &'static str {
     }
 }
 
-fn quadrature_type_name(kind: QuadratureType) -> &'static str {
-    match kind {
-        QuadratureType::Default => "Default",
-        QuadratureType::Gauss => "Gauss",
-        QuadratureType::Symmetric => "Symmetric",
-        QuadratureType::GaussLobatto => "GaussLobatto",
-        _ => "unknown",
-    }
-}
-
 fn validate_map(family: Family, map: Option<MapType>) -> Result<()> {
     match (family, map) {
         (_, None) | (Family::Lagrange, Some(MapType::L2Piola)) => Ok(()),
@@ -238,19 +229,22 @@ fn validate_map(family: Family, map: Option<MapType>) -> Result<()> {
     }
 }
 
-pub(crate) fn map_element_error(err: ElementError) -> GridError {
+// Mirrors tetraloma-geometry/src/names.rs for RefCellError variants that map directly to GridError;
+// any other construction failure (such as RefCellError::Singular) falls back to UnsupportedElement.
+pub(crate) fn map_element_error(key: ElementKey, err: ElementError) -> GridError {
+    let unsupported = |family, cell, degree, variant| GridError::UnsupportedElement {
+        family: family_name(family),
+        cell: cell_name(cell),
+        degree,
+        variant: variant_name(variant),
+    };
     match err {
         ElementError::Unsupported {
             family,
             cell,
             degree,
             variant,
-        } => GridError::UnsupportedElement {
-            family: family_name(family),
-            cell: cell_name(cell),
-            degree,
-            variant: variant_name(variant),
-        },
+        } => unsupported(family, cell, degree, variant),
         ElementError::RefCell(e) => match e {
             RefCellError::UnsupportedNodeFamily { cell, family } => {
                 GridError::UnsupportedNodeFamily {
@@ -263,19 +257,13 @@ pub(crate) fn map_element_error(err: ElementError) -> GridError {
                 degree,
             },
             RefCellError::UnsupportedDerivativeOrder(n) => GridError::UnsupportedDerivativeOrder(n),
-            RefCellError::UnsupportedQuadratureType { cell, kind } => {
-                GridError::UnsupportedQuadratureType {
-                    cell: cell_name(cell),
-                    kind: quadrature_type_name(kind),
-                }
-            }
             RefCellError::CellMismatch { expected, found } => GridError::CellMismatch {
                 expected: cell_name(expected),
                 found: cell_name(found),
             },
-            other => unreachable!("tetraloma-element returned unexpected RefCellError: {other}"),
+            _ => unsupported(key.family, key.cell, key.degree, key.variant),
         },
-        other => unreachable!("tetraloma-element returned unexpected ElementError: {other}"),
+        _ => unsupported(key.family, key.cell, key.degree, key.variant),
     }
 }
 
@@ -434,7 +422,13 @@ mod tests {
                 Err(GridError::SpaceMismatch(_))
             ));
         }
-        let map = |e| map_element_error(ElementError::RefCell(e));
+        let key = ElementKey {
+            family: Lagrange,
+            cell: Pyramid,
+            degree: 2,
+            variant: Variant::Nodal(Gll),
+        };
+        let map = |e| map_element_error(key, ElementError::RefCell(e));
         assert!(matches!(
             map(RefCellError::UnsupportedNodeFamily {
                 cell: Pyramid,
@@ -470,13 +464,12 @@ mod tests {
             }
         ));
         assert!(matches!(
-            map(RefCellError::UnsupportedQuadratureType {
-                cell: Pyramid,
-                kind: QuadratureType::Symmetric,
-            }),
-            GridError::UnsupportedQuadratureType {
+            map(RefCellError::Singular),
+            GridError::UnsupportedElement {
+                family: "Lagrange",
                 cell: "Pyramid",
-                kind: "Symmetric",
+                degree: 2,
+                variant: "Nodal(Gll)",
             }
         ));
     }
