@@ -316,8 +316,12 @@ fn check_a12<F: Real>(client: &Client) {
     for n_ranks in [2, 3, 4] {
         let ghosts: usize = ThreadComm::run(n_ranks, |comm| {
             let c = test_client();
-            let m = tet2
-                .chunk(comm.rank(), comm.size())
+            // Clear `HostMesh::chunk`'s auto-generated boundary facet tags so `build_on` does not
+            // create `entity_blocks(2)` before `check_geom_on_mesh` asserts zero created entities.
+            let mut chunk = tet2.chunk(comm.rank(), comm.size());
+            chunk.tags.clear();
+            chunk.tag_names.clear();
+            let m = chunk
                 .builder::<F, D3, D3>(&c)
                 .unwrap()
                 .ghosts(GhostMode::SharedFacet)
@@ -363,7 +367,6 @@ fn check_a12<F: Real>(client: &Client) {
 
 /// M14 A12: the geometry space's dofmaps and `IndexMap` are the geometry blocks' and node map.
 #[test]
-#[ignore = "pending M14.T3"]
 fn geometry_space_shares_geometry_blocks_and_node_map() {
     run_real!(check_a12);
 }
@@ -591,5 +594,178 @@ fn discontinuous_multirank_numbering_and_writers() {
     check_dg_multirank::<f32>();
     if tetraloma_testing::supports::<f64>(&test_client()) {
         check_dg_multirank::<f64>();
+    }
+}
+
+fn verify_writers_owned_first<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
+    mesh: &Mesh<F, TD, GD, C>,
+    sp: &FunctionSpace<'_, Mesh<F, TD, GD, C>>,
+) -> bool {
+    let im = sp.index_map();
+    let (num_owned, num_local) = (im.num_owned(), im.num_local());
+    let mut count = vec![0usize; num_local];
+    let mut minimal: Vec<Option<(bool, usize, usize, usize)>> = vec![None; num_local];
+    let mut flagged: Vec<Option<(bool, usize, usize, usize)>> = vec![None; num_local];
+    let mut earliest_ghost_block: Vec<Option<usize>> = vec![None; num_local];
+
+    for (b, cb) in mesh.cell_blocks().iter().enumerate() {
+        let dm = sp.dofmap(b);
+        let (dim, n_cells, n_owned) = (
+            dm.element.dim(),
+            cb.index_map.num_local(),
+            cb.index_map.num_owned(),
+        );
+        let (ds, dofs) = (dm.dofs.stride as usize, dm.dofs.data.to_host().unwrap());
+        let (ws, writers) = (
+            dm.writers.stride as usize,
+            dm.writers.data.to_host().unwrap(),
+        );
+        assert_eq!(ws, dim.div_ceil(32));
+        if !dim.is_multiple_of(32) {
+            let high_mask = !((1u32 << (dim % 32)) - 1);
+            assert!((0..n_cells).all(|c| writers[c * ws + ws - 1] & high_mask == 0));
+        }
+        for c in 0..n_cells {
+            let is_ghost = c >= n_owned;
+            for (slot, &dof_u) in dofs[c * ds..c * ds + dim].iter().enumerate() {
+                let dof = dof_u as usize;
+                assert!(dof < num_local);
+                if is_ghost {
+                    earliest_ghost_block[dof] =
+                        Some(earliest_ghost_block[dof].map_or(b, |p| p.min(b)));
+                }
+                let key = (is_ghost, b, c, slot);
+                minimal[dof] = Some(minimal[dof].map_or(key, |p| p.min(key)));
+                if ((writers[c * ws + slot / 32] >> (slot % 32)) & 1) != 0 {
+                    count[dof] += 1;
+                    flagged[dof] = Some(key);
+                }
+            }
+        }
+    }
+
+    let mut saw_earlier_ghost_lose = false;
+    for dof in 0..num_owned {
+        assert_eq!(count[dof], 1, "owned dof {dof}");
+        let fk = flagged[dof].unwrap();
+        assert!(!fk.0 && Some(fk) == minimal[dof], "owned dof {dof}: {fk:?}");
+        if earliest_ghost_block[dof].is_some_and(|gb| gb < fk.1) {
+            saw_earlier_ghost_lose = true;
+        }
+    }
+    assert!(count[num_owned..].iter().all(|&n| n == 0));
+    saw_earlier_ghost_lose
+}
+
+fn check_geom_edge_cases_and_writers<F: Real>() {
+    let client = test_client();
+
+    // 1. Empty mesh (zero cell blocks) uses (Lagrange, 1, Nodal(Equispaced)) and block_shape [GD].
+    let mut vol: Mesh<F, D3, D3> = cube_box(Cell3::Tetrahedron, 1, 2).build(&client).unwrap();
+    vol.create_entities(2).unwrap();
+    let (mut surface, _) = vol.boundary().unwrap();
+    surface.create_entities(1).unwrap();
+    let (empty, _) = surface.boundary().unwrap();
+    assert!(empty.cell_blocks().is_empty());
+    let sp_empty = FunctionSpace::geometry(&empty).unwrap();
+    assert_eq!(sp_empty.family(), lag(1));
+    assert_eq!(sp_empty.continuity(), Continuity::Continuous);
+    assert_eq!(
+        (sp_empty.block_shape(), sp_empty.block_size()),
+        (&[3][..], 3)
+    );
+    assert_eq!(
+        (sp_empty.num_global_dofs(), sp_empty.index_map().num_local()),
+        (0, 0)
+    );
+
+    // 2. Mixed node-family mesh (P2 Equispaced triangle + P2 GLL quad) returns SpaceMismatch.
+    let t2 = square_box(Cell2::Triangle, 1, 2);
+    let q2 = square_box(Cell2::Quadrilateral, 1, 2).with_node_family(NodeFamily::Gll);
+    let mut nodes = t2.nodes.clone();
+    let t_count = (t2.nodes.len() / 2) as u32;
+    nodes.extend(
+        q2.nodes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|xy| [xy[0] + 2.0, xy[1]]),
+    );
+    let q_cells: Vec<u32> = q2.blocks[0].cells.iter().map(|&i| i + t_count).collect();
+    let mixed_fam = MeshBuilder::<F, D2, D2>::new(&client)
+        .nodes(&nodes, None)
+        .cell_block(
+            CoordinateElement {
+                cell: Cell2::Triangle,
+                degree: 2,
+                family: NodeFamily::Equispaced,
+            },
+            &t2.blocks[0].cells,
+            None,
+        )
+        .cell_block(
+            CoordinateElement {
+                cell: Cell2::Quadrilateral,
+                degree: 2,
+                family: NodeFamily::Gll,
+            },
+            &q_cells,
+            None,
+        )
+        .build()
+        .unwrap();
+    assert!(matches!(
+        FunctionSpace::geometry(&mixed_fam),
+        Err(GridError::SpaceMismatch(_))
+    ));
+
+    // 3. Multi-rank (1-4 ranks) owned-first writer bits on single-type and mixed geometry meshes.
+    let tet2 = cube_box(Cell3::Tetrahedron, 2, 2);
+    let mixed2 = mixed_box(2, 2);
+    let mut saw_mixed_earlier_ghost_lose = false;
+    for (is_mixed, host, modes) in [
+        (false, &tet2, &[GhostMode::SharedFacet][..]),
+        (
+            true,
+            &mixed2,
+            &[
+                GhostMode::SharedFacet,
+                GhostMode::SharedVertex { layers: 1 },
+            ][..],
+        ),
+    ] {
+        for &mode in modes {
+            for n_ranks in 1..=4 {
+                let hits = ThreadComm::run(n_ranks, |comm| {
+                    let c = test_client();
+                    let mut chunk = host.chunk(comm.rank(), comm.size());
+                    chunk.tags.clear();
+                    chunk.tag_names.clear();
+                    let mesh = chunk
+                        .builder::<F, D3, D3>(&c)
+                        .unwrap()
+                        .ghosts(mode)
+                        .build_on(comm)
+                        .unwrap();
+                    let sp = FunctionSpace::geometry(&mesh).unwrap();
+                    verify_writers_owned_first(&mesh, &sp)
+                });
+                if is_mixed && n_ranks >= 2 && hits.into_iter().any(|h| h) {
+                    saw_mixed_earlier_ghost_lose = true;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_mixed_earlier_ghost_lose,
+        "expected mixed_box multi-rank runs to exercise an earlier-block ghost cell losing to a later-block owned cell"
+    );
+}
+
+#[test]
+fn geometry_space_edge_cases_and_multirank_writers() {
+    check_geom_edge_cases_and_writers::<f32>();
+    if tetraloma_testing::supports::<f64>(&test_client()) {
+        check_geom_edge_cases_and_writers::<f64>();
     }
 }
