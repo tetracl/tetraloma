@@ -2,67 +2,49 @@
 //! Function spaces, degree-of-freedom maps and grid functions on the meshes of tetraloma.
 //!
 //! This crate pairs the reference finite elements of `tetraloma-element` ([Finite elements]) with
-//! device meshes to build distributed degree-of-freedom numberings, device dofmaps and real or
-//! complex grid functions over [`FieldScalar`] ([Coefficient scalars]).
+//! device meshes through [`ElementFamily`] and [`Continuity`] ([Function spaces]), and
+//! re-exports [`FieldScalar`] ([Coefficient scalars]) for real and complex coefficient vectors.
 //!
 //! # Example
 //!
 //! ```
 //! use num_complex::Complex;
-//! use tetraloma_function::FieldScalar;
+//! use tetraloma_dims::CellType;
+//! use tetraloma_element::{Family, Variant};
+//! use tetraloma_function::{Continuity, ElementFamily, FieldScalar};
+//! use tetraloma_refcell::NodeFamily;
 //!
+//! let p2 = ElementFamily {
+//!     family: Family::Lagrange,
+//!     degree: 2,
+//!     variant: Variant::Nodal(NodeFamily::Equispaced),
+//!     map: None,
+//! };
+//! assert_eq!(p2.dof_dimensions(&[CellType::Triangle], Continuity::Continuous), [1]);
 //! assert_eq!(<f32 as FieldScalar>::PARTS, 1);
-//! assert_eq!(<f64 as FieldScalar>::PARTS, 1);
-//! assert_eq!(<Complex<f32> as FieldScalar>::PARTS, 2);
 //! assert_eq!(<Complex<f64> as FieldScalar>::PARTS, 2);
 //! ```
 //!
 //! [Finite elements]: https://tetracl.github.io/tetraloma/fem/elements.html
+//! [Function spaces]: https://tetracl.github.io/tetraloma/fem/function-spaces.html
 //! [Coefficient scalars]: https://tetracl.github.io/tetraloma/concepts/precision.html#coefficient-scalars
 
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use tetraloma_device::{DeviceBuffer, DeviceStrided};
-use tetraloma_dims::CellType;
-use tetraloma_element::{Element, Family, MapType, Variant};
+use tetraloma_element::Element;
 use tetraloma_geometry::DeviceGrid;
 use tetraloma_parallel::IndexMap;
 use tetraloma_topology::Result;
 
+mod family;
 mod kernels;
 
+pub use family::{Continuity, ElementFamily};
 pub use tetraloma_device::FieldScalar;
 
 // Stubs of Listing F1 and M14's Listing F2 subset; unhidden and documented as T1, T4b and T6 land.
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Continuity {
-    Continuous,
-    Discontinuous,
-}
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ElementFamily {
-    pub family: Family,
-    pub degree: u32,
-    pub variant: Variant,
-    pub map: Option<MapType>,
-}
-
-impl ElementFamily {
-    #[doc(hidden)]
-    pub fn element(&self, _cell: CellType) -> Result<Arc<Element>> {
-        unimplemented!("pending M14.T1")
-    }
-
-    #[doc(hidden)]
-    pub fn dof_dimensions(&self, _cells: &[CellType], _continuity: Continuity) -> Vec<usize> {
-        unimplemented!("pending M14.T1")
-    }
-}
 
 #[doc(hidden)]
 pub struct DofMap {
