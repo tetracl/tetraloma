@@ -2,8 +2,9 @@
 //! The names most programs need, in one import: `use tetraloma::prelude::*;`.
 //!
 //! The prelude brings the mesh types and their builder, the Gmsh and VTK modules, the dimension
-//! markers and cell types, coordinate elements, quadrature rules, communicators, index maps and
-//! partitioners, and the error type into scope. It also imports the traits whose methods you call
+//! markers and cell types, coordinate elements, quadrature rules and point sets, finite elements,
+//! element families and coefficient scalars, communicators, index maps and partitioners, and the
+//! error type into scope. It also imports the traits whose methods you call
 //! on them, such as [`DeviceGrid`] for the arrays of a mesh and [`CommExt`] for collectives. With
 //! the features `mpi`, `metis`, `scotch`, `ptscotch` and `parmetis` it also brings `Mpi`, `Metis`,
 //! `Scotch`, `PtScotch` and `ParMetis`. The program of [A first program] starts with this import,
@@ -41,20 +42,17 @@ pub use crate::Scotch;
 pub use crate::{
     AnyMesh, AnyMeshRef, Block, BlockFields, Cell1, Cell2, Cell3, CellBlock, CellOrdering,
     CellPoints, CellType, Codim, Codim0, Codim1, Comm, CommDyn, CommExt, CommScalar, ConnKey,
-    Connectivity, CoordinateElement, CurveMesh, D0, D1, D2, D3, DType, DeviceBuffer, DeviceGrid,
-    Dim, DistGraph, EmbeddedIn, EntityBlock, EntityMap, FacetQuadRule, GhostMode, GmshOptions,
-    GridError, IndexMap, Mesh, MeshBuilder, MeshTags, Neighbourhood, NodeFamily, OrientationRule,
-    Partitioner, PlanarMesh, PullBack, PullBackOptions, QuadField, QuadRule, QuadratureType, Real,
-    Result, ReverseOp, ScatterNumeric, Scatterer, Serial, SurfaceMesh, TagRegistry, TopoDim,
-    Transport, VolumeMesh, VtkWriter, gmsh, local_gpu_index, vtk, with_mesh,
+    Connectivity, Continuity, CoordinateElement, CurveMesh, D0, D1, D2, D3, DType, DeviceBuffer,
+    DeviceGrid, Dim, DistGraph, Element, ElementFamily, ElementKey, EmbeddedIn, EntityBlock,
+    EntityMap, FacetPointSet, FacetQuadRule, Family, FieldScalar, GhostMode, GmshOptions,
+    GridError, IndexMap, MapType, Mesh, MeshBuilder, MeshTags, Neighbourhood, NodeFamily,
+    OrientationRule, Partitioner, PlanarMesh, PointSet, PullBack, PullBackOptions, QuadField,
+    QuadRule, QuadratureType, Real, Result, ReverseOp, ScatterNumeric, Scatterer, Serial,
+    SurfaceMesh, TagRegistry, TopoDim, Transport, Variant, VolumeMesh, VtkWriter, gmsh,
+    local_gpu_index, vtk, with_mesh,
 };
-// Added to prelude and unhidden in M14.T1, T4b and T6 (ADR-0085).
+// Unhidden in M14.T4b (DofMap, FunctionSpace) and M14.T6 (GridFunction) (ADR-0085).
 #[doc(hidden)]
 pub use crate::GridFunction;
-#[doc(hidden)]
-pub use crate::{
-    Continuity, Element, ElementFamily, ElementKey, FacetPointSet, Family, FieldScalar, MapType,
-    PointSet, Variant,
-};
 #[doc(hidden)]
 pub use crate::{DofMap, FunctionSpace};
