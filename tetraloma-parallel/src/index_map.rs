@@ -276,6 +276,172 @@ impl IndexMap {
             ..base
         })
     }
+    // Design: section 28 (zero per-DOF communication), section 18 (dependency rule 7);
+    // ADR-0026, ADR-0085.
+    /// Builds an [`IndexMap`] directly from pre-expanded forward exchange lists without a
+    /// per-index `all_to_all_v`, for `tetraloma-function` (which expands entity exchange lists
+    /// by `k` DOFs per entity locally on the host); not part of the stable API.
+    ///
+    /// Collective over `comm`. The caller guarantees that `sources` and `destinations` are
+    /// mutually consistent across ranks and that `send_idx` / `recv_idx` match in order within
+    /// each neighbour. Local invariants are checked and agreed across ranks before creating the
+    /// forward and reverse [`Neighbourhood`]s.
+    ///
+    /// # Errors
+    ///
+    /// Agreed over the ranks (`RemoteFailure` on ranks without a local error):
+    /// - `LengthMismatch` if `ghost_owners`, `send_counts`, `recv_counts`, `send_idx` or
+    ///   `recv_idx` disagree in length with their companion slices or count sums;
+    /// - `IndexOutOfRange` for an owner rank outside `0..size` or equal to this rank, a ghost
+    ///   global index outside `0..size_global` or within `owned_range`, a `send_idx` entry
+    ///   `>= num_owned`, a `recv_idx` entry outside `num_owned..num_local`, a duplicate
+    ///   `recv_idx` entry, or a ghost whose `ghost_owners` rank differs from its source rank;
+    /// - `TooLarge` if local indices exceed `u32::MAX`, counts overflow `usize`, or as
+    ///   [`IndexMap::new`].
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_exchange(
+        comm: &dyn CommDyn,
+        num_owned: usize,
+        ghosts: Vec<i64>,
+        ghost_owners: Vec<i32>,
+        sources: Vec<usize>,
+        destinations: Vec<usize>,
+        send_counts: Vec<usize>,
+        send_idx: Vec<u32>,
+        recv_counts: Vec<usize>,
+        recv_idx: Vec<u32>,
+    ) -> Result<IndexMap> {
+        let base = IndexMap::new(comm, num_owned)?;
+        let (p, rank) = (comm.size(), comm.rank());
+        let (begin, end) = base.owned_range;
+
+        let local = (|| -> Result<()> {
+            if ghost_owners.len() != ghosts.len() {
+                return Err(ParallelError::LengthMismatch {
+                    expected: ghosts.len(),
+                    found: ghost_owners.len(),
+                });
+            }
+            if let Some(&o) = ghost_owners
+                .iter()
+                .find(|&&o| usize::try_from(o).map_or(true, |o| o >= p || o == rank))
+            {
+                return Err(ParallelError::IndexOutOfRange {
+                    index: usize::try_from(o).unwrap_or(usize::MAX),
+                    len: p,
+                });
+            }
+            if let Some(&g) = ghosts
+                .iter()
+                .find(|&&g| g < 0 || g >= base.size_global || (begin..end).contains(&g))
+            {
+                return Err(ParallelError::IndexOutOfRange {
+                    index: usize::try_from(g).unwrap_or(usize::MAX),
+                    len: usize::try_from(base.size_global).unwrap_or(usize::MAX),
+                });
+            }
+            let local = num_owned
+                .checked_add(ghosts.len())
+                .ok_or(ParallelError::TooLarge)?;
+            u32::try_from(local).map_err(|_| ParallelError::TooLarge)?;
+
+            if send_counts.len() != destinations.len() {
+                return Err(ParallelError::LengthMismatch {
+                    expected: destinations.len(),
+                    found: send_counts.len(),
+                });
+            }
+            let total_send = send_counts
+                .iter()
+                .try_fold(0_usize, |a, &c| a.checked_add(c))
+                .ok_or(ParallelError::TooLarge)?;
+            if total_send != send_idx.len() {
+                return Err(ParallelError::LengthMismatch {
+                    expected: total_send,
+                    found: send_idx.len(),
+                });
+            }
+            if let Some(&s) = send_idx.iter().find(|&&s| (s as usize) >= num_owned) {
+                return Err(ParallelError::IndexOutOfRange {
+                    index: s as usize,
+                    len: num_owned,
+                });
+            }
+
+            if recv_counts.len() != sources.len() {
+                return Err(ParallelError::LengthMismatch {
+                    expected: sources.len(),
+                    found: recv_counts.len(),
+                });
+            }
+            if recv_idx.len() != ghosts.len() {
+                return Err(ParallelError::LengthMismatch {
+                    expected: ghosts.len(),
+                    found: recv_idx.len(),
+                });
+            }
+            let mut seen = vec![false; ghosts.len()];
+            let mut pos = 0_usize;
+            for (&src, &cnt) in sources.iter().zip(&recv_counts) {
+                let end_pos = pos.checked_add(cnt).ok_or(ParallelError::TooLarge)?;
+                let slice = recv_idx
+                    .get(pos..end_pos)
+                    .ok_or(ParallelError::LengthMismatch {
+                        expected: end_pos,
+                        found: recv_idx.len(),
+                    })?;
+                for &r in slice {
+                    let r = r as usize;
+                    if r < num_owned || r >= local {
+                        return Err(ParallelError::IndexOutOfRange {
+                            index: r,
+                            len: local,
+                        });
+                    }
+                    let g = r - num_owned;
+                    if seen[g] {
+                        return Err(ParallelError::IndexOutOfRange {
+                            index: r,
+                            len: local,
+                        });
+                    }
+                    if ghost_owners[g] as usize != src {
+                        return Err(ParallelError::IndexOutOfRange {
+                            index: ghost_owners[g] as usize,
+                            len: p,
+                        });
+                    }
+                    seen[g] = true;
+                }
+                pos = end_pos;
+            }
+            if pos != recv_idx.len() {
+                return Err(ParallelError::LengthMismatch {
+                    expected: pos,
+                    found: recv_idx.len(),
+                });
+            }
+            Ok(())
+        })();
+        agree(comm, local)?;
+
+        let forward = Neighbourhood::new(comm, sources.clone(), destinations.clone())?;
+        let reverse = Neighbourhood::new(comm, destinations, sources)?;
+        Ok(IndexMap {
+            ghosts,
+            ghost_owners,
+            exchange: Rc::new(Exchange {
+                forward,
+                reverse,
+                send_idx,
+                send_counts,
+                recv_idx,
+                recv_counts,
+            }),
+            ..base
+        })
+    }
     /// The [`Scatterer`] of this map for arrays of `block_size` values per local index on
     /// `client`'s device: `block_size · num_local()` values, the owned blocks first. Not collective
     /// ([Halo
@@ -309,14 +475,16 @@ impl IndexMap {
         Scatterer::new(self, client, block_size)
     }
     /// The forward send lists: (destination ranks, count per destination, owned local
-    /// indices in send order). For tests of the exchange pattern; not part of the stable API.
+    /// indices in send order). Used by `tetraloma-function` and by tests of the exchange pattern;
+    /// not part of the stable API.
     #[doc(hidden)]
     pub fn send_lists(&self) -> (&[usize], &[usize], &[u32]) {
         let e = &self.exchange;
         (e.forward.destinations(), &e.send_counts, &e.send_idx)
     }
     /// The forward receive lists: (source ranks, count per source, ghost local indices in
-    /// receive order). For tests of the exchange pattern; not part of the stable API.
+    /// receive order). Used by `tetraloma-function` and by tests of the exchange pattern;
+    /// not part of the stable API.
     #[doc(hidden)]
     pub fn recv_lists(&self) -> (&[usize], &[usize], &[u32]) {
         let e = &self.exchange;
@@ -644,5 +812,474 @@ mod tests {
             prop_assert_eq!(map.size_global(), (size * n) as i64);
             prop_assert_eq!(map.num_local(), n);
         }
+    }
+
+    /// Wraps a communicator and panics if `all_to_all_v_bytes` is ever called.
+    #[derive(Clone)]
+    struct NoAllToAll<C>(C);
+
+    impl<C: crate::Comm> CommDyn for NoAllToAll<C> {
+        fn rank(&self) -> usize {
+            self.0.rank()
+        }
+        fn size(&self) -> usize {
+            self.0.size()
+        }
+        fn barrier(&self) {
+            self.0.barrier();
+        }
+        fn all_reduce_bytes(&self, buf: &mut [u8], dtype: DType, op: ReduceOp) {
+            self.0.all_reduce_bytes(buf, dtype, op);
+        }
+        fn exscan_bytes(&self, buf: &mut [u8], dtype: DType, op: ReduceOp) {
+            self.0.exscan_bytes(buf, dtype, op);
+        }
+        fn all_to_all_v_bytes(
+            &self,
+            _: &[u8],
+            _: &[usize],
+            _: &mut [u8],
+            _: &[usize],
+            _: DType,
+        ) -> tetraloma_comm::Result<()> {
+            panic!("from_exchange must not call all_to_all_v_bytes");
+        }
+        fn neighbour_all_to_all_v_bytes(
+            &self,
+            nb: &Neighbourhood,
+            send: &[u8],
+            send_counts: &[usize],
+            recv: &mut [u8],
+            recv_counts: &[usize],
+            dtype: DType,
+        ) -> tetraloma_comm::Result<()> {
+            self.0
+                .neighbour_all_to_all_v_bytes(nb, send, send_counts, recv, recv_counts, dtype)
+        }
+        fn duplicate(&self) -> std::rc::Rc<dyn CommDyn> {
+            std::rc::Rc::new(self.clone())
+        }
+    }
+
+    #[test]
+    fn from_exchange_matches_with_ghosts() {
+        use crate::ReverseOp;
+        use tetraloma_device::DeviceBuffer;
+        use tetraloma_testing_base::{ThreadComm, test_client};
+
+        // Single rank: empty ghosts and exchange lists.
+        let serial_ref = IndexMap::with_ghosts(&Serial, 5, vec![], vec![]).unwrap();
+        let serial_got = IndexMap::from_exchange(
+            &NoAllToAll(Serial),
+            5,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(serial_got.owned_range(), serial_ref.owned_range());
+        assert_eq!(serial_got.size_global(), serial_ref.size_global());
+        assert_eq!(serial_got.send_lists(), serial_ref.send_lists());
+        assert_eq!(serial_got.recv_lists(), serial_ref.recv_lists());
+
+        // Multi-rank (2, 3, 4 ranks): expand an entity IndexMap by k = 3 locally.
+        for n_ranks in [2, 3, 4] {
+            ThreadComm::run(n_ranks, |comm| {
+                let rank = comm.rank();
+                // Rank 2 on 4 ranks owns 0 entities to cover empty-owned ranks.
+                let owned_counts: Vec<usize> = (0..n_ranks)
+                    .map(|r| if n_ranks == 4 && r == 2 { 0 } else { r + 2 })
+                    .collect();
+                let mut starts = vec![0_i64; n_ranks];
+                for r in 1..n_ranks {
+                    starts[r] = starts[r - 1] + owned_counts[r - 1] as i64;
+                }
+                let mut ent_ghosts = Vec::new();
+                let mut ent_owners = Vec::new();
+                for other in 0..n_ranks {
+                    if other == rank || owned_counts[other] == 0 {
+                        continue;
+                    }
+                    // Ghost the first and last owned entity of each non-empty peer.
+                    ent_ghosts.push(starts[other]);
+                    ent_owners.push(other as i32);
+                    if owned_counts[other] > 1 && (rank + other) % 2 == 0 {
+                        ent_ghosts.push(starts[other] + owned_counts[other] as i64 - 1);
+                        ent_owners.push(other as i32);
+                    }
+                }
+                let base = IndexMap::with_ghosts(&comm, owned_counts[rank], ent_ghosts, ent_owners)
+                    .unwrap();
+
+                let k = 3_usize;
+                let num_owned = base.num_owned() * k;
+                let mut ghosts = Vec::with_capacity(base.num_ghosts() * k);
+                let mut ghost_owners = Vec::with_capacity(base.num_ghosts() * k);
+                for (&eg, &owner) in base.ghosts().iter().zip(base.ghost_owners()) {
+                    for i in 0..k {
+                        ghosts.push(eg * k as i64 + i as i64);
+                        ghost_owners.push(owner);
+                    }
+                }
+                let (dests, sc, si) = base.send_lists();
+                let (srcs, rc, ri) = base.recv_lists();
+                let send_counts: Vec<usize> = sc.iter().map(|&c| c * k).collect();
+                let recv_counts: Vec<usize> = rc.iter().map(|&c| c * k).collect();
+                let send_idx: Vec<u32> = si
+                    .iter()
+                    .flat_map(|&e| (0..k as u32).map(move |i| e * k as u32 + i))
+                    .collect();
+                let recv_idx: Vec<u32> = ri
+                    .iter()
+                    .flat_map(|&e| {
+                        let g = e - base.num_owned() as u32;
+                        (0..k as u32).map(move |i| num_owned as u32 + g * k as u32 + i)
+                    })
+                    .collect();
+
+                let want =
+                    IndexMap::with_ghosts(&comm, num_owned, ghosts.clone(), ghost_owners.clone())
+                        .unwrap();
+                let got = IndexMap::from_exchange(
+                    &NoAllToAll(comm.clone()),
+                    num_owned,
+                    ghosts,
+                    ghost_owners,
+                    srcs.to_vec(),
+                    dests.to_vec(),
+                    send_counts,
+                    send_idx,
+                    recv_counts,
+                    recv_idx,
+                )
+                .unwrap();
+
+                assert_eq!(got.owned_range(), want.owned_range());
+                assert_eq!(got.size_global(), want.size_global());
+                assert_eq!(got.ghosts(), want.ghosts());
+                assert_eq!(got.ghost_owners(), want.ghost_owners());
+                assert_eq!(got.send_lists(), want.send_lists());
+                assert_eq!(got.recv_lists(), want.recv_lists());
+
+                // Verify forward and reverse Scatterer match identically.
+                let client = test_client();
+                let init: Vec<f32> = (0..got.num_local())
+                    .map(|i| {
+                        if i < got.num_owned() {
+                            (got.owned_range().0 as usize + i + 1) as f32
+                        } else {
+                            (rank as f32 + 1.0) * 0.25 + i as f32
+                        }
+                    })
+                    .collect();
+                let mut x_got = DeviceBuffer::from_host(&client, &init).unwrap();
+                let mut x_want = DeviceBuffer::from_host(&client, &init).unwrap();
+                got.scatterer(&client, 1)
+                    .unwrap()
+                    .forward(&mut x_got)
+                    .unwrap();
+                want.scatterer(&client, 1)
+                    .unwrap()
+                    .forward(&mut x_want)
+                    .unwrap();
+                assert_eq!(x_got.to_host().unwrap(), x_want.to_host().unwrap());
+
+                let mut r_got = DeviceBuffer::from_host(&client, &init).unwrap();
+                let mut r_want = DeviceBuffer::from_host(&client, &init).unwrap();
+                got.scatterer(&client, 1)
+                    .unwrap()
+                    .reverse(&mut r_got, ReverseOp::Add)
+                    .unwrap();
+                want.scatterer(&client, 1)
+                    .unwrap()
+                    .reverse(&mut r_want, ReverseOp::Add)
+                    .unwrap();
+                assert_eq!(r_got.to_host().unwrap(), r_want.to_host().unwrap());
+            });
+        }
+    }
+
+    #[test]
+    fn from_exchange_validates_inputs_and_agrees_on_errors() {
+        use tetraloma_testing_base::ThreadComm;
+
+        // Length mismatch between ghosts and ghost_owners.
+        let err = IndexMap::from_exchange(
+            &Serial,
+            2,
+            vec![],
+            vec![0],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        );
+        assert!(matches!(err, Err(ParallelError::LengthMismatch { .. })));
+
+        // Out-of-range send_idx on rank 1 is agreed as RemoteFailure on rank 0.
+        let out = ThreadComm::run(2, |comm| {
+            let (rank, other) = (comm.rank(), 1 - comm.rank());
+            let bad_send = if rank == 1 { vec![9] } else { vec![0] };
+            IndexMap::from_exchange(
+                &comm,
+                2,
+                vec![2 * other as i64],
+                vec![other as i32],
+                vec![other],
+                vec![other],
+                vec![1],
+                bad_send,
+                vec![1],
+                vec![2],
+            )
+            .err()
+        });
+        assert!(matches!(
+            out[0],
+            Some(ParallelError::RemoteFailure { rank: 1 })
+        ));
+        assert!(matches!(
+            out[1],
+            Some(ParallelError::IndexOutOfRange { index: 9, len: 2 })
+        ));
+
+        // Duplicate recv_idx rejected.
+        let out = ThreadComm::run(2, |comm| {
+            let other = 1 - comm.rank();
+            let recv_idx = if comm.rank() == 0 {
+                vec![2, 2]
+            } else {
+                vec![2, 3]
+            };
+            IndexMap::from_exchange(
+                &comm,
+                2,
+                vec![2 * other as i64, 2 * other as i64 + 1],
+                vec![other as i32; 2],
+                vec![other],
+                vec![other],
+                vec![2],
+                vec![0, 1],
+                vec![2],
+                recv_idx,
+            )
+            .err()
+        });
+        assert!(matches!(
+            out[0],
+            Some(ParallelError::IndexOutOfRange { index: 2, len: 4 })
+        ));
+        assert!(matches!(
+            out[1],
+            Some(ParallelError::RemoteFailure { rank: 0 })
+        ));
+
+        // Self-owner, ghost inside owned_range / out of size_global, count/len mismatches,
+        // recv_idx outside num_owned..num_local, and owner vs source mismatch.
+        let check_serial_err = |ghosts, owners, srcs, dests, sc, si, rc, ri| {
+            IndexMap::from_exchange(&Serial, 2, ghosts, owners, srcs, dests, sc, si, rc, ri).err()
+        };
+        assert!(matches!(
+            check_serial_err(
+                vec![0],
+                vec![0],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![]
+            ),
+            Some(ParallelError::IndexOutOfRange { index: 0, len: 1 })
+        ));
+        assert!(matches!(
+            check_serial_err(
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![1],
+                vec![],
+                vec![],
+                vec![]
+            ),
+            Some(ParallelError::LengthMismatch {
+                expected: 0,
+                found: 1
+            })
+        ));
+        assert!(matches!(
+            check_serial_err(
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![0],
+                vec![],
+                vec![]
+            ),
+            Some(ParallelError::LengthMismatch {
+                expected: 0,
+                found: 1
+            })
+        ));
+        assert!(matches!(
+            check_serial_err(
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![1],
+                vec![]
+            ),
+            Some(ParallelError::LengthMismatch {
+                expected: 0,
+                found: 1
+            })
+        ));
+
+        // Ghost inside own range and out of global range, recv_idx < num_owned, recv count mismatch.
+        let out = ThreadComm::run(2, |comm| {
+            let (r, other) = (comm.rank(), 1 - comm.rank());
+            let e1 = IndexMap::from_exchange(
+                &comm,
+                2,
+                vec![0],
+                vec![other as i32],
+                vec![other],
+                vec![other],
+                vec![1],
+                vec![0],
+                vec![1],
+                vec![2],
+            )
+            .err();
+            let bad_oor = if r == 0 { 99 } else { 0 };
+            let e2 = IndexMap::from_exchange(
+                &comm,
+                2,
+                vec![bad_oor],
+                vec![other as i32],
+                vec![other],
+                vec![other],
+                vec![1],
+                vec![0],
+                vec![1],
+                vec![2],
+            )
+            .err();
+            let bad_ridx = if r == 0 { vec![1] } else { vec![2] };
+            let e3 = IndexMap::from_exchange(
+                &comm,
+                2,
+                vec![2 * other as i64],
+                vec![other as i32],
+                vec![other],
+                vec![other],
+                vec![1],
+                vec![0],
+                vec![1],
+                bad_ridx,
+            )
+            .err();
+            let bad_rc = if r == 0 { vec![2] } else { vec![1] };
+            let e4 = IndexMap::from_exchange(
+                &comm,
+                2,
+                vec![2 * other as i64],
+                vec![other as i32],
+                vec![other],
+                vec![other],
+                vec![1],
+                vec![0],
+                bad_rc,
+                vec![2],
+            )
+            .err();
+            (e1, e2, e3, e4)
+        });
+        assert!(matches!(
+            out[0].0,
+            Some(ParallelError::IndexOutOfRange { index: 0, len: 4 })
+        ));
+        assert!(matches!(
+            out[0].1,
+            Some(ParallelError::IndexOutOfRange { index: 99, len: 4 })
+        ));
+        assert!(matches!(
+            out[0].2,
+            Some(ParallelError::IndexOutOfRange { index: 1, len: 3 })
+        ));
+        assert!(matches!(
+            out[0].3,
+            Some(ParallelError::LengthMismatch {
+                expected: 2,
+                found: 1
+            })
+        ));
+        assert!(matches!(
+            out[1].0,
+            Some(ParallelError::RemoteFailure { rank: 0 })
+        ));
+
+        // Ghost owner rank (2) differs from the source rank (1) whose recv bucket holds it.
+        let out = ThreadComm::run(3, |comm| {
+            let r = comm.rank();
+            let (ghosts, owners, srcs, dests, sc, si, rc, ri) = match r {
+                0 => (
+                    vec![4],
+                    vec![2],
+                    vec![1],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![1],
+                    vec![2],
+                ),
+                1 => (
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![0],
+                    vec![1],
+                    vec![0],
+                    vec![],
+                    vec![],
+                ),
+                _ => (
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                ),
+            };
+            IndexMap::from_exchange(&comm, 2, ghosts, owners, srcs, dests, sc, si, rc, ri).err()
+        });
+        assert!(matches!(
+            out[0],
+            Some(ParallelError::IndexOutOfRange { index: 2, len: 3 })
+        ));
+        assert!(matches!(
+            out[1],
+            Some(ParallelError::RemoteFailure { rank: 0 })
+        ));
+        assert!(matches!(
+            out[2],
+            Some(ParallelError::RemoteFailure { rank: 0 })
+        ));
     }
 }

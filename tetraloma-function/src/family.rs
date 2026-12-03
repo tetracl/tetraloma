@@ -267,7 +267,6 @@ pub(crate) fn map_element_error(key: ElementKey, err: ElementError) -> GridError
     }
 }
 
-#[allow(dead_code)] // used by FunctionSpace::new in M14.T2
 pub(crate) fn validate_space_args(
     family: ElementFamily,
     continuity: Continuity,
