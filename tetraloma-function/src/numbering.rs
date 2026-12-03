@@ -8,9 +8,7 @@ use tetraloma_topology::{GridError, Result};
 /// One entity carrier contributing `dofs_per_entity` DOFs per entity to a function space.
 #[derive(Clone, Copy)]
 pub(crate) struct Carrier<'a> {
-    #[allow(dead_code)] // read by continuous DofMap assembly in M14.T4a
     pub(crate) index_map: &'a IndexMap,
-    #[allow(dead_code)] // read by continuous DofMap assembly in M14.T4a
     pub(crate) dofs_per_entity: usize,
     pub(crate) owned_dof_offset: u32,
     pub(crate) ghost_dof_offset: u32,
@@ -329,25 +327,42 @@ mod tests {
                 // Carrier 0: k = 2, ghosts from `next`.
                 let c0 = IndexMap::with_ghosts(&comm, 3, vec![3 * next as i64], vec![next as i32])
                     .unwrap();
-                // Carrier 1: k = 0 (inactive, must not add neighbours or DOFs).
-                let c1 = IndexMap::with_ghosts(&comm, 2, vec![2 * prev as i64], vec![prev as i32])
-                    .unwrap();
-                // Carrier 2: k = 3, ghosts from `prev` (different neighbour set from carrier 0).
-                let c2 = IndexMap::with_ghosts(
+                // Carrier 1: k = 0 (inactive); on 4 ranks ghosts `(rank + 2) % 4`, which is
+                // disjoint from `{prev, next}` so any regression including k = 0 adds a neighbour.
+                let inactive_peer = if n_ranks >= 3 {
+                    (rank + 2) % n_ranks
+                } else {
+                    prev
+                };
+                let c1 = IndexMap::with_ghosts(
                     &comm,
-                    rank + 1,
-                    vec![(prev * (prev + 1) / 2) as i64],
-                    vec![prev as i32],
+                    2,
+                    vec![2 * inactive_peer as i64],
+                    vec![inactive_peer as i32],
                 )
                 .unwrap();
+                // Carrier 2: k = 3, ghosts from `prev`; on 4 ranks, rank 2 owns 0 entities.
+                let c2_owned: Vec<usize> = (0..n_ranks)
+                    .map(|r| if n_ranks == 4 && r == 2 { 0 } else { r + 1 })
+                    .collect();
+                let mut c2_starts = vec![0_i64; n_ranks];
+                for r in 1..n_ranks {
+                    c2_starts[r] = c2_starts[r - 1] + c2_owned[r - 1] as i64;
+                }
+                let (c2_g, c2_o) = if c2_owned[prev] > 0 {
+                    (vec![c2_starts[prev]], vec![prev as i32])
+                } else {
+                    (vec![], vec![])
+                };
+                let c2 = IndexMap::with_ghosts(&comm, c2_owned[rank], c2_g, c2_o).unwrap();
 
                 let (carriers, got) =
                     build_index_map(&NoAllToAll(comm.clone()), &[(&c0, 2), (&c1, 0), (&c2, 3)])
                         .unwrap();
                 assert_eq!(carriers[0].owned_dof_offset, 0);
                 assert_eq!(carriers[2].owned_dof_offset, 6);
-                assert_eq!(got.num_owned(), 6 + (rank + 1) * 3);
-                assert_eq!(got.num_ghosts(), 2 + 3);
+                assert_eq!(got.num_owned(), 6 + c2_owned[rank] * 3);
+                assert_eq!(got.num_ghosts(), 2 + c2.num_ghosts() * 3);
 
                 let want = IndexMap::with_ghosts(
                     &comm,

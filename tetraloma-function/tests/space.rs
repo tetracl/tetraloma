@@ -467,7 +467,7 @@ fn check_dg_details<F: Real>(client: &Client) {
         assert_eq!(sp.num_global_dofs(), base_dofs);
     }
 
-    // Continuous space with required entities present returns NotYetImplemented until T4a.
+    // Temporary M14.T2 check (removed by M14.T4a when continuous FunctionSpace::new lands).
     assert!(matches!(
         FunctionSpace::new(&sq, lag(1), Continuity::Continuous, &[]),
         Err(GridError::NotYetImplemented(_))
@@ -505,25 +505,21 @@ fn check_dg_multirank<F: Real>() {
             assert_eq!(im.size_global() as u64, serial_total);
             assert_eq!((sp.block_shape(), sp.block_size()), (&[3][..], 3));
 
-            // Forward scatter of global DOF numbers verifies ghost numbers match owners.
-            let mut vals: Vec<u32> = (0..im.num_owned())
-                .map(|i| (im.owned_range().0 + i as i64) as u32)
-                .collect();
-            vals.resize(im.num_local(), u32::MAX);
-            let mut buf = DeviceBuffer::from_host(&client, &vals).unwrap();
-            im.scatterer(&client, 1).unwrap().forward(&mut buf).unwrap();
-            let got = buf.to_host().unwrap();
-            for (g, &gid) in im.ghosts().iter().enumerate() {
-                assert_eq!(got[im.num_owned() + g], gid as u32);
-            }
-
-            // Writers: owned cells have all 0..dim bits set; ghost cells are all zero.
+            // Forward scatter of (block, global cell id, slot k) verifies both IndexMap ghosts
+            // and the ghost-cell branch of `fill_dg_dofs_kernel`.
+            let encode = |b: usize, gcell: i64, k: usize| -> u32 {
+                ((b as u32) << 24) | ((gcell as u32) << 8) | (k as u32)
+            };
+            let mut tags = vec![u32::MAX; im.num_local()];
             let mut writer_hits = vec![0_usize; im.num_local()];
+            let block_dofs: Vec<Vec<u32>> = (0..mesh.cell_blocks().len())
+                .map(|b| sp.dofmap(b).dofs.data.to_host().unwrap())
+                .collect();
             for (b, cb) in mesh.cell_blocks().iter().enumerate() {
                 let dm = sp.dofmap(b);
                 let dim = dm.element.dim();
                 let (n_owned, n_local) = (cb.index_map.num_owned(), cb.index_map.num_local());
-                let dofs = dm.dofs.data.to_host().unwrap();
+                let dofs = &block_dofs[b];
                 let writers = dm.writers.data.to_host().unwrap();
                 let ws = dm.writers.stride as usize;
                 assert_eq!(ws, dim.div_ceil(32));
@@ -535,6 +531,7 @@ fn check_dg_multirank<F: Real>() {
                             assert!(dof < im.num_owned());
                             assert_eq!(bit, 1);
                             writer_hits[dof] += 1;
+                            tags[dof] = encode(b, cb.index_map.owned_range().0 + c as i64, k);
                         } else {
                             assert!(dof >= im.num_owned() && dof < im.num_local());
                             assert_eq!(bit, 0);
@@ -544,6 +541,35 @@ fn check_dg_multirank<F: Real>() {
             }
             assert!(writer_hits[..im.num_owned()].iter().all(|&h| h == 1));
             assert!(writer_hits[im.num_owned()..].iter().all(|&h| h == 0));
+
+            let scatterer = im.scatterer(&client, 1).unwrap();
+            let mut tag_buf = DeviceBuffer::from_host(&client, &tags).unwrap();
+            scatterer.forward(&mut tag_buf).unwrap();
+            let got_tags = tag_buf.to_host().unwrap();
+            for (b, cb) in mesh.cell_blocks().iter().enumerate() {
+                let dim = sp.dofmap(b).element.dim();
+                let (n_owned, n_local) = (cb.index_map.num_owned(), cb.index_map.num_local());
+                let dofs = &block_dofs[b];
+                for c in n_owned..n_local {
+                    let gcell = cb.index_map.ghosts()[c - n_owned];
+                    for k in 0..dim {
+                        let dof = dofs[c * dim + k] as usize;
+                        assert_eq!(got_tags[dof], encode(b, gcell, k));
+                    }
+                }
+            }
+
+            // Also verify ghost DOF global numbers directly via forward scatter of global ids.
+            let mut vals: Vec<u32> = (0..im.num_owned())
+                .map(|i| (im.owned_range().0 + i as i64) as u32)
+                .collect();
+            vals.resize(im.num_local(), u32::MAX);
+            let mut buf = DeviceBuffer::from_host(&client, &vals).unwrap();
+            scatterer.forward(&mut buf).unwrap();
+            let got = buf.to_host().unwrap();
+            for (g, &gid) in im.ghosts().iter().enumerate() {
+                assert_eq!(got[im.num_owned() + g], gid as u32);
+            }
             (im.owned_range(), im.num_ghosts())
         });
 

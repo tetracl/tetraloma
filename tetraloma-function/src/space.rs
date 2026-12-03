@@ -232,28 +232,32 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         let (carriers, index_map) = numbering::build_index_map(comm, &specs)?;
 
         let client = grid.client();
-        let mut dofmaps = Vec::with_capacity(cell_blocks.len());
-        for ((cb, element), carrier) in cell_blocks.iter().zip(elements).zip(&carriers) {
-            let dim = element.dim();
-            let num_cells = cb.index_map.num_local();
-            let num_owned = cb.index_map.num_owned();
-            let dofs = build_dg_dofs(
-                client,
-                num_cells,
-                num_owned,
-                dim,
-                carrier.owned_dof_offset,
-                carrier.ghost_dof_offset,
-            )?;
-            let writers = build_dg_writers(client, num_cells, num_owned, dim)?;
-            dofmaps.push(DofMap {
-                element,
-                dofs,
-                signs: None,
-                writers,
-                dense_transforms: false,
-            });
-        }
+        let build_blocks = (|| -> Result<Vec<DofMap>> {
+            let mut dofmaps = Vec::with_capacity(cell_blocks.len());
+            for ((cb, element), carrier) in cell_blocks.iter().zip(elements).zip(&carriers) {
+                let dim = element.dim();
+                let num_cells = cb.index_map.num_local();
+                let num_owned = cb.index_map.num_owned();
+                let dofs = build_dg_dofs(
+                    client,
+                    num_cells,
+                    num_owned,
+                    dim,
+                    carrier.owned_dof_offset,
+                    carrier.ghost_dof_offset,
+                )?;
+                let writers = build_dg_writers(client, num_cells, num_owned, dim)?;
+                dofmaps.push(DofMap {
+                    element,
+                    dofs,
+                    signs: None,
+                    writers,
+                    dense_transforms: false,
+                });
+            }
+            Ok(dofmaps)
+        })();
+        let dofmaps = agree(comm, build_blocks)?;
 
         let block_size = block_shape.iter().copied().product();
         Ok(FunctionSpace {

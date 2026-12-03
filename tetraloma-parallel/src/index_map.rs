@@ -286,6 +286,18 @@ impl IndexMap {
     /// mutually consistent across ranks and that `send_idx` / `recv_idx` match in order within
     /// each neighbour. Local invariants are checked and agreed across ranks before creating the
     /// forward and reverse [`Neighbourhood`]s.
+    ///
+    /// # Errors
+    ///
+    /// Agreed over the ranks (`RemoteFailure` on ranks without a local error):
+    /// - `LengthMismatch` if `ghost_owners`, `send_counts`, `recv_counts`, `send_idx` or
+    ///   `recv_idx` disagree in length with their companion slices or count sums;
+    /// - `IndexOutOfRange` for an owner rank outside `0..size` or equal to this rank, a ghost
+    ///   global index outside `0..size_global` or within `owned_range`, a `send_idx` entry
+    ///   `>= num_owned`, a `recv_idx` entry outside `num_owned..num_local`, a duplicate
+    ///   `recv_idx` entry, or a ghost whose `ghost_owners` rank differs from its source rank;
+    /// - `TooLarge` if local indices exceed `u32::MAX`, counts overflow `usize`, or as
+    ///   [`IndexMap::new`].
     #[doc(hidden)]
     #[allow(clippy::too_many_arguments)]
     pub fn from_exchange(
