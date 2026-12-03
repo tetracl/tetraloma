@@ -37,6 +37,7 @@ use tetraloma_device::DeviceBuffer;
 use tetraloma_geometry::DeviceGrid;
 use tetraloma_topology::Result;
 
+mod dofmap;
 mod family;
 mod kernels;
 mod numbering;

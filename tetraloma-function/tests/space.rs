@@ -167,7 +167,6 @@ fn check_a7<F: Real>(client: &Client) {
 /// M14 A7: after `create_entities_for`, `FunctionSpace::new` succeeds and no extra entity
 /// dimension outside `dof_dimensions` exists.
 #[test]
-#[ignore = "pending M14.T4a"]
 fn create_entities_for_creates_exact_dof_dimensions() {
     run_real!(check_a7);
 }
@@ -469,12 +468,6 @@ fn check_dg_details<F: Real>(client: &Client) {
         assert_eq!(sp.block_size(), want_size);
         assert_eq!(sp.num_global_dofs(), base_dofs);
     }
-
-    // Temporary M14.T2 check (removed by M14.T4a when continuous FunctionSpace::new lands).
-    assert!(matches!(
-        FunctionSpace::new(&sq, lag(1), Continuity::Continuous, &[]),
-        Err(GridError::NotYetImplemented(_))
-    ));
 }
 
 #[test]

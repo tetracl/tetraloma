@@ -12,9 +12,10 @@ use tetraloma_dims::{CellType, Dim};
 use tetraloma_element::{Element, Family, Variant};
 use tetraloma_geometry::DeviceGrid;
 use tetraloma_parallel::{IndexMap, Scatterer, agree};
-use tetraloma_refcell::NodeFamily;
-use tetraloma_topology::{ConnKey, GridError, Result};
+use tetraloma_refcell::{NodeFamily, sub_entity_types};
+use tetraloma_topology::{ConnKey, Connectivity, EntityBlock, GridError, Result};
 
+use crate::dofmap::{SubEntityDimInput, build_continuous_block};
 use crate::family::{Continuity, ElementFamily, validate_space_args};
 use crate::numbering;
 use crate::transpose::{TransposedBlock, WriterBlockInput, build_transposed_block, build_writers};
@@ -162,6 +163,39 @@ pub struct FunctionSpace<'g, G: DeviceGrid> {
     complex_scatterer: OnceCell<Scatterer>,
 }
 
+struct DimEntities<'a> {
+    dim: usize,
+    entity_blocks: &'a [EntityBlock],
+    downward: &'a [DeviceStrided<u32>],
+}
+
+struct ContinuousCarrierSpecs<'a> {
+    specs: Vec<(&'a IndexMap, usize)>,
+    dim_starts: Vec<usize>,
+    cell_start: usize,
+}
+
+fn dofs_per_entity_type(elements: &[Arc<Element>], d: usize, e_ty: CellType) -> Result<usize> {
+    let mut found: Option<usize> = None;
+    for el in elements {
+        let cell_ty = el.key().cell;
+        for (le, &sub_ty) in sub_entity_types(cell_ty, d).iter().enumerate() {
+            if sub_ty == e_ty {
+                let k = el.entity_dofs(d, le).len();
+                if let Some(prev) = found
+                    && prev != k
+                {
+                    return Err(GridError::SpaceMismatch(
+                        "elements disagree on DOF count for shared entity type",
+                    ));
+                }
+                found = Some(k);
+            }
+        }
+    }
+    Ok(found.unwrap_or(0))
+}
+
 impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     #[doc(hidden)]
     pub fn new(
@@ -179,63 +213,148 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         )?;
 
         let needed_dims = family.dof_dimensions(&cell_types, continuity);
-        let check_dims = (|| -> Result<()> {
+        let check_dims = (|| -> Result<Vec<DimEntities<'_>>> {
+            let mut dim_data = Vec::with_capacity(needed_dims.len());
             for &d in &needed_dims {
-                grid.entity_blocks(d)?;
+                let ebs = grid.entity_blocks(d)?;
                 let key = ConnKey {
                     from: G::TD::N as u8,
                     to: d as u8,
                 };
                 match grid.connectivity(key) {
-                    Ok(_) => {}
+                    Ok(Connectivity::Downward(down)) => {
+                        if down.len() != cell_blocks.len() {
+                            return Err(GridError::SpaceMismatch(
+                                "downward connectivity block count does not match cell blocks",
+                            ));
+                        }
+                        dim_data.push(DimEntities {
+                            dim: d,
+                            entity_blocks: ebs,
+                            downward: down.as_slice(),
+                        });
+                    }
+                    Ok(Connectivity::Upward(_)) => {
+                        return Err(GridError::SpaceMismatch(
+                            "expected downward cell-to-entity connectivity",
+                        ));
+                    }
                     Err(GridError::ConnectivityNotCreated(_)) => {
                         return Err(GridError::EntitiesNotCreated(d));
                     }
                     Err(e) => return Err(e),
                 }
             }
-            Ok(())
+            Ok(dim_data)
         })();
-        agree(comm, check_dims)?;
-
-        if continuity == Continuity::Continuous {
-            return Err(GridError::NotYetImplemented("continuous FunctionSpace"));
-        }
-
-        let specs: Vec<(&IndexMap, usize)> = cell_blocks
-            .iter()
-            .zip(&elements)
-            .map(|(cb, el)| (&cb.index_map, el.dim()))
-            .collect();
-        let (carriers, index_map) = numbering::build_index_map(comm, &specs)?;
+        let dim_data = agree(comm, check_dims)?;
 
         let client = grid.client();
-        let build_blocks = (|| -> Result<(Vec<DofMap>, Vec<TransposedBlock>)> {
-            let mut raw = Vec::with_capacity(cell_blocks.len());
-            for ((cb, element), carrier) in cell_blocks.iter().zip(elements).zip(&carriers) {
-                let dim = element.dim();
-                let num_cells = cb.index_map.num_local();
-                let num_owned_cells = cb.index_map.num_owned();
-                let dofs = build_dg_dofs(
-                    client,
-                    num_cells,
-                    num_owned_cells,
-                    dim,
-                    carrier.owned_dof_offset,
-                    carrier.ghost_dof_offset,
-                )?;
-                raw.push(RawDofBlock {
-                    element,
-                    dofs,
-                    signs: None,
-                    dense_transforms: false,
-                    num_cells,
-                    num_owned_cells,
-                });
+        let (index_map, dofmaps, transposed) = match continuity {
+            Continuity::Discontinuous => {
+                let specs: Vec<(&IndexMap, usize)> = cell_blocks
+                    .iter()
+                    .zip(&elements)
+                    .map(|(cb, el)| (&cb.index_map, el.dim()))
+                    .collect();
+                let (carriers, index_map) = numbering::build_index_map(comm, &specs)?;
+                let build_blocks = (|| -> Result<(Vec<DofMap>, Vec<TransposedBlock>)> {
+                    let mut raw = Vec::with_capacity(cell_blocks.len());
+                    for ((cb, element), carrier) in cell_blocks.iter().zip(elements).zip(&carriers)
+                    {
+                        let dim = element.dim();
+                        let num_cells = cb.index_map.num_local();
+                        let num_owned_cells = cb.index_map.num_owned();
+                        let dofs = build_dg_dofs(
+                            client,
+                            num_cells,
+                            num_owned_cells,
+                            dim,
+                            carrier.owned_dof_offset,
+                            carrier.ghost_dof_offset,
+                        )?;
+                        raw.push(RawDofBlock {
+                            element,
+                            dofs,
+                            signs: None,
+                            dense_transforms: false,
+                            num_cells,
+                            num_owned_cells,
+                        });
+                    }
+                    finalize_blocks(client, raw, index_map.num_local(), index_map.num_owned())
+                })();
+                let (dofmaps, transposed) = agree(comm, build_blocks)?;
+                (index_map, dofmaps, transposed)
             }
-            finalize_blocks(client, raw, index_map.num_local(), index_map.num_owned())
-        })();
-        let (dofmaps, transposed) = agree(comm, build_blocks)?;
+            Continuity::Continuous => {
+                let carrier_specs = agree(
+                    comm,
+                    (|| -> Result<ContinuousCarrierSpecs<'_>> {
+                        let mut specs = Vec::new();
+                        let k_vertex = dofs_per_entity_type(&elements, 0, CellType::Point)?;
+                        specs.push((grid.vertex_index_map(), k_vertex));
+                        let mut dim_starts = Vec::with_capacity(dim_data.len());
+                        for de in &dim_data {
+                            dim_starts.push(specs.len());
+                            for eb in de.entity_blocks {
+                                let k = dofs_per_entity_type(&elements, de.dim, eb.cell)?;
+                                specs.push((&eb.index_map, k));
+                            }
+                        }
+                        let cell_start = specs.len();
+                        for (cb, el) in cell_blocks.iter().zip(&elements) {
+                            specs.push((&cb.index_map, el.entity_dofs(G::TD::N, 0).len()));
+                        }
+                        Ok(ContinuousCarrierSpecs {
+                            specs,
+                            dim_starts,
+                            cell_start,
+                        })
+                    })(),
+                )?;
+                let (carriers, index_map) = numbering::build_index_map(comm, &carrier_specs.specs)?;
+                let build_blocks = (|| -> Result<(Vec<DofMap>, Vec<TransposedBlock>)> {
+                    let mut raw = Vec::with_capacity(cell_blocks.len());
+                    for (b, (cb, element)) in cell_blocks.iter().zip(elements).enumerate() {
+                        let num_cells = cb.index_map.num_local();
+                        let num_owned_cells = cb.index_map.num_owned();
+                        let sub_dims: Vec<SubEntityDimInput<'_>> = dim_data
+                            .iter()
+                            .zip(&carrier_specs.dim_starts)
+                            .map(|(de, &c_start)| SubEntityDimInput {
+                                dim: de.dim,
+                                entity_blocks: de.entity_blocks,
+                                carriers: &carriers[c_start..c_start + de.entity_blocks.len()],
+                                downward: &de.downward[b],
+                            })
+                            .collect();
+                        let assembled = build_continuous_block(
+                            client,
+                            &element,
+                            &cb.vertices,
+                            grid.permutation_info(b),
+                            num_cells,
+                            num_owned_cells,
+                            &carriers[0],
+                            &sub_dims,
+                            &carriers[carrier_specs.cell_start + b],
+                        )?;
+                        raw.push(RawDofBlock {
+                            element,
+                            dofs: assembled.dofs,
+                            signs: assembled.signs,
+                            dense_transforms: assembled.dense_transforms,
+                            num_cells,
+                            num_owned_cells,
+                        });
+                    }
+                    finalize_blocks(client, raw, index_map.num_local(), index_map.num_owned())
+                })();
+                let (dofmaps, transposed) = agree(comm, build_blocks)?;
+                (index_map, dofmaps, transposed)
+            }
+        };
 
         let block_size = block_shape.iter().copied().product();
         Ok(FunctionSpace {
