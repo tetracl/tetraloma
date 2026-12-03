@@ -722,9 +722,11 @@ fn check_geom_edge_cases_and_writers<F: Real>() {
     // 3. Multi-rank (1-4 ranks) owned-first writer bits on single-type and mixed geometry meshes.
     let tet2 = cube_box(Cell3::Tetrahedron, 2, 2);
     let mixed2 = mixed_box(2, 2);
-    for (host, modes) in [
-        (&tet2, &[GhostMode::SharedFacet][..]),
+    let mut saw_mixed_earlier_ghost_lose = false;
+    for (is_mixed, host, modes) in [
+        (false, &tet2, &[GhostMode::SharedFacet][..]),
         (
+            true,
             &mixed2,
             &[
                 GhostMode::SharedFacet,
@@ -734,7 +736,7 @@ fn check_geom_edge_cases_and_writers<F: Real>() {
     ] {
         for &mode in modes {
             for n_ranks in 1..=4 {
-                ThreadComm::run(n_ranks, |comm| {
+                let hits = ThreadComm::run(n_ranks, |comm| {
                     let c = test_client();
                     let mut chunk = host.chunk(comm.rank(), comm.size());
                     chunk.tags.clear();
@@ -746,11 +748,18 @@ fn check_geom_edge_cases_and_writers<F: Real>() {
                         .build_on(comm)
                         .unwrap();
                     let sp = FunctionSpace::geometry(&mesh).unwrap();
-                    verify_writers_owned_first(&mesh, &sp);
+                    verify_writers_owned_first(&mesh, &sp)
                 });
+                if is_mixed && n_ranks >= 2 && hits.into_iter().any(|h| h) {
+                    saw_mixed_earlier_ghost_lose = true;
+                }
             }
         }
     }
+    assert!(
+        saw_mixed_earlier_ghost_lose,
+        "expected mixed_box multi-rank runs to exercise an earlier-block ghost cell losing to a later-block owned cell"
+    );
 }
 
 #[test]

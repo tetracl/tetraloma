@@ -10,11 +10,9 @@ use tetraloma_device::{
 use tetraloma_topology::{GridError, Result};
 
 /// Mask extracting the local DOF slot index `k` from a packed `TransposedBlock::slots` word.
-#[allow(dead_code)] // also read by FunctionAccumulate in M14.T5
 pub(crate) const SLOT_INDEX_MASK: u32 = 0x7FFF_FFFF;
 
 /// Bit position of the folded sign bit inside a packed `TransposedBlock::slots` word.
-#[allow(dead_code)] // also read by FunctionAccumulate in M14.T5
 pub(crate) const SIGN_BIT_SHIFT: u32 = 31;
 
 /// Per-cell-block transposed dofmap in CSR layout, built on the device via stable radix sort.
@@ -30,6 +28,7 @@ pub(crate) struct TransposedBlock {
 }
 
 /// Per-block inputs for [`build_writers`].
+#[derive(Clone, Copy)]
 pub(crate) struct WriterBlockInput<'a> {
     pub(crate) dofs: &'a DeviceStrided<u32>,
     pub(crate) transposed: &'a TransposedBlock,
@@ -53,6 +52,8 @@ fn scalar_plan(client: &Client, len: usize) -> Result<LaunchPlan> {
     )?)
 }
 
+// Internal shape checks below return `GridError::SpaceMismatch` defensively so `launch_unchecked`
+// `SAFETY` preconditions are enforced in release builds as well as debug builds.
 fn check_strided(
     buf: &DeviceStrided<u32>,
     rows: usize,
@@ -132,7 +133,7 @@ fn unpack_transposed_kernel(
             if has_signs {
                 let word = signs[c as usize * signs_stride as usize + (k >> 5u32) as usize];
                 let sign_bit = (word >> (k & 31u32)) & 1u32;
-                slots_out[i] = k | (sign_bit << 31u32);
+                slots_out[i] = k | (sign_bit << SIGN_BIT_SHIFT);
             } else {
                 slots_out[i] = k;
             }
@@ -158,7 +159,7 @@ fn writer_ranks_kernel(
         let i = first + j;
         if i < num_entries as usize {
             let c = cells[i];
-            let k = slots[i] & 0x7FFF_FFFFu32;
+            let k = slots[i] & SLOT_INDEX_MASK;
             if c < num_owned_cells {
                 ranks_out[i] = owned_base + c * dim + k;
             } else {
@@ -216,13 +217,8 @@ fn fill_writers_bitset_kernel(
             let mut mask = 0u32;
             for k in k_start..k_end {
                 let dof = dofs[dof_row + k as usize];
-                // Keep bounds check in an outer `if` so GPU backends never evaluate
-                // `min_writer_rank[dof]` for ghost DOFs (`dof >= num_owned_dofs`).
-                #[allow(clippy::collapsible_if)]
-                if dof < num_owned_dofs {
-                    if min_writer_rank[dof as usize] == cell_base + k {
-                        mask |= 1u32 << (k - k_start);
-                    }
+                if dof < num_owned_dofs && min_writer_rank[dof as usize] == cell_base + k {
+                    mask |= 1u32 << (k - k_start);
                 }
             }
             writers[i] = mask;
@@ -537,7 +533,8 @@ pub(crate) fn build_writers(
 
 #[cfg(test)]
 mod tests {
-    use tetraloma::{D3, Mesh};
+    use cubecl::prelude::Client;
+    use tetraloma::{D3, Mesh, Real};
     use tetraloma_device::{DeviceBuffer, DeviceStrided};
     use tetraloma_element::{Family, Variant};
     use tetraloma_geometry::DeviceGrid;
@@ -611,7 +608,7 @@ mod tests {
         let s_stride = dim.div_ceil(32);
         let host_signs = vec![
             0xA5A5_0001u32,
-            0b101u32, // cell 0: bits 0, 32, 34 set
+            0b101u32, // cell 0: word 0 has bit 0 + upper pattern, word 1 has bits 32, 34
             0x8000_0002u32,
             0b010u32, // cell 1: bits 1, 31, 33 set
             0x0000_0000u32,
@@ -669,6 +666,54 @@ mod tests {
         let tb_zero = build_transposed_block(&client, &empty, None, 0, 4, 0).unwrap();
         assert_eq!(tb_zero.offsets.to_host().unwrap(), vec![0]);
         assert_eq!((tb_zero.cells.len(), tb_zero.slots.len()), (0, 0));
+
+        // 4. Validation error branches for `build_transposed_block`.
+        assert!(matches!(
+            build_transposed_block(&client, &dofs, None, num_cells, dim + 1, num_local_dofs),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        assert!(matches!(
+            build_transposed_block(&client, &dofs, None, num_cells + 1, dim, num_local_dofs),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        let short_signs = DeviceStrided {
+            data: DeviceBuffer::from_host(&client, &[0u32; 2]).unwrap(),
+            stride: 1,
+        };
+        assert!(matches!(
+            build_transposed_block(
+                &client,
+                &dofs,
+                Some(&short_signs),
+                num_cells,
+                dim,
+                num_local_dofs
+            ),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        let short_signs_len = DeviceStrided {
+            data: DeviceBuffer::from_host(&client, &[0u32; 2]).unwrap(),
+            stride: s_stride as u32,
+        };
+        assert!(matches!(
+            build_transposed_block(
+                &client,
+                &dofs,
+                Some(&short_signs_len),
+                num_cells,
+                dim,
+                num_local_dofs
+            ),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        assert!(matches!(
+            build_transposed_block(&client, &dofs, None, num_cells, dim, 0),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        assert!(matches!(
+            build_transposed_block(&client, &empty, None, 0, (1_usize << SIGN_BIT_SHIFT) + 1, 1),
+            Err(GridError::TooLarge)
+        ));
     }
 
     #[test]
@@ -742,66 +787,96 @@ mod tests {
             vec![0, (1 << 1) | (1 << 2)]
         );
 
-        // Validation error branches.
+        // Validation error branches for `build_writers`.
         assert!(matches!(
             build_writers(&client, &inputs, num_local_dofs, num_local_dofs + 1),
             Err(GridError::SpaceMismatch(_))
         ));
+        assert!(matches!(
+            build_writers(
+                &client,
+                &[WriterBlockInput {
+                    num_owned_cells: 3,
+                    ..inputs[0]
+                }],
+                num_local_dofs,
+                num_owned_dofs
+            ),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        assert!(matches!(
+            build_writers(
+                &client,
+                &[WriterBlockInput {
+                    dim: 4,
+                    ..inputs[0]
+                }],
+                num_local_dofs,
+                num_owned_dofs
+            ),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        assert!(matches!(
+            build_writers(
+                &client,
+                &[WriterBlockInput {
+                    num_cells: 3,
+                    ..inputs[0]
+                }],
+                num_local_dofs,
+                num_owned_dofs
+            ),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        assert!(matches!(
+            build_writers(&client, &[inputs[0]], num_local_dofs + 1, num_owned_dofs),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        assert!(matches!(
+            build_writers(&client, &[inputs[0]], 0, 0),
+            Err(GridError::SpaceMismatch(_))
+        ));
     }
 
-    #[test]
-    fn function_space_transposed_matches_dofmaps_on_dg_and_geometry() {
-        let client = test_client();
-        let host = mixed_box(2, 2);
-        let check = |mesh: &Mesh<f32, D3, D3>| {
-            let dg = FunctionSpace::new(
-                mesh,
-                ElementFamily {
-                    family: Family::Lagrange,
-                    degree: 2,
-                    variant: Variant::Nodal(NodeFamily::Equispaced),
-                    map: None,
-                },
-                Continuity::Discontinuous,
-                &[],
-            )
-            .unwrap();
-            let geom = FunctionSpace::geometry(mesh).unwrap();
-            for sp in [&dg, &geom] {
-                let n_dofs = sp.index_map().num_local();
-                for (b, cb) in mesh.cell_blocks().iter().enumerate() {
-                    let dm = sp.dofmap(b);
-                    let host_dofs = dm.dofs.data.to_host().unwrap();
-                    assert_csr_matches(
-                        sp.transposed(b),
-                        &host_dofs,
-                        dm.dofs.stride as usize,
-                        None,
-                        cb.index_map.num_local(),
-                        dm.element.dim(),
-                        n_dofs,
-                    );
-                }
-            }
-        };
-        let mesh32: Mesh<f32, D3, D3> = host.build(&client).unwrap();
-        check(&mesh32);
-        if supports::<f64>(&client) {
-            let mesh64: Mesh<f64, D3, D3> = host.build(&client).unwrap();
-            let geom = FunctionSpace::geometry(&mesh64).unwrap();
-            for (b, cb) in mesh64.cell_blocks().iter().enumerate() {
-                let dm = geom.dofmap(b);
+    fn check_space_transposed<F: Real>(client: &Client) {
+        let mesh: Mesh<F, D3, D3> = mixed_box(2, 2).build(client).unwrap();
+        let dg = FunctionSpace::new(
+            &mesh,
+            ElementFamily {
+                family: Family::Lagrange,
+                degree: 2,
+                variant: Variant::Nodal(NodeFamily::Equispaced),
+                map: None,
+            },
+            Continuity::Discontinuous,
+            &[],
+        )
+        .unwrap();
+        let geom = FunctionSpace::geometry(&mesh).unwrap();
+        for sp in [&dg, &geom] {
+            let n_dofs = sp.index_map().num_local();
+            for (b, cb) in mesh.cell_blocks().iter().enumerate() {
+                let dm = sp.dofmap(b);
                 let host_dofs = dm.dofs.data.to_host().unwrap();
                 assert_csr_matches(
-                    geom.transposed(b),
+                    sp.transposed(b),
                     &host_dofs,
                     dm.dofs.stride as usize,
                     None,
                     cb.index_map.num_local(),
                     dm.element.dim(),
-                    geom.index_map().num_local(),
+                    n_dofs,
                 );
             }
+        }
+    }
+
+    #[test]
+    fn function_space_transposed_matches_dofmaps_on_dg_and_geometry() {
+        let client = test_client();
+        check_space_transposed::<f32>(&client);
+        if supports::<f64>(&client) {
+            check_space_transposed::<f64>(&client);
         }
     }
 }
