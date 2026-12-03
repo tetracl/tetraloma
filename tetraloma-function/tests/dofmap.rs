@@ -4,9 +4,8 @@ use std::collections::HashMap;
 
 use cubecl::prelude::Client;
 use tetraloma::{
-    Cell2, Cell3, CellType, Comm, CommDyn, ConnKey, Connectivity, CoordinateElement, D1, D2, D3,
-    DeviceGrid, Dim, EmbeddedIn, GhostMode, IndexMap, Mesh, MeshBuilder, NodeFamily, Real, Serial,
-    TopoDim,
+    Cell2, Cell3, CellType, Comm, ConnKey, Connectivity, CoordinateElement, D1, D2, D3, DeviceGrid,
+    Dim, EmbeddedIn, GhostMode, IndexMap, Mesh, MeshBuilder, NodeFamily, Real, Serial, TopoDim,
 };
 use tetraloma_element::{BaseTransformation, Element, Family, Generator, Variant};
 use tetraloma_function::{Continuity, ElementFamily, FunctionSpace};
@@ -418,11 +417,7 @@ fn verify_folding<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
     (seen, pairs)
 }
 
-fn check_a5_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
-    client: &Client,
-    host: &HostMesh,
-    has_vec: bool,
-) {
+fn a5_families(has_vec: bool) -> Vec<(Family, Variant)> {
     let mut fams = vec![(Family::Lagrange, Variant::Nodal(NodeFamily::Equispaced))];
     if has_vec {
         fams.extend([
@@ -430,6 +425,15 @@ fn check_a5_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
             (Family::RaviartThomas, Variant::Legendre),
         ]);
     }
+    fams
+}
+
+fn check_a5_serial<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
+    client: &Client,
+    host: &HostMesh,
+    has_vec: bool,
+) {
+    let fams = a5_families(has_vec);
     let mut serial: Mesh<F, TD, GD, Serial> = host.build(client).unwrap();
     for d in 1..TD::N {
         serial.create_entities(d).unwrap();
@@ -439,23 +443,70 @@ fn check_a5_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
             assert!(verify_folding(&serial, ef(fam, p, var, None)).1 > 0);
         }
     }
+}
+
+fn collect_a5_rank<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
+    client: &Client,
+    comm: &C,
+    host: &HostMesh,
+    has_vec: bool,
+    out: &mut Vec<(EntityDofsMap, usize)>,
+) {
+    let mut chunk = host.chunk(comm.rank(), comm.size());
+    // Clear auto-generated boundary facet tags so `build_on` Stage 10 does not run unnecessary
+    // `release_pools` (`memory_cleanup`) across concurrent `ThreadComm` streams (C26).
+    chunk.tags.clear();
+    chunk.tag_names.clear();
+    let mut m = chunk
+        .builder::<F, TD, GD>(client)
+        .unwrap()
+        .ghosts(GhostMode::SharedFacet)
+        .build_on(comm.clone())
+        .unwrap();
+    for d in 1..TD::N {
+        m.create_entities(d).unwrap();
+    }
+    for (fam, var) in a5_families(has_vec) {
+        for p in 1..=4 {
+            out.push(verify_folding(&m, ef(fam, p, var, None)));
+        }
+    }
+}
+
+fn check_a5<F: Real>(client: &Client) {
+    let tri = with_permuted_vertices(&square_box(Cell2::Triangle, 2, 1), 11);
+    let quad = with_permuted_vertices(&square_box(Cell2::Quadrilateral, 2, 1), 17);
+    let surf = with_permuted_vertices(&mixed_surface(1, 1), 23);
+    let tet = with_permuted_vertices(&cube_box(Cell3::Tetrahedron, 2, 1), 29);
+    let hex = with_permuted_vertices(&cube_box(Cell3::Hexahedron, 2, 1), 31);
+    let prism = with_permuted_vertices(&cube_box(Cell3::Prism, 2, 1), 37);
+    let pyr = with_permuted_vertices(&cube_box(Cell3::Pyramid, 2, 1), 41);
+    let mix = with_permuted_vertices(&mixed_box(2, 1), 43);
+
+    check_a5_serial::<F, D2, D2>(client, &tri, true);
+    check_a5_serial::<F, D2, D2>(client, &quad, true);
+    check_a5_serial::<F, D2, D3>(client, &surf, true);
+    check_a5_serial::<F, D3, D3>(client, &tet, true);
+    check_a5_serial::<F, D3, D3>(client, &hex, true);
+    check_a5_serial::<F, D3, D3>(client, &prism, false);
+    check_a5_serial::<F, D3, D3>(client, &pyr, false);
+    check_a5_serial::<F, D3, D3>(client, &mix, false);
+
+    // One `ThreadComm::run` per rank count across all 8 meshes keeps total streams well below
+    // CubeCL's `default_max_streams = 128` (docs/cubecl-upstream.md, C26).
     for n_ranks in 1..=4 {
         let per_rank = ThreadComm::run(n_ranks, |comm| {
             let client = test_client();
-            let mut m = host
-                .chunk(comm.rank(), comm.size())
-                .builder::<F, TD, GD>(&client)
-                .unwrap()
-                .ghosts(GhostMode::SharedFacet)
-                .build_on(comm)
-                .unwrap();
-            for d in 1..TD::N {
-                m.create_entities(d).unwrap();
-            }
-            fams.iter()
-                .flat_map(|&(fam, var)| (1..=4).map(move |p| ef(fam, p, var, None)))
-                .map(|f| verify_folding(&m, f))
-                .collect::<Vec<_>>()
+            let mut out = Vec::new();
+            collect_a5_rank::<F, D2, D2, _>(&client, &comm, &tri, true, &mut out);
+            collect_a5_rank::<F, D2, D2, _>(&client, &comm, &quad, true, &mut out);
+            collect_a5_rank::<F, D2, D3, _>(&client, &comm, &surf, true, &mut out);
+            collect_a5_rank::<F, D3, D3, _>(&client, &comm, &tet, true, &mut out);
+            collect_a5_rank::<F, D3, D3, _>(&client, &comm, &hex, true, &mut out);
+            collect_a5_rank::<F, D3, D3, _>(&client, &comm, &prism, false, &mut out);
+            collect_a5_rank::<F, D3, D3, _>(&client, &comm, &pyr, false, &mut out);
+            collect_a5_rank::<F, D3, D3, _>(&client, &comm, &mix, false, &mut out);
+            out
         });
         for ci in 0..per_rank[0].len() {
             let (mut merged, mut total, mut cross_rank) = (EntityDofsMap::new(), 0usize, 0usize);
@@ -477,45 +528,6 @@ fn check_a5_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
             }
         }
     }
-}
-
-fn check_a5<F: Real>(client: &Client) {
-    check_a5_mesh::<F, D2, D2>(
-        client,
-        &with_permuted_vertices(&square_box(Cell2::Triangle, 2, 1), 11),
-        true,
-    );
-    check_a5_mesh::<F, D2, D2>(
-        client,
-        &with_permuted_vertices(&square_box(Cell2::Quadrilateral, 2, 1), 17),
-        true,
-    );
-    check_a5_mesh::<F, D2, D3>(
-        client,
-        &with_permuted_vertices(&mixed_surface(1, 1), 23),
-        true,
-    );
-    check_a5_mesh::<F, D3, D3>(
-        client,
-        &with_permuted_vertices(&cube_box(Cell3::Tetrahedron, 2, 1), 29),
-        true,
-    );
-    check_a5_mesh::<F, D3, D3>(
-        client,
-        &with_permuted_vertices(&cube_box(Cell3::Hexahedron, 2, 1), 31),
-        true,
-    );
-    check_a5_mesh::<F, D3, D3>(
-        client,
-        &with_permuted_vertices(&cube_box(Cell3::Prism, 2, 1), 37),
-        false,
-    );
-    check_a5_mesh::<F, D3, D3>(
-        client,
-        &with_permuted_vertices(&cube_box(Cell3::Pyramid, 2, 1), 41),
-        false,
-    );
-    check_a5_mesh::<F, D3, D3>(client, &with_permuted_vertices(&mixed_box(2, 1), 43), false);
 }
 
 /// M14 A5: for every pair of cells sharing an entity, the global DOFs of that entity agree in
