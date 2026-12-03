@@ -458,19 +458,23 @@ fn check_a5_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
                 .collect::<Vec<_>>()
         });
         for ci in 0..per_rank[0].len() {
-            let (mut merged, mut total) = (EntityDofsMap::new(), 0usize);
+            let (mut merged, mut total, mut cross_rank) = (EntityDofsMap::new(), 0usize, 0usize);
             for r in &per_rank {
                 total += r[ci].1;
                 for (k, v) in &r[ci].0 {
                     if let Some(prev) = merged.get(k) {
                         assert_eq!(prev, v, "cross-rank mismatch {k:?}");
                         total += 1;
+                        cross_rank += 1;
                     } else {
                         merged.insert(*k, v.clone());
                     }
                 }
             }
             assert!(total > 0);
+            if n_ranks >= 2 {
+                assert!(cross_rank > 0, "expected cross-rank entity matches");
+            }
         }
     }
 }
@@ -722,4 +726,80 @@ fn check_signs_dense_determinism_and_empty<F: Real>(client: &Client) {
 #[test]
 fn continuous_signs_dense_determinism_and_empty_blocks() {
     run_real!(check_signs_dense_determinism_and_empty);
+}
+
+/// Independent physical-point oracle for folded Lagrange permutations: maps every cell's P4
+/// interpolation points through the degree-1 geometry map (zero orientation/permutation logic)
+/// and verifies every cell touching a shared DOF lands on the same 3D physical point.
+fn check_lagrange_physical_points<F: Real>(client: &Client) {
+    let eq = Variant::Nodal(NodeFamily::Equispaced);
+    let p4 = ef(Family::Lagrange, 4, eq, None);
+    let p1 = ef(Family::Lagrange, 1, eq, None);
+    let tol = if size_of::<F>() == 4 { 1e-5 } else { 1e-12 };
+
+    for host in [
+        with_permuted_vertices(&cube_box(Cell3::Tetrahedron, 2, 1), 73),
+        with_permuted_vertices(&cube_box(Cell3::Hexahedron, 2, 1), 79),
+        with_permuted_vertices(&cube_box(Cell3::Prism, 2, 1), 83),
+        with_permuted_vertices(&mixed_box(2, 1), 89),
+    ] {
+        let mut mesh: Mesh<F, D3, D3> = host.build(client).unwrap();
+        mesh.create_entities_for(&p4, Continuity::Continuous)
+            .unwrap();
+        let sp = FunctionSpace::new(&mesh, p4, Continuity::Continuous, &[]).unwrap();
+        let nodes: Vec<f64> = mesh
+            .nodes()
+            .to_host()
+            .unwrap()
+            .into_iter()
+            .map(Real::widen)
+            .collect();
+        let mut seen: Vec<Option<[f64; 3]>> = vec![None; sp.index_map().num_local()];
+        let mut shared_hits = 0usize;
+
+        for (b, cb) in mesh.cell_blocks().iter().enumerate() {
+            let dm = sp.dofmap(b);
+            let el = &dm.element;
+            let el1 = p1.element(cb.cell.into()).unwrap();
+            let nv = el1.dim();
+            let tab = el1.tabulate(el.interpolation_points(), 0).unwrap();
+            let (dim, ds, dofs) = (
+                el.dim(),
+                dm.dofs.stride as usize,
+                dm.dofs.data.to_host().unwrap(),
+            );
+            let gb = mesh.geometry_block(b);
+            let (gs, gdofs) = (gb.dofmap.stride as usize, gb.dofmap.data.to_host().unwrap());
+            for c in 0..cb.index_map.num_local() {
+                for k in 0..dim {
+                    let mut x = [0.0f64; 3];
+                    for v in 0..nv {
+                        let w = tab.values[k * nv + v];
+                        let nid = gdofs[c * gs + v] as usize;
+                        for ax in 0..3 {
+                            x[ax] += w * nodes[nid * 3 + ax];
+                        }
+                    }
+                    let dof = dofs[c * ds + k] as usize;
+                    if let Some(prev) = seen[dof] {
+                        for ax in 0..3 {
+                            assert!(
+                                (prev[ax] - x[ax]).abs() <= tol,
+                                "DOF {dof} physical mismatch: prev={prev:?}, got={x:?}"
+                            );
+                        }
+                        shared_hits += 1;
+                    } else {
+                        seen[dof] = Some(x);
+                    }
+                }
+            }
+        }
+        assert!(shared_hits > 0);
+    }
+}
+
+#[test]
+fn continuous_lagrange_dofs_agree_at_physical_interpolation_points() {
+    run_real!(check_lagrange_physical_points);
 }

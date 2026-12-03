@@ -41,12 +41,16 @@ fn fit_u32(n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| GridError::TooLarge)
 }
 
-fn scalar_plan(client: &Client, len: usize) -> Result<LaunchPlan> {
+fn scalar_plan(client: &Client, len: usize, dim: usize) -> Result<LaunchPlan> {
+    let elem_bytes = dim
+        .max(1)
+        .checked_mul(size_of::<u32>())
+        .ok_or(GridError::TooLarge)?;
     Ok(LaunchPlan::elementwise(
         client,
         KernelKind::Scalar,
         len,
-        size_of::<u32>(),
+        elem_bytes,
         1,
         1,
     )?)
@@ -87,9 +91,10 @@ struct ComposedSubEntity {
     is_dense: bool,
 }
 
+// Design: section 26, Appendix A.6; ADR-0085.
 /// Composes `M_c = M_R^rot M_S^refl` across every orientation slot (`2` for edges, `8` for faces
-/// indexed by the 3-bit A.6 field `(refl << 2) | rot`; unused triangle slots `3, 7` hold identity).
-/// Dense sub-entities store identity `(i, 0)` and report `is_dense = true` (ADR-0085).
+/// indexed by the 3-bit field `(refl << 2) | rot`; unused triangle slots `3, 7` hold identity).
+/// Dense sub-entities store identity `(i, 0)` and report `is_dense = true`.
 fn compose_subentity_table(
     el: &Element,
     d: usize,
@@ -531,11 +536,14 @@ pub(crate) fn build_continuous_block(
         interior_slots.push(fit_u32(s)?);
     }
 
-    #[cfg(debug_assertions)]
+    // Verify unconditionally that vertex, sub-entity and interior slots partition `0..dim`
+    // without duplicates or gaps so every entry of `dofs` (allocated uninit) is written.
     {
         let mut covered = vec![false; dim];
         for &s in &vertex_slots {
-            assert!(!covered[s as usize], "duplicate vertex DOF slot {s}");
+            if covered[s as usize] {
+                return Err(GridError::SpaceMismatch("duplicate vertex DOF slot"));
+            }
             covered[s as usize] = true;
         }
         for prep in &prepared_dims {
@@ -543,20 +551,24 @@ pub(crate) fn build_continuous_block(
                 let k = prep.sub_meta[m * SUB_META_STRIDE + 1] as usize;
                 let sb = prep.sub_meta[m * SUB_META_STRIDE + 7] as usize;
                 for &s in &prep.perm_and_slots[sb..sb + k] {
-                    assert!(!covered[s as usize], "duplicate sub-entity DOF slot {s}");
+                    if covered[s as usize] {
+                        return Err(GridError::SpaceMismatch("duplicate sub-entity DOF slot"));
+                    }
                     covered[s as usize] = true;
                 }
             }
         }
         for &s in &interior_slots {
-            assert!(!covered[s as usize], "duplicate interior DOF slot {s}");
+            if covered[s as usize] {
+                return Err(GridError::SpaceMismatch("duplicate interior DOF slot"));
+            }
             covered[s as usize] = true;
         }
-        assert!(
-            covered.iter().all(|&c| c),
-            "uncovered DOF slots for {:?}",
-            el.key()
-        );
+        if !covered.iter().all(|&c| c) {
+            return Err(GridError::SpaceMismatch(
+                "element sub-entity slots do not cover all DOFs",
+            ));
+        }
     }
 
     let dofs = DeviceBuffer::<u32>::uninit(client, dofs_len)?;
@@ -567,7 +579,7 @@ pub(crate) fn build_continuous_block(
     };
 
     if num_cells > 0 {
-        let plan = scalar_plan(client, num_cells)?;
+        let plan = scalar_plan(client, num_cells, dim)?;
 
         // 1. d = 0 (vertices).
         if k_v > 0 {
@@ -736,9 +748,16 @@ mod tests {
         assert_eq!(e.table, vec![0, 1, 2, 2, 1, 0]);
         let f = compose_subentity_table(&p4, 2, CellType::Triangle, 3).unwrap();
         assert!(!f.has_signs && !f.is_dense && f.table.len() == 24);
-        // Unused triangle slots 3 and 7 hold identity [0, 1, 2].
-        assert_eq!(&f.table[9..12], &[0, 1, 2]);
-        assert_eq!(&f.table[21..24], &[0, 1, 2]);
+        // Pin all 6 valid triangle orientations (M_R^rot M_S^refl) and unused slots 3 and 7:
+        // M_S = [0, 2, 1], M_R = [2, 0, 1] -> M_R M_S = [1, 0, 2] != M_S M_R = [2, 1, 0].
+        assert_eq!(&f.table[0..3], &[0, 1, 2]); // rot=0, refl=0
+        assert_eq!(&f.table[3..6], &[2, 0, 1]); // rot=1, refl=0
+        assert_eq!(&f.table[6..9], &[1, 2, 0]); // rot=2, refl=0
+        assert_eq!(&f.table[9..12], &[0, 1, 2]); // unused slot 3
+        assert_eq!(&f.table[12..15], &[0, 2, 1]); // rot=0, refl=1
+        assert_eq!(&f.table[15..18], &[1, 0, 2]); // rot=1, refl=1 (M_R * M_S)
+        assert_eq!(&f.table[18..21], &[2, 1, 0]); // rot=2, refl=1 (M_R^2 * M_S)
+        assert_eq!(&f.table[21..24], &[0, 1, 2]); // unused slot 7
 
         // Tet N1curl p = 2: edges are signed permutations (has_signs = true), faces are Dense.
         let tet_curl2 = Element::get(ElementKey {
@@ -784,18 +803,16 @@ mod tests {
         assert!(f_hc.has_signs && !f_hc.is_dense);
     }
 
-    #[test]
-    fn continuous_transposed_slots_carry_folded_signs() {
+    fn check_continuous_transposed_signs<F: tetraloma::Real>(client: &Client) {
         use tetraloma::{Cell3, D3, Mesh};
         use tetraloma_geometry::DeviceGrid;
-        use tetraloma_testing::{cube_box, test_client, with_permuted_vertices};
+        use tetraloma_testing::{cube_box, with_permuted_vertices};
 
         use crate::{Continuity, ElementFamily, FunctionSpace};
 
-        let client = test_client();
-        let mut mesh: Mesh<f32, D3, D3> =
+        let mut mesh: Mesh<F, D3, D3> =
             with_permuted_vertices(&cube_box(Cell3::Hexahedron, 2, 1), 71)
-                .build(&client)
+                .build(client)
                 .unwrap();
         mesh.create_entities(1).unwrap();
         mesh.create_entities(2).unwrap();
@@ -836,5 +853,14 @@ mod tests {
             }
         }
         assert!(neg_count > 0);
+    }
+
+    #[test]
+    fn continuous_transposed_slots_carry_folded_signs() {
+        let client = tetraloma_testing::test_client();
+        check_continuous_transposed_signs::<f32>(&client);
+        if tetraloma_testing::supports::<f64>(&client) {
+            check_continuous_transposed_signs::<f64>(&client);
+        }
     }
 }
