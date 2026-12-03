@@ -1080,5 +1080,206 @@ mod tests {
             out[1],
             Some(ParallelError::RemoteFailure { rank: 0 })
         ));
+
+        // Self-owner, ghost inside owned_range / out of size_global, count/len mismatches,
+        // recv_idx outside num_owned..num_local, and owner vs source mismatch.
+        let check_serial_err = |ghosts, owners, srcs, dests, sc, si, rc, ri| {
+            IndexMap::from_exchange(&Serial, 2, ghosts, owners, srcs, dests, sc, si, rc, ri).err()
+        };
+        assert!(matches!(
+            check_serial_err(
+                vec![0],
+                vec![0],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![]
+            ),
+            Some(ParallelError::IndexOutOfRange { index: 0, len: 1 })
+        ));
+        assert!(matches!(
+            check_serial_err(
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![1],
+                vec![],
+                vec![],
+                vec![]
+            ),
+            Some(ParallelError::LengthMismatch {
+                expected: 0,
+                found: 1
+            })
+        ));
+        assert!(matches!(
+            check_serial_err(
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![0],
+                vec![],
+                vec![]
+            ),
+            Some(ParallelError::LengthMismatch {
+                expected: 0,
+                found: 1
+            })
+        ));
+        assert!(matches!(
+            check_serial_err(
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![1],
+                vec![]
+            ),
+            Some(ParallelError::LengthMismatch {
+                expected: 0,
+                found: 1
+            })
+        ));
+
+        // Ghost inside own range and out of global range, recv_idx < num_owned, recv count mismatch.
+        let out = ThreadComm::run(2, |comm| {
+            let (r, other) = (comm.rank(), 1 - comm.rank());
+            let e1 = IndexMap::from_exchange(
+                &comm,
+                2,
+                vec![0],
+                vec![other as i32],
+                vec![other],
+                vec![other],
+                vec![1],
+                vec![0],
+                vec![1],
+                vec![2],
+            )
+            .err();
+            let bad_oor = if r == 0 { 99 } else { 0 };
+            let e2 = IndexMap::from_exchange(
+                &comm,
+                2,
+                vec![bad_oor],
+                vec![other as i32],
+                vec![other],
+                vec![other],
+                vec![1],
+                vec![0],
+                vec![1],
+                vec![2],
+            )
+            .err();
+            let bad_ridx = if r == 0 { vec![1] } else { vec![2] };
+            let e3 = IndexMap::from_exchange(
+                &comm,
+                2,
+                vec![2 * other as i64],
+                vec![other as i32],
+                vec![other],
+                vec![other],
+                vec![1],
+                vec![0],
+                vec![1],
+                bad_ridx,
+            )
+            .err();
+            let bad_rc = if r == 0 { vec![2] } else { vec![1] };
+            let e4 = IndexMap::from_exchange(
+                &comm,
+                2,
+                vec![2 * other as i64],
+                vec![other as i32],
+                vec![other],
+                vec![other],
+                vec![1],
+                vec![0],
+                bad_rc,
+                vec![2],
+            )
+            .err();
+            (e1, e2, e3, e4)
+        });
+        assert!(matches!(
+            out[0].0,
+            Some(ParallelError::IndexOutOfRange { index: 0, len: 4 })
+        ));
+        assert!(matches!(
+            out[0].1,
+            Some(ParallelError::IndexOutOfRange { index: 99, len: 4 })
+        ));
+        assert!(matches!(
+            out[0].2,
+            Some(ParallelError::IndexOutOfRange { index: 1, len: 3 })
+        ));
+        assert!(matches!(
+            out[0].3,
+            Some(ParallelError::LengthMismatch {
+                expected: 2,
+                found: 1
+            })
+        ));
+        assert!(matches!(
+            out[1].0,
+            Some(ParallelError::RemoteFailure { rank: 0 })
+        ));
+
+        // Ghost owner rank (2) differs from the source rank (1) whose recv bucket holds it.
+        let out = ThreadComm::run(3, |comm| {
+            let r = comm.rank();
+            let (ghosts, owners, srcs, dests, sc, si, rc, ri) = match r {
+                0 => (
+                    vec![4],
+                    vec![2],
+                    vec![1],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![1],
+                    vec![2],
+                ),
+                1 => (
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![0],
+                    vec![1],
+                    vec![0],
+                    vec![],
+                    vec![],
+                ),
+                _ => (
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                ),
+            };
+            IndexMap::from_exchange(&comm, 2, ghosts, owners, srcs, dests, sc, si, rc, ri).err()
+        });
+        assert!(matches!(
+            out[0],
+            Some(ParallelError::IndexOutOfRange { index: 2, len: 3 })
+        ));
+        assert!(matches!(
+            out[1],
+            Some(ParallelError::RemoteFailure { rank: 0 })
+        ));
+        assert!(matches!(
+            out[2],
+            Some(ParallelError::RemoteFailure { rank: 0 })
+        ));
     }
 }

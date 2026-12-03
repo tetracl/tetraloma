@@ -2,7 +2,7 @@
 //! Carrier-based entity-numbered DOF `IndexMap` construction with one host-staged
 //! neighbourhood offset exchange and zero per-DOF communication.
 
-use tetraloma_parallel::{CommDyn, DType, IndexMap, Neighbourhood, agree};
+use tetraloma_parallel::{CommDyn, DType, IndexMap, Neighbourhood, ReduceOp, agree};
 use tetraloma_topology::{GridError, Result};
 
 /// One entity carrier contributing `dofs_per_entity` DOFs per entity to a function space.
@@ -49,10 +49,30 @@ pub(crate) fn layout_carriers(counts: &[(usize, usize, usize)]) -> Result<Carrie
 
 /// Builds the DOF `IndexMap` and per-carrier offsets for `specs` with one host-staged
 /// neighbourhood exchange of per-carrier offsets and zero per-DOF communication.
+///
+/// Collective over `comm`. Every rank must pass the same number of carriers in the same order
+/// with identical `dofs_per_entity` values (otherwise returns `GridError::SpaceMismatch`).
 pub(crate) fn build_index_map<'a>(
     comm: &dyn CommDyn,
     specs: &[(&'a IndexMap, usize)],
 ) -> Result<(Vec<Carrier<'a>>, IndexMap)> {
+    // Verify uniform carrier count and `dofs_per_entity` signature across ranks so `active` and
+    // `pair_len` agree before the neighbourhood offset exchange.
+    let mut k_hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &(_, k) in specs {
+        k_hash ^= k as u64;
+        k_hash = k_hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let sig = [specs.len() as u64, k_hash];
+    let (mut lo, mut hi) = (sig, sig);
+    comm.all_reduce_bytes(bytemuck::bytes_of_mut(&mut lo), DType::U64, ReduceOp::Min);
+    comm.all_reduce_bytes(bytemuck::bytes_of_mut(&mut hi), DType::U64, ReduceOp::Max);
+    if lo != hi {
+        return Err(GridError::SpaceMismatch(
+            "carrier count or dofs_per_entity differs across ranks",
+        ));
+    }
+
     let counts: Vec<(usize, usize, usize)> = specs
         .iter()
         .map(|&(im, k)| (im.num_owned(), im.num_ghosts(), k))
@@ -228,7 +248,7 @@ fn expand_exchange_lists(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tetraloma_parallel::{Comm, CommError, ReduceOp, Serial};
+    use tetraloma_parallel::{Comm, CommError, Serial};
     use tetraloma_testing::ThreadComm;
 
     #[derive(Clone)]
@@ -324,9 +344,11 @@ mod tests {
                 let rank = comm.rank();
                 let next = (rank + 1) % n_ranks;
                 let prev = (rank + n_ranks - 1) % n_ranks;
-                // Carrier 0: k = 2, ghosts from `next`.
-                let c0 = IndexMap::with_ghosts(&comm, 3, vec![3 * next as i64], vec![next as i32])
-                    .unwrap();
+                // Carrier 0: k = 2, ghosts the owner's last entity (`3 * next + 2`) so the
+                // non-zero `(e_global - owner_ent_begin) * k` offset term is exercised directly.
+                let c0 =
+                    IndexMap::with_ghosts(&comm, 3, vec![3 * next as i64 + 2], vec![next as i32])
+                        .unwrap();
                 // Carrier 1: k = 0 (inactive); on 4 ranks ghosts `(rank + 2) % 4`, which is
                 // disjoint from `{prev, next}` so any regression including k = 0 adds a neighbour.
                 let inactive_peer = if n_ranks >= 3 {
@@ -377,5 +399,16 @@ mod tests {
                 assert_eq!(got.recv_lists(), want.recv_lists());
             });
         }
+
+        // Mismatched `dofs_per_entity` across ranks is rejected synchronously on every rank.
+        let errs = ThreadComm::run(2, |comm| {
+            let m = IndexMap::new(&comm, 2).unwrap();
+            let k = if comm.rank() == 0 { 1 } else { 2 };
+            build_index_map(&comm, &[(&m, k)]).err()
+        });
+        assert!(
+            errs.iter()
+                .all(|e| matches!(e, Some(GridError::SpaceMismatch(_))))
+        );
     }
 }
