@@ -17,8 +17,16 @@ use tetraloma_topology::{EntityBlock, GridError, Result};
 use crate::numbering::Carrier;
 use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
 
-/// Words stored per active sub-entity in `sub_meta`:
-/// `[le, k, eb_offset, eb_num_owned, owned_dof_offset, ghost_dof_offset, bit_shift, slot_base, perm_base]`.
+/// Field offsets and stride for each active sub-entity record in `sub_meta`.
+const META_LE: usize = 0;
+const META_K: usize = 1;
+const META_EB_OFFSET: usize = 2;
+const META_EB_NUM_OWNED: usize = 3;
+const META_OWNED_DOF_OFFSET: usize = 4;
+const META_GHOST_DOF_OFFSET: usize = 5;
+const META_BIT_SHIFT: usize = 6;
+const META_SLOT_BASE: usize = 7;
+const META_PERM_BASE: usize = 8;
 const SUB_META_STRIDE: usize = 9;
 
 /// Per-dimension entity blocks, carriers and cell-block downward connectivity for one intermediate
@@ -302,17 +310,17 @@ fn prepare_subentity_dim<'a>(
         } else {
             fit_u32(num_edges + 3 * le)?
         };
-        sub_meta.extend_from_slice(&[
-            fit_u32(le)?,
-            fit_u32(k)?,
-            eb.offset,
-            fit_u32(eb.index_map.num_owned())?,
-            carrier.owned_dof_offset,
-            carrier.ghost_dof_offset,
-            bit_shift,
-            slot_base,
-            perm_base,
-        ]);
+        let mut rec = [0u32; SUB_META_STRIDE];
+        rec[META_LE] = fit_u32(le)?;
+        rec[META_K] = fit_u32(k)?;
+        rec[META_EB_OFFSET] = eb.offset;
+        rec[META_EB_NUM_OWNED] = fit_u32(eb.index_map.num_owned())?;
+        rec[META_OWNED_DOF_OFFSET] = carrier.owned_dof_offset;
+        rec[META_GHOST_DOF_OFFSET] = carrier.ghost_dof_offset;
+        rec[META_BIT_SHIFT] = bit_shift;
+        rec[META_SLOT_BASE] = slot_base;
+        rec[META_PERM_BASE] = perm_base;
+        sub_meta.extend_from_slice(&rec);
         num_active_subs += 1;
     }
 
@@ -395,15 +403,15 @@ fn fill_subentity_dofs_kernel(
             let sign_row = c * signs_stride as usize;
             for m in 0..num_active_subs as usize {
                 let meta = m * SUB_META_STRIDE;
-                let le = sub_meta[meta] as usize;
-                let k = sub_meta[meta + 1];
-                let eb_offset = sub_meta[meta + 2];
-                let eb_num_owned = sub_meta[meta + 3];
-                let owned_dof_offset = sub_meta[meta + 4];
-                let ghost_dof_offset = sub_meta[meta + 5];
-                let bit_shift = sub_meta[meta + 6];
-                let slot_base = sub_meta[meta + 7] as usize;
-                let perm_base = sub_meta[meta + 8] as usize;
+                let le = sub_meta[meta + META_LE] as usize;
+                let k = sub_meta[meta + META_K];
+                let eb_offset = sub_meta[meta + META_EB_OFFSET];
+                let eb_num_owned = sub_meta[meta + META_EB_NUM_OWNED];
+                let owned_dof_offset = sub_meta[meta + META_OWNED_DOF_OFFSET];
+                let ghost_dof_offset = sub_meta[meta + META_GHOST_DOF_OFFSET];
+                let bit_shift = sub_meta[meta + META_BIT_SHIFT];
+                let slot_base = sub_meta[meta + META_SLOT_BASE] as usize;
+                let perm_base = sub_meta[meta + META_PERM_BASE] as usize;
 
                 let e_local = downward[down_row + le] - eb_offset;
                 let dof_base = if e_local < eb_num_owned {
@@ -548,8 +556,8 @@ pub(crate) fn build_continuous_block(
         }
         for prep in &prepared_dims {
             for m in 0..prep.num_active_subs {
-                let k = prep.sub_meta[m * SUB_META_STRIDE + 1] as usize;
-                let sb = prep.sub_meta[m * SUB_META_STRIDE + 7] as usize;
+                let k = prep.sub_meta[m * SUB_META_STRIDE + META_K] as usize;
+                let sb = prep.sub_meta[m * SUB_META_STRIDE + META_SLOT_BASE] as usize;
                 for &s in &prep.perm_and_slots[sb..sb + k] {
                     if covered[s as usize] {
                         return Err(GridError::SpaceMismatch("duplicate sub-entity DOF slot"));
@@ -643,9 +651,9 @@ pub(crate) fn build_continuous_block(
             let sub_meta_buf = DeviceBuffer::from_host(client, &prep.sub_meta)?;
             let perm_slots_buf = DeviceBuffer::from_host(client, &prep.perm_and_slots)?;
             let (signs_buf, dim_has_signs) = if prep.has_signs {
-                let s = signs
-                    .as_ref()
-                    .expect("block_has_signs is true whenever prep.has_signs is true");
+                let s = signs.as_ref().ok_or(GridError::SpaceMismatch(
+                    "signs buffer missing for signed sub-entity dimension",
+                ))?;
                 (s, true)
             } else {
                 let d_buf = match &dummy_signs {
