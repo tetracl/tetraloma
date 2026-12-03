@@ -32,92 +32,22 @@
 //! [Coefficient scalars]: https://tetracl.github.io/tetraloma/concepts/precision.html#coefficient-scalars
 
 use std::marker::PhantomData;
-use std::sync::Arc;
 
-use tetraloma_device::{DeviceBuffer, DeviceStrided};
-use tetraloma_element::Element;
+use tetraloma_device::DeviceBuffer;
 use tetraloma_geometry::DeviceGrid;
-use tetraloma_parallel::IndexMap;
 use tetraloma_topology::Result;
 
 mod family;
 mod kernels;
+mod numbering;
+mod space;
 
 pub use family::{Continuity, ElementFamily};
+#[doc(hidden)]
+pub use space::{DofMap, FunctionSpace};
 pub use tetraloma_device::FieldScalar;
 
-// Stubs of Listing F1 and M14's Listing F2 subset; unhidden and documented as T4b and T6 land.
-
-#[doc(hidden)]
-pub struct DofMap {
-    pub element: Arc<Element>,
-    pub dofs: DeviceStrided<u32>,
-    pub signs: Option<DeviceStrided<u32>>,
-    pub writers: DeviceStrided<u32>,
-    pub dense_transforms: bool,
-}
-
-#[doc(hidden)]
-pub struct FunctionSpace<'g, G: DeviceGrid> {
-    _grid: PhantomData<&'g G>,
-}
-
-impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
-    #[doc(hidden)]
-    pub fn new(
-        _grid: &'g G,
-        _family: ElementFamily,
-        _continuity: Continuity,
-        _block_shape: &[usize],
-    ) -> Result<Self> {
-        unimplemented!("pending M14.T2")
-    }
-
-    #[doc(hidden)]
-    pub fn geometry(_grid: &'g G) -> Result<Self> {
-        unimplemented!("pending M14.T3")
-    }
-
-    #[doc(hidden)]
-    pub fn grid(&self) -> &'g G {
-        unimplemented!("pending M14.T2")
-    }
-
-    #[doc(hidden)]
-    pub fn family(&self) -> ElementFamily {
-        unimplemented!("pending M14.T2")
-    }
-
-    #[doc(hidden)]
-    pub fn continuity(&self) -> Continuity {
-        unimplemented!("pending M14.T2")
-    }
-
-    #[doc(hidden)]
-    pub fn block_shape(&self) -> &[usize] {
-        unimplemented!("pending M14.T2")
-    }
-
-    #[doc(hidden)]
-    pub fn block_size(&self) -> usize {
-        unimplemented!("pending M14.T2")
-    }
-
-    #[doc(hidden)]
-    pub fn dofmap(&self, _b: usize) -> &DofMap {
-        unimplemented!("pending M14.T2")
-    }
-
-    #[doc(hidden)]
-    pub fn index_map(&self) -> &IndexMap {
-        unimplemented!("pending M14.T2")
-    }
-
-    #[doc(hidden)]
-    pub fn num_global_dofs(&self) -> u64 {
-        unimplemented!("pending M14.T2")
-    }
-}
+// Stub of M14's Listing F2 subset; unhidden and documented as T6 lands.
 
 #[doc(hidden)]
 pub struct GridFunction<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> {

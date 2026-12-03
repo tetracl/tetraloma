@@ -70,7 +70,6 @@ fn check_a6<F: Real>(client: &Client) {
 
 /// M14 A6: `FunctionSpace::new` returns `EntitiesNotCreated(d)` for a mesh lacking a needed `d`.
 #[test]
-#[ignore = "pending M14.T2"]
 fn new_returns_entities_not_created() {
     run_real!(check_a6);
 }
@@ -232,7 +231,6 @@ fn check_a8<F: Real>(client: &Client) {
 
 /// M14 A8: a discontinuous space is created on a mesh without created entities.
 #[test]
-#[ignore = "pending M14.T2"]
 fn discontinuous_space_needs_no_entities() {
     run_real!(check_a8);
 }
@@ -418,7 +416,154 @@ fn check_a14<F: Real>(client: &Client) {
 /// M14 A14: `Legendre` Lagrange or `map = Some(L2Piola)` in a continuous space (and invalid map
 /// overrides or block shapes) return `SpaceMismatch`.
 #[test]
-#[ignore = "pending M14.T2"]
 fn legendre_or_l2_piola_continuous_returns_space_mismatch() {
     run_real!(check_a14);
+}
+
+fn check_dg_details<F: Real>(client: &Client) {
+    // Discontinuous tetrahedral N1curl/RaviartThomas at p = 2, 3: no signs, no dense transforms,
+    // and multi-word writer bitsets (dim > 32 at p = 3: N1curl dim = 45, RT dim = 36).
+    let tet: Mesh<F, D3, D3> = cube_box(Cell3::Tetrahedron, 1, 1).build(client).unwrap();
+    let n_cells = tet.cell_blocks()[0].index_map.num_local();
+    for fam in [Family::N1curl, Family::RaviartThomas] {
+        for p in [2, 3] {
+            let f = ef(fam, p, Variant::Legendre, None);
+            let sp = FunctionSpace::new(&tet, f, Continuity::Discontinuous, &[]).unwrap();
+            assert_eq!(sp.family(), f);
+            assert_eq!(sp.continuity(), Continuity::Discontinuous);
+            assert_eq!(sp.grid().cell_blocks().len(), 1);
+            let dm = sp.dofmap(0);
+            let dim = dm.element.dim();
+            assert!(dm.signs.is_none() && !dm.dense_transforms);
+            assert_eq!(sp.num_global_dofs(), (n_cells * dim) as u64);
+            assert_eq!(sp.index_map().size_global() as u64, sp.num_global_dofs());
+            assert_eq!(dm.dofs.stride as usize, dim);
+            let expected_dofs: Vec<u32> = (0..(n_cells * dim) as u32).collect();
+            assert_eq!(dm.dofs.data.to_host().unwrap(), expected_dofs);
+            let ws = dim.div_ceil(32);
+            assert_eq!(dm.writers.stride as usize, ws);
+            let writers = dm.writers.data.to_host().unwrap();
+            let last_mask = if dim.is_multiple_of(32) {
+                u32::MAX
+            } else {
+                (1_u32 << (dim % 32)) - 1
+            };
+            for c in 0..n_cells {
+                for w in 0..ws {
+                    let want = if w + 1 == ws { last_mask } else { u32::MAX };
+                    assert_eq!(writers[c * ws + w], want);
+                }
+            }
+        }
+    }
+
+    // Valid block shapes [], [2], [3], [2, 3]; num_global_dofs is unblocked.
+    let sq: Mesh<F, D2, D2> = square_box(Cell2::Triangle, 2, 1).build(client).unwrap();
+    let base_dofs = (sq.cell_blocks()[0].index_map.num_local() * 3) as u64;
+    for (shape, want_size) in [(&[][..], 1), (&[2][..], 2), (&[3][..], 3), (&[2, 3][..], 6)] {
+        let sp = FunctionSpace::new(&sq, lag(1), Continuity::Discontinuous, shape).unwrap();
+        assert_eq!(sp.block_shape(), shape);
+        assert_eq!(sp.block_size(), want_size);
+        assert_eq!(sp.num_global_dofs(), base_dofs);
+    }
+
+    // Continuous space with required entities present returns NotYetImplemented until T4a.
+    assert!(matches!(
+        FunctionSpace::new(&sq, lag(1), Continuity::Continuous, &[]),
+        Err(GridError::NotYetImplemented(_))
+    ));
+}
+
+#[test]
+fn discontinuous_tet_vec_elements_and_block_shapes() {
+    run_real!(check_dg_details);
+}
+
+fn check_dg_multirank<F: Real>() {
+    use tetraloma::DeviceBuffer;
+
+    // Multi-rank discontinuous numbering, dofmaps, writers and forward scatter on mixed_box.
+    let host = mixed_box(2, 1);
+    let serial_mesh: Mesh<F, D3, D3> = host.build(&test_client()).unwrap();
+    let f = lag(2);
+    let serial_sp = FunctionSpace::new(&serial_mesh, f, Continuity::Discontinuous, &[3]).unwrap();
+    let serial_total = serial_sp.num_global_dofs();
+
+    for n_ranks in [2, 3, 4] {
+        let ranges = ThreadComm::run(n_ranks, |comm| {
+            let client = test_client();
+            let mesh = host
+                .chunk(comm.rank(), comm.size())
+                .builder::<F, D3, D3>(&client)
+                .unwrap()
+                .ghosts(GhostMode::SharedFacet)
+                .build_on(comm)
+                .unwrap();
+            let sp = FunctionSpace::new(&mesh, f, Continuity::Discontinuous, &[3]).unwrap();
+            let im = sp.index_map();
+            assert_eq!(sp.num_global_dofs(), serial_total);
+            assert_eq!(im.size_global() as u64, serial_total);
+            assert_eq!((sp.block_shape(), sp.block_size()), (&[3][..], 3));
+
+            // Forward scatter of global DOF numbers verifies ghost numbers match owners.
+            let mut vals: Vec<u32> = (0..im.num_owned())
+                .map(|i| (im.owned_range().0 + i as i64) as u32)
+                .collect();
+            vals.resize(im.num_local(), u32::MAX);
+            let mut buf = DeviceBuffer::from_host(&client, &vals).unwrap();
+            im.scatterer(&client, 1).unwrap().forward(&mut buf).unwrap();
+            let got = buf.to_host().unwrap();
+            for (g, &gid) in im.ghosts().iter().enumerate() {
+                assert_eq!(got[im.num_owned() + g], gid as u32);
+            }
+
+            // Writers: owned cells have all 0..dim bits set; ghost cells are all zero.
+            let mut writer_hits = vec![0_usize; im.num_local()];
+            for (b, cb) in mesh.cell_blocks().iter().enumerate() {
+                let dm = sp.dofmap(b);
+                let dim = dm.element.dim();
+                let (n_owned, n_local) = (cb.index_map.num_owned(), cb.index_map.num_local());
+                let dofs = dm.dofs.data.to_host().unwrap();
+                let writers = dm.writers.data.to_host().unwrap();
+                let ws = dm.writers.stride as usize;
+                assert_eq!(ws, dim.div_ceil(32));
+                for c in 0..n_local {
+                    for k in 0..dim {
+                        let dof = dofs[c * dim + k] as usize;
+                        let bit = (writers[c * ws + k / 32] >> (k % 32)) & 1;
+                        if c < n_owned {
+                            assert!(dof < im.num_owned());
+                            assert_eq!(bit, 1);
+                            writer_hits[dof] += 1;
+                        } else {
+                            assert!(dof >= im.num_owned() && dof < im.num_local());
+                            assert_eq!(bit, 0);
+                        }
+                    }
+                }
+            }
+            assert!(writer_hits[..im.num_owned()].iter().all(|&h| h == 1));
+            assert!(writer_hits[im.num_owned()..].iter().all(|&h| h == 0));
+            (im.owned_range(), im.num_ghosts())
+        });
+
+        let mut cursor = 0_i64;
+        let mut total_ghosts = 0_usize;
+        for ((begin, end), ng) in ranges {
+            assert_eq!(begin, cursor);
+            assert!(end >= begin);
+            cursor = end;
+            total_ghosts += ng;
+        }
+        assert_eq!(cursor as u64, serial_total);
+        assert!(total_ghosts > 0, "n_ranks={n_ranks}: expected ghosts");
+    }
+}
+
+#[test]
+fn discontinuous_multirank_numbering_and_writers() {
+    check_dg_multirank::<f32>();
+    if tetraloma_testing::supports::<f64>(&test_client()) {
+        check_dg_multirank::<f64>();
+    }
 }
