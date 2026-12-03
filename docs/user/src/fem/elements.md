@@ -3,9 +3,11 @@
 A finite element turns a function space on a reference cell into a concrete set of basis
 functions and a rule for attaching their coefficients to vertices, edges, faces and cells of a
 mesh. The crate `tetraloma-element` defines these reference elements on the host in `f64`,
-independently of any compute device. Add `tetraloma-element` alongside `tetraloma` in
-`Cargo.toml` (the `tetraloma` facade does not re-export it), then look up an element once
-through [`Element::get`](../api/tetraloma_element/struct.Element.html) and read its metadata,
+independently of any compute device. The `tetraloma` facade re-exports every public item of
+`tetraloma-element` at its root—and brings `Element`, `ElementKey`, `Family`, `Variant` and
+`MapType` into `tetraloma::prelude`—or you can depend on `tetraloma-element` directly when you
+need host-only elements without the device crates. Look up an element once through
+[`Element::get`](../api/tetraloma_element/struct.Element.html) and read its metadata,
 degree-of-freedom layout and tables from the cached handle.
 
 ## Elements and DOFs

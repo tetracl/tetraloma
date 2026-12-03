@@ -375,9 +375,7 @@ lies inside local cell `cells[i]` at reference coordinates `points[i * tdim .. (
 yet; it currently provides the device container that downstream evaluators will consume.
 
 ```rust
-use tetraloma::PointSet;
 use tetraloma::prelude::*;
-use tetraloma_element::{Element, ElementKey, Family, Variant};
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let client = cubecl::Device::cpu()?.client();
 
