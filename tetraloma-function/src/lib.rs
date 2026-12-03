@@ -41,6 +41,7 @@ mod family;
 mod kernels;
 mod numbering;
 mod space;
+mod transpose;
 
 pub use family::{Continuity, ElementFamily};
 #[doc(hidden)]
