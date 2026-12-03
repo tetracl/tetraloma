@@ -31,6 +31,7 @@
 
 - [Finite elements](fem/elements.md)
 - [DOF transformations](fem/dof-transformations.md)
+- [Function spaces](fem/function-spaces.md)
 
 # Tutorials
 

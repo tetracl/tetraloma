@@ -6,8 +6,12 @@ use tetraloma_element::ElementError;
 use tetraloma_refcell::{NodeFamily, QuadratureType, RefCellError};
 use tetraloma_topology::GridError;
 
-/// The name of a cell type in errors: its `CellType` variant name.
-pub(crate) fn cell_name(cell: CellType) -> &'static str {
+// Dependency rule 7: workspace helper shared with tetraloma-function (docs/plans/M14.md, T1).
+/// The canonical name of a cell type in errors: its `CellType` variant name.
+///
+/// Not part of the stable API; exposed for workspace crates that construct `GridError` values.
+#[doc(hidden)]
+pub fn cell_name(cell: CellType) -> &'static str {
     match cell {
         CellType::Point => "Point",
         CellType::Interval => "Interval",
@@ -20,8 +24,12 @@ pub(crate) fn cell_name(cell: CellType) -> &'static str {
     }
 }
 
-/// The name of a node family in errors.
-fn family_name(family: NodeFamily) -> &'static str {
+// Dependency rule 7: workspace helper shared with tetraloma-function (docs/plans/M14.md, T1).
+/// The canonical name of a node family in errors.
+///
+/// Not part of the stable API; exposed for workspace crates that construct `GridError` values.
+#[doc(hidden)]
+pub fn node_family_name(family: NodeFamily) -> &'static str {
     match family {
         NodeFamily::Equispaced => "Equispaced",
         NodeFamily::Gll => "Gll",
@@ -50,7 +58,7 @@ pub(crate) fn element_error(e: RefCellError) -> GridError {
     match e {
         RefCellError::UnsupportedNodeFamily { cell, family } => GridError::UnsupportedNodeFamily {
             cell: cell_name(cell),
-            family: family_name(family),
+            family: node_family_name(family),
         },
         RefCellError::UnsupportedDegree { cell, degree } => GridError::UnsupportedDegree {
             cell: cell_name(cell),
@@ -114,6 +122,24 @@ pub(crate) fn element_tabulation_error(e: ElementError) -> GridError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cell_and_node_family_names_match_variants() {
+        for (cell, want) in [
+            (CellType::Point, "Point"),
+            (CellType::Interval, "Interval"),
+            (CellType::Triangle, "Triangle"),
+            (CellType::Quadrilateral, "Quadrilateral"),
+            (CellType::Tetrahedron, "Tetrahedron"),
+            (CellType::Hexahedron, "Hexahedron"),
+            (CellType::Prism, "Prism"),
+            (CellType::Pyramid, "Pyramid"),
+        ] {
+            assert_eq!(cell_name(cell), want);
+        }
+        assert_eq!(node_family_name(NodeFamily::Equispaced), "Equispaced");
+        assert_eq!(node_family_name(NodeFamily::Gll), "Gll");
+    }
 
     #[test]
     fn refcell_errors_map_to_static_names() {

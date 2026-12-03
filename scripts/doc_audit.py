@@ -126,6 +126,8 @@ OUTLINE = [
       "Tensor factors"]),
     ("fem/dof-transformations.md", "DOF transformations",
      ["Base transformations", "Classification", "Neighbouring cells"]),
+    ("fem/function-spaces.md", "Function spaces",
+     ["Element families and continuity"]),
     ("tutorials/build-mesh.md", "Building a mesh",
      ["From arrays", "Several cell types", "Higher-degree geometry", "Errors"]),
     ("tutorials/read-write.md", "Reading and writing files",

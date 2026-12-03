@@ -674,14 +674,107 @@ where
         self.topology.create_entities(&self.comm, dim)
     }
 
-    // Listing F1; unhidden and documented in M14.T1.
-    #[doc(hidden)]
+    // Design: section 28, Listing F1; ADR-0085.
+    /// Creates every intermediate entity dimension that a function space of `family` and
+    /// `continuity` needs on this mesh.
+    ///
+    /// Validates `family` and `continuity` against every cell block of the mesh before creating
+    /// any entities, then calls [`create_entities`](Mesh::create_entities) for each dimension
+    /// returned by [`ElementFamily::dof_dimensions`](tetraloma_function::ElementFamily::dof_dimensions).
+    /// For [`Continuity::Discontinuous`](tetraloma_function::Continuity::Discontinuous) or
+    /// degree-1 continuous Lagrange spaces, no intermediate entities are created.
+    /// See [Element families and continuity].
+    ///
+    /// Collective: on more than one rank, every rank calls it with the same `family` and
+    /// `continuity`, and validation errors are agreed across ranks before any entities are
+    /// created.
+    ///
+    /// [Element families and continuity]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#element-families-and-continuity
+    ///
+    /// # Errors
+    ///
+    /// - [`GridError::SpaceMismatch`] if `family.map` is invalid, if `family.map` is
+    ///   `Some(MapType::L2Piola)` with [`Continuity::Continuous`](tetraloma_function::Continuity::Continuous),
+    ///   or if an element is discontinuous only in a continuous space.
+    /// - [`GridError::UnsupportedElement`] if `family` is not offered on a cell type of the mesh.
+    /// - The errors of [`create_entities`](Mesh::create_entities), including `RemoteFailure` if
+    ///   another rank failed.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// # let client = tetraloma_testing::test_client();
+    /// // mesh: a `VolumeMesh<f32>` of tetrahedra; the tutorial "Building a mesh" shows how to
+    /// // make a mesh.
+    /// # let mut mesh: VolumeMesh<f32> = tetraloma_testing::cube_box(Cell3::Tetrahedron, 1, 1).build(&client)?;
+    /// let rt1 = ElementFamily {
+    ///     family: Family::RaviartThomas,
+    ///     degree: 1,
+    ///     variant: Variant::Legendre,
+    ///     map: None,
+    /// };
+    /// mesh.create_entities_for(&rt1, Continuity::Continuous)?;
+    /// // 3D RT1 carries DOFs on faces (d = 2) only; edges (d = 1) stay uncreated.
+    /// assert!(mesh.entity_blocks(1).is_err());
+    /// assert!(mesh.entity_blocks(2).is_ok());
+    /// # Ok::<(), GridError>(())
+    /// ```
     pub fn create_entities_for(
         &mut self,
-        _family: &tetraloma_function::ElementFamily,
-        _continuity: tetraloma_function::Continuity,
+        family: &tetraloma_function::ElementFamily,
+        continuity: tetraloma_function::Continuity,
     ) -> Result<()> {
-        unimplemented!("pending M14.T1")
+        let cells: Vec<tetraloma_dims::CellType> = self
+            .topology
+            .cell_blocks()
+            .iter()
+            .map(|b| b.cell.into())
+            .collect();
+        let valid: Result<()> = (|| {
+            let cont = continuity == tetraloma_function::Continuity::Continuous;
+            match (family.family, family.map) {
+                (_, None) => {}
+                (
+                    tetraloma_element::Family::Lagrange,
+                    Some(tetraloma_element::MapType::L2Piola),
+                ) if !cont => {}
+                (
+                    tetraloma_element::Family::Lagrange,
+                    Some(tetraloma_element::MapType::L2Piola),
+                ) => {
+                    return Err(GridError::SpaceMismatch(
+                        "MapType::L2Piola requires Continuity::Discontinuous",
+                    ));
+                }
+                (_, Some(tetraloma_element::MapType::L2Piola)) => {
+                    return Err(GridError::SpaceMismatch(
+                        "MapType::L2Piola override is supported for Family::Lagrange only",
+                    ));
+                }
+                (_, Some(_)) => {
+                    return Err(GridError::SpaceMismatch(
+                        "ElementFamily::map must be None or Some(MapType::L2Piola) for Family::Lagrange",
+                    ));
+                }
+            }
+            for &cell in &cells {
+                let el = family.element(cell)?;
+                if cont && el.discontinuous_only() {
+                    return Err(GridError::SpaceMismatch(
+                        "discontinuous-only element cannot be used in a continuous space",
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        crate::pipeline::agree(&self.comm, valid)?;
+        for d in family.dof_dimensions(&cells, continuity) {
+            self.create_entities(d)?;
+        }
+        Ok(())
     }
 
     /// Creates the connectivity `from` → `to`, and the entities it needs.
@@ -1295,6 +1388,186 @@ mod tests {
         let client = tetraloma_testing::test_client();
         if tetraloma_testing::supports::<f64>(&client) {
             footprint_counts_every_buffer::<f64>(&client);
+        }
+    }
+
+    fn check_create_entities_for_serial<F: Real>(client: &Client) {
+        let (eq, leg) = (Variant::Nodal(NodeFamily::Equispaced), Variant::Legendre);
+        let (c, dc) = (Continuity::Continuous, Continuity::Discontinuous);
+        let ef = |family, degree, variant, map| ElementFamily {
+            family,
+            degree,
+            variant,
+            map,
+        };
+        let coords = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let tet_el = CoordinateElement::<D3> {
+            cell: Cell3::Tetrahedron,
+            degree: 1,
+            family: NodeFamily::Equispaced,
+        };
+        let mut tet: Mesh<F, D3, D3> = MeshBuilder::new(client)
+            .nodes(&coords, None)
+            .cell_block(tet_el, &[0, 1, 2, 3], None)
+            .build()
+            .unwrap();
+
+        // Failure leaves zero entities created.
+        for f in [
+            ef(Family::Lagrange, 2, leg, None),
+            ef(Family::Lagrange, 2, eq, Some(MapType::L2Piola)),
+            ef(Family::N1curl, 1, leg, Some(MapType::L2Piola)),
+        ] {
+            assert!(matches!(
+                tet.create_entities_for(&f, c),
+                Err(GridError::SpaceMismatch(_))
+            ));
+        }
+        assert!(matches!(
+            tet.create_entities_for(&ef(Family::Lagrange, 16, eq, None), c),
+            Err(GridError::UnsupportedElement {
+                family: "Lagrange",
+                cell: "Tetrahedron",
+                degree: 16,
+                ..
+            })
+        ));
+        for d in 0..3 {
+            assert!(
+                matches!(tet.entity_blocks(d), Err(GridError::EntitiesNotCreated(x)) if x == d)
+            );
+        }
+
+        // Discontinuous creates no entities; RT1 creates faces (d=2) only (idempotent); N1curl1 adds edges.
+        tet.create_entities_for(&ef(Family::Lagrange, 3, leg, Some(MapType::L2Piola)), dc)
+            .unwrap();
+        assert!((0..3).all(|d| tet.entity_blocks(d).is_err()));
+        let rt1 = ef(Family::RaviartThomas, 1, leg, None);
+        tet.create_entities_for(&rt1, c).unwrap();
+        tet.create_entities_for(&rt1, c).unwrap();
+        assert!(tet.entity_blocks(0).is_err() && tet.entity_blocks(1).is_err());
+        assert_eq!(tet.entity_blocks(2).unwrap()[0].index_map.num_local(), 4);
+        tet.create_entities_for(&ef(Family::N1curl, 1, leg, None), c)
+            .unwrap();
+        assert_eq!(tet.entity_blocks(1).unwrap()[0].index_map.num_local(), 6);
+        assert!(tet.entity_blocks(0).is_err());
+
+        // Mixed mesh (tet + pyramid): N1curl fails on block 1 before creating any entities.
+        let mcoords = [
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 3.0, 0.0,
+            0.0, 2.0, 1.0, 0.0, 3.0, 1.0, 0.0, 2.5, 0.5, 1.0,
+        ];
+        let pyr_el = CoordinateElement::<D3> {
+            cell: Cell3::Pyramid,
+            degree: 1,
+            family: NodeFamily::Equispaced,
+        };
+        let mut mixed: Mesh<F, D3, D3> = MeshBuilder::new(client)
+            .nodes(&mcoords, None)
+            .cell_block(tet_el, &[0, 1, 2, 3], None)
+            .cell_block(pyr_el, &[4, 5, 6, 7, 8], None)
+            .build()
+            .unwrap();
+        assert!(matches!(
+            mixed.create_entities_for(&ef(Family::N1curl, 1, leg, None), c),
+            Err(GridError::UnsupportedElement {
+                family: "N1curl",
+                cell: "Pyramid",
+                ..
+            })
+        ));
+        assert!((0..3).all(|d| mixed.entity_blocks(d).is_err()));
+
+        // Zero-cell-block mesh still validates `map` and continuity.
+        let mut empty: Mesh<F, D2, D2> = MeshBuilder::new(client).nodes(&[], None).build().unwrap();
+        for f in [
+            ef(Family::Lagrange, 1, eq, Some(MapType::CovariantPiola)),
+            ef(Family::N1curl, 1, leg, Some(MapType::L2Piola)),
+            ef(Family::Lagrange, 1, eq, Some(MapType::L2Piola)),
+        ] {
+            assert!(matches!(
+                empty.create_entities_for(&f, c),
+                Err(GridError::SpaceMismatch(_))
+            ));
+        }
+        empty
+            .create_entities_for(&ef(Family::Lagrange, 1, eq, Some(MapType::L2Piola)), dc)
+            .unwrap();
+    }
+
+    #[test]
+    fn create_entities_for_serial_and_failure_leaves_no_entities() {
+        let client = tetraloma_testing::test_client();
+        check_create_entities_for_serial::<f32>(&client);
+        if tetraloma_testing::supports::<f64>(&client) {
+            check_create_entities_for_serial::<f64>(&client);
+        }
+    }
+
+    fn check_create_entities_for_thread_comm<F: Real>() {
+        let n1 = ElementFamily {
+            family: Family::N1curl,
+            degree: 2,
+            variant: Variant::Legendre,
+            map: None,
+        };
+        // Non-empty `dof_dimensions` ([1]) so failure before creation is genuinely tested.
+        let bad = ElementFamily {
+            family: Family::Lagrange,
+            degree: 2,
+            variant: Variant::Nodal(NodeFamily::Equispaced),
+            map: Some(MapType::L2Piola),
+        };
+        let coords = [
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+        ];
+        let tet = CoordinateElement::<D3> {
+            cell: Cell3::Tetrahedron,
+            degree: 1,
+            family: NodeFamily::Equispaced,
+        };
+        tetraloma_testing::ThreadComm::run(2, |comm| {
+            let client = tetraloma_testing::test_client();
+            let mut b = MeshBuilder::<F, D3, D3>::new(&client);
+            b = if comm.rank() == 0 {
+                b.nodes(&coords, None)
+                    .cell_block(tet, &[0, 1, 2, 3, 1, 2, 3, 4], None)
+            } else {
+                b.nodes(&[], None).cell_block(tet, &[], None)
+            };
+            let mut m = b.build_on(comm).unwrap();
+            assert!(matches!(
+                m.create_entities_for(&bad, Continuity::Continuous),
+                Err(GridError::SpaceMismatch(_))
+            ));
+            assert!((0..3).all(|d| m.entity_blocks(d).is_err()));
+            m.create_entities_for(&n1, Continuity::Continuous).unwrap();
+            assert!(
+                m.entity_blocks(0).is_err()
+                    && m.entity_blocks(1).is_ok()
+                    && m.entity_blocks(2).is_ok()
+            );
+        });
+    }
+
+    #[test]
+    fn create_entities_for_thread_comm_and_reexports() {
+        let _ = <f32 as FieldScalar>::PARTS;
+        let _ = std::any::type_name::<(
+            Element,
+            ElementKey,
+            Family,
+            Variant,
+            MapType,
+            PointSet<f32, D2>,
+            FacetPointSet<f32, D2>,
+            Continuity,
+            ElementFamily,
+        )>();
+        let client = tetraloma_testing::test_client();
+        check_create_entities_for_thread_comm::<f32>();
+        if tetraloma_testing::supports::<f64>(&client) {
+            check_create_entities_for_thread_comm::<f64>();
         }
     }
 }

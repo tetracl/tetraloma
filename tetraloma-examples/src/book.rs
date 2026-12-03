@@ -86,6 +86,9 @@ pub mod fem {
 
     #[doc = include_str!("../../docs/user/src/fem/dof-transformations.md")]
     pub mod dof_transformations {}
+
+    #[doc = include_str!("../../docs/user/src/fem/function-spaces.md")]
+    pub mod function_spaces {}
 }
 
 /// The chapters in docs/user/src/tutorials/.
