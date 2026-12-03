@@ -735,30 +735,10 @@ where
             .collect();
         let valid: Result<()> = (|| {
             let cont = continuity == tetraloma_function::Continuity::Continuous;
-            match (family.family, family.map) {
-                (_, None) => {}
-                (
-                    tetraloma_element::Family::Lagrange,
-                    Some(tetraloma_element::MapType::L2Piola),
-                ) if !cont => {}
-                (
-                    tetraloma_element::Family::Lagrange,
-                    Some(tetraloma_element::MapType::L2Piola),
-                ) => {
-                    return Err(GridError::SpaceMismatch(
-                        "MapType::L2Piola requires Continuity::Discontinuous",
-                    ));
-                }
-                (_, Some(tetraloma_element::MapType::L2Piola)) => {
-                    return Err(GridError::SpaceMismatch(
-                        "MapType::L2Piola override is supported for Family::Lagrange only",
-                    ));
-                }
-                (_, Some(_)) => {
-                    return Err(GridError::SpaceMismatch(
-                        "ElementFamily::map must be None or Some(MapType::L2Piola) for Family::Lagrange",
-                    ));
-                }
+            if cont && family.map == Some(tetraloma_element::MapType::L2Piola) {
+                return Err(GridError::SpaceMismatch(
+                    "MapType::L2Piola requires Continuity::Discontinuous",
+                ));
             }
             for &cell in &cells {
                 let el = family.element(cell)?;
@@ -767,15 +747,6 @@ where
                         "discontinuous-only element cannot be used in a continuous space",
                     ));
                 }
-            }
-            if cells.is_empty()
-                && cont
-                && family.family == tetraloma_element::Family::Lagrange
-                && (family.variant == tetraloma_element::Variant::Legendre || family.degree == 0)
-            {
-                return Err(GridError::SpaceMismatch(
-                    "discontinuous-only element cannot be used in a continuous space",
-                ));
             }
             Ok(())
         })();
@@ -1400,9 +1371,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn create_entities_for_serial_and_failure_leaves_no_entities() {
-        let client = tetraloma_testing::test_client();
+    fn check_create_entities_for_serial<F: Real>(client: &Client) {
         let (eq, leg) = (Variant::Nodal(NodeFamily::Equispaced), Variant::Legendre);
         let (c, dc) = (Continuity::Continuous, Continuity::Discontinuous);
         let ef = |family, degree, variant, map| ElementFamily {
@@ -1417,7 +1386,7 @@ mod tests {
             degree: 1,
             family: NodeFamily::Equispaced,
         };
-        let mut tet: Mesh<f32, D3, D3> = MeshBuilder::new(&client)
+        let mut tet: Mesh<F, D3, D3> = MeshBuilder::new(client)
             .nodes(&coords, None)
             .cell_block(tet_el, &[0, 1, 2, 3], None)
             .build()
@@ -1473,7 +1442,7 @@ mod tests {
             degree: 1,
             family: NodeFamily::Equispaced,
         };
-        let mut mixed: Mesh<f32, D3, D3> = MeshBuilder::new(&client)
+        let mut mixed: Mesh<F, D3, D3> = MeshBuilder::new(client)
             .nodes(&mcoords, None)
             .cell_block(tet_el, &[0, 1, 2, 3], None)
             .cell_block(pyr_el, &[4, 5, 6, 7, 8], None)
@@ -1488,6 +1457,15 @@ mod tests {
             })
         ));
         assert!((0..3).all(|d| mixed.entity_blocks(d).is_err()));
+    }
+
+    #[test]
+    fn create_entities_for_serial_and_failure_leaves_no_entities() {
+        let client = tetraloma_testing::test_client();
+        check_create_entities_for_serial::<f32>(&client);
+        if tetraloma_testing::supports::<f64>(&client) {
+            check_create_entities_for_serial::<f64>(&client);
+        }
     }
 
     #[test]
@@ -1510,11 +1488,12 @@ mod tests {
             variant: Variant::Legendre,
             map: None,
         };
+        // Non-empty `dof_dimensions` ([1]) so failure before creation is genuinely tested.
         let bad = ElementFamily {
             family: Family::Lagrange,
             degree: 2,
-            variant: Variant::Legendre,
-            map: None,
+            variant: Variant::Nodal(NodeFamily::Equispaced),
+            map: Some(MapType::L2Piola),
         };
         let coords = [
             0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,

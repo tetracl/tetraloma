@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tetraloma_dims::CellType;
 use tetraloma_element::{Element, ElementError, ElementKey, Family, MapType, Variant};
 use tetraloma_geometry::{cell_name, node_family_name};
-use tetraloma_refcell::{RefCellError, num_sub_entities, tdim};
+use tetraloma_refcell::{NodeFamily, QuadratureType, RefCellError, num_sub_entities, tdim};
 use tetraloma_topology::{GridError, Result};
 
 // Design: section 28, Listing F1.
@@ -14,6 +14,24 @@ use tetraloma_topology::{GridError, Result};
 ///
 /// See [Element families and continuity] for how continuity interacts with element families,
 /// variants and entity creation.
+///
+/// # Example
+///
+/// ```
+/// use tetraloma_dims::CellType;
+/// use tetraloma_element::{Family, Variant};
+/// use tetraloma_function::{Continuity, ElementFamily};
+/// use tetraloma_refcell::NodeFamily;
+///
+/// let p2 = ElementFamily {
+///     family: Family::Lagrange,
+///     degree: 2,
+///     variant: Variant::Nodal(NodeFamily::Equispaced),
+///     map: None,
+/// };
+/// assert_eq!(p2.dof_dimensions(&[CellType::Triangle], Continuity::Continuous), [1]);
+/// assert!(p2.dof_dimensions(&[CellType::Triangle], Continuity::Discontinuous).is_empty());
+/// ```
 ///
 /// [Element families and continuity]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#element-families-and-continuity
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,9 +50,28 @@ pub enum Continuity {
 ///
 /// Pairing an `ElementFamily` with a [`Continuity`] selects one [`Element`] per cell block and
 /// determines which intermediate mesh entities must exist before building a function space.
-/// `map` overrides the family's default [`MapType`]: use `None` for the family's own map, or
-/// `Some(MapType::L2Piola)` for discontinuous [`Family::Lagrange`] spaces only. See
-/// [Element families and continuity].
+/// `map` overrides the family's default [`MapType`] when the function space evaluates or
+/// maps fields: use `None` for the family's own map, or `Some(MapType::L2Piola)` for
+/// discontinuous [`Family::Lagrange`] spaces only. See [Element families and continuity].
+///
+/// # Example
+///
+/// ```
+/// use tetraloma_dims::CellType;
+/// use tetraloma_element::{Family, MapType, Variant};
+/// use tetraloma_function::ElementFamily;
+/// use tetraloma_topology::GridError;
+///
+/// let rt1 = ElementFamily {
+///     family: Family::RaviartThomas,
+///     degree: 1,
+///     variant: Variant::Legendre,
+///     map: None,
+/// };
+/// let el = rt1.element(CellType::Tetrahedron)?;
+/// assert_eq!((el.dim(), el.map_type()), (4, MapType::ContravariantPiola));
+/// # Ok::<(), GridError>(())
+/// ```
 ///
 /// [Element families and continuity]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#element-families-and-continuity
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -56,7 +93,9 @@ impl ElementFamily {
     // Design: section 28, Listing F1; ADR-0085.
     /// Returns the cached reference [`Element`] of this family on `cell`.
     ///
-    /// See [Element families and continuity] for supported families, variants, degree ranges and
+    /// The returned [`Element`] carries its family's natural [`MapType`]; any [`map`](Self::map)
+    /// override is validated here and applied by the function space. See
+    /// [Element families and continuity] for supported families, variants, degree ranges and
     /// map overrides.
     ///
     /// # Errors
@@ -105,7 +144,9 @@ impl ElementFamily {
     /// Vertices (`d = 0`) and cells (`d = tdim`) are already present on every mesh, so only
     /// intermediate dimensions (edges and faces) appear here. Returns an empty vector for
     /// [`Continuity::Discontinuous`] and for degree-1 continuous Lagrange; unsupported cell types
-    /// contribute no dimensions. See [Element families and continuity].
+    /// (and invalid [`map`](Self::map) overrides) contribute no dimensions. This method inspects
+    /// element layouts without validating continuity compatibility. See
+    /// [Element families and continuity].
     ///
     /// # Example
     ///
@@ -168,12 +209,20 @@ fn family_name(family: Family) -> &'static str {
 
 fn variant_name(variant: Variant) -> &'static str {
     match variant {
-        Variant::Nodal(nf) => match node_family_name(nf) {
-            "Equispaced" => "Nodal(Equispaced)",
-            "Gll" => "Nodal(Gll)",
-            _ => "Nodal(unknown)",
-        },
+        Variant::Nodal(NodeFamily::Equispaced) => "Nodal(Equispaced)",
+        Variant::Nodal(NodeFamily::Gll) => "Nodal(Gll)",
+        Variant::Nodal(_) => "Nodal(unknown)",
         Variant::Legendre => "Legendre",
+    }
+}
+
+fn quadrature_type_name(kind: QuadratureType) -> &'static str {
+    match kind {
+        QuadratureType::Default => "Default",
+        QuadratureType::Gauss => "Gauss",
+        QuadratureType::Symmetric => "Symmetric",
+        QuadratureType::GaussLobatto => "GaussLobatto",
+        _ => "unknown",
     }
 }
 
@@ -214,13 +263,16 @@ pub(crate) fn map_element_error(err: ElementError) -> GridError {
                 degree,
             },
             RefCellError::UnsupportedDerivativeOrder(n) => GridError::UnsupportedDerivativeOrder(n),
+            RefCellError::UnsupportedQuadratureType { cell, kind } => {
+                GridError::UnsupportedQuadratureType {
+                    cell: cell_name(cell),
+                    kind: quadrature_type_name(kind),
+                }
+            }
             RefCellError::CellMismatch { expected, found } => GridError::CellMismatch {
                 expected: cell_name(expected),
                 found: cell_name(found),
             },
-            RefCellError::Singular => {
-                GridError::SpaceMismatch("singular element construction matrix")
-            }
             other => unreachable!("tetraloma-element returned unexpected RefCellError: {other}"),
         },
         other => unreachable!("tetraloma-element returned unexpected ElementError: {other}"),
@@ -254,15 +306,6 @@ pub(crate) fn validate_space_args(
             ));
         }
         elements.push(el);
-    }
-    if cells.is_empty()
-        && continuity == Continuity::Continuous
-        && family.family == Family::Lagrange
-        && (family.variant == Variant::Legendre || family.degree == 0)
-    {
-        return Err(GridError::SpaceMismatch(
-            "discontinuous-only element cannot be used in a continuous space",
-        ));
     }
     Ok(elements)
 }
@@ -319,6 +362,15 @@ mod tests {
                 cell: "Pyramid",
                 degree: 2,
                 variant: "Nodal(Gll)",
+            })
+        ));
+        assert!(matches!(
+            ef(Lagrange, 9, eq, None).element(Pyramid),
+            Err(GridError::UnsupportedElement {
+                family: "Lagrange",
+                cell: "Pyramid",
+                degree: 9,
+                variant: "Nodal(Equispaced)",
             })
         ));
         for fam in [Lagrange, N1curl, RaviartThomas] {
@@ -418,8 +470,14 @@ mod tests {
             }
         ));
         assert!(matches!(
-            map(RefCellError::Singular),
-            GridError::SpaceMismatch(_)
+            map(RefCellError::UnsupportedQuadratureType {
+                cell: Pyramid,
+                kind: QuadratureType::Symmetric,
+            }),
+            GridError::UnsupportedQuadratureType {
+                cell: "Pyramid",
+                kind: "Symmetric",
+            }
         ));
     }
 
@@ -440,12 +498,15 @@ mod tests {
             (lag(1), &[Tetrahedron], c, &[]),
             (lag(2), &[Tetrahedron], c, &[1]),
             (lag(2), &[Hexahedron], c, &[1, 2]),
+            (lag(2), &[Prism], c, &[1, 2]),
+            (lag(2), &[Pyramid], c, &[1, 2]),
             (lag(2), &[Tetrahedron, Pyramid, Hexahedron], c, &[1, 2]),
             (lag(3), &[Tetrahedron], c, &[1, 2]),
             (rt(1), &[Tetrahedron], c, &[2]),
             (rt(2), &[Hexahedron], c, &[2]),
             (n1(1), &[Tetrahedron], c, &[1]),
             (n1(2), &[Tetrahedron], c, &[1, 2]),
+            (ef(Lagrange, 2, leg, None), &[Tetrahedron], c, &[]),
             (lag(3), &[Tetrahedron], dc, &[]),
             (n1(2), &[Tetrahedron], dc, &[]),
             (rt(2), &[Hexahedron], dc, &[]),
@@ -477,17 +538,19 @@ mod tests {
                 Err(GridError::SpaceMismatch(_))
             ));
         }
-        for cells in [tri.as_slice(), &[]] {
-            for f in [
-                ef(Lagrange, 0, eq, None),
-                ef(Lagrange, 2, leg, None),
-                ef(Lagrange, 2, eq, Some(L2Piola)),
-            ] {
-                assert!(matches!(
-                    validate_space_args(f, c, &[], cells),
-                    Err(GridError::SpaceMismatch(_))
-                ));
-            }
+        for f in [
+            ef(Lagrange, 0, eq, None),
+            ef(Lagrange, 2, leg, None),
+            ef(Lagrange, 2, eq, Some(L2Piola)),
+        ] {
+            assert!(matches!(
+                validate_space_args(f, c, &[], tri),
+                Err(GridError::SpaceMismatch(_))
+            ));
         }
+        assert!(matches!(
+            validate_space_args(ef(Lagrange, 2, eq, Some(L2Piola)), c, &[], &[]),
+            Err(GridError::SpaceMismatch(_))
+        ));
     }
 }

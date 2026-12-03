@@ -27,7 +27,7 @@ pyramids and hexahedra), a function space is specified by an
   sequences); any other `Some(_)` returns `GridError::SpaceMismatch`.
 - **`Continuity::Continuous`** shares degrees of freedom across neighbouring cells on shared
   vertices, edges and faces. Elements whose degrees of freedom all lie in the cell interior
-  (`Family::Lagrange` with `Variant::Legendre`, or any element at degree $0$, where
+  (`Family::Lagrange` with `Variant::Legendre`, or `Family::Lagrange` at degree $0$, where
   `Element::discontinuous_only()` is `true`) and spaces with `map = Some(MapType::L2Piola)`
   cannot be continuous and return `GridError::SpaceMismatch`.
 - **`Continuity::Discontinuous`** gives every cell its own independent degrees of freedom, so no
