@@ -4,6 +4,7 @@ use tetraloma_element::{Family, MapType, Variant};
 use tetraloma_function::ElementFamily;
 
 mod dofmap;
+mod parallel;
 mod space;
 
 pub(crate) fn ef(
