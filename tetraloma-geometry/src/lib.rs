@@ -89,6 +89,8 @@ pub use geometry::Geometry;
 pub use grid::DeviceGrid;
 pub use layout::GeomLayout;
 pub use measure::measure_block;
+#[doc(hidden)]
+pub use names::{cell_name, node_family_name};
 pub use orient::OrientationRule;
 #[doc(hidden)]
 pub use orient::{
