@@ -5,11 +5,10 @@
 //! markers and cell types, coordinate elements, quadrature rules and point sets, finite elements,
 //! element families, function spaces, dofmaps and coefficient scalars, communicators, index maps
 //! and partitioners, and the error type into scope. It also imports the traits whose methods you
-//! call
-//! on them, such as [`DeviceGrid`] for the arrays of a mesh and [`CommExt`] for collectives. With
-//! the features `mpi`, `metis`, `scotch`, `ptscotch` and `parmetis` it also brings `Mpi`, `Metis`,
-//! `Scotch`, `PtScotch` and `ParMetis`. The program of [A first program] starts with this import,
-//! as do the examples of this documentation.
+//! call on them, such as [`DeviceGrid`] for the arrays of a mesh and [`CommExt`] for collectives.
+//! With the features `mpi`, `metis`, `scotch`, `ptscotch` and `parmetis` it also brings `Mpi`,
+//! `Metis`, `Scotch`, `PtScotch` and `ParMetis`. The program of [A first program] starts with this
+//! import, as do the examples of this documentation.
 //!
 //! [A first program]: https://tetracl.github.io/tetraloma/getting-started/first-program.html
 //!

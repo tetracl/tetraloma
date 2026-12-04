@@ -105,9 +105,13 @@ and a tensor `block_shape`:
   `(dimension, entity block)` carrier contributes a fixed count $k$ of degrees of freedom per
   entity: vertices ($d = 0$), intermediate entities ($1 \le d < t$, such as edges and faces) and
   cell interiors ($d = t$) for `Continuity::Continuous`, or cell blocks alone for
-  `Continuity::Discontinuous`. Within a rank, local DOF indices follow the entity
-  [`IndexMap`](../api/tetraloma/struct.IndexMap.html) layout (`[owned | ghost]`):
-  $$\text{local dof} = \text{block offset} + e \cdot k + i, \qquad 0 \le i < k.$$
+  `Continuity::Discontinuous`. Within a rank, owned DOFs of every carrier come first and ghost DOFs
+  follow, matching each entity [`IndexMap`](../api/tetraloma/struct.IndexMap.html) layout
+  (`[owned | ghost]`):
+  $$\text{local dof} = \begin{cases}
+    \text{owned\_offset} + e \cdot k + i, & 0 \le e < n_{\text{owned}}, \\
+    \text{ghost\_offset} + (e - n_{\text{owned}}) \cdot k + i, & n_{\text{owned}} \le e < n_{\text{local}},
+  \end{cases} \qquad 0 \le i < k.$$
   `space.index_map()` numbers every degree of freedom once across ranks (one entry per DOF, not per
   block component), and `space.num_global_dofs()` returns the unblocked global count $N$ across all
   ranks.
@@ -189,7 +193,7 @@ use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let client = cubecl::Device::cpu()?.client();
 
-// Two triangles sharing an interior edge whose local orientation reverses between the cells.
+// Two triangles sharing the diagonal edge {1, 2}, traversed 1 -> 2 in cell 0 and 2 -> 1 in cell 1.
 let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
 let tri = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
@@ -198,7 +202,7 @@ let tri = CoordinateElement::<D2> {
 };
 let mut mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
     .nodes(&coords, None)
-    .cell_block(tri, &[0, 1, 2, 1, 3, 2], None)
+    .cell_block(tri, &[0, 1, 2, 3, 2, 1], None)
     .build()?;
 
 let n1 = ElementFamily {
@@ -212,7 +216,8 @@ let space = FunctionSpace::new(&mesh, n1, Continuity::Continuous, &[])?;
 let dm = space.dofmap(0);
 
 assert_eq!((dm.element.dim(), dm.dofs.stride), (3, 3));
-assert!(dm.signs.is_some());
+let signs = dm.signs.as_ref().expect("N1curl folds edge signs").data.to_host()?;
+assert!(signs.iter().any(|&w| w != 0));
 assert!(!dm.dense_transforms);
 
 // Every owned DOF (all 5 edge DOFs here) has exactly one flagged writer slot.
@@ -251,10 +256,11 @@ use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let client = cubecl::Device::cpu()?.client();
 
-// A single quadratic (degree-2) curved triangle with 6 coordinate nodes.
+// A single quadratic (degree-2) curved triangle with 6 coordinate nodes:
+// vertices (0, 1, 2) followed by midpoints of edges (0,1), (0,2), (1,2) in tetraloma's order.
 let coords = [
     0.0, 0.0, 1.0, 0.0, 0.0, 1.0, // vertices
-    0.55, 0.55, 0.0, 0.5, 0.5, 0.0, // edge midpoints
+    0.5, 0.0, 0.0, 0.5, 0.55, 0.55, // edge midpoints: (0,1), (0,2), curved hypotenuse (1,2)
 ];
 let p2_tri = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
@@ -266,6 +272,8 @@ let mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
     .cell_block(p2_tri, &[0, 1, 2, 3, 4, 5], None)
     .build()?;
 
+// Straight triangle area (1/2) plus the parabolic bump on the hypotenuse (1/15) = 17/30.
+assert!((mesh.measure(4)? - 17.0 / 30.0).abs() < 1e-12);
 let geom = FunctionSpace::geometry(&mesh)?;
 assert_eq!(geom.family().family, Family::Lagrange);
 assert_eq!(geom.family().degree, 2);

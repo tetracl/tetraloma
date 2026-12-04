@@ -196,10 +196,10 @@ struct PoolState {
 
 /// Process-wide pool of reusable worker threads for [`ThreadComm::run`].
 ///
-/// Reusing persistent OS threads keeps the total rank-thread count of a test binary bounded by
-/// `max(budget, max_ranks)` across any number of `ThreadComm::run` calls, preventing CubeCL 0.11's
-/// sequential per-thread `StreamId`s from wrapping past `default_max_streams = 128`
-/// (`docs/cubecl-upstream.md`, C26).
+/// Reusing persistent OS threads bounds `ThreadComm`'s own share of process threads to
+/// `max(budget, max_ranks)` across any number of `ThreadComm::run` calls (instead of spawning `n`
+/// fresh threads per call and consuming sequential CubeCL `StreamId`s; `docs/cubecl-upstream.md`,
+/// C26). Note that `libtest` still spawns one thread per `#[test]` independently.
 struct WorkerPool {
     state: Mutex<PoolState>,
 }
@@ -236,6 +236,11 @@ impl WorkerPool {
     fn checkin(&self, workers: Vec<Arc<Worker>>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.idle.extend(workers);
+    }
+
+    #[cfg(test)]
+    fn spawned(&self) -> usize {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).next_id
     }
 }
 
@@ -380,8 +385,8 @@ impl ThreadComm {
         }
         let mut results = Vec::with_capacity(n);
         let mut stop: Option<Box<dyn Any + Send>> = None;
-        let mut first: Option<Box<dyn Any + Send>> = None;
-        for slot in slots {
+        let mut first: Option<(usize, Box<dyn Any + Send>)> = None;
+        for (rank, slot) in slots.into_iter().enumerate() {
             let outcome = slot
                 .into_inner()
                 .unwrap_or_else(|e| e.into_inner())
@@ -389,10 +394,14 @@ impl ThreadComm {
             match outcome {
                 Ok(r) => results.push(r),
                 Err(p) if is_stop(&p) => stop = stop.or(Some(p)),
-                Err(p) => first = first.or(Some(p)),
+                Err(p) => first = first.or(Some((rank, p))),
             }
         }
-        if let Some(p) = first.or(stop) {
+        if let Some((rank, p)) = first {
+            eprintln!("ThreadComm: rank {rank} of {n} panicked");
+            resume_unwind(p);
+        }
+        if let Some(p) = stop {
             resume_unwind(p);
         }
         results
@@ -793,18 +802,29 @@ mod tests {
     fn worker_pool_reuses_threads_across_runs() {
         use std::collections::HashSet;
 
+        // Isolated pool invariant: checking out `n = 4` workers repeatedly spawns exactly 4 threads.
+        let pool = WorkerPool::new();
+        for _ in 0..20 {
+            let guard = pool.checkout(4);
+            assert_eq!(guard.1.len(), 4);
+        }
+        assert_eq!(pool.spawned(), 4);
+
+        // Process-wide pool invariant: across 50 calls × 4 ranks = 200 rank runs (even concurrently
+        // with other tests in this binary running up to 5 ranks), total spawned workers stay
+        // bounded by `RANK_BUDGET.total.max(5)`.
         let mut seen = HashSet::new();
         for _ in 0..50 {
             for id in ThreadComm::run(4, |_| std::thread::current().id()) {
                 seen.insert(id);
             }
         }
-        // 50 calls × 4 ranks = 200 rank runs must stay on a small bounded worker pool (well below
-        // CubeCL's 128-stream ceiling) rather than spawning 200 fresh OS threads.
+        let max_pool = RANK_BUDGET.total.max(5);
         assert!(
-            seen.len() <= 16,
-            "expected worker pool reuse (<= 16 distinct threads), saw {}",
-            seen.len()
+            seen.len() <= max_pool && WORKER_POOL.spawned() <= max_pool,
+            "expected worker pool bound <= {max_pool}, saw {} distinct threads ({} spawned)",
+            seen.len(),
+            WORKER_POOL.spawned()
         );
     }
 

@@ -540,6 +540,8 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     /// assert_eq!(geom.continuity(), Continuity::Continuous);
     /// assert_eq!(geom.family().degree, 2);
     /// assert_eq!(geom.block_shape(), &[2]);
+    /// // A 2×2 grid of P2 triangles has (2·2 + 1)² = 25 geometry nodes.
+    /// assert_eq!(geom.num_global_dofs(), 25);
     /// assert_eq!(geom.num_global_dofs(), mesh.node_index_map().size_global() as u64);
     /// # Ok::<(), GridError>(())
     /// ```
