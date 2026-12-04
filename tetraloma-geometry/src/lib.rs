@@ -85,6 +85,8 @@ pub use evector::EVector;
 pub use facet_rule::{FacetPointSet, FacetQuadRule};
 pub use facets::{facet_normals_block, normals_block};
 pub use field::{BlockFields, QuadChunk, QuadField};
+#[doc(hidden)]
+pub use field::{alloc_chunks, chunk_cells};
 pub use geometry::Geometry;
 pub use grid::DeviceGrid;
 pub use layout::GeomLayout;
