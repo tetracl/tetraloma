@@ -238,7 +238,6 @@ pub struct FunctionSpace<'g, G: DeviceGrid> {
     block_shape: Vec<usize>,
     block_size: usize,
     dofmaps: Vec<DofMap>,
-    #[allow(dead_code)] // read by FunctionAccumulate in M14.T5
     transposed: Vec<TransposedBlock>,
     index_map: IndexMap,
     #[allow(dead_code)] // used by GridFunction halo exchange in M14.T6
@@ -815,7 +814,6 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         &self.dofmaps[b]
     }
 
-    #[allow(dead_code)] // read by FunctionAccumulate in M14.T5
     pub(crate) fn transposed(&self, b: usize) -> &TransposedBlock {
         &self.transposed[b]
     }

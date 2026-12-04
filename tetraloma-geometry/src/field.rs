@@ -8,13 +8,14 @@ use tetraloma_topology::{GridError, Result};
 
 use crate::{EVector, FieldShape};
 
+// Dependency rule 7: workspace helper shared with tetraloma-function (docs/plans/M14.md, T5).
 /// Cells per chunk: the most whole multiples of `align` cells of `per_cell` elements of `F`
 /// whose padded allocation fits the device's `max_page_size`.
-pub(crate) fn chunk_cells<F: Real>(
-    client: &Client,
-    per_cell: usize,
-    align: usize,
-) -> Result<usize> {
+///
+/// Not part of the stable API; exposed for workspace crates that build chunked device buffers.
+#[doc(hidden)]
+pub fn chunk_cells<F: Real>(client: &Client, per_cell: usize, align: usize) -> Result<usize> {
+    assert!(align > 0, "chunk_cells: align must be non-zero");
     let max = device_properties(client).memory.max_page_size;
     // Elements in one allocation, rounded down to whole VECTOR_PAD blocks, so the padding of
     // `DeviceBuffer` never pushes a chunk over the limit.
@@ -34,15 +35,23 @@ pub(crate) fn chunk_cells<F: Real>(
     Ok(cells)
 }
 
+// Dependency rule 7: workspace helper shared with tetraloma-function (docs/plans/M14.md, T5).
 /// Chunks of `num_cells` cells of `per_cell` elements, `per_chunk` cells each, every chunk
 /// padded to whole multiples of `align` cells.
-pub(crate) fn alloc_chunks<F: Real>(
+///
+/// Not part of the stable API; exposed for workspace crates that build chunked device buffers.
+#[doc(hidden)]
+pub fn alloc_chunks<F: Real>(
     client: &Client,
     num_cells: usize,
     per_cell: usize,
     align: usize,
     per_chunk: usize,
 ) -> Result<Vec<QuadChunk<F>>> {
+    assert!(
+        align > 0 && per_chunk > 0,
+        "alloc_chunks: align ({align}) and per_chunk ({per_chunk}) must be non-zero"
+    );
     let mut chunks = Vec::new();
     let mut first = 0;
     while first < num_cells {
@@ -497,6 +506,59 @@ mod tests {
                 }
                 assert_eq!(next, num_cells, "tile {tile}: cells covered");
             }
+        }
+    }
+
+    fn check_chunk_helpers<F: Real>(client: &Client) {
+        let per_cell = 6usize;
+        let align = VECTOR_PAD;
+        let two_blocks = 2 * align * per_cell * size_of::<F>();
+
+        let mut props = client.properties().clone();
+        props.memory.max_page_size = two_blocks as u64;
+        let (per_chunk, chunks) = with_properties(props.clone(), || {
+            let pc = chunk_cells::<F>(client, per_cell, align).unwrap();
+            let ch = alloc_chunks::<F>(client, 100, per_cell, align, pc).unwrap();
+            (pc, ch)
+        });
+        assert_eq!(per_chunk, 2 * align);
+        assert_eq!(chunks.len(), 4);
+        let mut next = 0;
+        for ch in &chunks {
+            assert_eq!(ch.first_cell, next);
+            let padded = ch.num_cells.next_multiple_of(align);
+            assert_eq!(ch.data.len(), padded * per_cell);
+            assert!(
+                (ch.data.padded_len() * size_of::<F>()) as u64 <= props.memory.max_page_size,
+                "chunk allocation exceeds max_page_size"
+            );
+            next += ch.num_cells;
+        }
+        assert_eq!(next, 100);
+
+        // Empty input produces no chunks.
+        let empty = alloc_chunks::<F>(client, 0, per_cell, align, per_chunk).unwrap();
+        assert!(empty.is_empty());
+
+        // Zero elements per cell returns the largest multiple of `align`.
+        assert_eq!(
+            chunk_cells::<F>(client, 0, align).unwrap(),
+            usize::MAX / align * align
+        );
+
+        // A page limit below one aligned block fails with AllocationTooLarge.
+        let mut tiny = client.properties().clone();
+        tiny.memory.max_page_size = (align * per_cell * size_of::<F>() - 1) as u64;
+        let err = with_properties(tiny, || chunk_cells::<F>(client, per_cell, align)).unwrap_err();
+        assert!(matches!(err, GridError::AllocationTooLarge { .. }));
+    }
+
+    #[test]
+    fn chunk_cells_and_alloc_chunks_respect_page_limit() {
+        let client = tetraloma_testing::test_client();
+        check_chunk_helpers::<f32>(&client);
+        if tetraloma_testing::supports::<f64>(&client) {
+            check_chunk_helpers::<f64>(&client);
         }
     }
 }

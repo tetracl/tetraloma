@@ -20,7 +20,6 @@ pub(crate) const SIGN_BIT_SHIFT: u32 = 31;
 /// For local DOF `d in 0..num_local_dofs`, entries `offsets[d]..offsets[d + 1]` list every
 /// `(cell, slot)` touching `d` in strictly ascending `(cell, slot)` order. Each entry of `slots`
 /// packs `k | (sign_bit << 31)`.
-#[allow(dead_code)] // read by FunctionAccumulate in M14.T5
 pub(crate) struct TransposedBlock {
     pub(crate) offsets: DeviceBuffer<u32>,
     pub(crate) cells: DeviceBuffer<u32>,
@@ -37,7 +36,7 @@ pub(crate) struct WriterBlockInput<'a> {
     pub(crate) dim: usize,
 }
 
-fn fit_u32(n: usize) -> Result<u32> {
+pub(crate) fn fit_u32(n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| GridError::TooLarge)
 }
 
@@ -54,7 +53,7 @@ fn scalar_plan(client: &Client, len: usize) -> Result<LaunchPlan> {
 
 // Internal shape checks below return `GridError::SpaceMismatch` defensively so `launch_unchecked`
 // `SAFETY` preconditions are enforced in release builds as well as debug builds.
-fn check_strided(
+pub(crate) fn check_strided(
     buf: &DeviceStrided<u32>,
     rows: usize,
     min_stride: usize,
