@@ -120,3 +120,23 @@ required-features = ["mpi"]
 name = "facet_rule_permutation"
 harness = false
 required-features = ["mpi"]
+
+[[test]]
+name = "function_space_bijection"
+harness = false
+required-features = ["mpi"]
+
+[[test]]
+name = "function_space_count_invariance"
+harness = false
+required-features = ["mpi"]
+
+[[test]]
+name = "function_space_ghosts"
+harness = false
+required-features = ["mpi"]
+
+[[test]]
+name = "function_space_writers"
+harness = false
+required-features = ["mpi"]
