@@ -140,3 +140,8 @@ required-features = ["mpi"]
 name = "function_space_writers"
 harness = false
 required-features = ["mpi"]
+
+[[test]]
+name = "function_complex_halo"
+harness = false
+required-features = ["mpi"]

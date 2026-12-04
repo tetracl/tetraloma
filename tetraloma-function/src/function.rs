@@ -1,0 +1,592 @@
+// Design: section 29, Listing F2; ADR-0071, ADR-0074, ADR-0085.
+//! Device-resident grid functions and real/complex halo exchanges.
+
+use std::any::Any;
+use std::marker::PhantomData;
+
+use cubecl::prelude::*;
+use tetraloma_device::{
+    DeviceBuffer, FieldScalar, KernelKind, LaunchPlan, Real, debug_assert_bindings,
+};
+use tetraloma_geometry::DeviceGrid;
+use tetraloma_parallel::{ReverseOp, Scatterer};
+use tetraloma_topology::{GridError, Result};
+
+use crate::FunctionSpace;
+
+/// Zeroes `values[start .. start + count]` on the device with `+0.0`.
+#[cube(launch_unchecked)]
+fn zero_tail_kernel<F: Float>(values: &mut [F], start: u32, count: u32, items_per_unit: u32) {
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    let start_u = start as usize;
+    let count_u = count as usize;
+    let zero = F::from_int(0);
+    for k in 0..items_per_unit as usize {
+        let i = first + k;
+        if i < count_u {
+            values[start_u + i] = zero;
+        }
+    }
+}
+
+fn expected_len<G: DeviceGrid, T: FieldScalar<Real = G::F>>(
+    space: &FunctionSpace<'_, G>,
+) -> Result<usize> {
+    let width = space
+        .block_size()
+        .checked_mul(T::PARTS)
+        .ok_or(GridError::TooLarge)?;
+    space
+        .index_map()
+        .num_local()
+        .checked_mul(width)
+        .ok_or(GridError::TooLarge)
+}
+
+fn reverse_add<F: Real>(scatterer: &Scatterer, values: &mut DeviceBuffer<F>) -> Result<()> {
+    let any: &mut dyn Any = values;
+    if let Some(buf) = any.downcast_mut::<DeviceBuffer<f32>>() {
+        scatterer.reverse(buf, ReverseOp::Add)?;
+    } else if let Some(buf) = any.downcast_mut::<DeviceBuffer<f64>>() {
+        scatterer.reverse(buf, ReverseOp::Add)?;
+    } else {
+        return Err(GridError::UnsupportedPrecision {
+            scalar: std::any::type_name::<F>(),
+            device: values.client().name(),
+        });
+    }
+    Ok(())
+}
+
+fn zero_ghosts<F: Real>(
+    values: &mut DeviceBuffer<F>,
+    num_owned: usize,
+    num_ghosts: usize,
+    width: usize,
+) -> Result<()> {
+    if num_ghosts == 0 {
+        return Ok(());
+    }
+    let start = num_owned.checked_mul(width).ok_or(GridError::TooLarge)?;
+    let count = num_ghosts.checked_mul(width).ok_or(GridError::TooLarge)?;
+    let end = start.checked_add(count).ok_or(GridError::TooLarge)?;
+    if end != values.len() {
+        return Err(GridError::LengthMismatch {
+            expected: end,
+            found: values.len(),
+        });
+    }
+    u32::try_from(end).map_err(|_| GridError::TooLarge)?;
+    let start_u32 = u32::try_from(start).map_err(|_| GridError::TooLarge)?;
+    let count_u32 = u32::try_from(count).map_err(|_| GridError::TooLarge)?;
+    let client = values.client();
+    let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, count, size_of::<F>(), 1, 1)?;
+    debug_assert_bindings(client, 1);
+    // SAFETY: `start + count == end == values.len() <= u32::MAX` and `values` is padded to
+    // `VECTOR_PAD`; the kernel writes only `values[start + i]` for `i < count`, and `plan` is a
+    // scalar launch over `count`.
+    unsafe {
+        zero_tail_kernel::launch_unchecked::<F>(
+            client,
+            plan.cube_count,
+            plan.cube_dim,
+            values.arg(),
+            start_u32,
+            count_u32,
+            plan.items_per_unit,
+        );
+    }
+    Ok(())
+}
+
+// Design: section 29, Listing F2; ADR-0071, ADR-0074, ADR-0085.
+/// A finite-element function on a [`FunctionSpace`], storing its degree-of-freedom coefficients on
+/// the compute device.
+///
+/// The coefficient type `T` implements [`FieldScalar`] with `T::Real = G::F`: real (`f32`, `f64`,
+/// `PARTS = 1`) or complex (`num_complex::Complex<f32>`, `num_complex::Complex<f64>`, `PARTS = 2`)
+/// in the mesh's real precision. The device buffer stores
+/// `index_map().num_local() * block_size() * T::PARTS` real scalars in interleaved
+/// `[dof][component][part]` order (owned DOFs first, then ghost DOFs), so real and complex
+/// functions share the same real [`DeviceBuffer`] layout and deterministic halo exchanges. See
+/// [Grid functions and halo exchange].
+///
+/// # Example
+///
+/// ```
+/// use num_complex::Complex;
+/// use tetraloma::prelude::*;
+///
+/// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+/// # let client = tetraloma_testing::test_client();
+/// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+/// let p1 = ElementFamily { family: Family::Lagrange, degree: 1, variant: Variant::Nodal(NodeFamily::Equispaced), map: None };
+/// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+/// let real_fn = GridFunction::<_, f32>::zeros(&space)?;
+/// let complex_fn = GridFunction::<_, Complex<f32>>::zeros(&space)?;
+/// assert_eq!((real_fn.coefficients().len(), complex_fn.coefficients().len()), (9, 18));
+/// # Ok::<(), GridError>(())
+/// ```
+///
+/// [Grid functions and halo exchange]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#grid-functions-and-halo-exchange
+pub struct GridFunction<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> {
+    space: &'a FunctionSpace<'a, G>,
+    values: DeviceBuffer<G::F>,
+    _scalar: PhantomData<T>,
+}
+
+impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
+    // Design: section 29, Listing F2.
+    /// Allocates a zero-initialised grid function on `space`
+    /// (`num_local() * block_size() * T::PARTS` real scalars on the device).
+    ///
+    /// See [Grid functions and halo exchange].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::TooLarge`] if the coefficient count overflows `usize`, or a device
+    /// allocation error such as [`GridError::AllocationTooLarge`].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily { family: Family::Lagrange, degree: 1, variant: Variant::Nodal(NodeFamily::Equispaced), map: None };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[2])?;
+    /// let u = GridFunction::<_, f32>::zeros(&space)?;
+    /// assert_eq!(u.coefficients().to_host()?, vec![0.0f32; 18]);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Grid functions and halo exchange]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#grid-functions-and-halo-exchange
+    pub fn zeros(space: &'a FunctionSpace<'a, G>) -> Result<Self> {
+        let len = expected_len::<G, T>(space)?;
+        let values = DeviceBuffer::<G::F>::zeros(space.grid().client(), len)?;
+        Ok(Self {
+            space,
+            values,
+            _scalar: PhantomData,
+        })
+    }
+
+    // Design: section 29, Listing F2.
+    /// Wraps an existing device coefficient buffer `values` laid out as `[dof][component][part]`
+    /// (owned DOFs followed by ghost DOFs).
+    ///
+    /// See [Grid functions and halo exchange].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::LengthMismatch`] if `values.len()` does not equal
+    /// `space.index_map().num_local() * space.block_size() * T::PARTS`, or
+    /// [`GridError::TooLarge`] if that product overflows `usize`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use num_complex::Complex;
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily { family: Family::Lagrange, degree: 1, variant: Variant::Nodal(NodeFamily::Equispaced), map: None };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// let data: Vec<f32> = (0..18).map(|i| i as f32).collect();
+    /// let u = GridFunction::<_, Complex<f32>>::from_coefficients(&space, DeviceBuffer::from_host(mesh.client(), &data)?)?;
+    /// assert_eq!(u.coefficients().to_host()?, data);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Grid functions and halo exchange]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#grid-functions-and-halo-exchange
+    pub fn from_coefficients(
+        space: &'a FunctionSpace<'a, G>,
+        values: DeviceBuffer<G::F>,
+    ) -> Result<Self> {
+        let expected = expected_len::<G, T>(space)?;
+        if values.len() != expected {
+            return Err(GridError::LengthMismatch {
+                expected,
+                found: values.len(),
+            });
+        }
+        Ok(Self {
+            space,
+            values,
+            _scalar: PhantomData,
+        })
+    }
+
+    // Design: section 29, Listing F2.
+    /// Returns the [`FunctionSpace`] this grid function belongs to.
+    ///
+    /// See [Grid functions and halo exchange].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily { family: Family::Lagrange, degree: 1, variant: Variant::Nodal(NodeFamily::Equispaced), map: None };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// let u = GridFunction::<_, f32>::zeros(&space)?;
+    /// assert_eq!(u.space().num_global_dofs(), 9);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Grid functions and halo exchange]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#grid-functions-and-halo-exchange
+    pub fn space(&self) -> &FunctionSpace<'a, G> {
+        self.space
+    }
+
+    // Design: section 29, Listing F2.
+    /// Returns a shared reference to the device coefficient buffer in `[dof][component][part]`
+    /// layout (owned DOFs followed by ghost DOFs).
+    ///
+    /// See [Grid functions and halo exchange].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily { family: Family::Lagrange, degree: 1, variant: Variant::Nodal(NodeFamily::Equispaced), map: None };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// let u = GridFunction::<_, f32>::zeros(&space)?;
+    /// assert_eq!(u.coefficients().len(), space.index_map().num_local());
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Grid functions and halo exchange]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#grid-functions-and-halo-exchange
+    pub fn coefficients(&self) -> &DeviceBuffer<G::F> {
+        &self.values
+    }
+
+    // Design: section 29, Listing F2.
+    /// Returns a mutable reference to the device coefficient buffer in `[dof][component][part]`
+    /// layout (owned DOFs followed by ghost DOFs).
+    ///
+    /// See [Grid functions and halo exchange].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily { family: Family::Lagrange, degree: 1, variant: Variant::Nodal(NodeFamily::Equispaced), map: None };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// let mut u = GridFunction::<_, f32>::zeros(&space)?;
+    /// u.coefficients_mut().write_host(&[1.0f32; 9])?;
+    /// assert_eq!(u.coefficients().to_host()?, vec![1.0f32; 9]);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Grid functions and halo exchange]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#grid-functions-and-halo-exchange
+    pub fn coefficients_mut(&mut self) -> &mut DeviceBuffer<G::F> {
+        &mut self.values
+    }
+
+    // Design: section 29, Listing F2.
+    /// Forward halo exchange (owner → ghosts): overwrites every ghost DOF's entries with the
+    /// owning rank's values while leaving owned entries unchanged.
+    ///
+    /// Collective over the mesh's communicator. Reuses a cached [`Scatterer`] on the space with
+    /// scatter block size `block_size() * T::PARTS`, so complex functions exchange real and
+    /// imaginary parts identically to two real functions. See [Grid functions and halo exchange]
+    /// and [Forward].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
+    /// [`coefficients_mut`](Self::coefficients_mut), or a communication or device error.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily { family: Family::Lagrange, degree: 1, variant: Variant::Nodal(NodeFamily::Equispaced), map: None };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// let mut u = GridFunction::<_, f32>::from_coefficients(&space, DeviceBuffer::from_host(mesh.client(), &[2.0f32; 9])?)?;
+    /// u.update_ghosts()?;
+    /// assert_eq!(u.coefficients().to_host()?, vec![2.0f32; 9]);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Grid functions and halo exchange]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#grid-functions-and-halo-exchange
+    /// [Forward]: https://tetracl.github.io/tetraloma/tutorials/halo-exchange.html#forward
+    pub fn update_ghosts(&mut self) -> Result<()> {
+        let scatterer = self.space.scatterer(T::PARTS)?;
+        scatterer.forward(&mut self.values)?;
+        Ok(())
+    }
+
+    // Design: section 29, Listing F2.
+    /// Reverse halo exchange (ghosts → owner, [`ReverseOp::Add`]) followed by zeroing all ghost
+    /// entries on the device with `+0.0`.
+    ///
+    /// Collective over the mesh's communicator. Contributions are summed deterministically in
+    /// ascending neighbouring-rank and receive order, and complex real/imaginary parts are summed
+    /// bitwise identically to two separate real grid functions. See
+    /// [Grid functions and halo exchange] and [Reverse].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
+    /// [`coefficients_mut`](Self::coefficients_mut), or a communication or device error.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use num_complex::Complex;
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily { family: Family::Lagrange, degree: 1, variant: Variant::Nodal(NodeFamily::Equispaced), map: None };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// let mut u = GridFunction::<_, Complex<f32>>::zeros(&space)?;
+    /// u.accumulate_ghosts()?;
+    /// assert_eq!(u.coefficients().to_host()?, vec![0.0f32; 18]);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Grid functions and halo exchange]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#grid-functions-and-halo-exchange
+    /// [Reverse]: https://tetracl.github.io/tetraloma/tutorials/halo-exchange.html#reverse
+    pub fn accumulate_ghosts(&mut self) -> Result<()> {
+        let scatterer = self.space.scatterer(T::PARTS)?;
+        reverse_add(scatterer, &mut self.values)?;
+        let im = self.space.index_map();
+        let width = self
+            .space
+            .block_size()
+            .checked_mul(T::PARTS)
+            .ok_or(GridError::TooLarge)?;
+        zero_ghosts(&mut self.values, im.num_owned(), im.num_ghosts(), width)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use num_complex::Complex;
+    use tetraloma::{Cell2, D2, GhostMode, MeshBuilder, PlanarMesh};
+    use tetraloma_device::{Client, DeviceBuffer, FieldScalar, Real};
+    use tetraloma_element::{Family, Variant};
+    use tetraloma_parallel::{CommDyn, CommExt};
+    use tetraloma_refcell::NodeFamily;
+    use tetraloma_testing::{ThreadComm, square_box, supports, test_client};
+    use tetraloma_topology::GridError;
+
+    use crate::{Continuity, ElementFamily, FunctionSpace, GridFunction};
+
+    fn p1() -> ElementFamily {
+        ElementFamily {
+            family: Family::Lagrange,
+            degree: 1,
+            variant: Variant::Nodal(NodeFamily::Equispaced),
+            map: None,
+        }
+    }
+
+    fn bits<F: Real>(xs: &[F]) -> Vec<u64> {
+        xs.iter().map(|v| v.widen().to_bits()).collect()
+    }
+
+    fn check_constructors_and_serial<F: Real + FieldScalar<Real = F>>(client: &Client)
+    where
+        Complex<F>: FieldScalar<Real = F>,
+    {
+        let mesh = square_box(Cell2::Triangle, 2, 1)
+            .build::<F, D2, D2>(client)
+            .unwrap();
+        let sp = FunctionSpace::new(&mesh, p1(), Continuity::Continuous, &[]).unwrap();
+        let sp_vec = FunctionSpace::new(&mesh, p1(), Continuity::Continuous, &[3]).unwrap();
+        let n = sp.index_map().num_local();
+        assert_eq!(n, 9);
+
+        let zr = GridFunction::<_, F>::zeros(&sp).unwrap();
+        let zc = GridFunction::<_, Complex<F>>::zeros(&sp_vec).unwrap();
+        assert_eq!(
+            (zr.space().num_global_dofs(), zr.coefficients().len()),
+            (9, n)
+        );
+        assert_eq!(zc.coefficients().len(), n * 6);
+        assert!(
+            bits(&zr.coefficients().to_host().unwrap())
+                .iter()
+                .all(|&b| b == 0)
+        );
+        assert!(
+            bits(&zc.coefficients().to_host().unwrap())
+                .iter()
+                .all(|&b| b == 0)
+        );
+
+        // LengthMismatch on short/long buffers.
+        assert!(matches!(
+            GridFunction::<_, F>::from_coefficients(&sp, DeviceBuffer::<F>::zeros(client, n - 1).unwrap()),
+            Err(GridError::LengthMismatch { expected, found }) if expected == n && found == n - 1
+        ));
+        assert!(matches!(
+            GridFunction::<_, Complex<F>>::from_coefficients(&sp, DeviceBuffer::<F>::zeros(client, n * 2 + 1).unwrap()),
+            Err(GridError::LengthMismatch { expected, found }) if expected == n * 2 && found == n * 2 + 1
+        ));
+
+        // Serial 0-ghost no-ops leave coefficients untouched (including -0.0).
+        let vals: Vec<F> = (0..n * 2)
+            .map(|i| F::narrow(if i == 0 { -0.0 } else { (i as f64) - 4.5 }))
+            .collect();
+        let mut gf = GridFunction::<_, Complex<F>>::from_coefficients(
+            &sp,
+            DeviceBuffer::from_host(client, &vals).unwrap(),
+        )
+        .unwrap();
+        gf.update_ghosts().unwrap();
+        gf.accumulate_ghosts().unwrap();
+        assert_eq!(bits(&gf.coefficients().to_host().unwrap()), bits(&vals));
+
+        // Wrong buffer length via coefficients_mut fails both halo calls.
+        *gf.coefficients_mut() = DeviceBuffer::<F>::zeros(client, 1).unwrap();
+        assert!(matches!(
+            gf.update_ghosts(),
+            Err(GridError::LengthMismatch { expected, found }) if expected == n * 2 && found == 1
+        ));
+        assert!(matches!(
+            gf.accumulate_ghosts(),
+            Err(GridError::LengthMismatch { expected, found }) if expected == n * 2 && found == 1
+        ));
+
+        // Empty mesh (0 local DOFs) works cleanly.
+        let empty: PlanarMesh<F> = MeshBuilder::new(client).build().unwrap();
+        let sp_empty = FunctionSpace::new(&empty, p1(), Continuity::Continuous, &[2]).unwrap();
+        let mut gf_empty = GridFunction::<_, Complex<F>>::zeros(&sp_empty).unwrap();
+        assert_eq!(gf_empty.coefficients().len(), 0);
+        gf_empty.update_ghosts().unwrap();
+        gf_empty.accumulate_ghosts().unwrap();
+    }
+
+    #[test]
+    fn constructors_and_serial_noops() {
+        let client = test_client();
+        check_constructors_and_serial::<f32>(&client);
+        if supports::<f64>(&client) {
+            check_constructors_and_serial::<f64>(&client);
+        }
+    }
+
+    fn check_distributed_ghost_zeroing<F: Real + FieldScalar<Real = F>>()
+    where
+        Complex<F>: FieldScalar<Real = F>,
+    {
+        let host = square_box(Cell2::Triangle, 3, 1);
+        for (ranks, mode) in [
+            (2, GhostMode::SharedFacet),
+            (3, GhostMode::SharedFacet),
+            (2, GhostMode::None),
+        ] {
+            ThreadComm::run(ranks, |comm| {
+                let c = test_client();
+                let mut chunk = host.chunk(comm.rank(), comm.size());
+                chunk.tags.clear();
+                chunk.tag_names.clear();
+                let mesh = chunk
+                    .builder::<F, D2, D2>(&c)
+                    .unwrap()
+                    .ghosts(mode)
+                    .build_on(comm.clone())
+                    .unwrap();
+                let sp = FunctionSpace::new(&mesh, p1(), Continuity::Continuous, &[2]).unwrap();
+                let im = sp.index_map();
+                let (owned, local) = (im.num_owned(), im.num_local());
+                if mode == GhostMode::SharedFacet {
+                    assert!(comm.sum(im.num_ghosts() as u64) > 0);
+                }
+
+                // Real and complex functions share space's cached scatterers; repeated calls reuse them.
+                let mut gf_re = GridFunction::<_, F>::zeros(&sp).unwrap();
+                let mut gf_cx = GridFunction::<_, Complex<F>>::zeros(&sp).unwrap();
+                let mut init_re = vec![F::narrow(-0.0); local * 2];
+                let mut init_cx = vec![F::narrow(-0.0); local * 4];
+                for i in 0..owned {
+                    let g = (im.owned_range().0 + i as i64) as f64;
+                    (init_re[i * 2], init_re[i * 2 + 1]) = (F::narrow(g + 1.0), F::narrow(2.0 * g));
+                    init_cx[i * 4..i * 4 + 4].copy_from_slice(&[
+                        F::narrow(g + 1.0),
+                        F::narrow(-(g + 0.5)),
+                        F::narrow(2.0 * g + 3.0),
+                        F::narrow(0.25 * g - 1.0),
+                    ]);
+                }
+                for g in 0..im.num_ghosts() {
+                    let (br, bc) = ((owned + g) * 2, (owned + g) * 4);
+                    (init_re[br], init_re[br + 1]) = (F::narrow(-9.0), F::narrow(-0.0));
+                    init_cx[bc..bc + 4].copy_from_slice(&[
+                        F::narrow(-99.0),
+                        F::narrow(-0.0),
+                        F::narrow(42.5),
+                        F::narrow(-7.25),
+                    ]);
+                }
+                gf_re.coefficients_mut().write_host(&init_re).unwrap();
+                gf_cx.coefficients_mut().write_host(&init_cx).unwrap();
+                gf_re.update_ghosts().unwrap();
+                gf_cx.update_ghosts().unwrap();
+                let fwd_re = gf_re.coefficients().to_host().unwrap();
+                let fwd_cx = gf_cx.coefficients().to_host().unwrap();
+                for (g, &gid) in im.ghosts().iter().enumerate() {
+                    let gf = gid as f64;
+                    let (br, bc) = ((owned + g) * 2, (owned + g) * 4);
+                    assert_eq!(fwd_re[br].widen(), F::narrow(gf + 1.0).widen());
+                    assert_eq!(fwd_re[br + 1].widen(), F::narrow(2.0 * gf).widen());
+                    assert_eq!(fwd_cx[bc].widen(), F::narrow(gf + 1.0).widen());
+                    assert_eq!(fwd_cx[bc + 1].widen(), F::narrow(-(gf + 0.5)).widen());
+                }
+
+                // Accumulate twice: first adds ghosts and zeroes them strictly to +0.0; second is a no-op.
+                gf_re.accumulate_ghosts().unwrap();
+                gf_cx.accumulate_ghosts().unwrap();
+                let acc1_re = gf_re.coefficients().to_host().unwrap();
+                let acc1_cx = gf_cx.coefficients().to_host().unwrap();
+                assert!(bits(&acc1_re[owned * 2..local * 2]).iter().all(|&b| b == 0));
+                assert!(bits(&acc1_cx[owned * 4..local * 4]).iter().all(|&b| b == 0));
+                gf_re.accumulate_ghosts().unwrap();
+                gf_cx.accumulate_ghosts().unwrap();
+                assert_eq!(
+                    bits(&gf_re.coefficients().to_host().unwrap()),
+                    bits(&acc1_re)
+                );
+                assert_eq!(
+                    bits(&gf_cx.coefficients().to_host().unwrap()),
+                    bits(&acc1_cx)
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn distributed_update_and_accumulate_zero_ghosts() {
+        let client = test_client();
+        check_distributed_ghost_zeroing::<f32>();
+        if supports::<f64>(&client) {
+            check_distributed_ghost_zeroing::<f64>();
+        }
+    }
+}
