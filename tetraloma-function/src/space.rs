@@ -1,5 +1,5 @@
 // Design: section 28, Listing F1; ADR-0071, ADR-0074, ADR-0085.
-//! `FunctionSpace` and `DofMap` (unhidden and documented in M14.T4b).
+//! Function spaces and per-block degree-of-freedom maps.
 
 use std::cell::OnceCell;
 use std::sync::Arc;
@@ -137,16 +137,98 @@ fn finalize_blocks(
     Ok((dofmaps, transposed))
 }
 
-#[doc(hidden)]
+// Design: section 28, Listing F1; ADR-0085.
+/// Degree-of-freedom map, folded sign bits, writer bits and dense-transformation flag for one
+/// cell block of a [`FunctionSpace`].
+///
+/// Every cell in the block has `element.dim()` local DOF slots stored contiguously on the device
+/// in [`dofs`](Self::dofs). For continuous spaces, signed-permutation DOF transformations of shared
+/// edges and faces are folded into `dofs` and [`signs`](Self::signs) once when the space is built;
+/// sub-entities whose transformations are dense keep canonical entity order and set
+/// [`dense_transforms`](Self::dense_transforms) so evaluation applies their dense blocks in a
+/// separate pass. See [Dofmaps and writer bits].
+///
+/// # Example
+///
+/// ```
+/// use tetraloma::prelude::*;
+///
+/// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+/// # let client = tetraloma_testing::test_client();
+/// # let mut mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+/// let p2 = ElementFamily {
+///     family: Family::Lagrange,
+///     degree: 2,
+///     variant: Variant::Nodal(NodeFamily::Equispaced),
+///     map: None,
+/// };
+/// mesh.create_entities_for(&p2, Continuity::Continuous)?;
+/// let space = FunctionSpace::new(&mesh, p2, Continuity::Continuous, &[])?;
+/// let dm: &DofMap = space.dofmap(0);
+/// assert_eq!(dm.element.dim(), 6);
+/// assert_eq!(dm.dofs.stride, 6);
+/// assert!(dm.signs.is_none());
+/// assert!(!dm.dense_transforms);
+/// assert_eq!(dm.writers.stride, 1);
+/// # Ok::<(), GridError>(())
+/// ```
+///
+/// [Dofmaps and writer bits]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#dofmaps-and-writer-bits
 pub struct DofMap {
+    /// The reference finite element of this cell block.
     pub element: Arc<Element>,
+    /// Local DOF indices on the device, with stride `element.dim()` per cell (`cells × dim`);
+    /// signed-permutation transformations are already folded in for continuous spaces.
     pub dofs: DeviceStrided<u32>,
+    /// Packed `u32` sign bitset per cell (stride `⌈element.dim() / 32⌉` words per cell; bit
+    /// `k % 32` of word `c * stride + k / 32` is `1` when slot `k` of cell `c` carries a negative
+    /// sign, and unused high bits are `0`). `None` for discontinuous spaces, geometry spaces and
+    /// elements whose signed-permutation base transformations have no negative signs.
     pub signs: Option<DeviceStrided<u32>>,
+    /// Packed `u32` writer bitset per cell (stride `⌈element.dim() / 32⌉` words per cell; unused
+    /// high bits `0`). Across all cell blocks on a rank, exactly one slot on an owned cell is set
+    /// for each owned DOF (`0..index_map.num_owned()`), and no slot is set for ghost DOFs.
     pub writers: DeviceStrided<u32>,
+    /// `true` when at least one sub-entity of this block requires a dense DOF transformation
+    /// (such as tetrahedral `N1curl` or `RaviartThomas` triangular faces at degree 2 or higher).
     pub dense_transforms: bool,
 }
 
-#[doc(hidden)]
+// Design: section 28, Listing F1; ADR-0071, ADR-0085.
+/// A finite-element function space over a [`DeviceGrid`]: one [`DofMap`] per cell block and a
+/// distributed [`IndexMap`] numbering the owned and ghost degrees of freedom.
+///
+/// Build an entity-numbered space with [`FunctionSpace::new`] (after creating any intermediate
+/// mesh entities returned by [`ElementFamily::dof_dimensions`], for example through
+/// `Mesh::create_entities_for`), or wrap the mesh's own coordinate dofmaps without copying via
+/// [`FunctionSpace::geometry`]. See [Building a function space], [Dofmaps and writer bits] and
+/// [Geometry spaces].
+///
+/// # Example
+///
+/// ```
+/// use tetraloma::prelude::*;
+///
+/// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+/// # let client = tetraloma_testing::test_client();
+/// # let mut mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+/// let p2 = ElementFamily {
+///     family: Family::Lagrange,
+///     degree: 2,
+///     variant: Variant::Nodal(NodeFamily::Equispaced),
+///     map: None,
+/// };
+/// mesh.create_entities_for(&p2, Continuity::Continuous)?;
+/// let space = FunctionSpace::new(&mesh, p2, Continuity::Continuous, &[])?;
+/// // A 2×2 grid of P2 triangles has (2·2 + 1)² = 25 global DOFs.
+/// assert_eq!(space.num_global_dofs(), 25);
+/// assert_eq!(space.block_size(), 1);
+/// # Ok::<(), GridError>(())
+/// ```
+///
+/// [Building a function space]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#building-a-function-space
+/// [Dofmaps and writer bits]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#dofmaps-and-writer-bits
+/// [Geometry spaces]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#geometry-spaces
 pub struct FunctionSpace<'g, G: DeviceGrid> {
     grid: &'g G,
     family: ElementFamily,
@@ -197,7 +279,63 @@ fn dofs_per_entity_type(elements: &[Arc<Element>], d: usize, e_ty: CellType) -> 
 }
 
 impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
-    #[doc(hidden)]
+    // Design: section 28, Listing F1; ADR-0071, ADR-0085.
+    /// Builds an entity-numbered function space on `grid` with the given `family`, `continuity`
+    /// and `block_shape`.
+    ///
+    /// This constructor is collective on distributed meshes: every rank agrees on validation and
+    /// device errors, and exchanges only per-block DOF offsets over one neighbourhood exchange
+    /// (zero per-DOF communication). Entity creation stays explicit: for
+    /// [`Continuity::Continuous`], every intermediate dimension `d` reported by
+    /// [`ElementFamily::dof_dimensions`] (and its downward cell-to-entity connectivity) must
+    /// already exist on `grid` (for example after `Mesh::create_entities_for`).
+    /// [`Continuity::Discontinuous`] spaces use only the cell blocks and require no created
+    /// entities.
+    ///
+    /// `block_shape` attaches a tensor block of components to each scalar DOF: `&[]` for scalar
+    /// spaces (`block_size() == 1`), `&[d]` for vector spaces, or `&[r, c]` for matrix spaces,
+    /// with rank 0, 1 or 2 and extents in `1..=3`. See [Building a function space] and
+    /// [Element families and continuity].
+    ///
+    /// # Errors
+    ///
+    /// - [`GridError::SpaceMismatch`] if `block_shape` has rank > 2 or any extent outside `1..=3`,
+    ///   if `family.map` is an unsupported override, if a discontinuous-only element or
+    ///   `Some(MapType::L2Piola)` is requested with [`Continuity::Continuous`], or if cell blocks
+    ///   disagree on the DOF count of a shared entity type.
+    /// - [`GridError::UnsupportedElement`] if `family` is not supported on one of `grid`'s cell
+    ///   types.
+    /// - [`GridError::EntitiesNotCreated`] for the first required intermediate dimension `d`
+    ///   missing from `grid`.
+    /// - [`GridError::TooLarge`] if the local DOF count exceeds `u32::MAX` or the global count
+    ///   reaches `2⁶³`.
+    /// - Communication and device allocation errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mut mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p2 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 2,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    ///     map: None,
+    /// };
+    /// mesh.create_entities_for(&p2, Continuity::Continuous)?;
+    /// // A 2D vector-valued P2 Lagrange space (block shape [2]).
+    /// let space = FunctionSpace::new(&mesh, p2, Continuity::Continuous, &[2])?;
+    /// assert_eq!(space.num_global_dofs(), 25);
+    /// assert_eq!(space.block_shape(), &[2]);
+    /// assert_eq!(space.block_size(), 2);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Building a function space]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#building-a-function-space
+    /// [Element families and continuity]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#element-families-and-continuity
     pub fn new(
         grid: &'g G,
         family: ElementFamily,
@@ -371,7 +509,42 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         })
     }
 
-    #[doc(hidden)]
+    // Design: section 28, Listing F1; ADR-0085.
+    /// Wraps `grid`'s coordinate geometry as a continuous vector Lagrange function space of block
+    /// shape `[GD]` without copying the geometry dofmaps.
+    ///
+    /// Each block's [`DofMap::dofs`] shares the underlying device allocation of the matching
+    /// `GeometryBlock::dofmap`, the space's [`IndexMap`] is cloned from `grid.node_index_map()`,
+    /// `signs` is `None` and `dense_transforms` is `false`. No intermediate mesh entities are
+    /// required. On an empty mesh (zero cell blocks), the family defaults to degree-1 equispaced
+    /// Lagrange. This constructor is collective on distributed meshes. See [Geometry spaces].
+    ///
+    /// # Errors
+    ///
+    /// - [`GridError::SpaceMismatch`] if geometry blocks differ in polynomial degree or node
+    ///   family, or if a geometry block does not match its cell block or coordinate element.
+    /// - [`GridError::UnsupportedElement`] if a geometry block's coordinate element is outside the
+    ///   supported Lagrange table.
+    /// - [`GridError::TooLarge`] if the local node count exceeds `u32::MAX`.
+    /// - Communication and device allocation errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a degree-2 curved triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 2).build::<f32, D2, D2>(&client)?;
+    /// let geom = FunctionSpace::geometry(&mesh)?;
+    /// assert_eq!(geom.continuity(), Continuity::Continuous);
+    /// assert_eq!(geom.family().degree, 2);
+    /// assert_eq!(geom.block_shape(), &[2]);
+    /// assert_eq!(geom.num_global_dofs(), mesh.node_index_map().size_global() as u64);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Geometry spaces]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#geometry-spaces
     pub fn geometry(grid: &'g G) -> Result<Self> {
         let comm = grid.comm();
         let cell_blocks = grid.cell_blocks();
@@ -460,32 +633,180 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         })
     }
 
-    #[doc(hidden)]
+    // Design: section 28, Listing F1.
+    /// The underlying mesh over which this function space is defined.
+    ///
+    /// See [Building a function space].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let space = FunctionSpace::geometry(&mesh)?;
+    /// assert_eq!(space.grid().cell_blocks().len(), 1);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Building a function space]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#building-a-function-space
     pub fn grid(&self) -> &'g G {
         self.grid
     }
 
-    #[doc(hidden)]
+    // Design: section 28, Listing F1.
+    /// The [`ElementFamily`] of this function space.
+    ///
+    /// See [Building a function space].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 1,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    ///     map: None,
+    /// };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// assert_eq!(space.family(), p1);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Building a function space]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#building-a-function-space
     pub fn family(&self) -> ElementFamily {
         self.family
     }
 
-    #[doc(hidden)]
+    // Design: section 28, Listing F1.
+    /// Whether degrees of freedom are shared across neighbouring cells ([`Continuity::Continuous`])
+    /// or kept independent per cell ([`Continuity::Discontinuous`]).
+    ///
+    /// See [Element families and continuity] and [Building a function space].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let dg1 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 1,
+    ///     variant: Variant::Legendre,
+    ///     map: None,
+    /// };
+    /// let space = FunctionSpace::new(&mesh, dg1, Continuity::Discontinuous, &[])?;
+    /// assert_eq!(space.continuity(), Continuity::Discontinuous);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Element families and continuity]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#element-families-and-continuity
+    /// [Building a function space]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#building-a-function-space
     pub fn continuity(&self) -> Continuity {
         self.continuity
     }
 
-    #[doc(hidden)]
+    // Design: section 28, Listing F1.
+    /// Tensor block shape attached to each scalar degree of freedom (`&[]` for scalar spaces,
+    /// `&[d]` for vector spaces, `&[r, c]` for matrix spaces).
+    ///
+    /// See [Building a function space].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 1,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    ///     map: None,
+    /// };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[2, 2])?;
+    /// assert_eq!(space.block_shape(), &[2, 2]);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Building a function space]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#building-a-function-space
     pub fn block_shape(&self) -> &[usize] {
         &self.block_shape
     }
 
-    #[doc(hidden)]
+    // Design: section 28, Listing F1.
+    /// Product of [`block_shape`](Self::block_shape) (`1` for scalar spaces).
+    ///
+    /// See [Building a function space].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 1,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    ///     map: None,
+    /// };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[2, 3])?;
+    /// assert_eq!(space.block_size(), 6);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Building a function space]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#building-a-function-space
     pub fn block_size(&self) -> usize {
         self.block_size
     }
 
-    #[doc(hidden)]
+    // Design: section 28, Listing F1.
+    /// The [`DofMap`] of cell block `b`, indexed like `self.grid().cell_blocks()`.
+    ///
+    /// See [Dofmaps and writer bits].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `b >= self.grid().cell_blocks().len()`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mut mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let n1 = ElementFamily {
+    ///     family: Family::N1curl,
+    ///     degree: 1,
+    ///     variant: Variant::Legendre,
+    ///     map: None,
+    /// };
+    /// mesh.create_entities_for(&n1, Continuity::Continuous)?;
+    /// let space = FunctionSpace::new(&mesh, n1, Continuity::Continuous, &[])?;
+    /// let dm = space.dofmap(0);
+    /// assert_eq!(dm.element.dim(), 3);
+    /// assert!(dm.signs.is_some());
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Dofmaps and writer bits]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#dofmaps-and-writer-bits
     pub fn dofmap(&self, b: usize) -> &DofMap {
         &self.dofmaps[b]
     }
@@ -495,12 +816,67 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         &self.transposed[b]
     }
 
-    #[doc(hidden)]
+    // Design: section 28, Listing F1.
+    /// The distributed [`IndexMap`] numbering `[owned | ghost]` degrees of freedom on this rank
+    /// (one entry per DOF, not per block component).
+    ///
+    /// See [Building a function space] and [Index maps].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 1,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    ///     map: None,
+    /// };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// // 3×3 vertices on the 2×2 square, all owned on a single rank.
+    /// assert_eq!(space.index_map().owned_range(), (0, 9));
+    /// assert!(space.index_map().ghosts().is_empty());
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Building a function space]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#building-a-function-space
+    /// [Index maps]: https://tetracl.github.io/tetraloma/tutorials/halo-exchange.html#index-maps
     pub fn index_map(&self) -> &IndexMap {
         &self.index_map
     }
 
-    #[doc(hidden)]
+    // Design: section 28, Listing F1; ADR-0085.
+    /// Total number of degrees of freedom across all ranks (`index_map().size_global() as u64`),
+    /// independent of [`block_shape`](Self::block_shape).
+    ///
+    /// For a blocked space, the total number of scalar coefficients across all ranks is
+    /// `num_global_dofs() * block_size() as u64`. See [Building a function space].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 1,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    ///     map: None,
+    /// };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[3])?;
+    /// assert_eq!(space.num_global_dofs(), 9);
+    /// assert_eq!(space.block_size(), 3);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Building a function space]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#building-a-function-space
     pub fn num_global_dofs(&self) -> u64 {
         self.index_map.size_global() as u64
     }
