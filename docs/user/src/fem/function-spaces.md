@@ -176,11 +176,12 @@ arrays live in [`DeviceStrided`](../api/tetraloma/struct.DeviceStrided.html) buf
   $\lceil m / 32 \rceil$ words (bit $k \bmod 32$ of word $c \cdot \text{stride} + \lfloor k / 32 \rfloor$
   is $1$ when local slot $k$ of cell $c$ carries a negative sign, and unused high bits are $0$).
   `dm.signs` is `None` for discontinuous spaces, geometry spaces, and elements such as Lagrange
-  whose base transformations never negate a basis function. On elements with dense sub-entity
-  transformations (such as tetrahedral `N1curl` or `RaviartThomas` triangular faces at degree
-  $p \ge 2$), signed-permutation sub-entities (edges) are still folded into `dofs` and `signs`,
-  while dense sub-entities stay in canonical order and set `dm.dense_transforms = true` so
-  evaluation applies the dense blocks in a dedicated pass.
+  whose base transformations never negate a basis function. `dm.dense_transforms` is likewise
+  always `false` for discontinuous spaces and geometry spaces, and can be `true` only in continuous
+  spaces: on continuous elements with dense sub-entity transformations (such as tetrahedral `N1curl`
+  or `RaviartThomas` triangular faces at degree $p \ge 2$), signed-permutation sub-entities (edges)
+  are still folded into `dofs` and `signs`, while dense sub-entities stay in canonical order and
+  set `dm.dense_transforms = true` so evaluation applies the dense blocks in a dedicated pass.
 - **`writers`.** `dm.writers` is a packed `u32` bitset with the same stride
   $\lceil m / 32 \rceil$. Across all cell blocks on a rank, every owned DOF
   ($0 \le i < \text{num\_owned}$) has **exactly one** flagged `(block, cell, slot)` entry, always on
@@ -273,7 +274,8 @@ let mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
     .build()?;
 
 // Straight triangle area (1/2) plus the parabolic bump on the hypotenuse (1/15) = 17/30.
-assert!((mesh.measure(4)? - 17.0 / 30.0).abs() < 1e-12);
+let expected_area = 17.0 / 30.0;
+assert!((mesh.measure(4)? - expected_area).abs() <= 1e-12 * expected_area);
 let geom = FunctionSpace::geometry(&mesh)?;
 assert_eq!(geom.family().family, Family::Lagrange);
 assert_eq!(geom.family().degree, 2);

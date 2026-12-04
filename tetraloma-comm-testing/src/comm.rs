@@ -287,15 +287,19 @@ impl Drop for SignalOnDrop {
     }
 }
 
-/// One rank of an in-process group of ranks, each on its own thread; made by
+/// One rank of an in-process group of ranks, each on its own pooled worker thread; made by
 /// [`ThreadComm::run`].
 ///
 /// All `CommDyn` operations are supported: `raw()` (feature `mpi`) is `None`, so a
 /// [`Neighbourhood`] on a `ThreadComm` keeps its rank lists, and `duplicate()` is a clone
 /// that refers to the same group.
 ///
-/// The `tetraloma_device::testing::with_*` overrides are thread-local and are not propagated to
-/// the rank threads: set them inside the closure, or use `TETRALOMA_VECTOR_SIZE`.
+/// Worker threads are reused across [`ThreadComm::run`] calls, so thread-local and
+/// `ThreadId`-keyed state (such as per-thread log buffers or CubeCL streams) carries over between
+/// calls, and stdout/stderr printed inside `f` is not captured per test by `libtest`. The
+/// `tetraloma_device::testing::with_*` overrides are thread-local and are not propagated to the
+/// rank threads: set them inside the closure (their guards restore on drop), or use
+/// `TETRALOMA_VECTOR_SIZE`.
 ///
 /// # Example
 ///
@@ -371,12 +375,13 @@ impl ThreadComm {
                     work();
                 });
                 // SAFETY: `completion` drops (and blocks in `completion.wait()`) before `f` and
-                // `slots` leave scope, even on unwind. Inside each job, `work` (which holds the
-                // borrows of `f` and `slot`) is moved into `work()` and destroyed before `_signal`
-                // drops, acquires `done.0`, and increments the completion count; the matching
-                // acquire in `completion.wait()` establishes a happens-before edge guaranteeing no
-                // worker still holds a borrowed reference when `f` or `slots` is accessed or
-                // dropped.
+                // `slots` leave scope; neither `enqueue` nor the job wrapper outside `catch_unwind`
+                // can panic (all locks recover from poison), so every dispatched worker runs to
+                // completion. Inside each job, `work` (which holds the borrows of `f` and `slot`)
+                // is moved into `work()` and destroyed before `_signal` drops, acquires `done.0`,
+                // and increments the completion count; the matching acquire in `completion.wait()`
+                // establishes a happens-before edge guaranteeing no worker still holds a borrowed
+                // reference when `f` or `slots` is accessed or dropped.
                 let erased: Job =
                     unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + '_>, Job>(scoped) };
                 completion.dispatched += 1;
@@ -398,7 +403,15 @@ impl ThreadComm {
             }
         }
         if let Some((rank, p)) = first {
-            eprintln!("ThreadComm: rank {rank} of {n} panicked");
+            if let Some(msg) = p
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| p.downcast_ref::<String>().map(String::as_str))
+            {
+                eprintln!("ThreadComm: rank {rank} of {n} panicked: {msg}");
+            } else {
+                eprintln!("ThreadComm: rank {rank} of {n} panicked");
+            }
             resume_unwind(p);
         }
         if let Some(p) = stop {

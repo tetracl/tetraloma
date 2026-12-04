@@ -191,6 +191,8 @@ pub struct DofMap {
     pub writers: DeviceStrided<u32>,
     /// `true` when at least one sub-entity of this block requires a dense DOF transformation
     /// (such as tetrahedral `N1curl` or `RaviartThomas` triangular faces at degree 2 or higher).
+    /// Always `false` for discontinuous spaces and geometry spaces; can be `true` only in
+    /// continuous spaces.
     pub dense_transforms: bool,
 }
 
@@ -533,7 +535,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // `mesh`: a degree-2 curved triangular unit square on the test device; see "Building a mesh".
+    /// // `mesh`: a 2×2 triangular unit square with degree-2 geometry on the test device; see "Building a mesh".
     /// # let client = tetraloma_testing::test_client();
     /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 2).build::<f32, D2, D2>(&client)?;
     /// let geom = FunctionSpace::geometry(&mesh)?;
