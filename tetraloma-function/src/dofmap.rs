@@ -614,11 +614,16 @@ pub(crate) fn build_continuous_block(
                     "cell block vertices stride or length mismatch",
                 ));
             }
+            // Pad by `k_v + 1` trailing zeros: Mesa lavapipe 25.2.8's AVX-512 JIT runs one
+            // predicated exit pass of `for v` (`v == num_verts`) and `for i` (`i == k_v`) with
+            // `exec_mask == 0` while lowering uniform `slot_map` loads to unmasked scalar reads.
+            vertex_slots.resize((num_verts + 1) * k_v + 1, 0);
             let slot_buf = DeviceBuffer::from_host(client, &vertex_slots)?;
             debug_assert_bindings(client, 3);
             // SAFETY: `num_cells > 0` so `c_safe < num_cells` for every lane; `vertices.data`
             // holds at least `num_cells * vertices.stride` u32s with `num_verts <= vertices.stride`,
-            // `slot_buf` holds `num_verts * k_v` slots each `< dim`, and `dofs` holds
+            // `slot_buf` holds `(num_verts + 1) * k_v + 1` words (the first `num_verts * k_v`
+            // slots each `< dim`, followed by `k_v + 1` sentinel zeros), and `dofs` holds
             // `num_cells * dim` u32s (written only when `c < num_cells`).
             unsafe {
                 fill_vertex_dofs_kernel::launch_unchecked(
@@ -643,7 +648,7 @@ pub(crate) fn build_continuous_block(
 
         // 2. 1 <= d < tdim (edges / faces).
         let mut dummy_signs: Option<DeviceBuffer<u32>> = None;
-        for (sub, prep) in sub_dims.iter().zip(&prepared_dims) {
+        for (sub, prep) in sub_dims.iter().zip(&mut prepared_dims) {
             if prep.num_active_subs == 0 {
                 continue;
             }
@@ -664,6 +669,15 @@ pub(crate) fn build_continuous_block(
                     "downward connectivity stride or length mismatch",
                 ));
             }
+            // Append one zeroed sentinel record to `sub_meta` and one trailing zero to
+            // `perm_and_slots`: Mesa lavapipe 25.2.8's AVX-512 JIT runs one predicated exit pass
+            // of `for m` (`m == num_active_subs`) and `for i` (`i == k`) with `exec_mask == 0`
+            // while lowering uniform storage-buffer loads to unmasked scalar reads; without the
+            // zeroed sentinel, `sub_meta[num_active_subs * SUB_META_STRIDE + META_SLOT_BASE]`
+            // reads stale bytes from adjacent allocations in CubeCL's memory pool and jumps out of
+            // bounds in `perm_and_slots`.
+            prep.sub_meta.extend_from_slice(&[0u32; SUB_META_STRIDE]);
+            prep.perm_and_slots.push(0);
             let sub_meta_buf = DeviceBuffer::from_host(client, &prep.sub_meta)?;
             let perm_slots_buf = DeviceBuffer::from_host(client, &prep.perm_and_slots)?;
             let (signs_buf, dim_has_signs) = if prep.has_signs {
@@ -681,10 +695,11 @@ pub(crate) fn build_continuous_block(
             debug_assert_bindings(client, 6);
             // SAFETY: `num_cells > 0` so `c_safe < num_cells` for every lane; `prep.downward.data`
             // covers `num_cells * down_stride` with `le < n_sub <= down_stride`, `perm_info` has at
-            // least `num_cells` words, `sub_meta_buf` holds `num_active_subs * SUB_META_STRIDE`
-            // words, every `slot_base + i` and `perm_base + orient * k + i` lies inside
-            // `perm_slots_buf` (with `orient <= orient_mask`), every slot is `< dim`, `dofs` holds
-            // `num_cells * dim` u32s, and when `dim_has_signs` is true `signs_buf` holds
+            // least `num_cells` words, `sub_meta_buf` holds `(num_active_subs + 1) * SUB_META_STRIDE`
+            // words (trailing zeroed sentinel record), every `slot_base + i` (including `i == k`
+            // and the sentinel's `0 + k_prev`) and `perm_base + orient * k + i` lies inside
+            // `perm_slots_buf` (with `orient <= orient_mask`), every active slot is `< dim`, `dofs`
+            // holds `num_cells * dim` u32s, and when `dim_has_signs` is true `signs_buf` holds
             // `num_cells * signs_stride` u32s with `slot / 32 < signs_stride` (writes guarded by
             // `c < num_cells`).
             unsafe {
@@ -712,11 +727,13 @@ pub(crate) fn build_continuous_block(
 
         // 3. d = tdim (cell interiors).
         if k_int > 0 {
+            // Trailing zero for Mesa lavapipe 25.2.8's `i == k_int` predicated exit pass.
+            interior_slots.push(0);
             let slot_buf = DeviceBuffer::from_host(client, &interior_slots)?;
             debug_assert_bindings(client, 2);
             // SAFETY: `num_cells > 0` so `c_safe < num_cells` for every lane; `slot_buf` holds
-            // `k_int` slots each `< dim`, and `dofs` holds `num_cells * dim` u32s (written only
-            // when `c < num_cells`).
+            // `k_int + 1` words (`k_int` slots each `< dim` plus one trailing sentinel zero), and
+            // `dofs` holds `num_cells * dim` u32s (written only when `c < num_cells`).
             unsafe {
                 fill_interior_dofs_kernel::launch_unchecked(
                     client,
