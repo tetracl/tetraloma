@@ -57,9 +57,9 @@
 //! - [`QuadRule`], [`FacetQuadRule`], [`PointSet`] and [`FacetPointSet`] hold quadrature and
 //!   custom point sets; the geometric data comes back as [`BlockFields`], one field per cell
 //!   block, on the device ([Geometric data]).
-//! - [`Element`], [`ElementFamily`] and [`Continuity`] define reference finite elements and
-//!   element families, and [`FieldScalar`] names the real and complex coefficient scalar types
-//!   ([Finite elements], [Function spaces]).
+//! - [`Element`], [`ElementFamily`], [`Continuity`], [`FunctionSpace`] and [`DofMap`] define
+//!   reference finite elements, function spaces and device dofmaps, and [`FieldScalar`] names the
+//!   real and complex coefficient scalar types ([Finite elements], [Function spaces]).
 //! - [`TagRegistry`], [`MeshTags`] and [`Codim`] select tagged cells and facets for submeshes
 //!   ([Tags and submeshes]).
 //! - [`DeviceGrid`] is the view of a mesh that kernels of your own read ([Writing kernels]).
@@ -131,17 +131,15 @@ pub use tetraloma_dims::{
     Cell1, Cell2, Cell3, CellType, Codim0, Codim1, D0, D1, D2, D3, Dim, EmbeddedIn, TopoDim,
 };
 
-// Re-exports of FieldScalar, tetraloma-element and tetraloma-function; DofMap, FunctionSpace
-// (M14.T4b) and GridFunction (M14.T6) stay hidden until implemented.
+// Re-exports of FieldScalar, tetraloma-element and tetraloma-function; GridFunction (M14.T6)
+// stays hidden until implemented.
 pub use tetraloma_element::{
     BaseTransformation, Element, ElementError, ElementKey, ElementTabulation, Factor1d, Family,
     Generator, MapType, TensorFactors, TransformationKind, Variant,
 };
 #[doc(hidden)]
 pub use tetraloma_function::GridFunction;
-pub use tetraloma_function::{Continuity, ElementFamily, FieldScalar};
-#[doc(hidden)]
-pub use tetraloma_function::{DofMap, FunctionSpace};
+pub use tetraloma_function::{Continuity, DofMap, ElementFamily, FieldScalar, FunctionSpace};
 pub use tetraloma_geometry::{
     BlockFields, CellPoints, CoordinateElement, DeviceGrid, EVector, FacetPointSet, FacetQuadRule,
     FieldShape, GeomLayout, GeometryBlock, JacShape, NodeFamily, OrientationRule, PinvShape,

@@ -149,15 +149,157 @@ impl Drop for RankPermit {
     }
 }
 
-/// One rank of an in-process group of ranks, each on its own thread; made by
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+/// One persistent worker thread in [`WorkerPool`].
+struct Worker {
+    queue: Mutex<VecDeque<Job>>,
+    wake: Condvar,
+}
+
+impl Worker {
+    fn spawn(id: usize) -> Arc<Self> {
+        let worker = Arc::new(Self {
+            queue: Mutex::new(VecDeque::new()),
+            wake: Condvar::new(),
+        });
+        let w = Arc::clone(&worker);
+        std::thread::Builder::new()
+            .name(format!("thread-comm-{id}"))
+            .spawn(move || {
+                loop {
+                    let job = {
+                        let mut q = w.queue.lock().unwrap_or_else(|e| e.into_inner());
+                        while q.is_empty() {
+                            q = w.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+                        }
+                        q.pop_front().unwrap()
+                    };
+                    job();
+                }
+            })
+            .expect("spawn a ThreadComm worker thread");
+        worker
+    }
+
+    fn enqueue(&self, job: Job) {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.push_back(job);
+        self.wake.notify_one();
+    }
+}
+
+struct PoolState {
+    idle: Vec<Arc<Worker>>,
+    next_id: usize,
+}
+
+/// Process-wide pool of reusable worker threads for [`ThreadComm::run`].
+///
+/// Reusing persistent OS threads bounds `ThreadComm`'s own share of process threads to
+/// `max(budget, max_ranks)` across any number of `ThreadComm::run` calls (instead of spawning `n`
+/// fresh threads per call and consuming sequential CubeCL `StreamId`s; `docs/cubecl-upstream.md`,
+/// C26). Note that `libtest` still spawns one thread per `#[test]` independently.
+struct WorkerPool {
+    state: Mutex<PoolState>,
+}
+
+impl WorkerPool {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(PoolState {
+                idle: Vec::new(),
+                next_id: 0,
+            }),
+        }
+    }
+
+    fn checkout(&self, n: usize) -> PoolReturnGuard<'_> {
+        let mut guard = PoolReturnGuard(self, Vec::with_capacity(n));
+        let first_new_id = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let reuse = n.min(state.idle.len());
+            let split = state.idle.len() - reuse;
+            guard.1.extend(state.idle.drain(split..));
+            let need = n - reuse;
+            let id = state.next_id;
+            state.next_id += need;
+            id
+        };
+        let need = n - guard.1.len();
+        for offset in 0..need {
+            guard.1.push(Worker::spawn(first_new_id + offset));
+        }
+        guard
+    }
+
+    fn checkin(&self, workers: Vec<Arc<Worker>>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.idle.extend(workers);
+    }
+
+    #[cfg(test)]
+    fn spawned(&self) -> usize {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).next_id
+    }
+}
+
+static WORKER_POOL: LazyLock<WorkerPool> = LazyLock::new(WorkerPool::new);
+
+struct PoolReturnGuard<'a>(&'a WorkerPool, Vec<Arc<Worker>>);
+
+impl Drop for PoolReturnGuard<'_> {
+    fn drop(&mut self) {
+        let workers = std::mem::take(&mut self.1);
+        self.0.checkin(workers);
+    }
+}
+
+struct CompletionGuard {
+    done: Arc<(Mutex<usize>, Condvar)>,
+    dispatched: usize,
+}
+
+impl CompletionGuard {
+    fn wait(&self) {
+        let (lock, cvar) = &*self.done;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while *count < self.dispatched {
+            count = cvar.wait(count).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for CompletionGuard {
+    fn drop(&mut self) {
+        self.wait();
+    }
+}
+
+struct SignalOnDrop(Arc<(Mutex<usize>, Condvar)>);
+
+impl Drop for SignalOnDrop {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        cvar.notify_one();
+    }
+}
+
+/// One rank of an in-process group of ranks, each on its own pooled worker thread; made by
 /// [`ThreadComm::run`].
 ///
 /// All `CommDyn` operations are supported: `raw()` (feature `mpi`) is `None`, so a
 /// [`Neighbourhood`] on a `ThreadComm` keeps its rank lists, and `duplicate()` is a clone
 /// that refers to the same group.
 ///
-/// The `tetraloma_device::testing::with_*` overrides are thread-local and are not propagated to
-/// the rank threads: set them inside the closure, or use `TETRALOMA_VECTOR_SIZE`.
+/// Worker threads are reused across [`ThreadComm::run`] calls, so thread-local and
+/// `ThreadId`-keyed state (such as per-thread log buffers or CubeCL streams) carries over between
+/// calls, and stdout/stderr printed inside `f` is not captured per test by `libtest`. The
+/// `tetraloma_device::testing::with_*` overrides are thread-local and are not propagated to the
+/// rank threads: set them inside the closure (their guards restore on drop), or use
+/// `TETRALOMA_VECTOR_SIZE`.
 ///
 /// # Example
 ///
@@ -177,11 +319,13 @@ pub struct ThreadComm {
 }
 
 impl ThreadComm {
-    /// Runs `f` on `n` ranks, one thread each, and returns the results in rank order. The
-    /// calls of one process share a FIFO rank-thread budget (a quarter of the hardware threads
-    /// on the CPU runtime, half on GPU backends, at least one, or `TETRALOMA_THREAD_COMM_BUDGET`
-    /// if set): a call waits in arrival order until enough earlier calls finish (a call with
-    /// more ranks than the budget, until it is the only one). Do not call it from inside `f`.
+    /// Runs `f` on `n` ranks, one pooled worker thread each, and returns the results in rank
+    /// order. The calls of one process share a FIFO rank-thread budget (a quarter of the hardware
+    /// threads on the CPU runtime, half on GPU backends, at least one, or
+    /// `TETRALOMA_THREAD_COMM_BUDGET` if set): a call waits in arrival order until enough earlier
+    /// calls finish (a call with more ranks than the budget, until it is the only one). Worker
+    /// threads are reused across calls so each test binary creates `O(max(budget, max_ranks))`
+    /// threads in total. Do not call it from inside `f`.
     ///
     /// # Panics
     ///
@@ -189,7 +333,12 @@ impl ThreadComm {
     /// communication, and the first panic that is not such a stop is resumed here.
     pub fn run<R: Send>(n: usize, f: impl Fn(ThreadComm) -> R + Sync) -> Vec<R> {
         assert!(n > 0, "ThreadComm::run needs at least one rank");
+        // Drop order (reverse of declaration): `completion` waits for all workers to finish and
+        // drop their borrows of `f` and `slots`, then `slots` is owned exclusively, then `workers`
+        // are returned to `WORKER_POOL`, then `_permit` releases the budget so the next waiting
+        // caller sees the returned workers already idle.
         let _permit = RankPermit::take(n);
+        let workers = WORKER_POOL.checkout(n);
         let shared = Arc::new(Shared {
             size: n,
             state: Mutex::new(State {
@@ -198,44 +347,74 @@ impl ThreadComm {
             }),
             wake: Condvar::new(),
         });
+        let slots: Vec<Mutex<Option<std::thread::Result<R>>>> =
+            (0..n).map(|_| Mutex::new(None)).collect();
         let f = &f;
-        let outcomes: Vec<std::thread::Result<R>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..n)
-                .map(|rank| {
-                    let comm = ThreadComm {
-                        rank,
-                        shared: Arc::clone(&shared),
-                    };
-                    let shared = Arc::clone(&shared);
-                    std::thread::Builder::new()
-                        .name(format!("rank {rank}"))
-                        .spawn_scoped(scope, move || {
-                            let out = catch_unwind(AssertUnwindSafe(|| f(comm)));
-                            if out.is_err() {
-                                shared.lock().poisoned = true;
-                                shared.wake.notify_all();
-                            }
-                            out
-                        })
-                        .expect("spawn a rank thread")
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("rank threads catch their panics"))
-                .collect()
-        });
+        {
+            let mut completion = CompletionGuard {
+                done: Arc::new((Mutex::new(0), Condvar::new())),
+                dispatched: 0,
+            };
+            for (rank, (worker, slot)) in workers.1.iter().zip(slots.iter()).enumerate() {
+                let comm = ThreadComm {
+                    rank,
+                    shared: Arc::clone(&shared),
+                };
+                let shared = Arc::clone(&shared);
+                let signal = SignalOnDrop(Arc::clone(&completion.done));
+                let work = move || {
+                    let out = catch_unwind(AssertUnwindSafe(|| f(comm)));
+                    if out.is_err() {
+                        shared.lock().poisoned = true;
+                        shared.wake.notify_all();
+                    }
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
+                };
+                let scoped: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
+                    let _signal = signal;
+                    work();
+                });
+                // SAFETY: `completion` drops (and blocks in `completion.wait()`) before `f` and
+                // `slots` leave scope; neither `enqueue` nor the job wrapper outside `catch_unwind`
+                // can panic (all locks recover from poison), so every dispatched worker runs to
+                // completion. Inside each job, `work` (which holds the borrows of `f` and `slot`)
+                // is moved into `work()` and destroyed before `_signal` drops, acquires `done.0`,
+                // and increments the completion count; the matching acquire in `completion.wait()`
+                // establishes a happens-before edge guaranteeing no worker still holds a borrowed
+                // reference when `f` or `slots` is accessed or dropped.
+                let erased: Job =
+                    unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + '_>, Job>(scoped) };
+                completion.dispatched += 1;
+                worker.enqueue(erased);
+            }
+        }
         let mut results = Vec::with_capacity(n);
         let mut stop: Option<Box<dyn Any + Send>> = None;
-        let mut first: Option<Box<dyn Any + Send>> = None;
-        for outcome in outcomes {
+        let mut first: Option<(usize, Box<dyn Any + Send>)> = None;
+        for (rank, slot) in slots.into_iter().enumerate() {
+            let outcome = slot
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+                .expect("completed rank worker wrote its outcome");
             match outcome {
                 Ok(r) => results.push(r),
                 Err(p) if is_stop(&p) => stop = stop.or(Some(p)),
-                Err(p) => first = first.or(Some(p)),
+                Err(p) => first = first.or(Some((rank, p))),
             }
         }
-        if let Some(p) = first.or(stop) {
+        if let Some((rank, p)) = first {
+            if let Some(msg) = p
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| p.downcast_ref::<String>().map(String::as_str))
+            {
+                eprintln!("ThreadComm: rank {rank} of {n} panicked: {msg}");
+            } else {
+                eprintln!("ThreadComm: rank {rank} of {n} panicked");
+            }
+            resume_unwind(p);
+        }
+        if let Some(p) = stop {
             resume_unwind(p);
         }
         results
@@ -489,6 +668,7 @@ mod tests {
     use super::*;
     use crate::comm_checks;
     use proptest::prelude::*;
+    use tetraloma_comm::CommExt;
 
     #[test]
     fn one_rank_matches_serial() {
@@ -629,5 +809,59 @@ mod tests {
         large.join().unwrap();
         small.join().unwrap();
         assert_eq!(*order.lock().unwrap(), ["large", "small"]);
+    }
+
+    #[test]
+    fn worker_pool_reuses_threads_across_runs() {
+        use std::collections::HashSet;
+
+        // Isolated pool invariant: checking out `n = 4` workers repeatedly spawns exactly 4 threads.
+        let pool = WorkerPool::new();
+        for _ in 0..20 {
+            let guard = pool.checkout(4);
+            assert_eq!(guard.1.len(), 4);
+        }
+        assert_eq!(pool.spawned(), 4);
+
+        // Process-wide pool invariant: across 50 calls × 4 ranks = 200 rank runs (even concurrently
+        // with other tests in this binary running up to 5 ranks), total spawned workers stay
+        // bounded by `RANK_BUDGET.total.max(5)`.
+        let mut seen = HashSet::new();
+        for _ in 0..50 {
+            for id in ThreadComm::run(4, |_| std::thread::current().id()) {
+                seen.insert(id);
+            }
+        }
+        let max_pool = RANK_BUDGET.total.max(5);
+        assert!(
+            seen.len() <= max_pool && WORKER_POOL.spawned() <= max_pool,
+            "expected worker pool bound <= {max_pool}, saw {} distinct threads ({} spawned)",
+            seen.len(),
+            WORKER_POOL.spawned()
+        );
+    }
+
+    #[test]
+    fn worker_pool_supports_borrowed_data_and_recovers_after_panic() {
+        let local = [10usize, 20, 30];
+        let got = ThreadComm::run(3, |comm| {
+            let v = local[comm.rank()];
+            comm.sum(v as u64)
+        });
+        assert_eq!(got, [60, 60, 60]);
+
+        let panicked = std::panic::catch_unwind(|| {
+            ThreadComm::run(3, |comm| {
+                if comm.rank() == 2 {
+                    panic!("worker panic recovery");
+                }
+                comm.barrier();
+            })
+        });
+        assert!(panicked.is_err());
+
+        // Pool workers remain healthy and reusable after catching a panic.
+        let after = ThreadComm::run(3, |comm| comm.sum((comm.rank() + 1) as u64));
+        assert_eq!(after, [6, 6, 6]);
     }
 }

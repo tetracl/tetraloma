@@ -100,8 +100,13 @@ fn build_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
     host: &HostMesh,
     ghosts: GhostMode,
 ) -> Mesh<F, TD, GD, C> {
-    let mut m = host
-        .chunk(comm.rank(), comm.size())
+    let mut chunk = host.chunk(comm.rank(), comm.size());
+    // Clear unused auto-generated boundary facet tags so `build_on` Stage 10 does not run
+    // redundant `release_pools` (`memory_cleanup`) calls across concurrent `ThreadComm` streams
+    // (docs/cubecl-upstream.md, C26).
+    chunk.tags.clear();
+    chunk.tag_names.clear();
+    let mut m = chunk
         .builder::<F, TD, GD>(client)
         .unwrap()
         .ghosts(ghosts)

@@ -2,29 +2,29 @@
 //! Function spaces, degree-of-freedom maps and grid functions on the meshes of tetraloma.
 //!
 //! This crate pairs the reference finite elements of `tetraloma-element` ([Finite elements]) with
-//! device meshes through [`ElementFamily`] and [`Continuity`] ([Function spaces]), and
-//! re-exports [`FieldScalar`] ([Coefficient scalars]) for real and complex coefficient vectors.
+//! device meshes through [`ElementFamily`], [`Continuity`], [`FunctionSpace`] and [`DofMap`]
+//! ([Function spaces]), and re-exports [`FieldScalar`] ([Coefficient scalars]) for real and
+//! complex coefficient vectors.
 //!
 //! # Example
 //!
 //! ```
-//! use num_complex::Complex;
-//! use tetraloma_dims::CellType;
-//! use tetraloma_element::{Family, Variant};
-//! use tetraloma_function::{Continuity, ElementFamily, FieldScalar};
-//! use tetraloma_refcell::NodeFamily;
+//! use tetraloma::prelude::*;
 //!
+//! // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+//! # let client = tetraloma_testing::test_client();
+//! # let mut mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
 //! let p2 = ElementFamily {
 //!     family: Family::Lagrange,
 //!     degree: 2,
 //!     variant: Variant::Nodal(NodeFamily::Equispaced),
 //!     map: None,
 //! };
-//! assert_eq!(p2.dof_dimensions(&[CellType::Triangle], Continuity::Continuous), [1]);
-//! assert_eq!(<f32 as FieldScalar>::PARTS, 1);
-//! assert_eq!(<f64 as FieldScalar>::PARTS, 1);
-//! assert_eq!(<Complex<f32> as FieldScalar>::PARTS, 2);
-//! assert_eq!(<Complex<f64> as FieldScalar>::PARTS, 2);
+//! mesh.create_entities_for(&p2, Continuity::Continuous)?;
+//! let space = FunctionSpace::new(&mesh, p2, Continuity::Continuous, &[])?;
+//! assert_eq!(space.num_global_dofs(), 25);
+//! assert_eq!(space.dofmap(0).element.dim(), 6);
+//! # Ok::<(), GridError>(())
 //! ```
 //!
 //! [Finite elements]: https://tetracl.github.io/tetraloma/fem/elements.html
@@ -45,7 +45,6 @@ mod space;
 mod transpose;
 
 pub use family::{Continuity, ElementFamily};
-#[doc(hidden)]
 pub use space::{DofMap, FunctionSpace};
 pub use tetraloma_device::FieldScalar;
 
