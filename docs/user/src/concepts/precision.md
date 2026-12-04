@@ -85,9 +85,12 @@ and ties each to its real precision `FieldScalar::Real` and its number of real c
 
 For these types, $n$ coefficients correspond to $n \cdot \text{PARTS}$ real values: each real
 scalar has one part, and each complex scalar is laid out as a consecutive `[re, im]` pair so a
-host slice `&[T]` reinterprets directly as `&[T::Real]` via `bytemuck::Pod`. Coefficient arrays
-follow this interleaved real layout so real and complex values share the same real
-`DeviceBuffer<T::Real>` storage rather than relying on native complex device types.
+host slice `&[T]` reinterprets directly as `&[T::Real]` via `bytemuck::Pod`.
+[`GridFunction`](../api/tetraloma/struct.GridFunction.html) stores its coefficient vector in this
+interleaved real `[dof][component][part]` layout so real and complex functions share the same real
+`DeviceBuffer<T::Real>` storage and halo-exchange scatterers rather than relying on native complex
+device types (see
+[Grid functions and halo exchange](../fem/function-spaces.md#grid-functions-and-halo-exchange)).
 
 ## Tolerances
 

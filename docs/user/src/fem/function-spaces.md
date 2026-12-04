@@ -288,3 +288,72 @@ assert_eq!(
 );
 # Ok(()) }
 ```
+
+## Grid functions and halo exchange
+
+A [`GridFunction`](../api/tetraloma/struct.GridFunction.html) stores the degree-of-freedom
+coefficients of one finite-element function on a `FunctionSpace` on the compute device. Its scalar
+type `T` implements [`FieldScalar`](../api/tetraloma/trait.FieldScalar.html) with `T::Real = G::F`:
+either real (`f32`, `f64`, with `T::PARTS = 1`) or complex (`num_complex::Complex<f32>`,
+`num_complex::Complex<f64>`, with `T::PARTS = 2`) in the mesh's underlying precision (see
+[Coefficient scalars](../concepts/precision.md#coefficient-scalars)).
+
+- **Interleaved real storage.** Regardless of whether `T` is real or complex, coefficients live in
+  one real [`DeviceBuffer`](../api/tetraloma/struct.DeviceBuffer.html) of length
+  `index_map().num_local() * block_size() * T::PARTS`, ordered as `[dof][component][part]` with
+  owned DOFs first and ghost DOFs after. `GridFunction::zeros(&space)` allocates a zero-initialised
+  function on the device, `GridFunction::from_coefficients(&space, values)` wraps an existing device
+  buffer (returning `GridError::LengthMismatch` if its length differs), and `coefficients()` /
+  `coefficients_mut()` expose the underlying buffer.
+- **Forward and reverse halo exchange.** On a distributed mesh, `update_ghosts()` runs a collective
+  forward scatter (owner → ghosts) so every ghost DOF receives its owner's entries without changing
+  owned entries; `accumulate_ghosts()` runs a collective reverse scatter with `ReverseOp::Add`
+  (ghosts → owner, summed deterministically in ascending neighbouring-rank and receive order) and
+  then zeroes all ghost entries on the device to `+0.0`. Each `FunctionSpace` lazily caches its real
+  (`block_size`) and complex (`2 * block_size`)
+  [`Scatterer`](../api/tetraloma/struct.Scatterer.html) instances so repeated exchanges perform no
+  extra index uploads, and complex exchanges agree bitwise with separate exchanges of their real and
+  imaginary parts. See [Halo exchange](../tutorials/halo-exchange.md) for how distributed scatterers
+  work across ranks.
+
+```rust
+use num_complex::Complex;
+use tetraloma::prelude::*;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let client = cubecl::Device::cpu()?.client();
+
+// Unit square split into two linear triangles (4 vertices).
+let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+let tri = CoordinateElement::<D2> {
+    cell: Cell2::Triangle,
+    degree: 1,
+    family: NodeFamily::Equispaced,
+};
+let mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
+    .nodes(&coords, None)
+    .cell_block(tri, &[0, 1, 2, 3, 2, 1], None)
+    .build()?;
+
+let p1 = ElementFamily {
+    family: Family::Lagrange,
+    degree: 1,
+    variant: Variant::Nodal(NodeFamily::Equispaced),
+    map: None,
+};
+let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+
+// Real scalar grid function: 4 local DOFs × 1 component × 1 part = 4 f64 values.
+let mut real_u = GridFunction::<_, f64>::zeros(&space)?;
+real_u.coefficients_mut().write_host(&[1.0, 2.0, 3.0, 4.0])?;
+real_u.update_ghosts()?;
+assert_eq!(real_u.coefficients().to_host()?, [1.0, 2.0, 3.0, 4.0]);
+
+// Complex scalar grid function: interleaved [re, im] pairs (4 × 2 = 8 f64 values).
+let complex_vals = [1.0, -1.0, 2.0, -2.0, 3.0, -3.0, 4.0, -4.0];
+let buf = DeviceBuffer::from_host(mesh.client(), &complex_vals)?;
+let mut complex_u = GridFunction::<_, Complex<f64>>::from_coefficients(&space, buf)?;
+complex_u.update_ghosts()?;
+complex_u.accumulate_ghosts()?;
+assert_eq!(complex_u.coefficients().to_host()?, complex_vals);
+# Ok(()) }
+```

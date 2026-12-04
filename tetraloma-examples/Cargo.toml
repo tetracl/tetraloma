@@ -25,6 +25,7 @@ hdf5 = ["tetraloma/hdf5"]
 
 [dependencies]
 cubecl.workspace = true
+num-complex = { workspace = true, features = ["bytemuck"] }
 tetraloma = { path = "../tetraloma" }
 # The tables of the book's figures (figures.rs; ADR-0067, rule 3).
 tetraloma-refcell = { path = "../tetraloma-refcell" }
