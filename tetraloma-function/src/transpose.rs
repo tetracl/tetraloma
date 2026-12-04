@@ -36,7 +36,7 @@ pub(crate) struct WriterBlockInput<'a> {
     pub(crate) dim: usize,
 }
 
-fn fit_u32(n: usize) -> Result<u32> {
+pub(crate) fn fit_u32(n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| GridError::TooLarge)
 }
 
@@ -53,7 +53,7 @@ fn scalar_plan(client: &Client, len: usize) -> Result<LaunchPlan> {
 
 // Internal shape checks below return `GridError::SpaceMismatch` defensively so `launch_unchecked`
 // `SAFETY` preconditions are enforced in release builds as well as debug builds.
-fn check_strided(
+pub(crate) fn check_strided(
     buf: &DeviceStrided<u32>,
     rows: usize,
     min_stride: usize,

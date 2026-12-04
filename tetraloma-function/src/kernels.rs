@@ -4,13 +4,13 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::{
-    DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
+    DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
 };
 use tetraloma_geometry::{DeviceGrid, QuadChunk, alloc_chunks, chunk_cells};
 use tetraloma_topology::{GridError, Result};
 
 use crate::FunctionSpace;
-use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
+use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK, check_strided, fit_u32};
 
 /// Chunked E-vector of a function space: one `Vec<QuadChunk<F>>` per cell block, with chunk layout
 /// `[k][component][part][cell]` (cells fastest, padded to multiples of `VECTOR_PAD`, copying the
@@ -20,33 +20,12 @@ pub(crate) struct FunctionEVector<F: Real> {
     pub(crate) blocks: Vec<Vec<QuadChunk<F>>>,
 }
 
-fn fit_u32(n: usize) -> Result<u32> {
-    u32::try_from(n).map_err(|_| GridError::TooLarge)
-}
-
 fn check_parts(parts: usize) -> Result<()> {
     if parts == 1 || parts == 2 {
         Ok(())
     } else {
         Err(GridError::SpaceMismatch("parts must be 1 or 2"))
     }
-}
-
-fn check_strided(
-    buf: &DeviceStrided<u32>,
-    rows: usize,
-    min_stride: usize,
-    msg: &'static str,
-) -> Result<()> {
-    let stride = buf.stride as usize;
-    if stride < min_stride {
-        return Err(GridError::SpaceMismatch(msg));
-    }
-    let required = rows.checked_mul(stride).ok_or(GridError::TooLarge)?;
-    if buf.data.len() < required {
-        return Err(GridError::SpaceMismatch(msg));
-    }
-    Ok(())
 }
 
 /// One E-vector chunk gathered from the L-vector `[dof][component][part]` into
@@ -1287,6 +1266,55 @@ mod tests {
         for parts in [1, 2] {
             check_accumulate_invariance_on(&vec3, parts, true, &sizes, &mut seed, "tri_cg2_bs3");
         }
+
+        // Multi-chunk (7 chunks) E-vector accumulation across every vector size N (width 1 and 2).
+        let mut tri7: Mesh<F, D2, D2> =
+            with_permuted_vertices(&square_box(Cell2::Triangle, 7, 1), 42)
+                .build(client)
+                .unwrap();
+        tri7.create_entities(1).unwrap();
+        let n1_7 = FunctionSpace::new(
+            &tri7,
+            ef(Family::N1curl, 2, Variant::Legendre),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        let dim = n1_7.dofmap(0).element.dim();
+        for parts in [1, 2] {
+            let u_dev =
+                DeviceBuffer::<F>::zeros(client, n1_7.index_map().num_local() * parts).unwrap();
+            let mut one_e = gather_to_evector(&n1_7, &u_dev, parts).unwrap();
+            let mut props = client.properties().clone();
+            props.memory.max_page_size = (VECTOR_PAD * dim * parts * size_of::<F>()) as u64;
+            let mut seven_e =
+                with_properties(props, || gather_to_evector(&n1_7, &u_dev, parts).unwrap());
+            assert_eq!(one_e.blocks[0].len(), 1);
+            assert_eq!(seven_e.blocks[0].len(), 7);
+            for ch in &mut one_e.blocks[0] {
+                fill_chunk_varying(ch, 0, dim, 1, parts);
+            }
+            for ch in &mut seven_e.blocks[0] {
+                fill_chunk_varying(ch, 0, dim, 1, parts);
+            }
+            let one_ref = run_at_size(KernelKind::FunctionAccumulate, 1, true, || {
+                accumulate_from_evector(&n1_7, &one_e, parts).unwrap()
+            })
+            .to_host()
+            .unwrap();
+            for &n in &sizes {
+                let sev = run_at_size(KernelKind::FunctionAccumulate, n, true, || {
+                    accumulate_from_evector(&n1_7, &seven_e, parts).unwrap()
+                })
+                .to_host()
+                .unwrap();
+                assert_slices_match(
+                    &sev,
+                    &one_ref,
+                    &format!("tri_n1curl2_7chunks parts={parts} N={n}"),
+                );
+            }
+        }
     }
 
     /// Vector-size invariance of `FunctionGather` across section 16 lengths `0, 1, 15, 16, 17` and
@@ -1301,7 +1329,7 @@ mod tests {
     }
 
     /// Vector-size invariance of `FunctionAccumulate` across section 16 lengths `0, 1, 15, 16, 17`
-    /// and `10^6 + 3` DOFs, plus signed `N1curl`, blocked and complex cases.
+    /// and `10^6 + 3` DOFs, plus signed `N1curl`, blocked, complex and 7-chunk cases.
     #[test]
     fn function_accumulate_vector_size_invariance() {
         let client = test_client();
@@ -1311,11 +1339,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn gather_and_accumulate_validation_padding_and_empty_blocks() {
-        let client = test_client();
+    fn run_validation_padding_and_empty<F: Real>(client: &Client) {
         let eq = Variant::Nodal(NodeFamily::Equispaced);
-        let mesh: Mesh<f32, D1, D1> = interval_box(5, 1).build(&client).unwrap();
+        let mesh: Mesh<F, D1, D1> = interval_box(5, 1).build(client).unwrap();
         let sp = FunctionSpace::new(
             &mesh,
             ef(Family::Lagrange, 1, eq),
@@ -1323,7 +1349,11 @@ mod tests {
             &[],
         )
         .unwrap();
-        let u = DeviceBuffer::from_host(&client, &[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        let u_vals: Vec<F> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+            .into_iter()
+            .map(F::narrow)
+            .collect();
+        let u = DeviceBuffer::from_host(client, &u_vals).unwrap();
 
         // Padding lanes copy the block's last cell (cell 4 -> DOFs 4 and 5 -> values 5.0 and 6.0).
         let ev = gather_to_evector(&sp, &u, 1).unwrap();
@@ -1331,11 +1361,17 @@ mod tests {
         let data = ch.data.to_host().unwrap();
         let padded = ch.num_cells.next_multiple_of(VECTOR_PAD);
         assert_eq!(padded, VECTOR_PAD);
+        assert_eq!(data[ch.num_cells - 1].widen(), 5.0);
+        assert_eq!(data[padded + ch.num_cells - 1].widen(), 6.0);
         for c in ch.num_cells..padded {
-            assert_eq!(data[c], data[ch.num_cells - 1], "k=0 pad lane {c}");
             assert_eq!(
-                data[padded + c],
-                data[padded + ch.num_cells - 1],
+                data[c].widen().to_bits(),
+                data[ch.num_cells - 1].widen().to_bits(),
+                "k=0 pad lane {c}"
+            );
+            assert_eq!(
+                data[padded + c].widen().to_bits(),
+                data[padded + ch.num_cells - 1].widen().to_bits(),
                 "k=1 pad lane {c}"
             );
         }
@@ -1349,7 +1385,7 @@ mod tests {
             gather_to_evector(&sp, &u, 3),
             Err(GridError::SpaceMismatch(_))
         ));
-        let short = DeviceBuffer::from_host(&client, &[0.0f32; 3]).unwrap();
+        let short = DeviceBuffer::from_host(client, &[F::narrow(0.0); 3]).unwrap();
         assert!(matches!(
             gather_to_evector(&sp, &short, 1),
             Err(GridError::LengthMismatch {
@@ -1369,7 +1405,7 @@ mod tests {
             blocks: vec![vec![QuadChunk {
                 first_cell: 1,
                 num_cells: 4,
-                data: DeviceBuffer::zeros(&client, 2 * VECTOR_PAD).unwrap(),
+                data: DeviceBuffer::<F>::zeros(client, 2 * VECTOR_PAD).unwrap(),
             }]],
         };
         assert!(matches!(
@@ -1380,7 +1416,7 @@ mod tests {
             blocks: vec![vec![QuadChunk {
                 first_cell: 0,
                 num_cells: 5,
-                data: DeviceBuffer::zeros(&client, VECTOR_PAD).unwrap(),
+                data: DeviceBuffer::<F>::zeros(client, VECTOR_PAD).unwrap(),
             }]],
         };
         assert!(matches!(
@@ -1391,7 +1427,7 @@ mod tests {
             blocks: vec![vec![QuadChunk {
                 first_cell: 0,
                 num_cells: 3,
-                data: DeviceBuffer::zeros(&client, 2 * VECTOR_PAD).unwrap(),
+                data: DeviceBuffer::<F>::zeros(client, 2 * VECTOR_PAD).unwrap(),
             }]],
         };
         assert!(matches!(
@@ -1400,9 +1436,9 @@ mod tests {
         ));
 
         // Multi-word signs (dim = 54 -> 2 sign words per cell): exercises k >= 32 (word_off >= 1).
-        let mut hex: Mesh<f32, D3, D3> =
+        let mut hex: Mesh<F, D3, D3> =
             with_permuted_vertices(&cube_box(Cell3::Hexahedron, 2, 1), 103)
-                .build(&client)
+                .build(client)
                 .unwrap();
         hex.create_entities(1).unwrap();
         hex.create_entities(2).unwrap();
@@ -1414,12 +1450,21 @@ mod tests {
         )
         .unwrap();
         assert!(hex_n1.dofmap(0).element.dim() > 32);
-        assert!(hex_n1.dofmap(0).signs.as_ref().unwrap().stride >= 2);
+        let signs = hex_n1.dofmap(0).signs.as_ref().unwrap();
+        let stride = signs.stride as usize;
+        assert!(stride >= 2);
+        let signs_host = signs.data.to_host().unwrap();
+        assert!(
+            signs_host
+                .chunks_exact(stride)
+                .any(|row| row[1..].iter().any(|&w| w != 0)),
+            "expected at least one negative sign bit at k >= 32 (word offset >= 1)"
+        );
         let mut seed = 0x5454_u64;
         check_adjoint(&hex_n1, 1, &mut seed, "hex_n1curl2_multiword_signs");
 
         // Empty mesh (0-cell block): gather returns empty chunks and accumulate returns empty L-vec.
-        let empty: Mesh<f32, D1, D1> = interval_box(4, 1).first_cells(0).build(&client).unwrap();
+        let empty: Mesh<F, D1, D1> = interval_box(4, 1).first_cells(0).build(client).unwrap();
         let sp_empty = FunctionSpace::new(
             &empty,
             ef(Family::Lagrange, 1, eq),
@@ -1427,11 +1472,20 @@ mod tests {
             &[],
         )
         .unwrap();
-        let u_empty = DeviceBuffer::<f32>::from_host(&client, &[]).unwrap();
+        let u_empty = DeviceBuffer::<F>::from_host(client, &[]).unwrap();
         let ev_empty = gather_to_evector(&sp_empty, &u_empty, 1).unwrap();
         assert_eq!(ev_empty.blocks.len(), 1);
         assert!(ev_empty.blocks[0].is_empty());
         let l_empty = accumulate_from_evector(&sp_empty, &ev_empty, 1).unwrap();
         assert_eq!(l_empty.len(), 0);
+    }
+
+    #[test]
+    fn gather_and_accumulate_validation_padding_and_empty_blocks() {
+        let client = test_client();
+        run_validation_padding_and_empty::<f32>(&client);
+        if supports::<f64>(&client) {
+            run_validation_padding_and_empty::<f64>(&client);
+        }
     }
 }
