@@ -511,7 +511,7 @@ pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
             continue;
         }
         let tb = space.transposed(b);
-        let num_entries = num_cells * dim;
+        let num_entries = num_cells.checked_mul(dim).ok_or(GridError::TooLarge)?;
         let last_entry = fit_u32(num_entries - 1)?;
         let dim_u32 = fit_u32(dim)?;
         for ch in chunks {
@@ -519,8 +519,16 @@ pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
                 continue;
             }
             let first_cell = fit_u32(ch.first_cell)?;
-            let end_cell = fit_u32(ch.first_cell + ch.num_cells)?;
-            let chunk_padded = fit_u32(ch.num_cells.next_multiple_of(VECTOR_PAD))?;
+            let end_cell = fit_u32(
+                ch.first_cell
+                    .checked_add(ch.num_cells)
+                    .ok_or(GridError::TooLarge)?,
+            )?;
+            let chunk_padded = fit_u32(
+                ch.num_cells
+                    .checked_next_multiple_of(VECTOR_PAD)
+                    .ok_or(GridError::TooLarge)?,
+            )?;
             let plan = LaunchPlan::elementwise(
                 client,
                 KernelKind::FunctionAccumulate,
@@ -1229,14 +1237,16 @@ mod tests {
             let mesh: Mesh<F, D1, D1> = host.build(client).unwrap();
             let sp = FunctionSpace::new(&mesh, family, cont, &[]).unwrap();
             assert_eq!(sp.index_map().num_local(), len);
-            check_accumulate_invariance_on(
-                &sp,
-                1,
-                len > 0,
-                &sizes,
-                &mut seed,
-                &format!("dofs={len}"),
-            );
+            for parts in [1, 2] {
+                check_accumulate_invariance_on(
+                    &sp,
+                    parts,
+                    len > 0,
+                    &sizes,
+                    &mut seed,
+                    &format!("dofs={len} parts={parts}"),
+                );
+            }
         }
 
         // Signed N1curl, block_shape = [3], and complex cases (also tests strided accumulate).
