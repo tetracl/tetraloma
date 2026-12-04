@@ -354,19 +354,25 @@ fn fill_vertex_dofs_kernel(
     let first = ABSOLUTE_POS * items_per_unit as usize;
     for j in 0..items_per_unit as usize {
         let c = first + j;
-        if c < num_cells as usize {
-            let v_row = c * verts_stride as usize;
-            let d_row = c * dim as usize;
-            for v in 0..num_verts {
-                let vid = vertices[v_row + v as usize];
-                let dof_base = if vid < num_owned_verts {
-                    owned_offset + vid * k_v
-                } else {
-                    ghost_offset + (vid - num_owned_verts) * k_v
-                };
-                let s_base = v * k_v;
-                for i in 0..k_v {
-                    let slot = slot_map[(s_base + i) as usize];
+        let active = c < num_cells as usize;
+        // Clamp inactive lanes to cell 0 (`num_cells > 0` at launch) so the inner uniform loops
+        // stay in uniform control flow; Mesa lavapipe 25.2.8's AVX-512 JIT otherwise lowers
+        // uniform storage-buffer loads inside a divergent `if` to an unmasked scalar load with
+        // stale offsets on zero-mask waves.
+        let c_safe = if active { c } else { 0usize };
+        let v_row = c_safe * verts_stride as usize;
+        let d_row = c_safe * dim as usize;
+        for v in 0..num_verts {
+            let vid = vertices[v_row + v as usize];
+            let dof_base = if vid < num_owned_verts {
+                owned_offset + vid * k_v
+            } else {
+                ghost_offset + (vid - num_owned_verts) * k_v
+            };
+            let s_base = v * k_v;
+            for i in 0..k_v {
+                let slot = slot_map[(s_base + i) as usize];
+                if active {
                     dofs[d_row + slot as usize] = dof_base + i;
                 }
             }
@@ -396,35 +402,40 @@ fn fill_subentity_dofs_kernel(
     let first = ABSOLUTE_POS * items_per_unit as usize;
     for j in 0..items_per_unit as usize {
         let c = first + j;
-        if c < num_cells as usize {
-            let word = perm_info[c];
-            let down_row = c * down_stride as usize;
-            let dof_row = c * dim as usize;
-            let sign_row = c * signs_stride as usize;
-            for m in 0..num_active_subs as usize {
-                let meta = m * SUB_META_STRIDE;
-                let le = sub_meta[meta + META_LE] as usize;
-                let k = sub_meta[meta + META_K];
-                let eb_offset = sub_meta[meta + META_EB_OFFSET];
-                let eb_num_owned = sub_meta[meta + META_EB_NUM_OWNED];
-                let owned_dof_offset = sub_meta[meta + META_OWNED_DOF_OFFSET];
-                let ghost_dof_offset = sub_meta[meta + META_GHOST_DOF_OFFSET];
-                let bit_shift = sub_meta[meta + META_BIT_SHIFT];
-                let slot_base = sub_meta[meta + META_SLOT_BASE] as usize;
-                let perm_base = sub_meta[meta + META_PERM_BASE] as usize;
+        let active = c < num_cells as usize;
+        // Clamp inactive lanes to cell 0 (`num_cells > 0` at launch) so `for m` and `for i` stay
+        // in uniform control flow; see `fill_vertex_dofs_kernel` for the Mesa lavapipe 25.2.8
+        // AVX-512 JIT unmasked-load bug.
+        let c_safe = if active { c } else { 0usize };
+        let word = perm_info[c_safe];
+        let down_row = c_safe * down_stride as usize;
+        let dof_row = c_safe * dim as usize;
+        let sign_row = c_safe * signs_stride as usize;
+        for m in 0..num_active_subs as usize {
+            let meta = m * SUB_META_STRIDE;
+            let le = sub_meta[meta + META_LE] as usize;
+            let k = sub_meta[meta + META_K];
+            let eb_offset = sub_meta[meta + META_EB_OFFSET];
+            let eb_num_owned = sub_meta[meta + META_EB_NUM_OWNED];
+            let owned_dof_offset = sub_meta[meta + META_OWNED_DOF_OFFSET];
+            let ghost_dof_offset = sub_meta[meta + META_GHOST_DOF_OFFSET];
+            let bit_shift = sub_meta[meta + META_BIT_SHIFT];
+            let slot_base = sub_meta[meta + META_SLOT_BASE] as usize;
+            let perm_base = sub_meta[meta + META_PERM_BASE] as usize;
 
-                let e_local = downward[down_row + le] - eb_offset;
-                let dof_base = if e_local < eb_num_owned {
-                    owned_dof_offset + e_local * k
-                } else {
-                    ghost_dof_offset + (e_local - eb_num_owned) * k
-                };
-                let orient = (word >> bit_shift) & orient_mask;
-                let orient_base = perm_base + (orient * k) as usize;
-                for i in 0..k as usize {
-                    let slot = perm_and_slots[slot_base + i];
-                    let packed = perm_and_slots[orient_base + i];
-                    let p = packed & SLOT_INDEX_MASK;
+            let e_local = downward[down_row + le] - eb_offset;
+            let dof_base = if e_local < eb_num_owned {
+                owned_dof_offset + e_local * k
+            } else {
+                ghost_dof_offset + (e_local - eb_num_owned) * k
+            };
+            let orient = (word >> bit_shift) & orient_mask;
+            let orient_base = perm_base + (orient * k) as usize;
+            for i in 0..k as usize {
+                let slot = perm_and_slots[slot_base + i];
+                let packed = perm_and_slots[orient_base + i];
+                let p = packed & SLOT_INDEX_MASK;
+                if active {
                     dofs[dof_row + slot as usize] = dof_base + p;
                     if has_signs {
                         let neg = (packed >> SIGN_BIT_SHIFT) & 1u32;
@@ -456,16 +467,20 @@ fn fill_interior_dofs_kernel(
     let first = ABSOLUTE_POS * items_per_unit as usize;
     for j in 0..items_per_unit as usize {
         let c = first + j;
-        if c < num_cells as usize {
-            let cell = c as u32;
-            let dof_base = if cell < num_owned_cells {
-                owned_offset + cell * k_int
-            } else {
-                ghost_offset + (cell - num_owned_cells) * k_int
-            };
-            let dof_row = c * dim as usize;
-            for i in 0..k_int {
-                let slot = slot_map[i as usize];
+        let active = c < num_cells as usize;
+        // Clamp inactive lanes to cell 0 (`num_cells > 0` at launch) so `for i` stays in uniform
+        // control flow; see `fill_vertex_dofs_kernel`.
+        let c_safe = if active { c } else { 0usize };
+        let cell = c_safe as u32;
+        let dof_base = if cell < num_owned_cells {
+            owned_offset + cell * k_int
+        } else {
+            ghost_offset + (cell - num_owned_cells) * k_int
+        };
+        let dof_row = c_safe * dim as usize;
+        for i in 0..k_int {
+            let slot = slot_map[i as usize];
+            if active {
                 dofs[dof_row + slot as usize] = dof_base + i;
             }
         }
@@ -601,9 +616,10 @@ pub(crate) fn build_continuous_block(
             }
             let slot_buf = DeviceBuffer::from_host(client, &vertex_slots)?;
             debug_assert_bindings(client, 3);
-            // SAFETY: `vertices.data` holds at least `num_cells * vertices.stride` u32s with
-            // `num_verts <= vertices.stride`, `slot_buf` holds `num_verts * k_v` slots each
-            // `< dim`, and `dofs` holds `num_cells * dim` u32s.
+            // SAFETY: `num_cells > 0` so `c_safe < num_cells` for every lane; `vertices.data`
+            // holds at least `num_cells * vertices.stride` u32s with `num_verts <= vertices.stride`,
+            // `slot_buf` holds `num_verts * k_v` slots each `< dim`, and `dofs` holds
+            // `num_cells * dim` u32s (written only when `c < num_cells`).
             unsafe {
                 fill_vertex_dofs_kernel::launch_unchecked(
                     client,
@@ -663,12 +679,14 @@ pub(crate) fn build_continuous_block(
                 (d_buf, false)
             };
             debug_assert_bindings(client, 6);
-            // SAFETY: `prep.downward.data` covers `num_cells * down_stride` with `le < n_sub <=
-            // down_stride`, `perm_info` has at least `num_cells` words, `sub_meta_buf` holds
-            // `num_active_subs * SUB_META_STRIDE` words, every `slot_base + i` and `perm_base +
-            // orient * k + i` lies inside `perm_slots_buf` (with `orient <= orient_mask`), every
-            // slot is `< dim`, `dofs` holds `num_cells * dim` u32s, and when `dim_has_signs` is
-            // true `signs_buf` holds `num_cells * signs_stride` u32s with `slot / 32 < signs_stride`.
+            // SAFETY: `num_cells > 0` so `c_safe < num_cells` for every lane; `prep.downward.data`
+            // covers `num_cells * down_stride` with `le < n_sub <= down_stride`, `perm_info` has at
+            // least `num_cells` words, `sub_meta_buf` holds `num_active_subs * SUB_META_STRIDE`
+            // words, every `slot_base + i` and `perm_base + orient * k + i` lies inside
+            // `perm_slots_buf` (with `orient <= orient_mask`), every slot is `< dim`, `dofs` holds
+            // `num_cells * dim` u32s, and when `dim_has_signs` is true `signs_buf` holds
+            // `num_cells * signs_stride` u32s with `slot / 32 < signs_stride` (writes guarded by
+            // `c < num_cells`).
             unsafe {
                 fill_subentity_dofs_kernel::launch_unchecked(
                     client,
@@ -696,8 +714,9 @@ pub(crate) fn build_continuous_block(
         if k_int > 0 {
             let slot_buf = DeviceBuffer::from_host(client, &interior_slots)?;
             debug_assert_bindings(client, 2);
-            // SAFETY: `slot_buf` holds `k_int` slots each `< dim`, and `dofs` holds
-            // `num_cells * dim` u32s.
+            // SAFETY: `num_cells > 0` so `c_safe < num_cells` for every lane; `slot_buf` holds
+            // `k_int` slots each `< dim`, and `dofs` holds `num_cells * dim` u32s (written only
+            // when `c < num_cells`).
             unsafe {
                 fill_interior_dofs_kernel::launch_unchecked(
                     client,
