@@ -116,11 +116,12 @@ mod tests {
         let fallback = usize::from(!cfg!(feature = "metis"));
         let got = tetraloma_testing::ThreadComm::run(2, |comm| {
             let client = tetraloma_testing::test_client();
+            let before = my_warnings().len();
             read::<f32, _>(&client, comm.clone(), &path, GmshOptions::default()).unwrap();
-            let first = my_warnings();
+            let first = my_warnings()[before..].to_vec();
             let options = GmshOptions::default().partitioner(crate::Block);
             read::<f32, _>(&client, comm, &path, options).unwrap();
-            (first, my_warnings())
+            (first, my_warnings()[before..].to_vec())
         });
         let (first, second) = &got[0];
         assert_eq!(first.len(), 1 + fallback, "{first:?}");
