@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use cubecl::prelude::Client;
 use tetraloma::{
-    Cell2, Cell3, CellType, Comm, CommDyn, ConnKey, Connectivity, D1, D2, D3, DeviceGrid, Dim,
-    EmbeddedIn, GhostMode, IndexMap, Mesh, NodeFamily, Real, Serial, TopoDim,
+    Cell2, Cell3, CellType, Comm, ConnKey, Connectivity, CoordinateElement, D1, D2, D3, DeviceGrid,
+    Dim, EmbeddedIn, GhostMode, IndexMap, Mesh, MeshBuilder, NodeFamily, Real, Serial, TopoDim,
 };
 use tetraloma_element::{BaseTransformation, Element, Family, Generator, Variant};
 use tetraloma_function::{Continuity, ElementFamily, FunctionSpace};
@@ -245,7 +245,6 @@ fn check_a1<F: Real>(client: &Client) {
 /// M14 A1: global DOF counts equal closed-form counts across every supported family, variant,
 /// continuity, block shape (`[]`, `[3]`), cell type, mixed mesh and refinement at `p = 1..=4`.
 #[test]
-#[ignore = "pending M14.T4a"]
 fn global_dof_counts_match_closed_form() {
     run_real!(check_a1);
 }
@@ -418,11 +417,7 @@ fn verify_folding<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
     (seen, pairs)
 }
 
-fn check_a5_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
-    client: &Client,
-    host: &HostMesh,
-    has_vec: bool,
-) {
+fn a5_families(has_vec: bool) -> Vec<(Family, Variant)> {
     let mut fams = vec![(Family::Lagrange, Variant::Nodal(NodeFamily::Equispaced))];
     if has_vec {
         fams.extend([
@@ -430,6 +425,15 @@ fn check_a5_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
             (Family::RaviartThomas, Variant::Legendre),
         ]);
     }
+    fams
+}
+
+fn check_a5_serial<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
+    client: &Client,
+    host: &HostMesh,
+    has_vec: bool,
+) {
+    let fams = a5_families(has_vec);
     let mut serial: Mesh<F, TD, GD, Serial> = host.build(client).unwrap();
     for d in 1..TD::N {
         serial.create_entities(d).unwrap();
@@ -439,85 +443,375 @@ fn check_a5_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
             assert!(verify_folding(&serial, ef(fam, p, var, None)).1 > 0);
         }
     }
+}
+
+fn collect_a5_rank<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
+    client: &Client,
+    comm: &C,
+    host: &HostMesh,
+    has_vec: bool,
+    out: &mut Vec<(EntityDofsMap, usize)>,
+) {
+    let mut chunk = host.chunk(comm.rank(), comm.size());
+    // Clear auto-generated boundary facet tags so `build_on` Stage 10 does not run unnecessary
+    // `release_pools` (`memory_cleanup`) across concurrent `ThreadComm` streams (C26).
+    chunk.tags.clear();
+    chunk.tag_names.clear();
+    let mut m = chunk
+        .builder::<F, TD, GD>(client)
+        .unwrap()
+        .ghosts(GhostMode::SharedFacet)
+        .build_on(comm.clone())
+        .unwrap();
+    for d in 1..TD::N {
+        m.create_entities(d).unwrap();
+    }
+    for (fam, var) in a5_families(has_vec) {
+        for p in 1..=4 {
+            out.push(verify_folding(&m, ef(fam, p, var, None)));
+        }
+    }
+}
+
+fn check_a5<F: Real>(client: &Client) {
+    let tri = with_permuted_vertices(&square_box(Cell2::Triangle, 2, 1), 11);
+    let quad = with_permuted_vertices(&square_box(Cell2::Quadrilateral, 2, 1), 17);
+    let surf = with_permuted_vertices(&mixed_surface(1, 1), 23);
+    let tet = with_permuted_vertices(&cube_box(Cell3::Tetrahedron, 2, 1), 29);
+    let hex = with_permuted_vertices(&cube_box(Cell3::Hexahedron, 2, 1), 31);
+    let prism = with_permuted_vertices(&cube_box(Cell3::Prism, 2, 1), 37);
+    let pyr = with_permuted_vertices(&cube_box(Cell3::Pyramid, 2, 1), 41);
+    let mix = with_permuted_vertices(&mixed_box(2, 1), 43);
+
+    check_a5_serial::<F, D2, D2>(client, &tri, true);
+    check_a5_serial::<F, D2, D2>(client, &quad, true);
+    check_a5_serial::<F, D2, D3>(client, &surf, true);
+    check_a5_serial::<F, D3, D3>(client, &tet, true);
+    check_a5_serial::<F, D3, D3>(client, &hex, true);
+    check_a5_serial::<F, D3, D3>(client, &prism, false);
+    check_a5_serial::<F, D3, D3>(client, &pyr, false);
+    check_a5_serial::<F, D3, D3>(client, &mix, false);
+
+    // One `ThreadComm::run` per rank count across all 8 meshes keeps total streams well below
+    // CubeCL's `default_max_streams = 128` (docs/cubecl-upstream.md, C26).
     for n_ranks in 1..=4 {
         let per_rank = ThreadComm::run(n_ranks, |comm| {
             let client = test_client();
-            let mut m = host
-                .chunk(comm.rank(), comm.size())
-                .builder::<F, TD, GD>(&client)
-                .unwrap()
-                .ghosts(GhostMode::SharedFacet)
-                .build_on(comm)
-                .unwrap();
-            for d in 1..TD::N {
-                m.create_entities(d).unwrap();
-            }
-            fams.iter()
-                .flat_map(|&(fam, var)| (1..=4).map(move |p| ef(fam, p, var, None)))
-                .map(|f| verify_folding(&m, f))
-                .collect::<Vec<_>>()
+            let mut out = Vec::new();
+            collect_a5_rank::<F, D2, D2, _>(&client, &comm, &tri, true, &mut out);
+            collect_a5_rank::<F, D2, D2, _>(&client, &comm, &quad, true, &mut out);
+            collect_a5_rank::<F, D2, D3, _>(&client, &comm, &surf, true, &mut out);
+            collect_a5_rank::<F, D3, D3, _>(&client, &comm, &tet, true, &mut out);
+            collect_a5_rank::<F, D3, D3, _>(&client, &comm, &hex, true, &mut out);
+            collect_a5_rank::<F, D3, D3, _>(&client, &comm, &prism, false, &mut out);
+            collect_a5_rank::<F, D3, D3, _>(&client, &comm, &pyr, false, &mut out);
+            collect_a5_rank::<F, D3, D3, _>(&client, &comm, &mix, false, &mut out);
+            out
         });
         for ci in 0..per_rank[0].len() {
-            let (mut merged, mut total) = (EntityDofsMap::new(), 0usize);
+            let (mut merged, mut total, mut cross_rank) = (EntityDofsMap::new(), 0usize, 0usize);
             for r in &per_rank {
                 total += r[ci].1;
                 for (k, v) in &r[ci].0 {
                     if let Some(prev) = merged.get(k) {
                         assert_eq!(prev, v, "cross-rank mismatch {k:?}");
                         total += 1;
+                        cross_rank += 1;
                     } else {
                         merged.insert(*k, v.clone());
                     }
                 }
             }
             assert!(total > 0);
+            if n_ranks >= 2 {
+                assert!(cross_rank > 0, "expected cross-rank entity matches");
+            }
         }
     }
-}
-
-fn check_a5<F: Real>(client: &Client) {
-    check_a5_mesh::<F, D2, D2>(
-        client,
-        &with_permuted_vertices(&square_box(Cell2::Triangle, 2, 1), 11),
-        true,
-    );
-    check_a5_mesh::<F, D2, D2>(
-        client,
-        &with_permuted_vertices(&square_box(Cell2::Quadrilateral, 2, 1), 17),
-        true,
-    );
-    check_a5_mesh::<F, D2, D3>(
-        client,
-        &with_permuted_vertices(&mixed_surface(1, 1), 23),
-        true,
-    );
-    check_a5_mesh::<F, D3, D3>(
-        client,
-        &with_permuted_vertices(&cube_box(Cell3::Tetrahedron, 2, 1), 29),
-        true,
-    );
-    check_a5_mesh::<F, D3, D3>(
-        client,
-        &with_permuted_vertices(&cube_box(Cell3::Hexahedron, 2, 1), 31),
-        true,
-    );
-    check_a5_mesh::<F, D3, D3>(
-        client,
-        &with_permuted_vertices(&cube_box(Cell3::Prism, 2, 1), 37),
-        false,
-    );
-    check_a5_mesh::<F, D3, D3>(
-        client,
-        &with_permuted_vertices(&cube_box(Cell3::Pyramid, 2, 1), 41),
-        false,
-    );
-    check_a5_mesh::<F, D3, D3>(client, &with_permuted_vertices(&mixed_box(2, 1), 43), false);
 }
 
 /// M14 A5: for every pair of cells sharing an entity, the global DOFs of that entity agree in
 /// number and order after the folded permutations and signs.
 #[test]
-#[ignore = "pending M14.T4a"]
 fn shared_entity_dofs_agree_after_folding() {
     run_real!(check_a5);
+}
+
+fn check_signs_dense_determinism_and_empty<F: Real>(client: &Client) {
+    let eq = Variant::Nodal(NodeFamily::Equispaced);
+    let leg = Variant::Legendre;
+    let c = Continuity::Continuous;
+
+    // 1. Continuous Lagrange has signs = None and dense_transforms = false across 1D/2D/3D/mixed.
+    let mut iv: Mesh<F, D1, D1> = interval_box(2, 1).build(client).unwrap();
+    for p in 1..=4 {
+        let f = ef(Family::Lagrange, p, eq, None);
+        iv.create_entities_for(&f, c).unwrap();
+        let sp = FunctionSpace::new(&iv, f, c, &[]).unwrap();
+        assert!(sp.dofmap(0).signs.is_none() && !sp.dofmap(0).dense_transforms);
+    }
+    let mut mix: Mesh<F, D3, D3> = with_permuted_vertices(&mixed_box(2, 1), 51)
+        .build(client)
+        .unwrap();
+    for d in 1..3 {
+        mix.create_entities(d).unwrap();
+    }
+    for p in 1..=4 {
+        let sp = FunctionSpace::new(&mix, ef(Family::Lagrange, p, eq, None), c, &[]).unwrap();
+        for b in 0..mix.cell_blocks().len() {
+            assert!(sp.dofmap(b).signs.is_none() && !sp.dofmap(b).dense_transforms);
+        }
+    }
+
+    // 2. N1curl / RaviartThomas signs & dense_transforms on 2D, Tet and Hex (vertex-permuted).
+    let mut surf: Mesh<F, D2, D3> = with_permuted_vertices(&mixed_surface(1, 1), 53)
+        .build(client)
+        .unwrap();
+    surf.create_entities(1).unwrap();
+    for fam in [Family::N1curl, Family::RaviartThomas] {
+        for p in 1..=3 {
+            let sp = FunctionSpace::new(&surf, ef(fam, p, leg, None), c, &[]).unwrap();
+            for b in 0..2 {
+                let dm = sp.dofmap(b);
+                assert!(!dm.dense_transforms);
+                let s = dm.signs.as_ref().expect("2D H(curl)/H(div) needs signs");
+                assert!(s.data.to_host().unwrap().iter().any(|&w| w != 0));
+            }
+        }
+    }
+
+    let mut tet: Mesh<F, D3, D3> = with_permuted_vertices(&cube_box(Cell3::Tetrahedron, 2, 1), 59)
+        .build(client)
+        .unwrap();
+    tet.create_entities(1).unwrap();
+    tet.create_entities(2).unwrap();
+    let tet_curl1 = FunctionSpace::new(&tet, ef(Family::N1curl, 1, leg, None), c, &[]).unwrap();
+    assert!(tet_curl1.dofmap(0).signs.is_some() && !tet_curl1.dofmap(0).dense_transforms);
+    for p in [2, 3] {
+        let f = ef(Family::N1curl, p, leg, None);
+        let sp = FunctionSpace::new(&tet, f, c, &[]).unwrap();
+        let dm = sp.dofmap(0);
+        assert!(dm.dense_transforms, "tet N1curl p={p} is Dense on faces");
+        let s = dm.signs.as_ref().expect("tet N1curl edges have signs");
+        let s_host = s.data.to_host().unwrap();
+        let ss = s.stride as usize;
+        // Edges are folded (at least one negative edge sign); dense face slots have sign bit 0.
+        let mut edge_neg = 0usize;
+        for cell_idx in 0..tet.cell_blocks()[0].index_map.num_local() {
+            for le in 0..num_sub_entities(CellType::Tetrahedron, 1) {
+                for &slot in dm.element.entity_dofs(1, le) {
+                    if ((s_host[cell_idx * ss + slot / 32] >> (slot % 32)) & 1) != 0 {
+                        edge_neg += 1;
+                    }
+                }
+            }
+            for lf in 0..num_sub_entities(CellType::Tetrahedron, 2) {
+                for &slot in dm.element.entity_dofs(2, lf) {
+                    assert_eq!((s_host[cell_idx * ss + slot / 32] >> (slot % 32)) & 1, 0);
+                }
+            }
+        }
+        assert!(edge_neg > 0, "expected reversed edges to set sign bits");
+    }
+    let tet_rt1 =
+        FunctionSpace::new(&tet, ef(Family::RaviartThomas, 1, leg, None), c, &[]).unwrap();
+    assert!(tet_rt1.dofmap(0).signs.is_some() && !tet_rt1.dofmap(0).dense_transforms);
+    assert!(
+        tet_rt1
+            .dofmap(0)
+            .signs
+            .as_ref()
+            .unwrap()
+            .data
+            .to_host()
+            .unwrap()
+            .iter()
+            .any(|&w| w != 0)
+    );
+    for p in [2, 3] {
+        let sp = FunctionSpace::new(&tet, ef(Family::RaviartThomas, p, leg, None), c, &[]).unwrap();
+        let dm = sp.dofmap(0);
+        assert!(dm.dense_transforms && dm.signs.is_none());
+    }
+
+    // Hex N1curl p = 2 (dim = 54 -> 2 sign words) & RT p = 2 (dim = 36 -> 2 sign words).
+    let mut hex: Mesh<F, D3, D3> = with_permuted_vertices(&cube_box(Cell3::Hexahedron, 2, 1), 61)
+        .build(client)
+        .unwrap();
+    hex.create_entities(1).unwrap();
+    hex.create_entities(2).unwrap();
+    for fam in [Family::N1curl, Family::RaviartThomas] {
+        let sp = FunctionSpace::new(&hex, ef(fam, 2, leg, None), c, &[]).unwrap();
+        let dm = sp.dofmap(0);
+        assert!(!dm.dense_transforms);
+        let s = dm.signs.as_ref().expect("hex H(curl)/H(div) has signs");
+        assert_eq!(s.stride as usize, dm.element.dim().div_ceil(32));
+        assert!(s.stride >= 2);
+        let s_host = s.data.to_host().unwrap();
+        assert!(s_host.iter().any(|&w| w != 0));
+    }
+
+    // 3. Bitwise determinism across two runs (dofs, signs, writers).
+    for (mesh, f) in [
+        (&tet, ef(Family::N1curl, 2, leg, None)),
+        (&hex, ef(Family::N1curl, 2, leg, None)),
+        (&mix, ef(Family::Lagrange, 3, eq, None)),
+    ] {
+        let a = FunctionSpace::new(mesh, f, c, &[]).unwrap();
+        let b = FunctionSpace::new(mesh, f, c, &[]).unwrap();
+        assert_eq!(a.index_map().owned_range(), b.index_map().owned_range());
+        assert_eq!(a.num_global_dofs(), b.num_global_dofs());
+        for blk in 0..mesh.cell_blocks().len() {
+            let (da, db) = (a.dofmap(blk), b.dofmap(blk));
+            assert_eq!(
+                da.dofs.data.to_host().unwrap(),
+                db.dofs.data.to_host().unwrap()
+            );
+            assert_eq!(
+                da.writers.data.to_host().unwrap(),
+                db.writers.data.to_host().unwrap()
+            );
+            assert_eq!(
+                da.signs.as_ref().map(|s| s.data.to_host().unwrap()),
+                db.signs.as_ref().map(|s| s.data.to_host().unwrap()),
+            );
+        }
+    }
+
+    // 4. Empty mesh (zero cell blocks) and a mesh containing an empty (0-cell) block alongside
+    //    a non-empty block.
+    let mut vol: Mesh<F, D3, D3> = cube_box(Cell3::Tetrahedron, 1, 1).build(client).unwrap();
+    vol.create_entities(2).unwrap();
+    let (mut surface, _) = vol.boundary().unwrap();
+    surface.create_entities(1).unwrap();
+    let (empty, _) = surface.boundary().unwrap();
+    assert!(empty.cell_blocks().is_empty());
+    let sp_empty = FunctionSpace::new(&empty, ef(Family::Lagrange, 2, eq, None), c, &[]).unwrap();
+    assert_eq!(
+        (sp_empty.num_global_dofs(), sp_empty.index_map().num_local()),
+        (0, 0)
+    );
+
+    let h1 = cube_box(Cell3::Hexahedron, 1, 1);
+    let ce = |cell| CoordinateElement {
+        cell,
+        degree: 1,
+        family: NodeFamily::Equispaced,
+    };
+    let mut with_empty_tet = MeshBuilder::<F, D3, D3>::new(client)
+        .nodes(&h1.nodes, None)
+        .cell_block(ce(Cell3::Tetrahedron), &[], None)
+        .cell_block(ce(Cell3::Hexahedron), &h1.blocks[0].cells, None)
+        .build()
+        .unwrap();
+    with_empty_tet.create_entities(1).unwrap();
+    with_empty_tet.create_entities(2).unwrap();
+    for (f, tet_signs, tet_dense, hex_signs) in [
+        (ef(Family::Lagrange, 2, eq, None), false, false, false),
+        (ef(Family::N1curl, 2, leg, None), true, true, true),
+        (ef(Family::RaviartThomas, 2, leg, None), false, true, true),
+    ] {
+        let sp = FunctionSpace::new(&with_empty_tet, f, c, &[]).unwrap();
+        let (dm0, dm1) = (sp.dofmap(0), sp.dofmap(1));
+        assert_eq!(
+            (dm0.dofs.data.len(), dm0.dofs.stride as usize),
+            (0, dm0.element.dim())
+        );
+        assert_eq!(
+            (dm0.writers.data.len(), dm0.writers.stride as usize),
+            (0, dm0.element.dim().div_ceil(32))
+        );
+        assert_eq!(dm0.signs.is_some(), tet_signs);
+        if let Some(s) = &dm0.signs {
+            assert_eq!(
+                (s.data.len(), s.stride as usize),
+                (0, dm0.element.dim().div_ceil(32))
+            );
+        }
+        assert_eq!(dm0.dense_transforms, tet_dense);
+        assert_eq!(dm1.signs.is_some(), hex_signs);
+        assert!(!dm1.dense_transforms);
+        assert_eq!(dm1.dofs.data.len(), dm1.element.dim());
+    }
+}
+
+#[test]
+fn continuous_signs_dense_determinism_and_empty_blocks() {
+    run_real!(check_signs_dense_determinism_and_empty);
+}
+
+/// Independent physical-point oracle for folded Lagrange permutations: maps every cell's P4
+/// interpolation points through the degree-1 geometry map (zero orientation/permutation logic)
+/// and verifies every cell touching a shared DOF lands on the same 3D physical point.
+fn check_lagrange_physical_points<F: Real>(client: &Client) {
+    let eq = Variant::Nodal(NodeFamily::Equispaced);
+    let p4 = ef(Family::Lagrange, 4, eq, None);
+    let p1 = ef(Family::Lagrange, 1, eq, None);
+    let tol = if size_of::<F>() == 4 { 1e-5 } else { 1e-12 };
+
+    for host in [
+        with_permuted_vertices(&cube_box(Cell3::Tetrahedron, 2, 1), 73),
+        with_permuted_vertices(&cube_box(Cell3::Hexahedron, 2, 1), 79),
+        with_permuted_vertices(&cube_box(Cell3::Prism, 2, 1), 83),
+        with_permuted_vertices(&mixed_box(2, 1), 89),
+    ] {
+        let mut mesh: Mesh<F, D3, D3> = host.build(client).unwrap();
+        mesh.create_entities_for(&p4, Continuity::Continuous)
+            .unwrap();
+        let sp = FunctionSpace::new(&mesh, p4, Continuity::Continuous, &[]).unwrap();
+        let nodes: Vec<f64> = mesh
+            .nodes()
+            .to_host()
+            .unwrap()
+            .into_iter()
+            .map(Real::widen)
+            .collect();
+        let mut seen: Vec<Option<[f64; 3]>> = vec![None; sp.index_map().num_local()];
+        let mut shared_hits = 0usize;
+
+        for (b, cb) in mesh.cell_blocks().iter().enumerate() {
+            let dm = sp.dofmap(b);
+            let el = &dm.element;
+            let el1 = p1.element(cb.cell.into()).unwrap();
+            let nv = el1.dim();
+            let tab = el1.tabulate(el.interpolation_points(), 0).unwrap();
+            let (dim, ds, dofs) = (
+                el.dim(),
+                dm.dofs.stride as usize,
+                dm.dofs.data.to_host().unwrap(),
+            );
+            let gb = mesh.geometry_block(b);
+            let (gs, gdofs) = (gb.dofmap.stride as usize, gb.dofmap.data.to_host().unwrap());
+            for c in 0..cb.index_map.num_local() {
+                for k in 0..dim {
+                    let mut x = [0.0f64; 3];
+                    for v in 0..nv {
+                        let w = tab.values[k * nv + v];
+                        let nid = gdofs[c * gs + v] as usize;
+                        for ax in 0..3 {
+                            x[ax] += w * nodes[nid * 3 + ax];
+                        }
+                    }
+                    let dof = dofs[c * ds + k] as usize;
+                    if let Some(prev) = seen[dof] {
+                        for ax in 0..3 {
+                            assert!(
+                                (prev[ax] - x[ax]).abs() <= tol,
+                                "DOF {dof} physical mismatch: prev={prev:?}, got={x:?}"
+                            );
+                        }
+                        shared_hits += 1;
+                    } else {
+                        seen[dof] = Some(x);
+                    }
+                }
+            }
+        }
+        assert!(shared_hits > 0);
+    }
+}
+
+#[test]
+fn continuous_lagrange_dofs_agree_at_physical_interpolation_points() {
+    run_real!(check_lagrange_physical_points);
 }
