@@ -1,53 +1,633 @@
-// Design: section 29, Listing F2; ADR-0071, ADR-0085. Stubbed in M14.T0b and implemented in M14.T5.
+// Design: section 29, Listing F2; ADR-0071, ADR-0085.
 //! Internal L-vector ↔ E-vector gather (`FunctionGather`) and accumulation (`FunctionAccumulate`)
-//! device kernels.
+//! device kernels, generic over the CubeCL vector size `N: Size`.
 
-use tetraloma_device::{DeviceBuffer, Real};
-use tetraloma_geometry::{DeviceGrid, QuadChunk};
-use tetraloma_topology::Result;
+use cubecl::prelude::*;
+use tetraloma_device::{
+    DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
+};
+use tetraloma_geometry::{DeviceGrid, QuadChunk, alloc_chunks, chunk_cells};
+use tetraloma_topology::{GridError, Result};
 
 use crate::FunctionSpace;
+use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
 
 /// Chunked E-vector of a function space: one `Vec<QuadChunk<F>>` per cell block, with chunk layout
-/// `[k][component][part][cell]` (cells fastest, padded to multiples of `VECTOR_PAD`).
-#[allow(dead_code)] // implemented in M14.T5
+/// `[k][component][part][cell]` (cells fastest, padded to multiples of `VECTOR_PAD`, copying the
+/// block's last cell into padding lanes).
+#[allow(dead_code)] // used by evaluation and basis integration in M15
 pub(crate) struct FunctionEVector<F: Real> {
     pub(crate) blocks: Vec<Vec<QuadChunk<F>>>,
 }
 
+fn fit_u32(n: usize) -> Result<u32> {
+    u32::try_from(n).map_err(|_| GridError::TooLarge)
+}
+
+fn check_parts(parts: usize) -> Result<()> {
+    if parts == 1 || parts == 2 {
+        Ok(())
+    } else {
+        Err(GridError::SpaceMismatch("parts must be 1 or 2"))
+    }
+}
+
+fn check_strided(
+    buf: &DeviceStrided<u32>,
+    rows: usize,
+    min_stride: usize,
+    msg: &'static str,
+) -> Result<()> {
+    let stride = buf.stride as usize;
+    if stride < min_stride {
+        return Err(GridError::SpaceMismatch(msg));
+    }
+    let required = rows.checked_mul(stride).ok_or(GridError::TooLarge)?;
+    if buf.data.len() < required {
+        return Err(GridError::SpaceMismatch(msg));
+    }
+    Ok(())
+}
+
+/// One E-vector chunk gathered from the L-vector `[dof][component][part]` into
+/// `[k][component][part][cell]` (cells fastest, `width = block_size * parts`), applying folded
+/// `signs` bits without branching on lane values. Padding lanes copy the block's last cell.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+fn function_gather_kernel<F: Float, N: Size>(
+    l_vec: &[F],
+    dofs: &[u32],
+    signs: &[u32],
+    out: &mut [Vector<F, N>],
+    first_cell: u32,
+    num_cells: u32,
+    last_dof: u32,
+    dofs_stride: u32,
+    signs_stride: u32,
+    dim: u32,
+    width: u32,
+    stride_vectors: u32,
+    num_vectors: u32,
+    items_per_unit: u32,
+    #[comptime] has_signs: bool,
+) {
+    let lanes = N::value();
+    let last = num_cells - 1u32;
+    let d_stride = dofs_stride as usize;
+    let s_stride = signs_stride as usize;
+    let dim_u = dim as usize;
+    let width_u = width as usize;
+    let s_vec = stride_vectors as usize;
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    for it in 0..items_per_unit as usize {
+        let v = first + it;
+        if v < num_vectors as usize {
+            for k in 0..dim_u {
+                let mut dof_vec = Vector::<u32, N>::broadcast(0u32);
+                let mut neg_vec = Vector::<u32, N>::broadcast(0u32);
+                let word_off = k >> 5;
+                let bit_shift = (k & 31) as u32;
+                #[unroll]
+                for lane in 0..lanes {
+                    let c = min(first_cell + (v * lanes + lane) as u32, last) as usize;
+                    dof_vec.insert(lane, min(dofs[c * d_stride + k], last_dof));
+                    if has_signs {
+                        let word = signs[c * s_stride + word_off];
+                        neg_vec.insert(lane, (word >> bit_shift) & 1u32);
+                    }
+                }
+                for w in 0..width_u {
+                    let mut x = Vector::<F, N>::broadcast(F::from_int(0));
+                    #[unroll]
+                    for lane in 0..lanes {
+                        let raw = l_vec[dof_vec.extract(lane) as usize * width_u + w];
+                        let val = if has_signs {
+                            select(neg_vec.extract(lane) != 0u32, -raw, raw)
+                        } else {
+                            raw
+                        };
+                        x.insert(lane, val);
+                    }
+                    out[(k * width_u + w) * s_vec + v] = x;
+                }
+            }
+        }
+    }
+}
+
+/// Runs the fixed-order `(cell, slot)` accumulation loop for one component `w` across all lanes of
+/// a DOF vector without branching on lane values.
+#[cube]
+#[allow(clippy::too_many_arguments)]
+fn accumulate_component<F: Float, N: Size>(
+    e_chunk: &[F],
+    cells: &[u32],
+    slots: &[u32],
+    lo_vec: Vector<u32, N>,
+    len_vec: Vector<u32, N>,
+    max_len: u32,
+    acc_init: Vector<F, N>,
+    first_cell: u32,
+    end_cell: u32,
+    chunk_padded: u32,
+    dim: u32,
+    width: u32,
+    w: u32,
+    last_entry: u32,
+) -> Vector<F, N> {
+    let lanes = N::value();
+    let last_cell = end_cell - 1u32;
+    let last_slot = dim - 1u32;
+    let padded_u = chunk_padded as usize;
+    let width_u = width as usize;
+    let w_u = w as usize;
+    let zero = F::from_int(0);
+    let one_u32 = Vector::<u32, N>::broadcast(1u32);
+    let mut acc = acc_init;
+    for step in 0..max_len {
+        let mut contrib = Vector::<F, N>::broadcast(zero);
+        let mut act_vec = Vector::<u32, N>::broadcast(0u32);
+        #[unroll]
+        for lane in 0..lanes {
+            let seg_len = len_vec.extract(lane);
+            let in_seg = step < seg_len;
+            let safe_step = select(in_seg, step, 0u32);
+            let idx = min(lo_vec.extract(lane) + safe_step, last_entry) as usize;
+            let c = cells[idx];
+            let packed = slots[idx];
+            let k = min(packed & SLOT_INDEX_MASK, last_slot) as usize;
+            let neg = (packed >> SIGN_BIT_SHIFT) != 0u32;
+            let active = in_seg && (c >= first_cell) && (c < end_cell);
+            let clamped_c = (min(max(c, first_cell), last_cell) - first_cell) as usize;
+            let raw = e_chunk[(k * width_u + w_u) * padded_u + clamped_c];
+            let signed_val = select(neg, -raw, raw);
+            contrib.insert(lane, select(active, signed_val, zero));
+            act_vec.insert(lane, select(active, 1u32, 0u32));
+        }
+        let mask = act_vec.equal(&one_u32);
+        acc = select_many(mask, acc + contrib, acc);
+    }
+    acc
+}
+
+/// Accumulates one E-vector chunk into `l_vec` when `width == block_size * parts == 1`, using
+/// contiguous `Vector<F, N>` loads and stores.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+fn function_accumulate_scalar_width_kernel<F: Float, N: Size>(
+    e_chunk: &[F],
+    offsets: &[u32],
+    cells: &[u32],
+    slots: &[u32],
+    l_vec: &mut [Vector<F, N>],
+    first_cell: u32,
+    end_cell: u32,
+    chunk_padded: u32,
+    dim: u32,
+    num_local_dofs: u32,
+    last_entry: u32,
+    num_vectors: u32,
+    items_per_unit: u32,
+) {
+    let lanes = N::value();
+    let last_dof = num_local_dofs - 1u32;
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    for it in 0..items_per_unit as usize {
+        let v = first + it;
+        if v < num_vectors as usize {
+            let mut lo_vec = Vector::<u32, N>::broadcast(0u32);
+            let mut len_vec = Vector::<u32, N>::broadcast(0u32);
+            let mut max_len = 0u32;
+            #[unroll]
+            for lane in 0..lanes {
+                let raw_d = (v * lanes + lane) as u32;
+                let in_bounds = raw_d < num_local_dofs;
+                let d = min(raw_d, last_dof) as usize;
+                let lo = select(in_bounds, offsets[d], 0u32);
+                let hi = select(in_bounds, offsets[d + 1], 0u32);
+                let seg_len = hi - lo;
+                lo_vec.insert(lane, lo);
+                len_vec.insert(lane, seg_len);
+                max_len = max(max_len, seg_len);
+            }
+            if max_len > 0u32 {
+                l_vec[v] = accumulate_component::<F, N>(
+                    e_chunk,
+                    cells,
+                    slots,
+                    lo_vec,
+                    len_vec,
+                    max_len,
+                    l_vec[v],
+                    first_cell,
+                    end_cell,
+                    chunk_padded,
+                    dim,
+                    1u32,
+                    0u32,
+                    last_entry,
+                );
+            }
+        }
+    }
+}
+
+/// Accumulates one E-vector chunk into interleaved `[dof][component][part]` `l_vec` when
+/// `width = block_size * parts > 1`, with tail-guarded strided stores into `l_vec[d * width + w]`.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+fn function_accumulate_strided_kernel<F: Float, N: Size>(
+    e_chunk: &[F],
+    offsets: &[u32],
+    cells: &[u32],
+    slots: &[u32],
+    l_vec: &mut [F],
+    first_cell: u32,
+    end_cell: u32,
+    chunk_padded: u32,
+    dim: u32,
+    width: u32,
+    num_local_dofs: u32,
+    last_entry: u32,
+    num_vectors: u32,
+    items_per_unit: u32,
+) {
+    let lanes = N::value();
+    let last_dof = num_local_dofs - 1u32;
+    let width_u = width as usize;
+    let zero = F::from_int(0);
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    for it in 0..items_per_unit as usize {
+        let v = first + it;
+        if v < num_vectors as usize {
+            let mut lo_vec = Vector::<u32, N>::broadcast(0u32);
+            let mut len_vec = Vector::<u32, N>::broadcast(0u32);
+            let mut max_len = 0u32;
+            #[unroll]
+            for lane in 0..lanes {
+                let raw_d = (v * lanes + lane) as u32;
+                let in_bounds = raw_d < num_local_dofs;
+                let d = min(raw_d, last_dof) as usize;
+                let lo = select(in_bounds, offsets[d], 0u32);
+                let hi = select(in_bounds, offsets[d + 1], 0u32);
+                let seg_len = hi - lo;
+                lo_vec.insert(lane, lo);
+                len_vec.insert(lane, seg_len);
+                max_len = max(max_len, seg_len);
+            }
+            if max_len > 0u32 {
+                for w in 0..width_u {
+                    let mut acc = Vector::<F, N>::broadcast(zero);
+                    #[unroll]
+                    for lane in 0..lanes {
+                        let raw_d = (v * lanes + lane) as u32;
+                        let d = min(raw_d, last_dof) as usize;
+                        let loaded = l_vec[d * width_u + w];
+                        acc.insert(lane, select(raw_d < num_local_dofs, loaded, zero));
+                    }
+                    acc = accumulate_component::<F, N>(
+                        e_chunk,
+                        cells,
+                        slots,
+                        lo_vec,
+                        len_vec,
+                        max_len,
+                        acc,
+                        first_cell,
+                        end_cell,
+                        chunk_padded,
+                        dim,
+                        width,
+                        w as u32,
+                        last_entry,
+                    );
+                    #[unroll]
+                    for lane in 0..lanes {
+                        let raw_d = (v * lanes + lane) as u32;
+                        if raw_d < num_local_dofs {
+                            l_vec[raw_d as usize * width_u + w] = acc.extract(lane);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Gathers L-vector coefficients `[dof][component][part]` into a chunked E-vector, applying folded
 /// `DofMap::signs` when present.
-#[allow(dead_code)] // implemented in M14.T5
+#[allow(dead_code)] // called by evaluation in M15
 pub(crate) fn gather_to_evector<G: DeviceGrid>(
-    _space: &FunctionSpace<'_, G>,
-    _l_vec: &DeviceBuffer<G::F>,
-    _parts: usize,
+    space: &FunctionSpace<'_, G>,
+    l_vec: &DeviceBuffer<G::F>,
+    parts: usize,
 ) -> Result<FunctionEVector<G::F>> {
-    unimplemented!("pending M14.T5")
+    check_parts(parts)?;
+    let client = space.grid().client();
+    let num_local_dofs = space.index_map().num_local();
+    let width = space
+        .block_size()
+        .checked_mul(parts)
+        .ok_or(GridError::TooLarge)?;
+    let expected_l_len = num_local_dofs
+        .checked_mul(width)
+        .ok_or(GridError::TooLarge)?;
+    if l_vec.len() != expected_l_len {
+        return Err(GridError::LengthMismatch {
+            expected: expected_l_len,
+            found: l_vec.len(),
+        });
+    }
+    fit_u32(expected_l_len)?;
+    let width_u32 = fit_u32(width)?;
+    let last_dof = fit_u32(num_local_dofs)?.saturating_sub(1);
+
+    let cell_blocks = space.grid().cell_blocks();
+    let mut blocks = Vec::with_capacity(cell_blocks.len());
+    let mut dummy_signs: Option<DeviceBuffer<u32>> = None;
+
+    for (b, cb) in cell_blocks.iter().enumerate() {
+        let dm = space.dofmap(b);
+        let num_cells = cb.index_map.num_local();
+        let dim = dm.element.dim();
+        check_strided(&dm.dofs, num_cells, dim, "invalid dofmap stride or length")?;
+        fit_u32(dm.dofs.data.len())?;
+        if let Some(s) = &dm.signs {
+            check_strided(
+                s,
+                num_cells,
+                dim.div_ceil(32),
+                "invalid signs stride or length",
+            )?;
+            fit_u32(s.data.len())?;
+        }
+        let per_cell = dim.checked_mul(width).ok_or(GridError::TooLarge)?;
+        if num_cells == 0 || dim == 0 {
+            blocks.push(Vec::new());
+            continue;
+        }
+        if num_local_dofs == 0 {
+            return Err(GridError::SpaceMismatch(
+                "non-empty dofmap with zero local DOFs",
+            ));
+        }
+
+        let per_chunk = chunk_cells::<G::F>(client, per_cell, VECTOR_PAD)?;
+        let chunks = alloc_chunks::<G::F>(client, num_cells, per_cell, VECTOR_PAD, per_chunk)?;
+        let (signs_buf, signs_stride, has_signs) = match &dm.signs {
+            Some(s) => (&s.data, s.stride, true),
+            None => {
+                let buf = match &dummy_signs {
+                    Some(b) => b,
+                    None => dummy_signs.insert(DeviceBuffer::<u32>::uninit(client, 1)?),
+                };
+                (buf, 0u32, false)
+            }
+        };
+        let num_cells_u32 = fit_u32(num_cells)?;
+        let dim_u32 = fit_u32(dim)?;
+        for chunk in &chunks {
+            let padded = chunk
+                .num_cells
+                .checked_next_multiple_of(VECTOR_PAD)
+                .ok_or(GridError::TooLarge)?;
+            fit_u32(chunk.data.len())?;
+            let plan = LaunchPlan::elementwise(
+                client,
+                KernelKind::FunctionGather,
+                padded,
+                size_of::<G::F>(),
+                VECTOR_PAD,
+                2,
+            )?;
+            let n = plan.vector_size;
+            let stride_vectors = fit_u32(padded / n)?;
+            let first_cell = fit_u32(chunk.first_cell)?;
+            debug_assert_bindings(client, 4);
+            // SAFETY: `chunk.data` holds `padded * dim * width` elements with `padded` a multiple
+            // of `VECTOR_PAD` and hence of `n`; the kernel writes vectors `(k * width + w) *
+            // stride_vectors + v` for `v < num_vectors = padded / n`, `k < dim` and `w < width`.
+            // `dofs` has at least `num_cells * dofs_stride` entries (`c <= num_cells - 1`,
+            // `k < dim <= dofs_stride`), `signs` has at least `num_cells * signs_stride` entries
+            // when `has_signs` (unread otherwise), and `l_vec` has `num_local_dofs * width`
+            // entries with `dof <= last_dof = num_local_dofs - 1`.
+            unsafe {
+                function_gather_kernel::launch_unchecked::<G::F>(
+                    client,
+                    plan.cube_count,
+                    plan.cube_dim,
+                    n,
+                    l_vec.arg(),
+                    dm.dofs.data.arg(),
+                    signs_buf.arg(),
+                    chunk.data.vector_arg(n),
+                    first_cell,
+                    num_cells_u32,
+                    last_dof,
+                    dm.dofs.stride,
+                    signs_stride,
+                    dim_u32,
+                    width_u32,
+                    stride_vectors,
+                    plan.num_vectors,
+                    plan.items_per_unit,
+                    has_signs,
+                );
+            }
+        }
+        blocks.push(chunks);
+    }
+
+    Ok(FunctionEVector { blocks })
 }
 
 /// Accumulates a chunked E-vector back into an L-vector in ascending `(block, cell, slot)` order
 /// per DOF, applying folded `DofMap::signs` when present.
-#[allow(dead_code)] // implemented in M14.T5
+#[allow(dead_code)] // called by basis integration in M15
 pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
-    _space: &FunctionSpace<'_, G>,
-    _e_vec: &FunctionEVector<G::F>,
-    _parts: usize,
+    space: &FunctionSpace<'_, G>,
+    e_vec: &FunctionEVector<G::F>,
+    parts: usize,
 ) -> Result<DeviceBuffer<G::F>> {
-    unimplemented!("pending M14.T5")
+    check_parts(parts)?;
+    let client = space.grid().client();
+    let cell_blocks = space.grid().cell_blocks();
+    if e_vec.blocks.len() != cell_blocks.len() {
+        return Err(GridError::SpaceMismatch(
+            "E-vector block count does not match function space",
+        ));
+    }
+    let num_local_dofs = space.index_map().num_local();
+    let width = space
+        .block_size()
+        .checked_mul(parts)
+        .ok_or(GridError::TooLarge)?;
+    let l_len = num_local_dofs
+        .checked_mul(width)
+        .ok_or(GridError::TooLarge)?;
+    fit_u32(l_len)?;
+    let num_local_dofs_u32 = fit_u32(num_local_dofs)?;
+    let width_u32 = fit_u32(width)?;
+    let offsets_len = num_local_dofs.checked_add(1).ok_or(GridError::TooLarge)?;
+
+    // Validate all blocks and chunks before allocating or launching.
+    for (b, (cb, chunks)) in cell_blocks.iter().zip(&e_vec.blocks).enumerate() {
+        let num_cells = cb.index_map.num_local();
+        let dim = space.dofmap(b).element.dim();
+        let tb = space.transposed(b);
+        let num_entries = num_cells.checked_mul(dim).ok_or(GridError::TooLarge)?;
+        if tb.offsets.len() != offsets_len
+            || tb.cells.len() != num_entries
+            || tb.slots.len() != num_entries
+        {
+            return Err(GridError::SpaceMismatch("transposed block shape mismatch"));
+        }
+        let per_cell = dim.checked_mul(width).ok_or(GridError::TooLarge)?;
+        if num_cells == 0 || dim == 0 {
+            if chunks.iter().any(|ch| ch.num_cells != 0) {
+                return Err(GridError::SpaceMismatch(
+                    "non-empty E-vector chunk for empty cell block",
+                ));
+            }
+            continue;
+        }
+        let mut next_cell = 0usize;
+        for ch in chunks {
+            if ch.first_cell != next_cell {
+                return Err(GridError::SpaceMismatch(
+                    "E-vector chunks must cover cells contiguously in ascending order",
+                ));
+            }
+            let padded = ch
+                .num_cells
+                .checked_next_multiple_of(VECTOR_PAD)
+                .ok_or(GridError::TooLarge)?;
+            let want_len = padded.checked_mul(per_cell).ok_or(GridError::TooLarge)?;
+            if ch.data.len() != want_len {
+                return Err(GridError::SpaceMismatch(
+                    "E-vector chunk buffer length does not match cell count and width",
+                ));
+            }
+            fit_u32(want_len)?;
+            next_cell = next_cell
+                .checked_add(ch.num_cells)
+                .ok_or(GridError::TooLarge)?;
+        }
+        if next_cell != num_cells {
+            return Err(GridError::SpaceMismatch(
+                "E-vector chunks do not cover every cell of the block",
+            ));
+        }
+    }
+
+    let l_vec = DeviceBuffer::<G::F>::zeros(client, l_len)?;
+    if num_local_dofs == 0 {
+        return Ok(l_vec);
+    }
+
+    for (b, (cb, chunks)) in cell_blocks.iter().zip(&e_vec.blocks).enumerate() {
+        let num_cells = cb.index_map.num_local();
+        let dim = space.dofmap(b).element.dim();
+        if num_cells == 0 || dim == 0 {
+            continue;
+        }
+        let tb = space.transposed(b);
+        let num_entries = num_cells * dim;
+        let last_entry = fit_u32(num_entries - 1)?;
+        let dim_u32 = fit_u32(dim)?;
+        for ch in chunks {
+            if ch.num_cells == 0 {
+                continue;
+            }
+            let first_cell = fit_u32(ch.first_cell)?;
+            let end_cell = fit_u32(ch.first_cell + ch.num_cells)?;
+            let chunk_padded = fit_u32(ch.num_cells.next_multiple_of(VECTOR_PAD))?;
+            let plan = LaunchPlan::elementwise(
+                client,
+                KernelKind::FunctionAccumulate,
+                num_local_dofs,
+                size_of::<G::F>(),
+                VECTOR_PAD,
+                2,
+            )?;
+            let n = plan.vector_size;
+            debug_assert_bindings(client, 5);
+            if width == 1 {
+                // SAFETY: `l_vec` holds `pad_len(num_local_dofs)` elements (`num_vectors =
+                // pad_len / n`), `offsets` holds `num_local_dofs + 1` u32s (`d <= num_local_dofs
+                // - 1`), `cells` and `slots` hold `num_entries >= 1` u32s (`idx <= last_entry`),
+                // and `ch.data` holds `dim * chunk_padded` elements (`k < dim`, `clamped_c <
+                // ch.num_cells <= chunk_padded`).
+                unsafe {
+                    function_accumulate_scalar_width_kernel::launch_unchecked::<G::F>(
+                        client,
+                        plan.cube_count,
+                        plan.cube_dim,
+                        n,
+                        ch.data.arg(),
+                        tb.offsets.arg(),
+                        tb.cells.arg(),
+                        tb.slots.arg(),
+                        l_vec.vector_arg(n),
+                        first_cell,
+                        end_cell,
+                        chunk_padded,
+                        dim_u32,
+                        num_local_dofs_u32,
+                        last_entry,
+                        plan.num_vectors,
+                        plan.items_per_unit,
+                    );
+                }
+            } else {
+                // SAFETY: as above, with `ch.data` holding `dim * width * chunk_padded` elements
+                // (`(k * width + w) * chunk_padded + clamped_c < ch.data.len()`) and `l_vec`
+                // holding `num_local_dofs * width` elements (loads clamp `d <= last_dof`; stores
+                // guard `raw_d < num_local_dofs`).
+                unsafe {
+                    function_accumulate_strided_kernel::launch_unchecked::<G::F>(
+                        client,
+                        plan.cube_count,
+                        plan.cube_dim,
+                        n,
+                        ch.data.arg(),
+                        tb.offsets.arg(),
+                        tb.cells.arg(),
+                        tb.slots.arg(),
+                        l_vec.arg(),
+                        first_cell,
+                        end_cell,
+                        chunk_padded,
+                        dim_u32,
+                        width_u32,
+                        num_local_dofs_u32,
+                        last_entry,
+                        plan.num_vectors,
+                        plan.items_per_unit,
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(l_vec)
 }
 
 #[cfg(test)]
 mod tests {
     use cubecl::prelude::Client;
-    use tetraloma::{Cell2, Cell3, D2, D3, Dim, EmbeddedIn, Mesh, NodeFamily, TopoDim};
-    use tetraloma_device::{DeviceBuffer, Real, VECTOR_PAD, testing::with_properties};
+    use tetraloma::{Cell2, Cell3, D1, D2, D3, Dim, EmbeddedIn, Mesh, NodeFamily, TopoDim};
+    use tetraloma_device::{
+        DeviceBuffer, KernelKind, Real, VECTOR_PAD, VectorSizeOverride,
+        testing::{record_plans, with_kind_vector_size, with_properties},
+    };
     use tetraloma_element::{Family, Variant};
     use tetraloma_geometry::{DeviceGrid, QuadChunk};
     use tetraloma_testing::{
-        TOL_F32, TOL_F64, cube_box, mixed_box, mixed_surface, square_box, supports, test_client,
-        with_permuted_vertices,
+        TOL_F32, TOL_F64, bitwise_device, cube_box, interval_box, mixed_box, mixed_surface,
+        square_box, supports, test_client, with_permuted_vertices,
     };
+    use tetraloma_topology::GridError;
 
     use super::{FunctionEVector, accumulate_from_evector, gather_to_evector};
     use crate::{Continuity, ElementFamily, FunctionSpace};
@@ -438,7 +1018,6 @@ mod tests {
     /// M14 A10: gather followed by accumulation satisfies `<Gu, e> = <u, G^T e>` to 10^-12 in f64
     /// and 10^-5 in f32.
     #[test]
-    #[ignore = "pending M14.T5"]
     fn gather_accumulate_adjoint_identity() {
         let client = test_client();
         run_a10::<f32>(&client);
@@ -449,12 +1028,410 @@ mod tests {
 
     /// M14 A11: accumulation is bitwise identical with 1 and 7 chunks.
     #[test]
-    #[ignore = "pending M14.T5"]
     fn accumulate_is_bitwise_identical_with_1_and_7_chunks() {
         let client = test_client();
         run_a11::<f32>(&client);
         if supports::<f64>(&client) {
             run_a11::<f64>(&client);
         }
+    }
+
+    const INVARIANCE_LENS: [usize; 6] = [0, 1, 15, 16, 17, 1_000_003];
+
+    fn vector_sizes(client: &Client, elem_bytes: usize) -> Vec<usize> {
+        let widest = client
+            .io_optimized_vector_sizes(elem_bytes)
+            .next()
+            .unwrap_or(1)
+            .min(client.properties().hardware.max_vector_size)
+            .min(VECTOR_PAD);
+        let mut sizes = vec![1];
+        sizes.extend([2, 4, 8, 16].into_iter().filter(|&n| n <= widest));
+        sizes
+    }
+
+    fn run_at_size<R>(kind: KernelKind, n: usize, expect_launch: bool, f: impl FnOnce() -> R) -> R {
+        let (res, plans) =
+            record_plans(|| with_kind_vector_size(kind, VectorSizeOverride::Fixed(n), f));
+        let matching: Vec<_> = plans.iter().filter(|(k, _)| *k == kind).collect();
+        if expect_launch {
+            assert!(
+                !matching.is_empty(),
+                "expected at least one {kind:?} launch"
+            );
+            for (_, plan) in matching {
+                assert_eq!(
+                    plan.vector_size, n,
+                    "{kind:?} ran at vector size {}, expected {n}",
+                    plan.vector_size
+                );
+            }
+        } else {
+            assert!(matching.is_empty(), "empty input made a {kind:?} launch");
+        }
+        res
+    }
+
+    fn assert_slices_match<F: Real>(got: &[F], want: &[F], what: &str) {
+        assert_eq!(got.len(), want.len(), "{what}: length mismatch");
+        if bitwise_device() {
+            for (i, (g, w)) in got.iter().zip(want).enumerate() {
+                assert_eq!(g.widen().to_bits(), w.widen().to_bits(), "{what} [{i}]");
+            }
+        } else {
+            let tol = if size_of::<F>() == 4 {
+                TOL_F32
+            } else {
+                TOL_F64
+            };
+            let scale = want
+                .iter()
+                .map(|v| v.widen().abs())
+                .fold(0.0_f64, f64::max)
+                .max(1.0);
+            for (i, (g, w)) in got.iter().zip(want).enumerate() {
+                let err = (g.widen() - w.widen()).abs();
+                assert!(
+                    err <= tol * scale,
+                    "{what} [{i}]: err {err:.3e} > {:.3e}",
+                    tol * scale
+                );
+            }
+        }
+    }
+
+    fn flatten_evector<F: Real>(ev: &FunctionEVector<F>) -> Vec<F> {
+        let mut out = Vec::new();
+        for chunks in &ev.blocks {
+            for ch in chunks {
+                out.extend_from_slice(&ch.data.to_host().unwrap());
+            }
+        }
+        out
+    }
+
+    fn check_gather_invariance_on<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
+        space: &FunctionSpace<'_, Mesh<F, TD, GD>>,
+        parts: usize,
+        expect_launch: bool,
+        sizes: &[usize],
+        seed: &mut u64,
+        what: &str,
+    ) {
+        let client = space.grid().client();
+        let l_len = space.index_map().num_local() * space.block_size() * parts;
+        let u_dev = DeviceBuffer::from_host(client, &random_vec::<F>(l_len, seed)).unwrap();
+        let ref_ev = run_at_size(KernelKind::FunctionGather, 1, expect_launch, || {
+            gather_to_evector(space, &u_dev, parts).unwrap()
+        });
+        let ref_host = flatten_evector(&ref_ev);
+        for &n in &sizes[1..] {
+            let ev = run_at_size(KernelKind::FunctionGather, n, expect_launch, || {
+                gather_to_evector(space, &u_dev, parts).unwrap()
+            });
+            assert_slices_match(&flatten_evector(&ev), &ref_host, &format!("{what} N={n}"));
+        }
+    }
+
+    fn check_accumulate_invariance_on<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
+        space: &FunctionSpace<'_, Mesh<F, TD, GD>>,
+        parts: usize,
+        expect_launch: bool,
+        sizes: &[usize],
+        seed: &mut u64,
+        what: &str,
+    ) {
+        let client = space.grid().client();
+        let bs = space.block_size();
+        let mut blocks = Vec::new();
+        for (b, cb) in space.grid().cell_blocks().iter().enumerate() {
+            let num_cells = cb.index_map.num_local();
+            if num_cells == 0 {
+                blocks.push(Vec::new());
+                continue;
+            }
+            let dim = space.dofmap(b).element.dim();
+            let padded = num_cells.next_multiple_of(VECTOR_PAD);
+            let host = random_vec::<F>(dim * bs * parts * padded, seed);
+            blocks.push(vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::from_host(client, &host).unwrap(),
+            }]);
+        }
+        let e_vec = FunctionEVector { blocks };
+        let ref_out = run_at_size(KernelKind::FunctionAccumulate, 1, expect_launch, || {
+            accumulate_from_evector(space, &e_vec, parts).unwrap()
+        })
+        .to_host()
+        .unwrap();
+        for &n in &sizes[1..] {
+            let out = run_at_size(KernelKind::FunctionAccumulate, n, expect_launch, || {
+                accumulate_from_evector(space, &e_vec, parts).unwrap()
+            })
+            .to_host()
+            .unwrap();
+            assert_slices_match(&out, &ref_out, &format!("{what} N={n}"));
+        }
+    }
+
+    fn run_gather_invariance<F: Real>(client: &Client) {
+        let sizes = vector_sizes(client, size_of::<F>());
+        let mut seed = 0x6a7e_1001u64;
+        let eq = Variant::Nodal(NodeFamily::Equispaced);
+        let p1 = ef(Family::Lagrange, 1, eq);
+
+        for len in INVARIANCE_LENS {
+            let host = if len == 0 {
+                interval_box(4, 1).first_cells(0)
+            } else {
+                interval_box(len, 1)
+            };
+            let mesh: Mesh<F, D1, D1> = host.build(client).unwrap();
+            assert_eq!(mesh.cell_blocks()[0].index_map.num_local(), len);
+            let sp = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[]).unwrap();
+            check_gather_invariance_on(&sp, 1, len > 0, &sizes, &mut seed, &format!("cells={len}"));
+        }
+
+        // Signed N1curl, block_shape = [3], and complex cases.
+        let mut tri: Mesh<F, D2, D2> =
+            with_permuted_vertices(&square_box(Cell2::Triangle, 3, 1), 91)
+                .build(client)
+                .unwrap();
+        tri.create_entities(1).unwrap();
+        let n1 = FunctionSpace::new(
+            &tri,
+            ef(Family::N1curl, 2, Variant::Legendre),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        assert!(n1.dofmap(0).signs.is_some());
+        for parts in [1, 2] {
+            check_gather_invariance_on(&n1, parts, true, &sizes, &mut seed, "tri_n1curl2");
+        }
+        let vec3 = FunctionSpace::new(
+            &tri,
+            ef(Family::Lagrange, 2, eq),
+            Continuity::Continuous,
+            &[3],
+        )
+        .unwrap();
+        for parts in [1, 2] {
+            check_gather_invariance_on(&vec3, parts, true, &sizes, &mut seed, "tri_cg2_bs3");
+        }
+    }
+
+    fn run_accumulate_invariance<F: Real>(client: &Client) {
+        let sizes = vector_sizes(client, size_of::<F>());
+        let mut seed = 0xacc0_2002u64;
+        let eq = Variant::Nodal(NodeFamily::Equispaced);
+
+        for len in INVARIANCE_LENS {
+            let (host, family, cont) = if len == 0 {
+                (
+                    interval_box(4, 1).first_cells(0),
+                    ef(Family::Lagrange, 1, eq),
+                    Continuity::Continuous,
+                )
+            } else if len == 1 {
+                (
+                    interval_box(1, 1),
+                    ef(Family::Lagrange, 0, eq),
+                    Continuity::Discontinuous,
+                )
+            } else {
+                (
+                    interval_box(len - 1, 1),
+                    ef(Family::Lagrange, 1, eq),
+                    Continuity::Continuous,
+                )
+            };
+            let mesh: Mesh<F, D1, D1> = host.build(client).unwrap();
+            let sp = FunctionSpace::new(&mesh, family, cont, &[]).unwrap();
+            assert_eq!(sp.index_map().num_local(), len);
+            check_accumulate_invariance_on(
+                &sp,
+                1,
+                len > 0,
+                &sizes,
+                &mut seed,
+                &format!("dofs={len}"),
+            );
+        }
+
+        // Signed N1curl, block_shape = [3], and complex cases (also tests strided accumulate).
+        let mut tri: Mesh<F, D2, D2> =
+            with_permuted_vertices(&square_box(Cell2::Triangle, 3, 1), 97)
+                .build(client)
+                .unwrap();
+        tri.create_entities(1).unwrap();
+        let n1 = FunctionSpace::new(
+            &tri,
+            ef(Family::N1curl, 2, Variant::Legendre),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        assert!(n1.dofmap(0).signs.is_some());
+        for parts in [1, 2] {
+            check_accumulate_invariance_on(&n1, parts, true, &sizes, &mut seed, "tri_n1curl2");
+        }
+        let vec3 = FunctionSpace::new(
+            &tri,
+            ef(Family::Lagrange, 2, eq),
+            Continuity::Continuous,
+            &[3],
+        )
+        .unwrap();
+        for parts in [1, 2] {
+            check_accumulate_invariance_on(&vec3, parts, true, &sizes, &mut seed, "tri_cg2_bs3");
+        }
+    }
+
+    /// Vector-size invariance of `FunctionGather` across section 16 lengths `0, 1, 15, 16, 17` and
+    /// `10^6 + 3` cells, plus signed `N1curl`, blocked and complex cases.
+    #[test]
+    fn function_gather_vector_size_invariance() {
+        let client = test_client();
+        run_gather_invariance::<f32>(&client);
+        if supports::<f64>(&client) {
+            run_gather_invariance::<f64>(&client);
+        }
+    }
+
+    /// Vector-size invariance of `FunctionAccumulate` across section 16 lengths `0, 1, 15, 16, 17`
+    /// and `10^6 + 3` DOFs, plus signed `N1curl`, blocked and complex cases.
+    #[test]
+    fn function_accumulate_vector_size_invariance() {
+        let client = test_client();
+        run_accumulate_invariance::<f32>(&client);
+        if supports::<f64>(&client) {
+            run_accumulate_invariance::<f64>(&client);
+        }
+    }
+
+    #[test]
+    fn gather_and_accumulate_validation_padding_and_empty_blocks() {
+        let client = test_client();
+        let eq = Variant::Nodal(NodeFamily::Equispaced);
+        let mesh: Mesh<f32, D1, D1> = interval_box(5, 1).build(&client).unwrap();
+        let sp = FunctionSpace::new(
+            &mesh,
+            ef(Family::Lagrange, 1, eq),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        let u = DeviceBuffer::from_host(&client, &[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+
+        // Padding lanes copy the block's last cell (cell 4 -> DOFs 4 and 5 -> values 5.0 and 6.0).
+        let ev = gather_to_evector(&sp, &u, 1).unwrap();
+        let ch = &ev.blocks[0][0];
+        let data = ch.data.to_host().unwrap();
+        let padded = ch.num_cells.next_multiple_of(VECTOR_PAD);
+        assert_eq!(padded, VECTOR_PAD);
+        for c in ch.num_cells..padded {
+            assert_eq!(data[c], data[ch.num_cells - 1], "k=0 pad lane {c}");
+            assert_eq!(
+                data[padded + c],
+                data[padded + ch.num_cells - 1],
+                "k=1 pad lane {c}"
+            );
+        }
+
+        // Validation error branches.
+        assert!(matches!(
+            gather_to_evector(&sp, &u, 0),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        assert!(matches!(
+            gather_to_evector(&sp, &u, 3),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        let short = DeviceBuffer::from_host(&client, &[0.0f32; 3]).unwrap();
+        assert!(matches!(
+            gather_to_evector(&sp, &short, 1),
+            Err(GridError::LengthMismatch {
+                expected: 6,
+                found: 3
+            })
+        ));
+        assert!(matches!(
+            accumulate_from_evector(&sp, &ev, 0),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        assert!(matches!(
+            accumulate_from_evector(&sp, &FunctionEVector { blocks: vec![] }, 1),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        let bad_first = FunctionEVector {
+            blocks: vec![vec![QuadChunk {
+                first_cell: 1,
+                num_cells: 4,
+                data: DeviceBuffer::zeros(&client, 2 * VECTOR_PAD).unwrap(),
+            }]],
+        };
+        assert!(matches!(
+            accumulate_from_evector(&sp, &bad_first, 1),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        let bad_len = FunctionEVector {
+            blocks: vec![vec![QuadChunk {
+                first_cell: 0,
+                num_cells: 5,
+                data: DeviceBuffer::zeros(&client, VECTOR_PAD).unwrap(),
+            }]],
+        };
+        assert!(matches!(
+            accumulate_from_evector(&sp, &bad_len, 1),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        let incomplete = FunctionEVector {
+            blocks: vec![vec![QuadChunk {
+                first_cell: 0,
+                num_cells: 3,
+                data: DeviceBuffer::zeros(&client, 2 * VECTOR_PAD).unwrap(),
+            }]],
+        };
+        assert!(matches!(
+            accumulate_from_evector(&sp, &incomplete, 1),
+            Err(GridError::SpaceMismatch(_))
+        ));
+
+        // Multi-word signs (dim = 54 -> 2 sign words per cell): exercises k >= 32 (word_off >= 1).
+        let mut hex: Mesh<f32, D3, D3> =
+            with_permuted_vertices(&cube_box(Cell3::Hexahedron, 2, 1), 103)
+                .build(&client)
+                .unwrap();
+        hex.create_entities(1).unwrap();
+        hex.create_entities(2).unwrap();
+        let hex_n1 = FunctionSpace::new(
+            &hex,
+            ef(Family::N1curl, 2, Variant::Legendre),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        assert!(hex_n1.dofmap(0).element.dim() > 32);
+        assert!(hex_n1.dofmap(0).signs.as_ref().unwrap().stride >= 2);
+        let mut seed = 0x5454_u64;
+        check_adjoint(&hex_n1, 1, &mut seed, "hex_n1curl2_multiword_signs");
+
+        // Empty mesh (0-cell block): gather returns empty chunks and accumulate returns empty L-vec.
+        let empty: Mesh<f32, D1, D1> = interval_box(4, 1).first_cells(0).build(&client).unwrap();
+        let sp_empty = FunctionSpace::new(
+            &empty,
+            ef(Family::Lagrange, 1, eq),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        let u_empty = DeviceBuffer::<f32>::from_host(&client, &[]).unwrap();
+        let ev_empty = gather_to_evector(&sp_empty, &u_empty, 1).unwrap();
+        assert_eq!(ev_empty.blocks.len(), 1);
+        assert!(ev_empty.blocks[0].is_empty());
+        let l_empty = accumulate_from_evector(&sp_empty, &ev_empty, 1).unwrap();
+        assert_eq!(l_empty.len(), 0);
     }
 }

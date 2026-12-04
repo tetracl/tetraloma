@@ -20,7 +20,6 @@ pub(crate) const SIGN_BIT_SHIFT: u32 = 31;
 /// For local DOF `d in 0..num_local_dofs`, entries `offsets[d]..offsets[d + 1]` list every
 /// `(cell, slot)` touching `d` in strictly ascending `(cell, slot)` order. Each entry of `slots`
 /// packs `k | (sign_bit << 31)`.
-#[allow(dead_code)] // read by FunctionAccumulate in M14.T5
 pub(crate) struct TransposedBlock {
     pub(crate) offsets: DeviceBuffer<u32>,
     pub(crate) cells: DeviceBuffer<u32>,
