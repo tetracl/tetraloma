@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use tetraloma_dims::CellType;
 use tetraloma_element::{Element, ElementError, ElementKey, Family, MapType, Variant};
-use tetraloma_geometry::{cell_name, node_family_name};
-use tetraloma_refcell::{NodeFamily, RefCellError, num_sub_entities, tdim};
+use tetraloma_geometry::{cell_name, map_refcell_error};
+use tetraloma_refcell::{NodeFamily, num_sub_entities, tdim};
 use tetraloma_topology::{GridError, Result};
 
 // Design: section 28, Listing F1.
@@ -229,8 +229,8 @@ fn validate_map(family: Family, map: Option<MapType>) -> Result<()> {
     }
 }
 
-// Mirrors tetraloma-geometry/src/names.rs for RefCellError variants that map directly to GridError;
-// any other construction failure (such as RefCellError::Singular) falls back to UnsupportedElement.
+// Delegates direct `RefCellError -> GridError` variants to `tetraloma_geometry::map_refcell_error`;
+// any other construction failure (such as `RefCellError::Singular`) falls back to `UnsupportedElement`.
 pub(crate) fn map_element_error(key: ElementKey, err: ElementError) -> GridError {
     let unsupported = |family, cell, degree, variant| GridError::UnsupportedElement {
         family: family_name(family),
@@ -245,39 +245,24 @@ pub(crate) fn map_element_error(key: ElementKey, err: ElementError) -> GridError
             degree,
             variant,
         } => unsupported(family, cell, degree, variant),
-        ElementError::RefCell(e) => match e {
-            RefCellError::UnsupportedNodeFamily { cell, family } => {
-                GridError::UnsupportedNodeFamily {
-                    cell: cell_name(cell),
-                    family: node_family_name(family),
-                }
-            }
-            RefCellError::UnsupportedDegree { cell, degree } => GridError::UnsupportedDegree {
-                cell: cell_name(cell),
-                degree,
-            },
-            RefCellError::UnsupportedDerivativeOrder(n) => GridError::UnsupportedDerivativeOrder(n),
-            RefCellError::CellMismatch { expected, found } => GridError::CellMismatch {
-                expected: cell_name(expected),
-                found: cell_name(found),
-            },
-            _ => unsupported(key.family, key.cell, key.degree, key.variant),
-        },
+        ElementError::RefCell(e) => map_refcell_error(e)
+            .unwrap_or_else(|| unsupported(key.family, key.cell, key.degree, key.variant)),
         _ => unsupported(key.family, key.cell, key.degree, key.variant),
     }
 }
 
-pub(crate) fn validate_space_args(
+// Dependency rule 7: workspace helper shared with `tetraloma` (`Mesh::create_entities_for`,
+// M14 gate G5).
+/// Validates `family` and `continuity` against every cell type in `cells` and returns the
+/// resolved reference elements.
+///
+/// Not part of the stable API; exposed for workspace crates (`tetraloma`).
+#[doc(hidden)]
+pub fn validate_family_cells(
     family: ElementFamily,
     continuity: Continuity,
-    block_shape: &[usize],
     cells: &[CellType],
 ) -> Result<Vec<Arc<Element>>> {
-    if block_shape.len() > 2 || block_shape.iter().any(|&n| !(1..=3).contains(&n)) {
-        return Err(GridError::SpaceMismatch(
-            "block_shape must have rank 0, 1 or 2 with extents in 1..=3",
-        ));
-    }
     validate_map(family.family, family.map)?;
     if continuity == Continuity::Continuous && family.map == Some(MapType::L2Piola) {
         return Err(GridError::SpaceMismatch(
@@ -297,13 +282,27 @@ pub(crate) fn validate_space_args(
     Ok(elements)
 }
 
+pub(crate) fn validate_space_args(
+    family: ElementFamily,
+    continuity: Continuity,
+    block_shape: &[usize],
+    cells: &[CellType],
+) -> Result<Vec<Arc<Element>>> {
+    if block_shape.len() > 2 || block_shape.iter().any(|&n| !(1..=3).contains(&n)) {
+        return Err(GridError::SpaceMismatch(
+            "block_shape must have rank 0, 1 or 2 with extents in 1..=3",
+        ));
+    }
+    validate_family_cells(family, continuity, cells)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use CellType::*;
     use Family::*;
     use MapType::*;
-    use tetraloma_refcell::{NodeFamily::*, RefCellError};
+    use tetraloma_refcell::{NodeFamily::*, QuadratureType, RefCellError};
 
     fn ef(family: Family, degree: u32, variant: Variant, map: Option<MapType>) -> ElementFamily {
         ElementFamily {
@@ -453,6 +452,16 @@ mod tests {
             GridError::UnsupportedDerivativeOrder(2)
         ));
         assert!(matches!(
+            map(RefCellError::UnsupportedQuadratureType {
+                cell: Pyramid,
+                kind: QuadratureType::Symmetric,
+            }),
+            GridError::UnsupportedQuadratureType {
+                cell: "Pyramid",
+                kind: "Symmetric",
+            }
+        ));
+        assert!(matches!(
             map(RefCellError::CellMismatch {
                 expected: Triangle,
                 found: Quadrilateral
@@ -508,6 +517,43 @@ mod tests {
         for &(f, cells, cont, want) in cases {
             assert_eq!(f.dof_dimensions(cells, cont), want, "{f:?} {cells:?}");
         }
+    }
+
+    #[test]
+    fn validate_family_cells_checks_map_continuity_and_cells() {
+        let (eq, leg) = (Variant::Nodal(Equispaced), Variant::Legendre);
+        let (c, dc) = (Continuity::Continuous, Continuity::Discontinuous);
+        let els = validate_family_cells(ef(Lagrange, 2, eq, None), c, &[Triangle, Quadrilateral])
+            .unwrap();
+        assert_eq!(els.len(), 2);
+        assert!(
+            validate_family_cells(ef(Lagrange, 0, leg, Some(L2Piola)), dc, &[Triangle]).is_ok()
+        );
+        assert!(validate_family_cells(ef(Lagrange, 1, eq, None), c, &[]).is_ok());
+        for bad in [
+            ef(Lagrange, 0, eq, None),
+            ef(Lagrange, 2, leg, None),
+            ef(Lagrange, 2, eq, Some(L2Piola)),
+            ef(N1curl, 1, leg, Some(L2Piola)),
+            ef(Lagrange, 1, eq, Some(Identity)),
+        ] {
+            assert!(matches!(
+                validate_family_cells(bad, c, &[Triangle]),
+                Err(GridError::SpaceMismatch(_))
+            ));
+        }
+        assert!(matches!(
+            validate_family_cells(ef(N1curl, 1, leg, None), c, &[Tetrahedron, Pyramid]),
+            Err(GridError::UnsupportedElement {
+                family: "N1curl",
+                cell: "Pyramid",
+                ..
+            })
+        ));
+        assert!(matches!(
+            validate_family_cells(ef(Lagrange, 2, eq, Some(L2Piola)), c, &[]),
+            Err(GridError::SpaceMismatch(_))
+        ));
     }
 
     #[test]

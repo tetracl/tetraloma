@@ -118,6 +118,20 @@ impl BoxKind {
             BoxKind::Mixed => mixed_box(n, p),
         }
     }
+
+    fn mesh_kind(self) -> tetraloma_testing::BoxMeshKind {
+        use tetraloma_testing::BoxMeshKind as K;
+        match self {
+            BoxKind::Interval => K::Interval,
+            BoxKind::Triangle => K::Triangle,
+            BoxKind::Quadrilateral => K::Quadrilateral,
+            BoxKind::Tetrahedron => K::Tetrahedron,
+            BoxKind::Hexahedron => K::Hexahedron,
+            BoxKind::Prism => K::Prism,
+            BoxKind::Pyramid => K::Pyramid,
+            BoxKind::Mixed => K::Mixed,
+        }
+    }
 }
 
 /// Entity counts of a box: entities per dimension 0..=tdim, and per type for each dimension.
@@ -131,92 +145,8 @@ pub struct Counts {
 
 /// The closed-form counts of `kind` with n subcells per direction.
 pub fn box_counts(kind: BoxKind, n: usize) -> Counts {
-    use CellType::*;
-    let v1 = n + 1;
-    // Lattice counts of the hexahedral grid.
-    let hex_v = v1 * v1 * v1;
-    let hex_e = 3 * n * v1 * v1;
-    let hex_f = 3 * n * n * v1;
-    let n3 = n * n * n;
-    match kind {
-        BoxKind::Interval => Counts {
-            per_dim: vec![v1, n],
-            per_type: vec![],
-        },
-        BoxKind::Quadrilateral => {
-            let e = 2 * n * v1;
-            Counts {
-                per_dim: vec![v1 * v1, e, n * n],
-                per_type: vec![(1, Interval, e)],
-            }
-        }
-        BoxKind::Triangle => {
-            let e = 2 * n * v1 + n * n;
-            Counts {
-                per_dim: vec![v1 * v1, e, 2 * n * n],
-                per_type: vec![(1, Interval, e)],
-            }
-        }
-        BoxKind::Hexahedron => Counts {
-            per_dim: vec![hex_v, hex_e, hex_f, n3],
-            per_type: vec![(1, Interval, hex_e), (2, Quadrilateral, hex_f)],
-        },
-        BoxKind::Tetrahedron => {
-            // Every square face gets a diagonal, every hexahedron its main diagonal; every
-            // square face splits into two triangles and every hexahedron has six inner faces.
-            let e = hex_e + hex_f + n3;
-            let f = 2 * hex_f + 6 * n3;
-            Counts {
-                per_dim: vec![hex_v, e, f, 6 * n3],
-                per_type: vec![(1, Interval, e), (2, Triangle, f)],
-            }
-        }
-        BoxKind::Prism => {
-            // z-faces split into two triangles; one diagonal quadrilateral per hexahedron.
-            let z_faces = n * n * v1;
-            let e = hex_e + z_faces;
-            let tri = 2 * z_faces;
-            let quad = 2 * n * n * v1 + n3;
-            Counts {
-                per_dim: vec![hex_v, e, tri + quad, 2 * n3],
-                per_type: vec![
-                    (1, Interval, e),
-                    (2, Triangle, tri),
-                    (2, Quadrilateral, quad),
-                ],
-            }
-        }
-        BoxKind::Pyramid => {
-            // A centre per hexahedron, joined to its 8 corners; 12 inner triangles each.
-            let e = hex_e + 8 * n3;
-            let tri = 12 * n3;
-            Counts {
-                per_dim: vec![hex_v + n3, e, hex_f + tri, 6 * n3],
-                per_type: vec![
-                    (1, Interval, e),
-                    (2, Triangle, tri),
-                    (2, Quadrilateral, hex_f),
-                ],
-            }
-        }
-        BoxKind::Mixed => {
-            // Split subcells (even index sum) and those of them on the face x = 0.
-            let split = n3.div_ceil(2);
-            let at_x0 = (n * n).div_ceil(2);
-            let e = hex_e + 8 * split + at_x0;
-            let tri = 12 * split + 3 * at_x0;
-            let quad = hex_f - at_x0;
-            let cells = n3 + 5 * split + at_x0;
-            Counts {
-                per_dim: vec![hex_v + split, e, tri + quad, cells],
-                per_type: vec![
-                    (1, Interval, e),
-                    (2, Triangle, tri),
-                    (2, Quadrilateral, quad),
-                ],
-            }
-        }
-    }
+    let (per_dim, per_type) = tetraloma_testing::box_counts(kind.mesh_kind(), n);
+    Counts { per_dim, per_type }
 }
 
 /// Builds `h` on `client`, panicking with the error.

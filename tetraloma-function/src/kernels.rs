@@ -10,7 +10,8 @@ use tetraloma_geometry::{DeviceGrid, QuadChunk, alloc_chunks, chunk_cells};
 use tetraloma_topology::{GridError, Result};
 
 use crate::FunctionSpace;
-use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK, check_strided, fit_u32};
+use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
+use crate::util::{check_parts, check_strided, fit_u32};
 
 /// Chunked E-vector of a function space: one `Vec<QuadChunk<F>>` per cell block, with chunk layout
 /// `[k][component][part][cell]` (cells fastest, padded to multiples of `VECTOR_PAD`, copying the
@@ -18,14 +19,6 @@ use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK, check_strided, fit_u32};
 #[allow(dead_code)] // used by evaluation and basis integration in M15
 pub(crate) struct FunctionEVector<F: Real> {
     pub(crate) blocks: Vec<Vec<QuadChunk<F>>>,
-}
-
-fn check_parts(parts: usize) -> Result<()> {
-    if parts == 1 || parts == 2 {
-        Ok(())
-    } else {
-        Err(GridError::SpaceMismatch("parts must be 1 or 2"))
-    }
 }
 
 /// One E-vector chunk gathered from the L-vector `[dof][component][part]` into

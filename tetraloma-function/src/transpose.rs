@@ -4,10 +4,12 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::{
-    DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, ReduceOp, SortKeys, debug_assert_bindings,
-    exclusive_scan, histogram, radix_sort, segmented_reduce,
+    DeviceBuffer, DeviceStrided, ReduceOp, SortKeys, debug_assert_bindings, exclusive_scan,
+    histogram, radix_sort, segmented_reduce,
 };
 use tetraloma_topology::{GridError, Result};
+
+use crate::util::{check_strided, fit_u32, scalar_plan};
 
 /// Mask extracting the local DOF slot index `k` from a packed `TransposedBlock::slots` word.
 pub(crate) const SLOT_INDEX_MASK: u32 = 0x7FFF_FFFF;
@@ -34,40 +36,6 @@ pub(crate) struct WriterBlockInput<'a> {
     pub(crate) num_cells: usize,
     pub(crate) num_owned_cells: usize,
     pub(crate) dim: usize,
-}
-
-pub(crate) fn fit_u32(n: usize) -> Result<u32> {
-    u32::try_from(n).map_err(|_| GridError::TooLarge)
-}
-
-fn scalar_plan(client: &Client, len: usize) -> Result<LaunchPlan> {
-    Ok(LaunchPlan::elementwise(
-        client,
-        KernelKind::Scalar,
-        len,
-        size_of::<u32>(),
-        1,
-        1,
-    )?)
-}
-
-// Internal shape checks below return `GridError::SpaceMismatch` defensively so `launch_unchecked`
-// `SAFETY` preconditions are enforced in release builds as well as debug builds.
-pub(crate) fn check_strided(
-    buf: &DeviceStrided<u32>,
-    rows: usize,
-    min_stride: usize,
-    msg: &'static str,
-) -> Result<()> {
-    let stride = buf.stride as usize;
-    if stride < min_stride {
-        return Err(GridError::SpaceMismatch(msg));
-    }
-    let required = rows.checked_mul(stride).ok_or(GridError::TooLarge)?;
-    if buf.data.len() < required {
-        return Err(GridError::SpaceMismatch(msg));
-    }
-    Ok(())
 }
 
 /// Emits `(dof, entry_idx)` pairs into 1-word `SortKeys` plane 0 and ascending payload
@@ -268,7 +236,7 @@ pub(crate) fn build_transposed_block(
     let dim_u32 = fit_u32(dim)?;
     let mut keys = SortKeys::uninit(client, num_entries, 1)?;
     let payload = DeviceBuffer::<u32>::uninit(client, num_entries)?;
-    let pack_plan = scalar_plan(client, num_entries)?;
+    let pack_plan = scalar_plan(client, num_entries, size_of::<u32>())?;
     debug_assert_bindings(client, 3);
     // SAFETY: `dofs.data` has at least `num_cells * dofs_stride` elements, `keys.words_mut()`
     // has `pad_len(num_entries) >= num_entries` elements, and `payload` has `num_entries`
@@ -294,7 +262,7 @@ pub(crate) fn build_transposed_block(
         histogram(&dofs.data, num_bins)?
     } else {
         let compact = DeviceBuffer::<u32>::uninit(client, num_entries)?;
-        let copy_plan = scalar_plan(client, num_entries)?;
+        let copy_plan = scalar_plan(client, num_entries, size_of::<u32>())?;
         debug_assert_bindings(client, 2);
         // SAFETY: `keys.words()` has at least `num_entries` elements and `compact` has
         // `num_entries` elements; the kernel copies `i < num_entries`.
@@ -323,7 +291,7 @@ pub(crate) fn build_transposed_block(
             (&dummy_signs, 0u32, false)
         }
     };
-    let unpack_plan = scalar_plan(client, num_entries)?;
+    let unpack_plan = scalar_plan(client, num_entries, size_of::<u32>())?;
     debug_assert_bindings(client, 4);
     // SAFETY: `sorted_entries`, `cells` and `slots` each hold `num_entries` u32s. Every payload
     // `entry < num_entries`, so `c = entry / dim < num_cells` and `k = entry % dim < dim`. When
@@ -437,7 +405,7 @@ pub(crate) fn build_writers(
         let owned_base = fit_u32(owned_offsets[idx])?;
         let ghost_base = fit_u32(total_owned_entries + ghost_offsets[idx])?;
         let ranks = DeviceBuffer::<u32>::uninit(client, num_entries)?;
-        let rank_plan = scalar_plan(client, num_entries)?;
+        let rank_plan = scalar_plan(client, num_entries, size_of::<u32>())?;
         debug_assert_bindings(client, 3);
         // SAFETY: `b.transposed.cells`, `b.transposed.slots` and `ranks` all hold `num_entries`
         // u32s; the kernel accesses `i < num_entries`, and all writer ranks stay below `u32::MAX`.
@@ -462,7 +430,7 @@ pub(crate) fn build_writers(
         match &mut min_writer_rank {
             None => min_writer_rank = Some(block_min),
             Some(acc) => {
-                let min_plan = scalar_plan(client, num_local_dofs)?;
+                let min_plan = scalar_plan(client, num_local_dofs, size_of::<u32>())?;
                 debug_assert_bindings(client, 2);
                 // SAFETY: `acc` and `block_min` both hold `num_local_dofs` u32s; the kernel
                 // accesses `i < num_local_dofs`.
@@ -496,7 +464,7 @@ pub(crate) fn build_writers(
                 .expect("non-empty block implies min_writer_rank was computed");
             let owned_base = fit_u32(owned_offsets[idx])?;
             let ghost_base = fit_u32(total_owned_entries + ghost_offsets[idx])?;
-            let plan = scalar_plan(client, total_words)?;
+            let plan = scalar_plan(client, total_words, size_of::<u32>())?;
             debug_assert_bindings(client, 3);
             // SAFETY: `out` holds `total_words = num_cells * w_stride` u32s, `b.dofs.data` holds
             // at least `num_cells * dofs_stride` u32s with `dim <= dofs_stride`, and `min_ranks`

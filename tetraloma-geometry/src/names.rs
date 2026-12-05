@@ -6,7 +6,8 @@ use tetraloma_element::ElementError;
 use tetraloma_refcell::{NodeFamily, QuadratureType, RefCellError};
 use tetraloma_topology::GridError;
 
-// Dependency rule 7: workspace helper shared with tetraloma-function (docs/plans/M14.md, T1).
+// Dependency rule 7: workspace helper shared with tetraloma-function and tetraloma
+// (docs/plans/M14.md, T1; follow-up #229, M14 gate G9).
 /// The canonical name of a cell type in errors: its `CellType` variant name.
 ///
 /// Not part of the stable API; exposed for workspace crates that construct `GridError` values.
@@ -24,12 +25,8 @@ pub fn cell_name(cell: CellType) -> &'static str {
     }
 }
 
-// Dependency rule 7: workspace helper shared with tetraloma-function (docs/plans/M14.md, T1).
 /// The canonical name of a node family in errors.
-///
-/// Not part of the stable API; exposed for workspace crates that construct `GridError` values.
-#[doc(hidden)]
-pub fn node_family_name(family: NodeFamily) -> &'static str {
+fn node_family_name(family: NodeFamily) -> &'static str {
     match family {
         NodeFamily::Equispaced => "Equispaced",
         NodeFamily::Gll => "Gll",
@@ -48,6 +45,42 @@ fn quadrature_type_name(kind: QuadratureType) -> &'static str {
     }
 }
 
+// Dependency rule 7: workspace helper shared with tetraloma-function and tetraloma (M14 gate G9).
+/// Maps `RefCellError` variants that have a direct `GridError` counterpart
+/// (`UnsupportedNodeFamily`, `UnsupportedDegree`, `UnsupportedDerivativeOrder`,
+/// `UnsupportedQuadratureType` and `CellMismatch`), returning `None` for variants without one.
+///
+/// Not part of the stable API; exposed for workspace crates that construct `GridError` values.
+#[doc(hidden)]
+pub fn map_refcell_error(e: RefCellError) -> Option<GridError> {
+    match e {
+        RefCellError::UnsupportedNodeFamily { cell, family } => {
+            Some(GridError::UnsupportedNodeFamily {
+                cell: cell_name(cell),
+                family: node_family_name(family),
+            })
+        }
+        RefCellError::UnsupportedDegree { cell, degree } => Some(GridError::UnsupportedDegree {
+            cell: cell_name(cell),
+            degree,
+        }),
+        RefCellError::UnsupportedDerivativeOrder(n) => {
+            Some(GridError::UnsupportedDerivativeOrder(n))
+        }
+        RefCellError::UnsupportedQuadratureType { cell, kind } => {
+            Some(GridError::UnsupportedQuadratureType {
+                cell: cell_name(cell),
+                kind: quadrature_type_name(kind),
+            })
+        }
+        RefCellError::CellMismatch { expected, found } => Some(GridError::CellMismatch {
+            expected: cell_name(expected),
+            found: cell_name(found),
+        }),
+        _ => None,
+    }
+}
+
 /// `GridError` of an element tetraloma-refcell does not offer.
 ///
 /// # Panics
@@ -56,14 +89,9 @@ fn quadrature_type_name(kind: QuadratureType) -> &'static str {
 /// produce.
 pub(crate) fn element_error(e: RefCellError) -> GridError {
     match e {
-        RefCellError::UnsupportedNodeFamily { cell, family } => GridError::UnsupportedNodeFamily {
-            cell: cell_name(cell),
-            family: node_family_name(family),
-        },
-        RefCellError::UnsupportedDegree { cell, degree } => GridError::UnsupportedDegree {
-            cell: cell_name(cell),
-            degree,
-        },
+        RefCellError::UnsupportedNodeFamily { .. } | RefCellError::UnsupportedDegree { .. } => {
+            map_refcell_error(e).expect("mapped RefCellError variant")
+        }
         other => unreachable!("tetraloma-refcell returned {other}"),
     }
 }
@@ -75,16 +103,9 @@ pub(crate) fn element_error(e: RefCellError) -> GridError {
 /// On the other `RefCellError`s, which `quadrature_rule` never returns.
 pub(crate) fn quadrature_error(e: RefCellError) -> GridError {
     match e {
-        RefCellError::UnsupportedQuadratureType { cell, kind } => {
-            GridError::UnsupportedQuadratureType {
-                cell: cell_name(cell),
-                kind: quadrature_type_name(kind),
-            }
+        RefCellError::UnsupportedQuadratureType { .. } | RefCellError::UnsupportedDegree { .. } => {
+            map_refcell_error(e).expect("mapped RefCellError variant")
         }
-        RefCellError::UnsupportedDegree { cell, degree } => GridError::UnsupportedDegree {
-            cell: cell_name(cell),
-            degree,
-        },
         other => unreachable!("tetraloma-refcell returned {other}"),
     }
 }
@@ -112,8 +133,8 @@ pub(crate) fn element_get_error(e: ElementError) -> GridError {
 /// On errors that a valid element and a well-shaped point array never produce.
 pub(crate) fn element_tabulation_error(e: ElementError) -> GridError {
     match e {
-        ElementError::RefCell(RefCellError::UnsupportedDerivativeOrder(n)) => {
-            GridError::UnsupportedDerivativeOrder(n)
+        ElementError::RefCell(err @ RefCellError::UnsupportedDerivativeOrder(_)) => {
+            map_refcell_error(err).expect("mapped RefCellError variant")
         }
         other => unreachable!("tetraloma-element returned {other}"),
     }
@@ -236,5 +257,82 @@ mod tests {
                 degree: 0
             }
         ));
+    }
+
+    #[test]
+    fn map_refcell_error_maps_direct_variants_and_returns_none_otherwise() {
+        assert!(matches!(
+            map_refcell_error(RefCellError::UnsupportedNodeFamily {
+                cell: CellType::Pyramid,
+                family: NodeFamily::Gll,
+            }),
+            Some(GridError::UnsupportedNodeFamily {
+                cell: "Pyramid",
+                family: "Gll",
+            })
+        ));
+        assert!(matches!(
+            map_refcell_error(RefCellError::UnsupportedDegree {
+                cell: CellType::Prism,
+                degree: 0,
+            }),
+            Some(GridError::UnsupportedDegree {
+                cell: "Prism",
+                degree: 0,
+            })
+        ));
+        assert!(matches!(
+            map_refcell_error(RefCellError::UnsupportedDerivativeOrder(2)),
+            Some(GridError::UnsupportedDerivativeOrder(2))
+        ));
+        assert!(matches!(
+            map_refcell_error(RefCellError::UnsupportedQuadratureType {
+                cell: CellType::Pyramid,
+                kind: QuadratureType::Symmetric,
+            }),
+            Some(GridError::UnsupportedQuadratureType {
+                cell: "Pyramid",
+                kind: "Symmetric",
+            })
+        ));
+        assert!(matches!(
+            map_refcell_error(RefCellError::CellMismatch {
+                expected: CellType::Triangle,
+                found: CellType::Quadrilateral,
+            }),
+            Some(GridError::CellMismatch {
+                expected: "Triangle",
+                found: "Quadrilateral",
+            })
+        ));
+        for unmapped in [
+            RefCellError::Singular,
+            RefCellError::PointsShape { len: 3, tdim: 2 },
+            RefCellError::NotInFormat {
+                format: "Gmsh",
+                cell: CellType::Pyramid,
+                degree: 9,
+            },
+            RefCellError::InvalidSubEntity {
+                cell: CellType::Triangle,
+                dim: 1,
+                index: 3,
+            },
+            RefCellError::InvalidOrientationBits {
+                entity: CellType::Triangle,
+                bits: 3,
+            },
+            RefCellError::UnsymmetricRule {
+                entity: CellType::Triangle,
+            },
+            RefCellError::InvalidVertexPermutation {
+                cell: CellType::Quadrilateral,
+            },
+        ] {
+            assert!(
+                map_refcell_error(unmapped).is_none(),
+                "expected None for {unmapped:?}"
+            );
+        }
     }
 }

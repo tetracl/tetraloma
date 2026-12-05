@@ -5,14 +5,13 @@ use std::any::Any;
 use std::marker::PhantomData;
 
 use cubecl::prelude::*;
-use tetraloma_device::{
-    DeviceBuffer, FieldScalar, KernelKind, LaunchPlan, Real, debug_assert_bindings,
-};
+use tetraloma_device::{DeviceBuffer, FieldScalar, Real, debug_assert_bindings};
 use tetraloma_geometry::DeviceGrid;
 use tetraloma_parallel::{ReverseOp, Scatterer};
 use tetraloma_topology::{GridError, Result};
 
 use crate::FunctionSpace;
+use crate::util::{check_parts, fit_u32, scalar_plan};
 
 /// Zeroes `values[start .. start + count]` on the device with `+0.0`.
 #[cube(launch_unchecked)]
@@ -32,9 +31,7 @@ fn zero_tail_kernel<F: Float>(values: &mut [F], start: u32, count: u32, items_pe
 fn expected_len<G: DeviceGrid, T: FieldScalar<Real = G::F>>(
     space: &FunctionSpace<'_, G>,
 ) -> Result<usize> {
-    if T::PARTS != 1 && T::PARTS != 2 {
-        return Err(GridError::SpaceMismatch("parts must be 1 or 2"));
-    }
+    check_parts(T::PARTS)?;
     let width = space
         .block_size()
         .checked_mul(T::PARTS)
@@ -79,11 +76,11 @@ fn zero_ghosts<F: Real>(
             found: values.len(),
         });
     }
-    u32::try_from(end).map_err(|_| GridError::TooLarge)?;
-    let start_u32 = u32::try_from(start).map_err(|_| GridError::TooLarge)?;
-    let count_u32 = u32::try_from(count).map_err(|_| GridError::TooLarge)?;
+    fit_u32(end)?;
+    let start_u32 = fit_u32(start)?;
+    let count_u32 = fit_u32(count)?;
     let client = values.client();
-    let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, count, size_of::<F>(), 1, 1)?;
+    let plan = scalar_plan(client, count, size_of::<F>())?;
     debug_assert_bindings(client, 1);
     // SAFETY: `start + count == end == values.len() <= u32::MAX` and `values` is padded to
     // `VECTOR_PAD`; the kernel writes only `values[start + i]` for `i < count`, and `plan` is a

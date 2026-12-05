@@ -4516,7 +4516,6 @@ dependencies = [
  "bytemuck",
  "cubecl",
  "num-complex 0.4.6",
- "proptest",
  "tetraloma",
  "tetraloma-device",
  "tetraloma-dims",

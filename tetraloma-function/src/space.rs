@@ -5,9 +5,7 @@ use std::cell::OnceCell;
 use std::sync::Arc;
 
 use cubecl::prelude::*;
-use tetraloma_device::{
-    DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, debug_assert_bindings,
-};
+use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings};
 use tetraloma_dims::{CellType, Dim};
 use tetraloma_element::{Element, Family, Variant};
 use tetraloma_geometry::DeviceGrid;
@@ -19,6 +17,7 @@ use crate::dofmap::{SubEntityDimInput, build_continuous_block};
 use crate::family::{Continuity, ElementFamily, validate_space_args};
 use crate::numbering;
 use crate::transpose::{TransposedBlock, WriterBlockInput, build_transposed_block, build_writers};
+use crate::util::{check_parts, fit_u32, scalar_plan};
 
 /// Fills discontinuous cell-block DOF indices on the device from `owned_offset` (owned cells,
 /// `idx < owned_entries`) and `ghost_offset` (ghost cells, `idx >= owned_entries`).
@@ -53,17 +52,13 @@ fn build_dg_dofs(
     owned_offset: u32,
     ghost_offset: u32,
 ) -> Result<DeviceStrided<u32>> {
-    let stride = u32::try_from(dim).map_err(|_| GridError::TooLarge)?;
+    let stride = fit_u32(dim)?;
     let len = num_cells.checked_mul(dim).ok_or(GridError::TooLarge)?;
     let out = DeviceBuffer::<u32>::uninit(client, len)?;
     if len > 0 {
-        let n = u32::try_from(len).map_err(|_| GridError::TooLarge)?;
-        let owned_entries = num_owned
-            .checked_mul(dim)
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or(GridError::TooLarge)?;
-        let plan =
-            LaunchPlan::elementwise(client, KernelKind::Scalar, len, size_of::<u32>(), 1, 1)?;
+        let n = fit_u32(len)?;
+        let owned_entries = fit_u32(num_owned.checked_mul(dim).ok_or(GridError::TooLarge)?)?;
+        let plan = scalar_plan(client, len, size_of::<u32>())?;
         debug_assert_bindings(client, 1);
         // SAFETY: `out` holds `len` u32 words (padded to VECTOR_PAD); the kernel writes only
         // indices `i < len`, and `plan` is a scalar launch covering `len` items.
@@ -552,7 +547,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         let index_map = grid.node_index_map().clone();
 
         let validate = (|| -> Result<(ElementFamily, Vec<Arc<Element>>)> {
-            u32::try_from(index_map.num_local()).map_err(|_| GridError::TooLarge)?;
+            fit_u32(index_map.num_local())?;
             let mut degree_family: Option<(u32, NodeFamily)> = None;
             for (b, cb) in cell_blocks.iter().enumerate() {
                 let gb = grid.geometry_block(b);
@@ -817,10 +812,11 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     }
 
     pub(crate) fn scatterer(&self, parts: usize) -> Result<&Scatterer> {
-        let cell = match parts {
-            1 => &self.real_scatterer,
-            2 => &self.complex_scatterer,
-            _ => return Err(GridError::SpaceMismatch("parts must be 1 or 2")),
+        check_parts(parts)?;
+        let cell = if parts == 1 {
+            &self.real_scatterer
+        } else {
+            &self.complex_scatterer
         };
         if let Some(s) = cell.get() {
             return Ok(s);

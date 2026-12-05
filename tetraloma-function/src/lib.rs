@@ -38,7 +38,10 @@ mod kernels;
 mod numbering;
 mod space;
 mod transpose;
+mod util;
 
+#[doc(hidden)]
+pub use family::validate_family_cells;
 pub use family::{Continuity, ElementFamily};
 pub use function::GridFunction;
 pub use space::{DofMap, FunctionSpace};
