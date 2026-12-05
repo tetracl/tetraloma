@@ -119,8 +119,9 @@ and a tensor `block_shape`:
   the element family, continuity, block shape and created entity dimensions (agreeing errors across
   ranks), then exchanges only the per-block starting offsets once over a single neighbourhood
   exchange—there is no per-DOF communication. Global DOF numbers partition $[0, N)$ identically in
-  total count regardless of how many ranks the mesh is distributed over, with local counts up to
-  $2^{32} - 1$ per rank and global counts below $2^{63}$.
+  total count regardless of how many ranks the mesh is distributed over, with local DOF counts up
+  to $2^{32} - 1$ per rank, total local dofmap entries $\sum_b n_{\text{cells}, b} \cdot m_b$
+  below $2^{32} - 1$ per rank, and global counts below $2^{63}$.
 
 ```rust
 use tetraloma::prelude::*;
@@ -300,7 +301,8 @@ either real (`f32`, `f64`, with `T::PARTS = 1`) or complex (`num_complex::Comple
 
 - **Interleaved real storage.** Regardless of whether `T` is real or complex, coefficients live in
   one real [`DeviceBuffer`](../api/tetraloma/struct.DeviceBuffer.html) of length
-  `index_map().num_local() * block_size() * T::PARTS`, ordered as `[dof][component][part]` with
+  `index_map().num_local() * block_size() * T::PARTS` (at most $2^{32} - 1$ real scalars per rank,
+  otherwise `GridError::TooLarge`), ordered as `[dof][component][part]` with
   owned DOFs first and ghost DOFs after. `GridFunction::zeros(&space)` allocates a zero-initialised
   function on the device, `GridFunction::from_coefficients(&space, values)` wraps an existing device
   buffer (returning `GridError::LengthMismatch` if its length differs), and `coefficients()` /

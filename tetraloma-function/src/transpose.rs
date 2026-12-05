@@ -846,4 +846,68 @@ mod tests {
             check_space_transposed::<f64>(&client);
         }
     }
+
+    /// M14 gate G4: total rank dofmap entries `Σ num_cells * dim >= u32::MAX` returns `TooLarge`.
+    #[test]
+    fn build_writers_rejects_total_entries_at_u32_max() {
+        if usize::BITS <= u32::BITS {
+            return;
+        }
+        let client = test_client();
+        let chunk_cells = 1024_usize;
+        let dim = 1024_usize;
+        let chunk_entries = chunk_cells * dim; // 2^20 entries (~4 MiB per buffer)
+        let dofs_full = DeviceStrided {
+            data: DeviceBuffer::<u32>::uninit(&client, chunk_entries).unwrap(),
+            stride: dim as u32,
+        };
+        let tb_full = TransposedBlock {
+            offsets: DeviceBuffer::<u32>::zeros(&client, 2).unwrap(),
+            cells: DeviceBuffer::<u32>::uninit(&client, chunk_entries).unwrap(),
+            slots: DeviceBuffer::<u32>::uninit(&client, chunk_entries).unwrap(),
+        };
+        let full_block = WriterBlockInput {
+            dofs: &dofs_full,
+            transposed: &tb_full,
+            num_cells: chunk_cells,
+            num_owned_cells: chunk_cells,
+            dim,
+        };
+
+        // Exact boundary: 4095 * 2^20 + (2^20 - 1) == u32::MAX -> TooLarge (u32::MAX is reserved).
+        let rem_entries = chunk_entries - 1;
+        let dofs_rem = DeviceStrided {
+            data: DeviceBuffer::<u32>::uninit(&client, rem_entries).unwrap(),
+            stride: 1,
+        };
+        let tb_rem = TransposedBlock {
+            offsets: DeviceBuffer::<u32>::zeros(&client, 2).unwrap(),
+            cells: DeviceBuffer::<u32>::uninit(&client, rem_entries).unwrap(),
+            slots: DeviceBuffer::<u32>::uninit(&client, rem_entries).unwrap(),
+        };
+        let rem_block = WriterBlockInput {
+            dofs: &dofs_rem,
+            transposed: &tb_rem,
+            num_cells: rem_entries,
+            num_owned_cells: rem_entries,
+            dim: 1,
+        };
+
+        let mut at_max = vec![full_block; 4095];
+        at_max.push(rem_block);
+        assert_eq!(
+            at_max.iter().map(|b| b.num_cells * b.dim).sum::<usize>(),
+            u32::MAX as usize
+        );
+        assert!(matches!(
+            build_writers(&client, &at_max, 1, 1),
+            Err(GridError::TooLarge)
+        ));
+
+        let above_max = vec![full_block; 4096];
+        assert!(matches!(
+            build_writers(&client, &above_max, 1, 1),
+            Err(GridError::TooLarge)
+        ));
+    }
 }

@@ -54,10 +54,10 @@ fn build_dg_dofs(
 ) -> Result<DeviceStrided<u32>> {
     let stride = fit_u32(dim)?;
     let len = num_cells.checked_mul(dim).ok_or(GridError::TooLarge)?;
+    let n = fit_u32(len)?;
+    let owned_entries = fit_u32(num_owned.checked_mul(dim).ok_or(GridError::TooLarge)?)?;
     let out = DeviceBuffer::<u32>::uninit(client, len)?;
     if len > 0 {
-        let n = fit_u32(len)?;
-        let owned_entries = fit_u32(num_owned.checked_mul(dim).ok_or(GridError::TooLarge)?)?;
         let plan = scalar_plan(client, len, size_of::<u32>())?;
         debug_assert_bindings(client, 1);
         // SAFETY: `out` holds `len` u32 words (padded to VECTOR_PAD); the kernel writes only
@@ -301,8 +301,9 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     ///   types.
     /// - [`GridError::EntitiesNotCreated`] for the first required intermediate dimension `d`
     ///   missing from `grid`.
-    /// - [`GridError::TooLarge`] if the local DOF count exceeds `u32::MAX` or the global count
-    ///   reaches `2⁶³`.
+    /// - [`GridError::TooLarge`] if the local DOF count exceeds `u32::MAX`, the total local
+    ///   dofmap entries across all cell blocks (`Σ num_cells · element.dim()`) reaches
+    ///   `u32::MAX`, or the global count reaches `2⁶³`.
     /// - Communication and device allocation errors.
     ///
     /// # Example
@@ -519,7 +520,9 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     ///   family, or if a geometry block does not match its cell block or coordinate element.
     /// - [`GridError::UnsupportedElement`] if a geometry block's coordinate element is outside the
     ///   supported Lagrange table.
-    /// - [`GridError::TooLarge`] if the local node count exceeds `u32::MAX`.
+    /// - [`GridError::TooLarge`] if the local node count exceeds `u32::MAX` or the total local
+    ///   dofmap entries across all cell blocks (`Σ num_cells · element.dim()`) reaches
+    ///   `u32::MAX`.
     /// - Communication and device allocation errors.
     ///
     /// # Example
@@ -892,5 +895,31 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     /// [Building a function space]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#building-a-function-space
     pub fn num_global_dofs(&self) -> u64 {
         self.index_map.size_global() as u64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tetraloma_testing::test_client;
+    use tetraloma_topology::GridError;
+
+    use super::build_dg_dofs;
+
+    /// M14 gate G4: discontinuous dofmap entry count `num_cells * dim > u32::MAX` returns
+    /// `TooLarge` before attempting a device allocation.
+    #[test]
+    fn build_dg_dofs_rejects_entries_above_u32_max() {
+        if usize::BITS <= u32::BITS {
+            return;
+        }
+        let client = test_client();
+        assert!(matches!(
+            build_dg_dofs(&client, (u32::MAX as usize) + 1, 0, 1, 0, 0),
+            Err(GridError::TooLarge)
+        ));
+        assert!(matches!(
+            build_dg_dofs(&client, (1_usize << 31) + 1, 0, 2, 0, 0),
+            Err(GridError::TooLarge)
+        ));
     }
 }

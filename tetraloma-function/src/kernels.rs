@@ -304,13 +304,13 @@ pub(crate) fn gather_to_evector<G: DeviceGrid>(
     let expected_l_len = num_local_dofs
         .checked_mul(width)
         .ok_or(GridError::TooLarge)?;
+    fit_u32(expected_l_len)?;
     if l_vec.len() != expected_l_len {
         return Err(GridError::LengthMismatch {
             expected: expected_l_len,
             found: l_vec.len(),
         });
     }
-    fit_u32(expected_l_len)?;
     let width_u32 = fit_u32(width)?;
     let last_dof = fit_u32(num_local_dofs)?.saturating_sub(1);
 
