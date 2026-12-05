@@ -88,8 +88,8 @@ scalar has one part, and each complex scalar is laid out as a consecutive `[re, 
 host slice `&[T]` reinterprets directly as `&[T::Real]` via `bytemuck::Pod`.
 [`GridFunction`](../api/tetraloma/struct.GridFunction.html) stores its coefficient vector in this
 interleaved real `[dof][component][part]` layout so real and complex functions share the same real
-`DeviceBuffer<T::Real>` storage and halo-exchange scatterers rather than relying on native complex
-device types (see
+`DeviceBuffer<T::Real>` storage and the same `Scatterer` halo exchange (with scatter block size
+`block_size * PARTS`) rather than relying on native complex device types (see
 [Grid functions and halo exchange](../fem/function-spaces.md#grid-functions-and-halo-exchange)).
 
 ## Tolerances

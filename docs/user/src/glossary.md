@@ -664,6 +664,6 @@ See [AnyMesh](concepts/typed-dimensions.md#anymesh) and
 
 Writer bit
 : A bit in `DofMap::writers` marking the unique `(block, cell, slot)` entry on an owned cell that
-writes each owned shared degree of freedom during cell-based operations such as interpolation,
-avoiding atomics and data races.
+writes each owned degree of freedom (shared or not) during cell-based operations such as
+interpolation, avoiding atomics and data races.
 See [Dofmaps and writer bits](fem/function-spaces.md#dofmaps-and-writer-bits).

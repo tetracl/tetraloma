@@ -32,6 +32,9 @@ fn zero_tail_kernel<F: Float>(values: &mut [F], start: u32, count: u32, items_pe
 fn expected_len<G: DeviceGrid, T: FieldScalar<Real = G::F>>(
     space: &FunctionSpace<'_, G>,
 ) -> Result<usize> {
+    if T::PARTS != 1 && T::PARTS != 2 {
+        return Err(GridError::SpaceMismatch("parts must be 1 or 2"));
+    }
     let width = space
         .block_size()
         .checked_mul(T::PARTS)
@@ -144,8 +147,9 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     ///
     /// # Errors
     ///
-    /// Returns [`GridError::TooLarge`] if the coefficient count overflows `usize`, or a device
-    /// allocation error such as [`GridError::AllocationTooLarge`].
+    /// Returns [`GridError::SpaceMismatch`] if `T::PARTS` is not `1` or `2`,
+    /// [`GridError::TooLarge`] if the coefficient count overflows `usize`, or a device allocation
+    /// error such as [`GridError::AllocationTooLarge`].
     ///
     /// # Example
     ///
@@ -174,14 +178,15 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     }
 
     // Design: section 29, Listing F2.
-    /// Wraps an existing device coefficient buffer `values` laid out as `[dof][component][part]`
-    /// (owned DOFs followed by ghost DOFs).
+    /// Wraps an existing device coefficient buffer `values` on the space's device, laid out as
+    /// `[dof][component][part]` (owned DOFs followed by ghost DOFs).
     ///
     /// See [Grid functions and halo exchange].
     ///
     /// # Errors
     ///
-    /// Returns [`GridError::LengthMismatch`] if `values.len()` does not equal
+    /// Returns [`GridError::SpaceMismatch`] if `T::PARTS` is not `1` or `2`,
+    /// [`GridError::LengthMismatch`] if `values.len()` does not equal
     /// `space.index_map().num_local() * space.block_size() * T::PARTS`, or
     /// [`GridError::TooLarge`] if that product overflows `usize`.
     ///
@@ -311,7 +316,8 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     /// # Errors
     ///
     /// Returns [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
-    /// [`coefficients_mut`](Self::coefficients_mut), or a communication or device error.
+    /// [`coefficients_mut`](Self::coefficients_mut), [`GridError::SpaceMismatch`] if `T::PARTS` is
+    /// not `1` or `2`, or a communication or device error.
     ///
     /// # Example
     ///
@@ -349,7 +355,9 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     /// # Errors
     ///
     /// Returns [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
-    /// [`coefficients_mut`](Self::coefficients_mut), or a communication or device error.
+    /// [`coefficients_mut`](Self::coefficients_mut), [`GridError::SpaceMismatch`] if `T::PARTS` is
+    /// not `1` or `2`, [`GridError::UnsupportedPrecision`] if `G::F` is not `f32` or `f64` (or is
+    /// unsupported by the device), or a communication or device error.
     ///
     /// # Example
     ///
@@ -558,6 +566,8 @@ mod tests {
                     assert_eq!(fwd_re[br + 1].widen(), F::narrow(2.0 * gf).widen());
                     assert_eq!(fwd_cx[bc].widen(), F::narrow(gf + 1.0).widen());
                     assert_eq!(fwd_cx[bc + 1].widen(), F::narrow(-(gf + 0.5)).widen());
+                    assert_eq!(fwd_cx[bc + 2].widen(), F::narrow(2.0 * gf + 3.0).widen());
+                    assert_eq!(fwd_cx[bc + 3].widen(), F::narrow(0.25 * gf - 1.0).widen());
                 }
 
                 // Accumulate twice: first adds ghosts and zeroes them strictly to +0.0; second is a no-op.
