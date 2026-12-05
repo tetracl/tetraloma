@@ -762,3 +762,126 @@ fn geometry_space_edge_cases_and_multirank_writers() {
         check_geom_edge_cases_and_writers::<f64>();
     }
 }
+
+fn check_tagged_space<
+    F: Real + tetraloma_function::FieldScalar<Real = F>,
+    TD: TopoDim + EmbeddedIn<GD>,
+    GD: Dim,
+    C: Comm,
+>(
+    mesh: &Mesh<F, TD, GD, C>,
+    family: ElementFamily,
+    serial_dofs: u64,
+) -> (i64, i64) {
+    let sp = FunctionSpace::new(mesh, family, Continuity::Continuous, &[]).unwrap();
+    assert_eq!(sp.num_global_dofs(), serial_dofs);
+    verify_writers_owned_first(mesh, &sp);
+    let im = sp.index_map();
+    let (owned, local, (begin, end)) = (im.num_owned(), im.num_local(), im.owned_range());
+    let mut vals: Vec<F> = (0..owned)
+        .map(|i| F::narrow((begin + i as i64 + 1) as f64))
+        .collect();
+    vals.resize(local, F::narrow(-1.0));
+    let buf = tetraloma::DeviceBuffer::from_host(mesh.client(), &vals).unwrap();
+    let mut gf = tetraloma_function::GridFunction::<_, F>::from_coefficients(&sp, buf).unwrap();
+    gf.update_ghosts().unwrap();
+    let fwd = gf.coefficients().to_host().unwrap();
+    for (g, &gid) in im.ghosts().iter().enumerate() {
+        assert_eq!(fwd[owned + g].widen(), F::narrow((gid + 1) as f64).widen());
+    }
+    gf.accumulate_ghosts().unwrap();
+    let acc = gf.coefficients().to_host().unwrap();
+    assert!(acc[owned..].iter().all(|v| v.widen().to_bits() == 0));
+    (begin, end)
+}
+
+fn check_tagged_multirank<F: Real + tetraloma_function::FieldScalar<Real = F>>() {
+    let n1_2 = ef(Family::N1curl, 2, Variant::Legendre, None);
+    let rt_1 = ef(Family::RaviartThomas, 1, Variant::Legendre, None);
+    let (tri_host, tet_host) = (
+        square_box(Cell2::Triangle, 3, 1),
+        cube_box(Cell3::Tetrahedron, 2, 1),
+    );
+    let mut tri_ser: Mesh<F, D2, D2> = tri_host.build(&test_client()).unwrap();
+    tri_ser.create_entities(1).unwrap();
+    let mut tet_ser: Mesh<F, D3, D3> = tet_host.build(&test_client()).unwrap();
+    tet_ser.create_entities(1).unwrap();
+    tet_ser.create_entities(2).unwrap();
+    let count_2d = |f| {
+        FunctionSpace::new(&tri_ser, f, Continuity::Continuous, &[])
+            .unwrap()
+            .num_global_dofs()
+    };
+    let count_3d = |f| {
+        FunctionSpace::new(&tet_ser, f, Continuity::Continuous, &[])
+            .unwrap()
+            .num_global_dofs()
+    };
+    let (tri_p2_n, tri_n1_n) = (count_2d(lag(2)), count_2d(n1_2));
+    let (tet_rt_n, tet_p3_n) = (count_3d(rt_1), count_3d(lag(3)));
+
+    for n_ranks in [2, 3] {
+        let ranges = ThreadComm::run(n_ranks, |comm| {
+            let c = test_client();
+            // 2D tagged mesh: `build_on` pre-creates tagged boundary edges (d = 1).
+            let tri = tri_host
+                .chunk(comm.rank(), comm.size())
+                .builder::<F, D2, D2>(&c)
+                .unwrap()
+                .ghosts(GhostMode::SharedFacet)
+                .build_on(comm.clone())
+                .unwrap();
+            assert!(tri.entity_blocks(1).is_ok());
+            let r_p2 = check_tagged_space(&tri, lag(2), tri_p2_n);
+            let _ = check_tagged_space(&tri, n1_2, tri_n1_n);
+
+            // 3D tagged mesh: `build_on` pre-creates tagged boundary faces (d = 2), not edges (d = 1).
+            let mut tet = tet_host
+                .chunk(comm.rank(), comm.size())
+                .builder::<F, D3, D3>(&c)
+                .unwrap()
+                .ghosts(GhostMode::SharedFacet)
+                .build_on(comm)
+                .unwrap();
+            assert!(tet.entity_blocks(2).is_ok());
+            assert!(matches!(
+                tet.entity_blocks(1),
+                Err(GridError::EntitiesNotCreated(1))
+            ));
+            let r_rt = check_tagged_space(&tet, rt_1, tet_rt_n);
+            assert!(matches!(
+                FunctionSpace::new(&tet, lag(3), Continuity::Continuous, &[]),
+                Err(GridError::EntitiesNotCreated(1))
+            ));
+            tet.create_entities_for(&lag(3), Continuity::Continuous)
+                .unwrap();
+            let r_p3 = check_tagged_space(&tet, lag(3), tet_p3_n);
+            [r_p2, r_rt, r_p3]
+        });
+        for (idx, want) in [tri_p2_n, tet_rt_n, tet_p3_n].into_iter().enumerate() {
+            let end = ranges.iter().fold(0i64, |cur, r| {
+                assert_eq!(r[idx].0, cur);
+                r[idx].1
+            });
+            assert_eq!(end as u64, want);
+        }
+    }
+}
+
+/// M14 gate G15: multi-rank `FunctionSpace` construction on meshes that retain boundary physical
+/// tags (so `build_on` pre-creates tagged facets), run on backends unaffected by C26.
+#[test]
+fn multirank_tagged_mesh_preserves_precreated_facets() {
+    // Skip wgpu/Vulkan while C26 (docs/cubecl-upstream.md) remains open: keeping boundary
+    // physical tags triggers Stage 10 `release_pools` across concurrent `ThreadComm` streams.
+    if matches!(
+        std::env::var(tetraloma_testing::TEST_DEVICE_VAR).as_deref(),
+        Ok("vulkan" | "wgpu")
+    ) {
+        return;
+    }
+    check_tagged_multirank::<f32>();
+    if tetraloma_testing::supports::<f64>(&test_client()) {
+        check_tagged_multirank::<f64>();
+    }
+}

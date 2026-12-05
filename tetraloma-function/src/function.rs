@@ -604,85 +604,6 @@ mod tests {
         }
     }
 
-    struct StubGrid<GD: tetraloma::Dim> {
-        client: Client,
-        nodes: DeviceBuffer<f32>,
-        origin_ids: DeviceBuffer<u32>,
-        node_map: tetraloma_parallel::IndexMap,
-        _gd: std::marker::PhantomData<GD>,
-    }
-
-    impl<GD: tetraloma::Dim> StubGrid<GD> {
-        fn with_nodes(client: Client, num_nodes: usize) -> Self {
-            Self {
-                nodes: DeviceBuffer::<f32>::uninit(&client, 0).unwrap(),
-                origin_ids: DeviceBuffer::<u32>::uninit(&client, 0).unwrap(),
-                node_map: tetraloma_parallel::IndexMap::new(&tetraloma_parallel::Serial, num_nodes)
-                    .unwrap(),
-                client,
-                _gd: std::marker::PhantomData,
-            }
-        }
-    }
-
-    impl<GD: tetraloma::Dim> tetraloma_geometry::DeviceGrid for StubGrid<GD>
-    where
-        tetraloma::D1: tetraloma::EmbeddedIn<GD>,
-    {
-        type F = f32;
-        type TD = tetraloma::D1;
-        type GD = GD;
-
-        fn client(&self) -> &Client {
-            &self.client
-        }
-        fn comm(&self) -> &dyn CommDyn {
-            &tetraloma_parallel::Serial
-        }
-        fn cell_blocks(&self) -> &[tetraloma_topology::CellBlock<Self::TD>] {
-            &[]
-        }
-        fn geometry_block(&self, _b: usize) -> &tetraloma_geometry::GeometryBlock<Self::TD> {
-            unreachable!("StubGrid has zero cell blocks")
-        }
-        fn nodes(&self) -> &DeviceBuffer<Self::F> {
-            &self.nodes
-        }
-        fn origin(&self) -> <Self::GD as tetraloma::Dim>::Array<f64> {
-            Default::default()
-        }
-        fn evector(
-            &self,
-            _b: usize,
-        ) -> tetraloma_topology::Result<&tetraloma_geometry::EVector<f32>> {
-            unreachable!("StubGrid has zero cell blocks")
-        }
-        fn node_index_map(&self) -> &tetraloma_parallel::IndexMap {
-            &self.node_map
-        }
-        fn vertex_index_map(&self) -> &tetraloma_parallel::IndexMap {
-            &self.node_map
-        }
-        fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
-            &self.origin_ids
-        }
-        fn entity_blocks(
-            &self,
-            dim: usize,
-        ) -> tetraloma_topology::Result<&[tetraloma_topology::EntityBlock]> {
-            Err(GridError::EntitiesNotCreated(dim))
-        }
-        fn connectivity(
-            &self,
-            key: tetraloma_topology::ConnKey,
-        ) -> tetraloma_topology::Result<&tetraloma_topology::Connectivity> {
-            Err(GridError::ConnectivityNotCreated(key))
-        }
-        fn permutation_info(&self, _b: usize) -> Option<&DeviceBuffer<u32>> {
-            None
-        }
-    }
-
     /// M14 gate G4: coefficient-vector length `num_local * block_size * PARTS > u32::MAX`
     /// returns `TooLarge` across `GridFunction`, `Scatterer`, `zero_ghosts` and E-vector kernels.
     #[test]
@@ -691,61 +612,54 @@ mod tests {
             return;
         }
         let client = test_client();
-        let half_plus_one = (u32::MAX as usize / 2) + 1; // 2^31: fits u32, * 2 == 2^32 > u32::MAX
+        let half_plus_one = (u32::MAX as usize / 2) + 1;
+        let big_map = || {
+            tetraloma_parallel::IndexMap::new(&tetraloma_parallel::Serial, half_plus_one).unwrap()
+        };
+        let empty_mesh: PlanarMesh<f32> = MeshBuilder::new(&client).build().unwrap();
+        let sp_vec = FunctionSpace::new(&empty_mesh, p1(), Continuity::Continuous, &[2])
+            .unwrap()
+            .with_test_index_map(big_map());
+        let sp_sca = FunctionSpace::new(&empty_mesh, p1(), Continuity::Continuous, &[])
+            .unwrap()
+            .with_test_index_map(big_map());
+        let mut empty = DeviceBuffer::<f32>::uninit(&client, 0).unwrap();
 
-        // Real blocked space: block_size = 2, PARTS = 1 -> num_local * 2 > u32::MAX.
-        let grid_d2 = StubGrid::<D2>::with_nodes(client.clone(), half_plus_one);
-        let sp_d2 = FunctionSpace::geometry(&grid_d2).unwrap();
-        assert_eq!(
-            (sp_d2.index_map().num_local(), sp_d2.block_size()),
-            (half_plus_one, 2)
-        );
         assert!(matches!(
-            GridFunction::<_, f32>::zeros(&sp_d2),
+            GridFunction::<_, f32>::zeros(&sp_vec),
             Err(GridError::TooLarge)
         ));
         assert!(matches!(
             GridFunction::<_, f32>::from_coefficients(
-                &sp_d2,
+                &sp_vec,
                 DeviceBuffer::<f32>::uninit(&client, 0).unwrap()
             ),
             Err(GridError::TooLarge)
         ));
-        assert!(matches!(sp_d2.scatterer(1), Err(GridError::TooLarge)));
-
-        // Complex scalar space: block_size = 1, PARTS = 2 -> num_local * 2 > u32::MAX.
-        let grid_d1 = StubGrid::<tetraloma::D1>::with_nodes(client.clone(), half_plus_one);
-        let sp_d1 = FunctionSpace::geometry(&grid_d1).unwrap();
-        assert_eq!(
-            (sp_d1.index_map().num_local(), sp_d1.block_size()),
-            (half_plus_one, 1)
-        );
+        assert!(matches!(sp_vec.scatterer(1), Err(GridError::TooLarge)));
         assert!(matches!(
-            GridFunction::<_, Complex<f32>>::zeros(&sp_d1),
+            GridFunction::<_, Complex<f32>>::zeros(&sp_sca),
             Err(GridError::TooLarge)
         ));
         assert!(matches!(
             GridFunction::<_, Complex<f32>>::from_coefficients(
-                &sp_d1,
+                &sp_sca,
                 DeviceBuffer::<f32>::uninit(&client, 0).unwrap()
             ),
             Err(GridError::TooLarge)
         ));
-        assert!(matches!(sp_d1.scatterer(2), Err(GridError::TooLarge)));
-
-        // Internal kernels and ghost zeroing enforce the same u32::MAX limit.
-        let mut empty = DeviceBuffer::<f32>::uninit(&client, 0).unwrap();
+        assert!(matches!(sp_sca.scatterer(2), Err(GridError::TooLarge)));
         assert!(matches!(
             super::zero_ghosts(&mut empty, half_plus_one, 1, 2),
             Err(GridError::TooLarge)
         ));
         assert!(matches!(
-            crate::kernels::gather_to_evector(&sp_d2, &empty, 1),
+            crate::kernels::gather_to_evector(&sp_vec, &empty, 1),
             Err(GridError::TooLarge)
         ));
         assert!(matches!(
             crate::kernels::accumulate_from_evector(
-                &sp_d2,
+                &sp_vec,
                 &crate::kernels::FunctionEVector { blocks: vec![] },
                 1
             ),

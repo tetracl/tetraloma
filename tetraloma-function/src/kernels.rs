@@ -1058,9 +1058,10 @@ mod tests {
         }
     }
 
-    fn check_chunks_bitwise<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
+    fn check_chunks_bitwise_n<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
         space: &FunctionSpace<'_, Mesh<F, TD, GD>>,
         parts: usize,
+        expected_chunks: usize,
         what: &str,
     ) {
         let (client, bs, nb) = (
@@ -1089,8 +1090,8 @@ mod tests {
         let mut seven_e =
             with_properties(props, || gather_to_evector(space, &u_dev, parts).unwrap());
         assert!(
-            seven_e.blocks.iter().all(|c| c.len() == 7),
-            "{what}: expected 7 chunks"
+            seven_e.blocks.iter().all(|c| c.len() == expected_chunks),
+            "{what}: expected {expected_chunks} chunks"
         );
 
         let cmp = |a: &[F], b: &[F], ctx: &str| {
@@ -1128,6 +1129,14 @@ mod tests {
             .to_host()
             .unwrap();
         cmp(&sev_v, &one_v, what);
+    }
+
+    fn check_chunks_bitwise<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
+        space: &FunctionSpace<'_, Mesh<F, TD, GD>>,
+        parts: usize,
+        what: &str,
+    ) {
+        check_chunks_bitwise_n(space, parts, 7, what);
     }
 
     fn run_a11<F: Real>(client: &Client) {
@@ -1674,69 +1683,65 @@ mod tests {
     #[test]
     fn narrow_segments_matches_partition_point() {
         let client = test_client();
-        let mut offsets = vec![0u32];
-        let mut cells = Vec::<u32>::new();
-        let mut push_seg = |seg: &[u32]| {
+        let (mut offsets, mut cells) = (vec![0u32], Vec::<u32>::new());
+        let mut push = |seg: &[u32]| {
             cells.extend_from_slice(seg);
             offsets.push(cells.len() as u32);
         };
-        // Crafted edge segments: empty, singleton, pairs, gaps, duplicates at boundaries, and
-        // power-of-2 / non-power-of-2 lengths up to 65.
-        push_seg(&[]);
-        push_seg(&[0]);
-        push_seg(&[5]);
-        push_seg(&[12]);
-        push_seg(&[1, 10]);
-        push_seg(&[4, 4]);
-        push_seg(&[4, 7]);
-        push_seg(&[0, 1, 10, 11]);
-        push_seg(&[0, 2, 2, 2, 5, 5, 8]);
-        push_seg(&[2, 2, 2, 2, 2]);
-        for len in [3usize, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65] {
-            let seg: Vec<u32> = (0..len).map(|i| ((i * 3) / 4) as u32).collect();
-            push_seg(&seg);
+        for seg in [
+            &[][..],
+            &[0],
+            &[5],
+            &[12],
+            &[1, 10],
+            &[4, 4],
+            &[4, 7],
+            &[0, 1, 10, 11],
+            &[0, 2, 2, 2, 5, 5, 8],
+            &[2, 2, 2, 2, 2],
+        ] {
+            push(seg);
         }
-
-        let num_dofs = offsets.len() - 1;
-        let last_entry = (cells.len() - 1) as u32;
+        for len in [3usize, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65] {
+            push(&(0..len).map(|i| ((i * 3) / 4) as u32).collect::<Vec<_>>());
+        }
+        let (num_dofs, last_entry) = (offsets.len() - 1, (cells.len() - 1) as u32);
         let off_dev = DeviceBuffer::from_host(&client, &offsets).unwrap();
         let cells_dev = DeviceBuffer::from_host(&client, &cells).unwrap();
         let sizes = vector_sizes(&client, size_of::<u32>());
 
-        for (first_cell, end_cell) in [(0u32, 1u32), (2, 5), (4, 7), (5, 8), (8, 12), (0, 64)] {
+        for (fc, ec) in [(0u32, 1u32), (2, 5), (4, 7), (5, 8), (8, 12), (0, 64)] {
             for &n in &sizes {
                 let padded = num_dofs.next_multiple_of(VECTOR_PAD);
-                let num_vectors = padded / n;
+                let num_vecs = padded / n;
                 let out_lo = DeviceBuffer::<u32>::zeros(&client, padded).unwrap();
                 let out_len = DeviceBuffer::<u32>::zeros(&client, padded).unwrap();
-                let out_max = DeviceBuffer::<u32>::zeros(&client, num_vectors).unwrap();
-                let cube_dim = cubecl::prelude::CubeDim::new_1d(64);
-                let cube_count =
-                    cubecl::prelude::CubeCount::new_1d(num_vectors.div_ceil(64) as u32);
-                // SAFETY: `out_lo`/`out_len` hold `padded = num_vectors * n` u32s, `out_max` holds
-                // `num_vectors` u32s, `off_dev` holds `num_dofs + 1` u32s, and `cells_dev` holds
-                // `last_entry + 1` u32s.
+                let out_max = DeviceBuffer::<u32>::zeros(&client, num_vecs).unwrap();
+                // SAFETY: output lengths match `padded = num_vecs * n` and `num_vecs`; `off_dev`
+                // has `num_dofs + 1` u32s and `cells_dev` has `last_entry + 1` u32s.
                 unsafe {
                     super::narrow_segments_probe_kernel::launch_unchecked(
                         &client,
-                        cube_count,
-                        cube_dim,
+                        cubecl::prelude::CubeCount::new_1d(num_vecs.div_ceil(64) as u32),
+                        cubecl::prelude::CubeDim::new_1d(64),
                         n,
                         off_dev.arg(),
                         cells_dev.arg(),
                         out_lo.vector_arg(n),
                         out_len.vector_arg(n),
                         out_max.arg(),
-                        first_cell,
-                        end_cell,
+                        fc,
+                        ec,
                         num_dofs as u32,
                         last_entry,
-                        num_vectors as u32,
+                        num_vecs as u32,
                     );
                 }
-                let got_lo = out_lo.to_host().unwrap();
-                let got_len = out_len.to_host().unwrap();
-                let got_max = out_max.to_host().unwrap();
+                let (got_lo, got_len, got_max) = (
+                    out_lo.to_host().unwrap(),
+                    out_len.to_host().unwrap(),
+                    out_max.to_host().unwrap(),
+                );
                 for (v, &got_v_max) in got_max.iter().enumerate() {
                     let mut want_max = 0u32;
                     for lane in 0..n {
@@ -1746,136 +1751,65 @@ mod tests {
                         }
                         let (lo, hi) = (offsets[d] as usize, offsets[d + 1] as usize);
                         let seg = &cells[lo..hi];
-                        let want_lo = lo + seg.partition_point(|&c| c < first_cell);
-                        let want_hi = lo + seg.partition_point(|&c| c < end_cell);
-                        let want_len = (want_hi - want_lo) as u32;
-                        assert_eq!(
-                            got_len[d], want_len,
-                            "chunk [{first_cell}, {end_cell}) N={n} dof={d}: len"
-                        );
+                        let want_lo = lo + seg.partition_point(|&c| c < fc);
+                        let want_len = (lo + seg.partition_point(|&c| c < ec) - want_lo) as u32;
+                        assert_eq!(got_len[d], want_len, "[{fc},{ec}) N={n} dof={d}");
                         if want_len > 0 {
-                            assert_eq!(
-                                got_lo[d], want_lo as u32,
-                                "chunk [{first_cell}, {end_cell}) N={n} dof={d}: lo"
-                            );
+                            assert_eq!(got_lo[d], want_lo as u32, "[{fc},{ec}) N={n} dof={d}");
                         }
                         want_max = want_max.max(want_len);
                     }
-                    assert_eq!(
-                        got_v_max, want_max,
-                        "chunk [{first_cell}, {end_cell}) N={n} vec={v}: max_len"
-                    );
+                    assert_eq!(got_v_max, want_max, "[{fc},{ec}) N={n} vec={v}");
                 }
             }
         }
     }
 
     fn check_chunk_narrowing_regimes<F: Real>(client: &Client) {
-        let eq = Variant::Nodal(NodeFamily::Equispaced);
+        let p2 = ef(Family::Lagrange, 2, Variant::Nodal(NodeFamily::Equispaced));
         let mut tri: Mesh<F, D2, D2> =
             with_permuted_vertices(&square_box(Cell2::Triangle, 10, 1), 77)
                 .build(client)
                 .unwrap();
         tri.create_entities(1).unwrap();
-        let sp_scalar = FunctionSpace::new(
-            &tri,
-            ef(Family::Lagrange, 2, eq),
-            Continuity::Continuous,
-            &[],
-        )
-        .unwrap();
-        let sp_vec = FunctionSpace::new(
-            &tri,
-            ef(Family::Lagrange, 2, eq),
-            Continuity::Continuous,
-            &[3],
-        )
-        .unwrap();
-        let tb = sp_vec.transposed(0);
-        let offsets = tb.offsets.to_host().unwrap();
-        let cells = tb.cells.to_host().unwrap();
+        let sp_s = FunctionSpace::new(&tri, p2, Continuity::Continuous, &[]).unwrap();
+        let sp_v = FunctionSpace::new(&tri, p2, Continuity::Continuous, &[3]).unwrap();
+        let (offsets, cells) = (
+            sp_v.transposed(0).offsets.to_host().unwrap(),
+            sp_v.transposed(0).cells.to_host().unwrap(),
+        );
         let num_cells = tri.cell_blocks()[0].index_map.num_local();
-        let (mut before, mut after, mut inside) = (false, false, false);
-        let (mut str_lo, mut str_hi, mut str_both_hit, mut str_both_gap) =
-            (false, false, false, false);
-        let mut fc = 0usize;
-        while fc < num_cells {
+        let mut seen = [false; 7];
+        for fc in (0..num_cells).step_by(VECTOR_PAD) {
             let ec = (fc + VECTOR_PAD).min(num_cells);
             for w in offsets.windows(2) {
                 let seg = &cells[w[0] as usize..w[1] as usize];
-                if seg.is_empty() {
-                    continue;
-                }
-                let (c0, c1) = (seg[0] as usize, *seg.last().unwrap() as usize);
-                if c1 < fc {
-                    before = true;
-                } else if c0 >= ec {
-                    after = true;
-                } else if c0 >= fc && c1 < ec {
-                    inside = true;
-                } else if c0 < fc && c1 < ec {
-                    str_lo = true;
-                } else if c0 >= fc && c1 >= ec {
-                    str_hi = true;
-                } else if seg.iter().any(|&c| (fc..ec).contains(&(c as usize))) {
-                    str_both_hit = true;
-                } else {
-                    str_both_gap = true;
+                if let (Some(&c0), Some(&c1)) = (seg.first(), seg.last()) {
+                    let (c0, c1) = (c0 as usize, c1 as usize);
+                    let idx = if c1 < fc {
+                        0
+                    } else if c0 >= ec {
+                        1
+                    } else if c0 >= fc && c1 < ec {
+                        2
+                    } else if c0 < fc && c1 < ec {
+                        3
+                    } else if c0 >= fc {
+                        4
+                    } else if seg.iter().any(|&c| (fc..ec).contains(&(c as usize))) {
+                        5
+                    } else {
+                        6
+                    };
+                    seen[idx] = true;
                 }
             }
-            fc = ec;
         }
-        assert!(
-            before && after && inside && str_lo && str_hi && str_both_hit && str_both_gap,
-            "expected all 7 narrowing regimes: {:?}",
-            (
-                before,
-                after,
-                inside,
-                str_lo,
-                str_hi,
-                str_both_hit,
-                str_both_gap
-            )
-        );
+        assert!(seen.iter().all(|&s| s), "regimes: {seen:?}");
 
-        // Compare 1-chunk vs 16-cell multi-chunk accumulation (scalar-width and strided).
-        for (sp, lbl) in [(&sp_scalar, "scalar"), (&sp_vec, "vec3")] {
-            let bs = sp.block_size();
-            let dim = sp.dofmap(0).element.dim();
+        for (sp, lbl) in [(&sp_s, "narrow_scalar"), (&sp_v, "narrow_vec3")] {
             for parts in [1, 2] {
-                let u_dev =
-                    DeviceBuffer::<F>::zeros(client, sp.index_map().num_local() * bs * parts)
-                        .unwrap();
-                let mut one_e = gather_to_evector(sp, &u_dev, parts).unwrap();
-                let mut props = client.properties().clone();
-                props.memory.max_page_size =
-                    (VECTOR_PAD * dim * bs * parts * size_of::<F>()) as u64;
-                let mut multi_e =
-                    with_properties(props, || gather_to_evector(sp, &u_dev, parts).unwrap());
-                assert_eq!(one_e.blocks[0].len(), 1);
-                assert!(multi_e.blocks[0].len() > 10);
-                for ch in &mut one_e.blocks[0] {
-                    fill_chunk_varying(ch, 0, dim, bs, parts);
-                }
-                for ch in &mut multi_e.blocks[0] {
-                    fill_chunk_varying(ch, 0, dim, bs, parts);
-                }
-                let one = accumulate_from_evector(sp, &one_e, parts)
-                    .unwrap()
-                    .to_host()
-                    .unwrap();
-                let multi = accumulate_from_evector(sp, &multi_e, parts)
-                    .unwrap()
-                    .to_host()
-                    .unwrap();
-                for (i, (a, b)) in one.iter().zip(&multi).enumerate() {
-                    assert_eq!(
-                        a.widen().to_bits(),
-                        b.widen().to_bits(),
-                        "{lbl} parts={parts} [{i}]"
-                    );
-                }
+                check_chunks_bitwise_n(sp, parts, num_cells.div_ceil(VECTOR_PAD), lbl);
             }
         }
     }

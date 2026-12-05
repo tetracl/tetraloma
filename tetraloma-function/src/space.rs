@@ -896,6 +896,12 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     pub fn num_global_dofs(&self) -> u64 {
         self.index_map.size_global() as u64
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_index_map(mut self, index_map: IndexMap) -> Self {
+        self.index_map = index_map;
+        self
+    }
 }
 
 #[cfg(test)]
