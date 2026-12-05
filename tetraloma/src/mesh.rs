@@ -733,43 +733,8 @@ where
             .iter()
             .map(|b| b.cell.into())
             .collect();
-        let valid: Result<()> = (|| {
-            let cont = continuity == tetraloma_function::Continuity::Continuous;
-            match (family.family, family.map) {
-                (_, None) => {}
-                (
-                    tetraloma_element::Family::Lagrange,
-                    Some(tetraloma_element::MapType::L2Piola),
-                ) if !cont => {}
-                (
-                    tetraloma_element::Family::Lagrange,
-                    Some(tetraloma_element::MapType::L2Piola),
-                ) => {
-                    return Err(GridError::SpaceMismatch(
-                        "MapType::L2Piola requires Continuity::Discontinuous",
-                    ));
-                }
-                (_, Some(tetraloma_element::MapType::L2Piola)) => {
-                    return Err(GridError::SpaceMismatch(
-                        "MapType::L2Piola override is supported for Family::Lagrange only",
-                    ));
-                }
-                (_, Some(_)) => {
-                    return Err(GridError::SpaceMismatch(
-                        "ElementFamily::map must be None or Some(MapType::L2Piola) for Family::Lagrange",
-                    ));
-                }
-            }
-            for &cell in &cells {
-                let el = family.element(cell)?;
-                if cont && el.discontinuous_only() {
-                    return Err(GridError::SpaceMismatch(
-                        "discontinuous-only element cannot be used in a continuous space",
-                    ));
-                }
-            }
-            Ok(())
-        })();
+        let valid =
+            tetraloma_function::validate_family_cells(*family, continuity, &cells).map(|_| ());
         crate::pipeline::agree(&self.comm, valid)?;
         for d in family.dof_dimensions(&cells, continuity) {
             self.create_entities(d)?;

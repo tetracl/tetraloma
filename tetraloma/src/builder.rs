@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use cubecl::prelude::Client;
 use tetraloma_device::{Real, check_precision};
 use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
-use tetraloma_geometry::{CoordinateElement, NodeFamily};
+use tetraloma_geometry::CoordinateElement;
 use tetraloma_parallel::{Comm, CommDyn, CommExt, Serial};
 use tetraloma_partition::{Block, DistGraph, Partitioner};
 use tetraloma_refcell::RefCellError;
@@ -25,35 +25,14 @@ use crate::pipeline::tags::{TagInputs, cell_elementary, cell_tags, registry};
 use crate::pipeline::upload::upload;
 use crate::pipeline::{BlockSpec, agree, log_memory};
 
-/// The name of a cell type in errors.
-pub(crate) fn cell_name(cell: CellType) -> &'static str {
-    match cell {
-        CellType::Point => "Point",
-        CellType::Interval => "Interval",
-        CellType::Triangle => "Triangle",
-        CellType::Quadrilateral => "Quadrilateral",
-        CellType::Tetrahedron => "Tetrahedron",
-        CellType::Hexahedron => "Hexahedron",
-        CellType::Prism => "Prism",
-        CellType::Pyramid => "Pyramid",
-    }
-}
+pub(crate) use tetraloma_geometry::cell_name;
 
 /// `GridError` of an element tetraloma-refcell does not offer.
 pub(crate) fn element_error(e: RefCellError) -> GridError {
     match e {
-        RefCellError::UnsupportedNodeFamily { cell, family } => GridError::UnsupportedNodeFamily {
-            cell: cell_name(cell),
-            family: match family {
-                NodeFamily::Equispaced => "Equispaced",
-                NodeFamily::Gll => "Gll",
-                _ => "unknown",
-            },
-        },
-        RefCellError::UnsupportedDegree { cell, degree } => GridError::UnsupportedDegree {
-            cell: cell_name(cell),
-            degree,
-        },
+        RefCellError::UnsupportedNodeFamily { .. } | RefCellError::UnsupportedDegree { .. } => {
+            tetraloma_geometry::map_refcell_error(e).expect("mapped RefCellError variant")
+        }
         other => unreachable!("lagrange_points returned {other}"),
     }
 }
@@ -926,7 +905,7 @@ mod tests {
 
     use super::*;
     use tetraloma_dims::{Cell2, Cell3, D2, D3};
-    use tetraloma_geometry::DeviceGrid;
+    use tetraloma_geometry::{DeviceGrid, NodeFamily};
     use tetraloma_testing::{HostChunk, HostMesh, ThreadComm};
     use tetraloma_topology::decode_origin_ids;
 
