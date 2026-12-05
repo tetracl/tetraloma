@@ -14,6 +14,8 @@ Rules for new entries (from M11; ids below M11 are not used again):
 
 In M11–M17 (ADR-0071), the degree ranges and tolerances are those of the design sections cited; "the tolerances of section 16" include its scaling above degree 4.
 
+In M19–M23 (ADR-0086), "M7's two graphs" are the dual graphs of M7's meshes: the 10^6-cell tetrahedral box (`n = 56`, 1 053 696 cells) and the 2 · 10^5-cell mixed hexahedron, prism and pyramid mesh (`n = 41`, 208 444 cells). Imbalance is measured with the unscaled weights.
+
 The milestones before ADR-0069 follow, as the design stated them (E3 had no roadmap entry; its plan is `docs/plans/E3.md`).
 
 ## Milestones before ADR-0069
@@ -506,4 +508,104 @@ Acceptance:
 - The standing matrix passes unchanged.
 
 Out of scope: an open set of kernel families (`KernelKind` keeps its mesh and function entries, and `VectorPolicy::quad_tile` stays unchanged); scatter begin and end; point-to-point messages; communicator splitting; GPU-aware transport; any change to kernels, policies or numerical behaviour.
+Runs: none
+
+## M19: Host multilevel partitioner
+
+Depends on: M18
+Design: 12, 33
+Acceptance:
+- For M7's two graphs at 4, 8 and 64 parts, `Multilevel`'s weighted imbalance is at most 5%.
+- For the same graphs and part counts, `Multilevel`'s edge cut is at most 1.25 times that of Scotch on rank 0 with seed 0.
+- For random `DistGraph` instances of 10^5 vertices whose unscaled `i64` vertex weights sum to more than 2^31 − 1, at 8 parts, `Multilevel`'s weighted imbalance is at most 5%.
+- For a graph of 64 disconnected 16 × 16 grids at 8 parts, `Multilevel`'s imbalance is at most 5%.
+- For the graphs above, `Multilevel` returns the same partition in two runs with the same seed.
+- The partition of the 7-point grid graph with 32 × 32 × 32 vertices into 8 parts with seed 0 equals the committed fixture on every target of the standing matrix.
+- On 1, 2, 3 and 4 ranks of `ThreadComm`, `Multilevel` gives every global vertex of a random graph of 10^4 vertices the same part.
+- The same test passes on 1–4 ranks under MPICH and Open MPI.
+- A graph with a self-loop, one with a missing reverse edge, one with a neighbour out of range and one with inconsistent array lengths each return the error section 33 names, from `Graph::validate` (`name: "graph"`) and from `Multilevel` (`name: "multilevel"`).
+- For `nparts` = 1 every vertex gets part 0.
+- `docs/perf/partition.md` records the time and edge cut of `Multilevel`, `Metis` and `Scotch` for M7's two graphs at 4, 8 and 64 parts on the local Mac and on one Kathleen node.
+
+Out of scope: device kernels (M20–M22); nested dissection (M23); any change to the default partitioners.
+Runs: the timings of `docs/perf/partition.md` on the local Mac and on one Kathleen node.
+
+## M20: Device graphs and coarsening
+
+Depends on: M19
+Design: 7, 8, 18, 34
+Acceptance:
+- `scripts/check-workspace-deps.sh` fails if the dependencies of tetraloma-graph include a mesh crate of dependency rule 9.
+- The foundation public-name check passes with tetraloma-graph among its crates.
+- For M7's two graphs, the 5-point grid of 1024 × 1024 vertices, the 7-point grid of 100 × 100 × 100 vertices and random graphs of 10^5 vertices, weighted and unweighted, every coarsening level for 8 parts conserves the total vertex weight.
+- For the same graphs, on every level the edge cut of 16 random partitions of the coarse graph equals the cut of their projections to the finer level.
+- For the same graphs, every coarse graph is symmetric and has no self-loop and no duplicate entry.
+- For the same graphs, no coarse vertex is heavier than the larger of W_c and the heaviest vertex of the finer level.
+- For M7's two graphs and the two grids, each of the first five levels has at most 0.65 times the vertices of the level before.
+- For a star graph with 10^5 leaves and 8 parts, level 1 has at most 0.55 times the vertices of level 0.
+- For M7's tetrahedral graph and 2, 8 and 64 parts, the coarsest level is the first with at most max(64 · `nparts`, 1024) vertices.
+- Level 1 of M7's mixed graph for 8 parts and seed 0, read back with global ids, equals the committed fixture on every target of the standing matrix.
+- Every launch plan that tetraloma-graph records is `KernelKind::Scalar` or the kind of a primitive of section 7.
+- `scripts/check-user-docs.sh` passes with tetraloma-graph among the thirteen published library crates.
+
+Out of scope: refinement and `DeviceMultilevel` (M21); graphs distributed over ranks (M22).
+Runs: none
+
+## M21: Refinement and the device partitioner
+
+Depends on: M20
+Design: 11, 12, 34
+Acceptance:
+- For M7's two graphs at 4, 8 and 64 parts, `DeviceMultilevel`'s weighted imbalance is at most 5%.
+- For the same graphs and part counts, `DeviceMultilevel`'s edge cut is at most 1.25 times that of Scotch on rank 0 with seed 0.
+- For the same graphs and part counts, on every level whose projected partition is within L_max, the refined partition's edge cut is at most the projected partition's.
+- One LP pass equals a host implementation of section 34's rule, for random graphs of 10^4 vertices and random partitions into 8 parts.
+- One rebalancing pass equals a host implementation of section 34's rule, for the same graphs and partitions with one part made 20% overweight.
+- For M7's two graphs at 8 parts, `DeviceMultilevel` returns the same partition in two runs with the same seed.
+- The partition of M7's mixed graph into 8 parts with seed 0 equals the committed fixture on every target of the standing matrix.
+- On 1, 2, 3 and 4 ranks of `ThreadComm`, `DeviceMultilevel` gives every global vertex of M7's mixed graph the same part.
+- The same test passes on 1–4 ranks under MPICH and Open MPI.
+- M7's mixed mesh, built on 1–4 ranks with `DeviceMultilevel` as its partitioner, has the global entity counts of the serial mesh.
+- `nparts` = 4097 returns `TooLarge`.
+- `docs/perf/partition.md` records the time and edge cut of `DeviceMultilevel` beside `Multilevel`, `Metis` and `Scotch` for M7's two graphs at 4, 8 and 64 parts on every benchmark platform.
+
+Out of scope: levels distributed over ranks: until M22 a graph on several ranks is gathered on rank 0 whatever its size; any change to the default partitioners.
+Runs: the benchmark platforms of section 8.
+
+## M22: Distributed levels
+
+Depends on: M21
+Design: 11, 34
+Acceptance:
+- `DeviceGraph::from_dist` on 1–4 ranks of `ThreadComm`, read back with global ids, holds exactly the rows and scaled weights of the `DistGraph`, for random graphs of 10^5 vertices.
+- With the gather threshold lowered to 2^10 vertices by the test hook, every distributed coarsening level of M7's two graphs on 2, 3 and 4 ranks conserves the total vertex weight.
+- With the same hook, graphs and ranks, on every distributed level the edge cut of 16 random partitions of the coarse graph equals the cut of their projections.
+- With the same hook, on 2, 3 and 4 ranks and for 8 parts, `DeviceMultilevel`'s weighted imbalance on M7's two graphs is at most 5%.
+- With the same hook, ranks and parts, `DeviceMultilevel`'s edge cut on M7's two graphs is at most 1.25 times that of Scotch on rank 0 with seed 0.
+- With the same hook, `DeviceMultilevel` returns the same partition of M7's mixed graph in two runs on 4 ranks.
+- With the same hook, the partition of M7's mixed graph into 8 parts on 4 ranks with seed 0 equals the committed fixture on every target of the standing matrix.
+- The tests above that use the hook pass on 2–4 ranks under MPICH and Open MPI.
+- On 8 ranks of one Kathleen node, for the dual graph of a tetrahedral box of 1.6 · 10^7 cells and 8 parts, `DeviceMultilevel`'s weighted imbalance is at most 5%.
+- In the same run, `DeviceMultilevel`'s edge cut is at most 1.25 times PT-Scotch's on the same ranks.
+- `docs/perf/partition.md` records the time and edge cut of `DeviceMultilevel` and PT-Scotch for 2.5 · 10^6 cells per rank on 1, 2, 4 and 8 ranks of one Kathleen node, and of `DeviceMultilevel` on one and two GPUs of a Myriad node (so two ranks hold 5 · 10^6 > 2^22 vertices and exercise distributed levels on both GPUs).
+
+Out of scope: GPU-aware exchange (section 11); folding levels onto fewer ranks; any change to the default partitioners.
+Runs: one Kathleen node with 8 ranks; one Myriad node with two GPUs.
+
+## M23: Nested dissection on the host
+
+Depends on: M19
+Design: 33, 35
+Acceptance:
+- For M7's two graphs, the 5-point grid of 255 × 255 vertices, the 7-point grid of 47 × 47 × 47 vertices, random graphs of 10^4 vertices, a graph of 64 disconnected 16 × 16 grids, the empty graph and a single vertex, `perm` is a permutation of the vertices.
+- For the same graphs, `ranges` and `parent` satisfy the tree invariants of section 35.
+- For the same graphs, no edge joins vertices held in the subtrees of two different children of a node.
+- For M7's two graphs and the two grids, at every separator node the heavier child subtree weighs at most ⌈6 · w / 10⌉, with w the weight of the subgraph the node splits.
+- For the two grids, the fill of `NestedDissection`'s order is at most 1.25 times that of the geometric nested dissection order with the same leaf size, computed by the test.
+- For M7's two graphs, the fill of `NestedDissection`'s order is at most 1.25 times that of Scotch's default ordering (`SCOTCH_graphOrder`, called through `tetraloma-partition`'s hidden `scotch_order` wrapper).
+- For the graphs above, `NestedDissection` returns the same order in two runs with the same seed.
+- The order of the 7-point grid of 16 × 16 × 16 vertices with seed 0 equals the committed fixture on every target of the standing matrix.
+- `docs/perf/ordering.md` records the fill and time of `NestedDissection` and of Scotch's default ordering for the two grids and M7's two graphs on the local Mac.
+
+Out of scope: separators on devices; host threads; symbolic factorisation beyond the fill count of the tests.
 Runs: none

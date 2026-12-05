@@ -1,6 +1,6 @@
 # ADR-0086: Native multilevel graph partitioning and nested dissection
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-05
 Decision issue: #232
 Raised by: the maintainer, in a design discussion about replacing the C partitioning libraries by a native partitioner (no task)
@@ -587,4 +587,6 @@ Runs: none
 
 ## Decision
 
-> <the maintainer's words, verbatim>, <date>
+> accept as recommended
+
+2026-12-05, said to the agent in a session. Accepted **Option 4** with **P1a, P2a, P3a, P4a, P5a, P6a, P7a and P8a**, and confirmed the four maintainer-direction statements in Context.
