@@ -5,6 +5,8 @@
 use tetraloma_parallel::{CommDyn, DType, IndexMap, Neighbourhood, ReduceOp, agree};
 use tetraloma_topology::{GridError, Result};
 
+use crate::util::fit_u32;
+
 /// One entity carrier contributing `dofs_per_entity` DOFs per entity to a function space.
 #[derive(Clone, Copy)]
 pub(crate) struct Carrier<'a> {
@@ -27,19 +29,19 @@ pub(crate) fn layout_carriers(counts: &[(usize, usize, usize)]) -> Result<Carrie
     let mut total_owned = 0_usize;
     let mut owned_offsets = Vec::with_capacity(counts.len());
     for &(owned, _, k) in counts {
-        owned_offsets.push(u32::try_from(total_owned).map_err(|_| GridError::TooLarge)?);
+        owned_offsets.push(fit_u32(total_owned)?);
         let add = owned.checked_mul(k).ok_or(GridError::TooLarge)?;
         total_owned = total_owned.checked_add(add).ok_or(GridError::TooLarge)?;
     }
     let mut cursor = total_owned;
     let mut offsets = Vec::with_capacity(counts.len());
     for (&(_, ghosts, k), owned_off) in counts.iter().zip(owned_offsets) {
-        let ghost_off = u32::try_from(cursor).map_err(|_| GridError::TooLarge)?;
+        let ghost_off = fit_u32(cursor)?;
         let add = ghosts.checked_mul(k).ok_or(GridError::TooLarge)?;
         cursor = cursor.checked_add(add).ok_or(GridError::TooLarge)?;
         offsets.push((owned_off, ghost_off));
     }
-    u32::try_from(cursor).map_err(|_| GridError::TooLarge)?;
+    fit_u32(cursor)?;
     Ok(CarrierLayout {
         offsets,
         total_owned,

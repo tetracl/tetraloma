@@ -6,9 +6,7 @@
 use std::collections::HashMap;
 
 use cubecl::prelude::*;
-use tetraloma_device::{
-    DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, debug_assert_bindings,
-};
+use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings};
 use tetraloma_dims::CellType;
 use tetraloma_element::{BaseTransformation, Element, Generator};
 use tetraloma_refcell::{num_sub_entities, sub_entity_types, tdim};
@@ -16,6 +14,7 @@ use tetraloma_topology::{EntityBlock, GridError, Result};
 
 use crate::numbering::Carrier;
 use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
+use crate::util::{check_strided, fit_u32, scalar_plan};
 
 /// Field offsets and stride for each active sub-entity record in `sub_meta`.
 const META_LE: usize = 0;
@@ -43,25 +42,6 @@ pub(crate) struct AssembledDofBlock {
     pub(crate) dofs: DeviceStrided<u32>,
     pub(crate) signs: Option<DeviceStrided<u32>>,
     pub(crate) dense_transforms: bool,
-}
-
-fn fit_u32(n: usize) -> Result<u32> {
-    u32::try_from(n).map_err(|_| GridError::TooLarge)
-}
-
-fn scalar_plan(client: &Client, len: usize, dim: usize) -> Result<LaunchPlan> {
-    let elem_bytes = dim
-        .max(1)
-        .checked_mul(size_of::<u32>())
-        .ok_or(GridError::TooLarge)?;
-    Ok(LaunchPlan::elementwise(
-        client,
-        KernelKind::Scalar,
-        len,
-        elem_bytes,
-        1,
-        1,
-    )?)
 }
 
 fn pack_perm_entry(p: u32, neg: bool) -> Result<u32> {
@@ -602,18 +582,20 @@ pub(crate) fn build_continuous_block(
     };
 
     if num_cells > 0 {
-        let plan = scalar_plan(client, num_cells, dim)?;
+        let elem_bytes = dim
+            .max(1)
+            .checked_mul(size_of::<u32>())
+            .ok_or(GridError::TooLarge)?;
+        let plan = scalar_plan(client, num_cells, elem_bytes)?;
 
         // 1. d = 0 (vertices).
         if k_v > 0 {
-            let min_verts = num_cells
-                .checked_mul(vertices.stride as usize)
-                .ok_or(GridError::TooLarge)?;
-            if (vertices.stride as usize) < num_verts || vertices.data.len() < min_verts {
-                return Err(GridError::SpaceMismatch(
-                    "cell block vertices stride or length mismatch",
-                ));
-            }
+            check_strided(
+                vertices,
+                num_cells,
+                num_verts,
+                "cell block vertices stride or length mismatch",
+            )?;
             // Pad by `k_v + 1` trailing zeros: Mesa lavapipe 25.2.8's AVX-512 JIT runs one
             // predicated exit pass of `for v` (`v == num_verts`) and `for i` (`i == k_v`) with
             // `exec_mask == 0` while lowering uniform `slot_map` loads to unmasked scalar reads.
@@ -661,14 +643,12 @@ pub(crate) fn build_continuous_block(
                 ));
             }
             let n_sub = num_sub_entities(cell_ty, sub.dim);
-            let min_down = num_cells
-                .checked_mul(prep.downward.stride as usize)
-                .ok_or(GridError::TooLarge)?;
-            if (prep.downward.stride as usize) < n_sub || prep.downward.data.len() < min_down {
-                return Err(GridError::SpaceMismatch(
-                    "downward connectivity stride or length mismatch",
-                ));
-            }
+            check_strided(
+                prep.downward,
+                num_cells,
+                n_sub,
+                "downward connectivity stride or length mismatch",
+            )?;
             // Append one zeroed sentinel record to `sub_meta` and one trailing zero to
             // `perm_and_slots`: Mesa lavapipe 25.2.8's AVX-512 JIT runs one predicated exit pass
             // of `for m` (`m == num_active_subs`) and `for i` (`i == k`) with `exec_mask == 0`

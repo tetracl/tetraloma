@@ -251,17 +251,18 @@ pub(crate) fn map_element_error(key: ElementKey, err: ElementError) -> GridError
     }
 }
 
-pub(crate) fn validate_space_args(
+// Dependency rule 7: workspace helper shared with `tetraloma` (`Mesh::create_entities_for`,
+// M14 gate G5).
+/// Validates `family` and `continuity` against every cell type in `cells` and returns the
+/// resolved reference elements.
+///
+/// Not part of the stable API; exposed for workspace crates (`tetraloma`).
+#[doc(hidden)]
+pub fn validate_family_cells(
     family: ElementFamily,
     continuity: Continuity,
-    block_shape: &[usize],
     cells: &[CellType],
 ) -> Result<Vec<Arc<Element>>> {
-    if block_shape.len() > 2 || block_shape.iter().any(|&n| !(1..=3).contains(&n)) {
-        return Err(GridError::SpaceMismatch(
-            "block_shape must have rank 0, 1 or 2 with extents in 1..=3",
-        ));
-    }
     validate_map(family.family, family.map)?;
     if continuity == Continuity::Continuous && family.map == Some(MapType::L2Piola) {
         return Err(GridError::SpaceMismatch(
@@ -279,6 +280,20 @@ pub(crate) fn validate_space_args(
         elements.push(el);
     }
     Ok(elements)
+}
+
+pub(crate) fn validate_space_args(
+    family: ElementFamily,
+    continuity: Continuity,
+    block_shape: &[usize],
+    cells: &[CellType],
+) -> Result<Vec<Arc<Element>>> {
+    if block_shape.len() > 2 || block_shape.iter().any(|&n| !(1..=3).contains(&n)) {
+        return Err(GridError::SpaceMismatch(
+            "block_shape must have rank 0, 1 or 2 with extents in 1..=3",
+        ));
+    }
+    validate_family_cells(family, continuity, cells)
 }
 
 #[cfg(test)]
@@ -502,6 +517,43 @@ mod tests {
         for &(f, cells, cont, want) in cases {
             assert_eq!(f.dof_dimensions(cells, cont), want, "{f:?} {cells:?}");
         }
+    }
+
+    #[test]
+    fn validate_family_cells_checks_map_continuity_and_cells() {
+        let (eq, leg) = (Variant::Nodal(Equispaced), Variant::Legendre);
+        let (c, dc) = (Continuity::Continuous, Continuity::Discontinuous);
+        let els = validate_family_cells(ef(Lagrange, 2, eq, None), c, &[Triangle, Quadrilateral])
+            .unwrap();
+        assert_eq!(els.len(), 2);
+        assert!(
+            validate_family_cells(ef(Lagrange, 0, leg, Some(L2Piola)), dc, &[Triangle]).is_ok()
+        );
+        assert!(validate_family_cells(ef(Lagrange, 1, eq, None), c, &[]).is_ok());
+        for bad in [
+            ef(Lagrange, 0, eq, None),
+            ef(Lagrange, 2, leg, None),
+            ef(Lagrange, 2, eq, Some(L2Piola)),
+            ef(N1curl, 1, leg, Some(L2Piola)),
+            ef(Lagrange, 1, eq, Some(Identity)),
+        ] {
+            assert!(matches!(
+                validate_family_cells(bad, c, &[Triangle]),
+                Err(GridError::SpaceMismatch(_))
+            ));
+        }
+        assert!(matches!(
+            validate_family_cells(ef(N1curl, 1, leg, None), c, &[Tetrahedron, Pyramid]),
+            Err(GridError::UnsupportedElement {
+                family: "N1curl",
+                cell: "Pyramid",
+                ..
+            })
+        ));
+        assert!(matches!(
+            validate_family_cells(ef(Lagrange, 2, eq, Some(L2Piola)), c, &[]),
+            Err(GridError::SpaceMismatch(_))
+        ));
     }
 
     #[test]
