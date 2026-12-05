@@ -87,8 +87,163 @@ fn function_gather_kernel<F: Float, N: Size>(
     }
 }
 
+/// Branchless lockstep `lower_bound` on sorted `cells[l..r]` across all `N` lanes, returning the
+/// first index `idx in [l, r]` with `cells[idx] >= target` (or `r` when all entries are `< target`).
+/// Requires `max_span >= max_lane (r_lane - l_lane)` and `cells.len() == last_entry + 1 >= 1`.
+#[cube]
+fn lower_bound_cells<N: Size>(
+    cells: &[u32],
+    l_init: Vector<u32, N>,
+    r_init: Vector<u32, N>,
+    max_span: u32,
+    target: u32,
+    last_entry: u32,
+) -> Vector<u32, N> {
+    let lanes = N::value();
+    let mut l_vec = l_init;
+    let mut r_vec = r_init;
+    let mut rem = max_span;
+    while rem > 0u32 {
+        #[unroll]
+        for lane in 0..lanes {
+            let l = l_vec.extract(lane);
+            let r = r_vec.extract(lane);
+            let diff = r - l;
+            let mid = l + (diff >> 1u32);
+            let val = cells[min(mid, last_entry) as usize];
+            let active = diff > 0u32;
+            let go_right = active && (val < target);
+            let next_l = mid + select(go_right, 1u32, 0u32);
+            l_vec.insert(lane, select(go_right, next_l, l));
+            r_vec.insert(lane, select(active && !go_right, mid, r));
+        }
+        rem >>= 1u32;
+    }
+    l_vec
+}
+
+/// Narrows each lane's sorted DOF segment `[lo, hi)` to the contiguous sub-segment of entries with
+/// `first_cell <= cells[idx] < end_cell`, returning `(sub_lo_vec, sub_len_vec, sub_max_len)`.
+///
+/// An endpoint check lets lanes completely before, after, or inside `[first_cell, end_cell)` skip
+/// binary search; `lower_bound_cells` runs only for vectors with a lane straddling a chunk edge.
+#[cube]
+fn narrow_segments<N: Size>(
+    cells: &[u32],
+    lo_vec: Vector<u32, N>,
+    hi_vec: Vector<u32, N>,
+    first_cell: u32,
+    end_cell: u32,
+    last_entry: u32,
+) -> (Vector<u32, N>, Vector<u32, N>, u32) {
+    let lanes = N::value();
+    let mut l_lo = Vector::<u32, N>::broadcast(0u32);
+    let mut r_lo = Vector::<u32, N>::broadcast(0u32);
+    let mut l_hi = Vector::<u32, N>::broadcast(0u32);
+    let mut r_hi = Vector::<u32, N>::broadcast(0u32);
+    let mut span_lo = 0u32;
+    let mut span_hi = 0u32;
+
+    #[unroll]
+    for lane in 0..lanes {
+        let lo = lo_vec.extract(lane);
+        let hi = hi_vec.extract(lane);
+        let has_entries = hi > lo;
+        let hi_m1 = hi - select(has_entries, 1u32, 0u32);
+        let c_first = cells[min(lo, last_entry) as usize];
+        let c_last = cells[min(hi_m1, last_entry) as usize];
+        let overlaps = has_entries && (c_last >= first_cell) && (c_first < end_cell);
+        let need_lo = overlaps && (c_first < first_cell);
+        let need_hi = overlaps && (c_last >= end_cell);
+        let lo_p1 = lo + select(need_lo || need_hi, 1u32, 0u32);
+
+        // When `need_lo`, `c_first < first_cell <= c_last` implies `hi - lo >= 2` and the first
+        // index `>= first_cell` lies in `[lo + 1, hi - 1]`.
+        let a_lo = select(need_lo, lo_p1, lo);
+        let b_lo = select(need_lo, hi_m1, lo);
+        l_lo.insert(lane, a_lo);
+        r_lo.insert(lane, b_lo);
+        span_lo = max(span_lo, b_lo - a_lo);
+
+        // When `need_hi`, `c_first < end_cell <= c_last` implies `hi - lo >= 2` and the first
+        // index `>= end_cell` lies in `[lo + 1, hi - 1]`. When `overlaps && !need_hi`, every
+        // entry is `< end_cell` so `sub_hi = hi`. When `!overlaps`, `sub_lo = sub_hi = lo`.
+        let hi_no_search = select(overlaps, hi, lo);
+        let a_hi = select(need_hi, lo_p1, hi_no_search);
+        let b_hi = select(need_hi, hi_m1, hi_no_search);
+        l_hi.insert(lane, a_hi);
+        r_hi.insert(lane, b_hi);
+        span_hi = max(span_hi, b_hi - a_hi);
+    }
+
+    let sub_lo = if span_lo > 0u32 {
+        lower_bound_cells::<N>(cells, l_lo, r_lo, span_lo, first_cell, last_entry)
+    } else {
+        l_lo
+    };
+    let sub_hi = if span_hi > 0u32 {
+        lower_bound_cells::<N>(cells, l_hi, r_hi, span_hi, end_cell, last_entry)
+    } else {
+        l_hi
+    };
+
+    let mut sub_len = Vector::<u32, N>::broadcast(0u32);
+    let mut sub_max_len = 0u32;
+    #[unroll]
+    for lane in 0..lanes {
+        let len = sub_hi.extract(lane) - sub_lo.extract(lane);
+        sub_len.insert(lane, len);
+        sub_max_len = max(sub_max_len, len);
+    }
+    (sub_lo, sub_len, sub_max_len)
+}
+
+/// Loads each lane's DOF segment `[offsets[d], offsets[d + 1])` and, when `multi_chunk` is true,
+/// narrows it to the contiguous sub-segment of entries with `first_cell <= cells[idx] < end_cell`.
+#[cube]
+#[allow(clippy::too_many_arguments)]
+fn load_chunk_segments<N: Size>(
+    offsets: &[u32],
+    cells: &[u32],
+    v: usize,
+    first_cell: u32,
+    end_cell: u32,
+    num_local_dofs: u32,
+    last_dof: u32,
+    last_entry: u32,
+    #[comptime] multi_chunk: bool,
+) -> (Vector<u32, N>, Vector<u32, N>, u32) {
+    let lanes = N::value();
+    let mut lo_vec = Vector::<u32, N>::broadcast(0u32);
+    let mut hi_vec = Vector::<u32, N>::broadcast(0u32);
+    let mut len_vec = Vector::<u32, N>::broadcast(0u32);
+    let mut max_len = 0u32;
+    #[unroll]
+    for lane in 0..lanes {
+        let raw_d = (v * lanes + lane) as u32;
+        let in_bounds = raw_d < num_local_dofs;
+        let d = min(raw_d, last_dof) as usize;
+        let lo = select(in_bounds, offsets[d], 0u32);
+        let hi = select(in_bounds, offsets[d + 1], 0u32);
+        lo_vec.insert(lane, lo);
+        if multi_chunk {
+            hi_vec.insert(lane, hi);
+        } else {
+            let seg_len = hi - lo;
+            len_vec.insert(lane, seg_len);
+            max_len = max(max_len, seg_len);
+        }
+    }
+    if multi_chunk {
+        narrow_segments::<N>(cells, lo_vec, hi_vec, first_cell, end_cell, last_entry)
+    } else {
+        (lo_vec, len_vec, max_len)
+    }
+}
+
 /// Runs the fixed-order `(cell, slot)` accumulation loop for one component `w` across all lanes of
-/// a DOF vector without branching on lane values.
+/// a DOF vector without branching on lane values. Every active entry in `[lo_vec, lo_vec + len_vec)`
+/// must already satisfy `first_cell <= cells[idx] < end_cell`.
 #[cube]
 #[allow(clippy::too_many_arguments)]
 fn accumulate_component<F: Float, N: Size>(
@@ -129,12 +284,11 @@ fn accumulate_component<F: Float, N: Size>(
             let packed = slots[idx];
             let k = min(packed & SLOT_INDEX_MASK, last_slot) as usize;
             let neg = (packed >> SIGN_BIT_SHIFT) != 0u32;
-            let active = in_seg && (c >= first_cell) && (c < end_cell);
             let clamped_c = (min(max(c, first_cell), last_cell) - first_cell) as usize;
             let raw = e_chunk[(k * width_u + w_u) * padded_u + clamped_c];
             let signed_val = select(neg, -raw, raw);
-            contrib.insert(lane, select(active, signed_val, zero));
-            act_vec.insert(lane, select(active, 1u32, 0u32));
+            contrib.insert(lane, select(in_seg, signed_val, zero));
+            act_vec.insert(lane, select(in_seg, 1u32, 0u32));
         }
         let mask = act_vec.equal(&one_u32);
         acc = select_many(mask, acc + contrib, acc);
@@ -160,28 +314,24 @@ fn function_accumulate_scalar_width_kernel<F: Float, N: Size>(
     last_entry: u32,
     num_vectors: u32,
     items_per_unit: u32,
+    #[comptime] multi_chunk: bool,
 ) {
-    let lanes = N::value();
     let last_dof = num_local_dofs - 1u32;
     let first = ABSOLUTE_POS * items_per_unit as usize;
     for it in 0..items_per_unit as usize {
         let v = first + it;
         if v < num_vectors as usize {
-            let mut lo_vec = Vector::<u32, N>::broadcast(0u32);
-            let mut len_vec = Vector::<u32, N>::broadcast(0u32);
-            let mut max_len = 0u32;
-            #[unroll]
-            for lane in 0..lanes {
-                let raw_d = (v * lanes + lane) as u32;
-                let in_bounds = raw_d < num_local_dofs;
-                let d = min(raw_d, last_dof) as usize;
-                let lo = select(in_bounds, offsets[d], 0u32);
-                let hi = select(in_bounds, offsets[d + 1], 0u32);
-                let seg_len = hi - lo;
-                lo_vec.insert(lane, lo);
-                len_vec.insert(lane, seg_len);
-                max_len = max(max_len, seg_len);
-            }
+            let (lo_vec, len_vec, max_len) = load_chunk_segments::<N>(
+                offsets,
+                cells,
+                v,
+                first_cell,
+                end_cell,
+                num_local_dofs,
+                last_dof,
+                last_entry,
+                multi_chunk,
+            );
             if max_len > 0u32 {
                 l_vec[v] = accumulate_component::<F, N>(
                     e_chunk,
@@ -223,6 +373,7 @@ fn function_accumulate_strided_kernel<F: Float, N: Size>(
     last_entry: u32,
     num_vectors: u32,
     items_per_unit: u32,
+    #[comptime] multi_chunk: bool,
 ) {
     let lanes = N::value();
     let last_dof = num_local_dofs - 1u32;
@@ -232,21 +383,17 @@ fn function_accumulate_strided_kernel<F: Float, N: Size>(
     for it in 0..items_per_unit as usize {
         let v = first + it;
         if v < num_vectors as usize {
-            let mut lo_vec = Vector::<u32, N>::broadcast(0u32);
-            let mut len_vec = Vector::<u32, N>::broadcast(0u32);
-            let mut max_len = 0u32;
-            #[unroll]
-            for lane in 0..lanes {
-                let raw_d = (v * lanes + lane) as u32;
-                let in_bounds = raw_d < num_local_dofs;
-                let d = min(raw_d, last_dof) as usize;
-                let lo = select(in_bounds, offsets[d], 0u32);
-                let hi = select(in_bounds, offsets[d + 1], 0u32);
-                let seg_len = hi - lo;
-                lo_vec.insert(lane, lo);
-                len_vec.insert(lane, seg_len);
-                max_len = max(max_len, seg_len);
-            }
+            let (lo_vec, len_vec, max_len) = load_chunk_segments::<N>(
+                offsets,
+                cells,
+                v,
+                first_cell,
+                end_cell,
+                num_local_dofs,
+                last_dof,
+                last_entry,
+                multi_chunk,
+            );
             if max_len > 0u32 {
                 for w in 0..width_u {
                     let mut acc = Vector::<F, N>::broadcast(zero);
@@ -522,6 +669,7 @@ pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
                     .checked_next_multiple_of(VECTOR_PAD)
                     .ok_or(GridError::TooLarge)?,
             )?;
+            let multi_chunk = ch.first_cell != 0 || ch.num_cells != num_cells;
             let plan = LaunchPlan::elementwise(
                 client,
                 KernelKind::FunctionAccumulate,
@@ -557,6 +705,7 @@ pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
                         last_entry,
                         plan.num_vectors,
                         plan.items_per_unit,
+                        multi_chunk,
                     );
                 }
             } else {
@@ -584,6 +733,7 @@ pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
                         last_entry,
                         plan.num_vectors,
                         plan.items_per_unit,
+                        multi_chunk,
                     );
                 }
             }
@@ -591,6 +741,33 @@ pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
     }
 
     Ok(l_vec)
+}
+
+#[cfg(test)]
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+fn narrow_segments_probe_kernel<N: Size>(
+    offsets: &[u32],
+    cells: &[u32],
+    out_lo: &mut [Vector<u32, N>],
+    out_len: &mut [Vector<u32, N>],
+    out_max_len: &mut [u32],
+    first_cell: u32,
+    end_cell: u32,
+    num_dofs: u32,
+    last_entry: u32,
+    num_vectors: u32,
+) {
+    let last_dof = num_dofs - 1u32;
+    let v = ABSOLUTE_POS;
+    if v < num_vectors as usize {
+        let (sub_lo, sub_len, sub_max_len) = load_chunk_segments::<N>(
+            offsets, cells, v, first_cell, end_cell, num_dofs, last_dof, last_entry, true,
+        );
+        out_lo[v] = sub_lo;
+        out_len[v] = sub_len;
+        out_max_len[v] = sub_max_len;
+    }
 }
 
 #[cfg(test)]
@@ -1489,6 +1666,229 @@ mod tests {
         run_validation_padding_and_empty::<f32>(&client);
         if supports::<f64>(&client) {
             run_validation_padding_and_empty::<f64>(&client);
+        }
+    }
+
+    /// M14 gate G6: verifies `narrow_segments` matches `slice::partition_point` across lengths
+    /// `0..=65`, duplicate cell indices, chunk-spanning gaps and every vector size `N`.
+    #[test]
+    fn narrow_segments_matches_partition_point() {
+        let client = test_client();
+        let mut offsets = vec![0u32];
+        let mut cells = Vec::<u32>::new();
+        let mut push_seg = |seg: &[u32]| {
+            cells.extend_from_slice(seg);
+            offsets.push(cells.len() as u32);
+        };
+        // Crafted edge segments: empty, singleton, pairs, gaps, duplicates at boundaries, and
+        // power-of-2 / non-power-of-2 lengths up to 65.
+        push_seg(&[]);
+        push_seg(&[0]);
+        push_seg(&[5]);
+        push_seg(&[12]);
+        push_seg(&[1, 10]);
+        push_seg(&[4, 4]);
+        push_seg(&[4, 7]);
+        push_seg(&[0, 1, 10, 11]);
+        push_seg(&[0, 2, 2, 2, 5, 5, 8]);
+        push_seg(&[2, 2, 2, 2, 2]);
+        for len in [3usize, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65] {
+            let seg: Vec<u32> = (0..len).map(|i| ((i * 3) / 4) as u32).collect();
+            push_seg(&seg);
+        }
+
+        let num_dofs = offsets.len() - 1;
+        let last_entry = (cells.len() - 1) as u32;
+        let off_dev = DeviceBuffer::from_host(&client, &offsets).unwrap();
+        let cells_dev = DeviceBuffer::from_host(&client, &cells).unwrap();
+        let sizes = vector_sizes(&client, size_of::<u32>());
+
+        for (first_cell, end_cell) in [(0u32, 1u32), (2, 5), (4, 7), (5, 8), (8, 12), (0, 64)] {
+            for &n in &sizes {
+                let padded = num_dofs.next_multiple_of(VECTOR_PAD);
+                let num_vectors = padded / n;
+                let out_lo = DeviceBuffer::<u32>::zeros(&client, padded).unwrap();
+                let out_len = DeviceBuffer::<u32>::zeros(&client, padded).unwrap();
+                let out_max = DeviceBuffer::<u32>::zeros(&client, num_vectors).unwrap();
+                let cube_dim = cubecl::prelude::CubeDim::new_1d(64);
+                let cube_count =
+                    cubecl::prelude::CubeCount::new_1d(num_vectors.div_ceil(64) as u32);
+                // SAFETY: `out_lo`/`out_len` hold `padded = num_vectors * n` u32s, `out_max` holds
+                // `num_vectors` u32s, `off_dev` holds `num_dofs + 1` u32s, and `cells_dev` holds
+                // `last_entry + 1` u32s.
+                unsafe {
+                    super::narrow_segments_probe_kernel::launch_unchecked(
+                        &client,
+                        cube_count,
+                        cube_dim,
+                        n,
+                        off_dev.arg(),
+                        cells_dev.arg(),
+                        out_lo.vector_arg(n),
+                        out_len.vector_arg(n),
+                        out_max.arg(),
+                        first_cell,
+                        end_cell,
+                        num_dofs as u32,
+                        last_entry,
+                        num_vectors as u32,
+                    );
+                }
+                let got_lo = out_lo.to_host().unwrap();
+                let got_len = out_len.to_host().unwrap();
+                let got_max = out_max.to_host().unwrap();
+                for (v, &got_v_max) in got_max.iter().enumerate() {
+                    let mut want_max = 0u32;
+                    for lane in 0..n {
+                        let d = v * n + lane;
+                        if d >= num_dofs {
+                            break;
+                        }
+                        let (lo, hi) = (offsets[d] as usize, offsets[d + 1] as usize);
+                        let seg = &cells[lo..hi];
+                        let want_lo = lo + seg.partition_point(|&c| c < first_cell);
+                        let want_hi = lo + seg.partition_point(|&c| c < end_cell);
+                        let want_len = (want_hi - want_lo) as u32;
+                        assert_eq!(
+                            got_len[d], want_len,
+                            "chunk [{first_cell}, {end_cell}) N={n} dof={d}: len"
+                        );
+                        if want_len > 0 {
+                            assert_eq!(
+                                got_lo[d], want_lo as u32,
+                                "chunk [{first_cell}, {end_cell}) N={n} dof={d}: lo"
+                            );
+                        }
+                        want_max = want_max.max(want_len);
+                    }
+                    assert_eq!(
+                        got_v_max, want_max,
+                        "chunk [{first_cell}, {end_cell}) N={n} vec={v}: max_len"
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_chunk_narrowing_regimes<F: Real>(client: &Client) {
+        let eq = Variant::Nodal(NodeFamily::Equispaced);
+        let mut tri: Mesh<F, D2, D2> =
+            with_permuted_vertices(&square_box(Cell2::Triangle, 10, 1), 77)
+                .build(client)
+                .unwrap();
+        tri.create_entities(1).unwrap();
+        let sp_scalar = FunctionSpace::new(
+            &tri,
+            ef(Family::Lagrange, 2, eq),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        let sp_vec = FunctionSpace::new(
+            &tri,
+            ef(Family::Lagrange, 2, eq),
+            Continuity::Continuous,
+            &[3],
+        )
+        .unwrap();
+        let tb = sp_vec.transposed(0);
+        let offsets = tb.offsets.to_host().unwrap();
+        let cells = tb.cells.to_host().unwrap();
+        let num_cells = tri.cell_blocks()[0].index_map.num_local();
+        let (mut before, mut after, mut inside) = (false, false, false);
+        let (mut str_lo, mut str_hi, mut str_both_hit, mut str_both_gap) =
+            (false, false, false, false);
+        let mut fc = 0usize;
+        while fc < num_cells {
+            let ec = (fc + VECTOR_PAD).min(num_cells);
+            for w in offsets.windows(2) {
+                let seg = &cells[w[0] as usize..w[1] as usize];
+                if seg.is_empty() {
+                    continue;
+                }
+                let (c0, c1) = (seg[0] as usize, *seg.last().unwrap() as usize);
+                if c1 < fc {
+                    before = true;
+                } else if c0 >= ec {
+                    after = true;
+                } else if c0 >= fc && c1 < ec {
+                    inside = true;
+                } else if c0 < fc && c1 < ec {
+                    str_lo = true;
+                } else if c0 >= fc && c1 >= ec {
+                    str_hi = true;
+                } else if seg.iter().any(|&c| (fc..ec).contains(&(c as usize))) {
+                    str_both_hit = true;
+                } else {
+                    str_both_gap = true;
+                }
+            }
+            fc = ec;
+        }
+        assert!(
+            before && after && inside && str_lo && str_hi && str_both_hit && str_both_gap,
+            "expected all 7 narrowing regimes: {:?}",
+            (
+                before,
+                after,
+                inside,
+                str_lo,
+                str_hi,
+                str_both_hit,
+                str_both_gap
+            )
+        );
+
+        // Compare 1-chunk vs 16-cell multi-chunk accumulation (scalar-width and strided).
+        for (sp, lbl) in [(&sp_scalar, "scalar"), (&sp_vec, "vec3")] {
+            let bs = sp.block_size();
+            let dim = sp.dofmap(0).element.dim();
+            for parts in [1, 2] {
+                let u_dev =
+                    DeviceBuffer::<F>::zeros(client, sp.index_map().num_local() * bs * parts)
+                        .unwrap();
+                let mut one_e = gather_to_evector(sp, &u_dev, parts).unwrap();
+                let mut props = client.properties().clone();
+                props.memory.max_page_size =
+                    (VECTOR_PAD * dim * bs * parts * size_of::<F>()) as u64;
+                let mut multi_e =
+                    with_properties(props, || gather_to_evector(sp, &u_dev, parts).unwrap());
+                assert_eq!(one_e.blocks[0].len(), 1);
+                assert!(multi_e.blocks[0].len() > 10);
+                for ch in &mut one_e.blocks[0] {
+                    fill_chunk_varying(ch, 0, dim, bs, parts);
+                }
+                for ch in &mut multi_e.blocks[0] {
+                    fill_chunk_varying(ch, 0, dim, bs, parts);
+                }
+                let one = accumulate_from_evector(sp, &one_e, parts)
+                    .unwrap()
+                    .to_host()
+                    .unwrap();
+                let multi = accumulate_from_evector(sp, &multi_e, parts)
+                    .unwrap()
+                    .to_host()
+                    .unwrap();
+                for (i, (a, b)) in one.iter().zip(&multi).enumerate() {
+                    assert_eq!(
+                        a.widen().to_bits(),
+                        b.widen().to_bits(),
+                        "{lbl} parts={parts} [{i}]"
+                    );
+                }
+            }
+        }
+    }
+
+    /// M14 gate G6: verifies multi-chunk `FunctionAccumulate` exercises all 7 segment-narrowing
+    /// regimes (including chunk-spanning gaps) on a real mesh and stays bitwise identical to 1 chunk
+    /// for both scalar-width and strided (`block_shape = [3]`, real & complex) kernels.
+    #[test]
+    fn accumulate_chunk_narrowing_covers_all_regimes_and_matches_single_chunk() {
+        let client = test_client();
+        check_chunk_narrowing_regimes::<f32>(&client);
+        if supports::<f64>(&client) {
+            check_chunk_narrowing_regimes::<f64>(&client);
         }
     }
 }
