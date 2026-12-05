@@ -6,7 +6,8 @@ use tetraloma_element::ElementError;
 use tetraloma_refcell::{NodeFamily, QuadratureType, RefCellError};
 use tetraloma_topology::GridError;
 
-// Dependency rule 7: workspace helper shared with tetraloma-function (docs/plans/M14.md, T1).
+// Dependency rule 7: workspace helper shared with tetraloma-function and tetraloma
+// (docs/plans/M14.md, T1; follow-up #229, M14 gate G9).
 /// The canonical name of a cell type in errors: its `CellType` variant name.
 ///
 /// Not part of the stable API; exposed for workspace crates that construct `GridError` values.
