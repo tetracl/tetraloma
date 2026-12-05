@@ -44,7 +44,6 @@ fn writers() {
 /// M14 A13: the halo exchange of a complex function equals the exchanges of its real and
 /// imaginary parts bitwise.
 #[test]
-#[ignore = "pending M14.T6"]
 fn complex_halo() {
     run_ranks(function_space::check_complex_halo);
 }

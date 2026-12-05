@@ -190,9 +190,12 @@ entity's orientation in that cell.
 See [DOF transformations](fem/dof-transformations.md).
 
 Dofmap
-: The field `dofmap` of a geometry block: for each cell, one row with the indices of its nodes in
-the mesh's node array, in the order of the coordinate element.
-See [GeometryBlock](tutorials/kernels.md#geometryblock).
+: The table that maps each cell to the local indices of its degrees of freedom on the device: for a
+geometry block, `GeometryBlock::dofmap` maps cells to mesh nodes; for a function space,
+`DofMap::dofs` maps cells to the space's local degrees of freedom with signed-permutation
+transformations folded in.
+See [GeometryBlock](tutorials/kernels.md#geometryblock) and
+[Dofmaps and writer bits](fem/function-spaces.md#dofmaps-and-writer-bits).
 
 DOLFINx
 : The finite element solver of the FEniCS project, built on Basix.
@@ -271,6 +274,12 @@ Forward exchange
 : The halo exchange from owners to ghosts: every ghost receives its owner's value.
 See [Forward](tutorials/halo-exchange.md#forward).
 
+Function space
+: The pairing of a mesh with a finite-element family, a continuity choice (`Continuous` or
+`Discontinuous`) and a tensor block shape (`FunctionSpace`), holding one `DofMap` per cell block and
+a distributed `IndexMap` over the space's degrees of freedom.
+See [Function spaces](fem/function-spaces.md).
+
 Gauss rule
 : tetraloma's quadrature rules: tensor products of Gauss–Legendre rules on intervals,
 quadrilaterals and hexahedra, collapsed Gauss–Jacobi rules on triangles, tetrahedra and pyramids,
@@ -316,6 +325,13 @@ and the roots of $P_p'$, mapped to $[0, 1]$) on intervals, quadrilaterals and he
 recursive GLL points on triangles and tetrahedra, and their product on prisms. They keep
 interpolation well conditioned at high degree, and are not offered on pyramids.
 See [GLL and equispaced nodes](concepts/geometry.md#gll-and-equispaced-nodes).
+
+Grid function
+: A finite-element function on a `FunctionSpace` (`GridFunction`), storing its real or complex
+coefficients on the device in interleaved `[dof][component][part]` order (owned DOFs followed by
+ghost DOFs) and supporting forward (`update_ghosts`) and reverse (`accumulate_ghosts`) halo
+exchanges.
+See [Grid functions and halo exchange](fem/function-spaces.md#grid-functions-and-halo-exchange).
 
 Halo
 : The ghost entries of an array with one entry per local entity.
@@ -645,3 +661,9 @@ See [PVTU output](tutorials/parallel-io.md#pvtu-output).
 : The macro that runs one expression with the typed mesh inside an `AnyMesh`, once per variant.
 See [AnyMesh](concepts/typed-dimensions.md#anymesh) and
 [with_mesh!](tutorials/kernels.md#with_mesh).
+
+Writer bit
+: A bit in `DofMap::writers` marking the unique `(block, cell, slot)` entry on an owned cell that
+writes each owned degree of freedom (shared or not) during cell-based operations such as
+interpolation, avoiding atomics and data races.
+See [Dofmaps and writer bits](fem/function-spaces.md#dofmaps-and-writer-bits).

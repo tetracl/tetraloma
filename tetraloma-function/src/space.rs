@@ -240,9 +240,7 @@ pub struct FunctionSpace<'g, G: DeviceGrid> {
     dofmaps: Vec<DofMap>,
     transposed: Vec<TransposedBlock>,
     index_map: IndexMap,
-    #[allow(dead_code)] // used by GridFunction halo exchange in M14.T6
     real_scatterer: OnceCell<Scatterer>,
-    #[allow(dead_code)] // used by GridFunction halo exchange in M14.T6
     complex_scatterer: OnceCell<Scatterer>,
 }
 
@@ -816,6 +814,23 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
 
     pub(crate) fn transposed(&self, b: usize) -> &TransposedBlock {
         &self.transposed[b]
+    }
+
+    pub(crate) fn scatterer(&self, parts: usize) -> Result<&Scatterer> {
+        let cell = match parts {
+            1 => &self.real_scatterer,
+            2 => &self.complex_scatterer,
+            _ => return Err(GridError::SpaceMismatch("parts must be 1 or 2")),
+        };
+        if let Some(s) = cell.get() {
+            return Ok(s);
+        }
+        let width = self
+            .block_size
+            .checked_mul(parts)
+            .ok_or(GridError::TooLarge)?;
+        let fresh = self.index_map.scatterer(self.grid.client(), width)?;
+        Ok(cell.get_or_init(|| fresh))
     }
 
     // Design: section 28, Listing F1.
