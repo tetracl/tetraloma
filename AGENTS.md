@@ -128,13 +128,13 @@ Project skills (tetraloma's own; not part of the template):
       section 18, "Dependency rules" (runtime types only in tetraloma-device, runtime features
       only in tetraloma-testing-base, tetraloma-testing, examples, benchmarks and binaries, no MPI
       without the `mpi` feature, ndelement only in `conformance/`, tetraloma-element without
-      CubeCL, rule 8, and rule 9: foundation crates free of mesh crates, and tetraloma-comm and
+      CubeCL, rule 8, and rule 9: foundation crates — including tetraloma-graph — free of mesh crates, and tetraloma-comm and
       tetraloma-partition free of CubeCL);
       launch shapes and cube counts from `LaunchPlan` (section 22) and the device limits of
       section 7; reference-cell tables and node orders as in section 20 (Appendix A), with the map direction
       `internal[map[k]] = file[k]`; tests in f32 and f64 with the tolerances of section 16; no
       host↔device copy on a library path except those section 22 allows; every public item
-      added or changed in the twelve published library crates documented as section 22 requires,
+      added or changed in the thirteen published library crates documented as section 22 requires,
       and the book updated in the same task. Sections without an `### Interface` part (all before
       M11) state their public interfaces in the listings of sections 4, 5, 7–9, 11 and 12; the
       briefs' "Interface part" means those listings.
@@ -253,7 +253,7 @@ requests the maintainer merges.
 - `remote-test.sh` re-quotes its command: put anything beyond a single command into a script file and run that. (M9h)
 - `remote-test.sh` deletes its remote job when it gets SIGTERM, so an agent's background-command time limit kills longer runs: keep `--time` under that limit or split the run. (M9h T8)
 - For runs of hours while work continues, run from a detached worktree pinned at the commit, with `TETRALOMA_TARGETS_ENV` and `TETRALOMA_PYTHON` naming the main worktree's files; do not symlink `.venv` into it; copy `target/hpc/` results back afterwards. (M9h review)
-- Metal test runs need `--features tetraloma-testing/metal` (or `--features tetraloma-testing-base/metal` when running foundation crates alone: `tetraloma-device`, `tetraloma-parallel`, `tetraloma-foundation-tests`), or every device test panics at once; `scripts/check-docs.sh` needs `HDF5_DIR` besides the partitioner variables. (M10c T7, E1 review, M18 T7)
+- Metal test runs need `--features tetraloma-testing/metal` (or `--features tetraloma-testing-base/metal` when running foundation crates alone: `tetraloma-device`, `tetraloma-parallel`, `tetraloma-graph`, `tetraloma-foundation-tests`), or every device test panics at once; `scripts/check-docs.sh` needs `HDF5_DIR` besides the partitioner variables. (M10c T7, E1 review, M18 T7, ADR-0086)
 - A Metal "Device is lost" under heavy load (right after local MPI runs) can fail a whole test binary: rerun once before suspecting the code. (M10c)
 - On Macs with three or more performance levels, Open MPI hangs in hwloc: `scripts/mpi-test.sh` handles it; other local MPI commands set `HWLOC_COMPONENTS=-darwin` (and the mpirun flags of `docs/dev-environment.md`) on the command line, never globally. (ADR-0034)
 

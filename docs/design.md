@@ -34,7 +34,7 @@ The requirements are unchanged from the draft, apart from the development target
 - **Backends:** CUDA, HIP, Vulkan and Metal (through wgpu), and the CubeCL CPU runtime. f64 is used where the device supports it; f32 must work everywhere.
 - **CPU performance:** on the CubeCL CPU runtime, kernels use the host's SIMD units through CubeCL vectors where benchmarks show a gain. The same kernel source serves CPUs and GPUs.
 - **Development and test targets:** a local Apple-silicon Mac (Claude Code runs here; CubeCL CPU runtime and Metal; ADR-0034), UCL Locust (NVIDIA Grace Hopper GH200) as the CUDA platform for routine runs, milestone reviews and benchmarks, UCL Kathleen (Slurm, Xeon Gold 6248 Cascade Lake with AVX-512) for CPU-only runs and CPU benchmarks (x86-64 AVX-512) and for MPI tests across two nodes, with Myriad's CPU-only D nodes as the fallback, an RTX A4000 workstation (sm_86) as the first CUDA fallback when Locust is unavailable and for architecture comparisons (ADR-0037), and Myriad's V100 and A100 nodes for multi-GPU tests and architecture comparisons, and as the fallback after the workstation (ADR-0014, ADR-0016). See "Development environment and test targets".
-- **Distribution:** MPI-distributed meshes with ownership, ghost layers and parallel partitioning. PT-Scotch is the production default; other partitioners are pluggable.
+- **Distribution:** MPI-distributed meshes with ownership, ghost layers and parallel partitioning. PT-Scotch is the production default; other partitioners are pluggable, among them tetraloma's own multilevel partitioners in Rust, on the host and on the devices (sections 33–34; ADR-0086).
 - **High order:** geometry of arbitrary polynomial degree, with sub-entity orientation information for later high-order FEM and BEM.
 - **Elements and grid functions:** Lagrange elements for continuous and discontinuous Galerkin methods on every cell; N1curl and RT elements on triangles, quadrilaterals, tetrahedra and hexahedra, at arbitrary degree; push-forwards and pull-backs for D_TOP ≤ D_GEO; high-order quadrature; function spaces and grid functions created, stored, evaluated and interpolated on the device (ADR-0071).
 - **I/O:** Gmsh MSH 4.1 import and export, and VTK export (VTU/PVTU, VTKHDF) including VTK Lagrange cells.
@@ -872,7 +872,7 @@ pub fn check_precision<F: Real>(client: &Client) -> Result<()> {
 }
 ```
 
-tetraloma-device defines `DeviceError` (`#[non_exhaustive]`, `Debug`, `Clone`, `Display`, `std::error::Error`, `From<ServerError>`) and its alias `Result<T, E = DeviceError>`, with the five variants its functions return: `TooLarge`, `AllocationTooLarge { bytes: usize, max: u64 }`, `UnsupportedPrecision { scalar: &'static str, device: &'static str }`, `LengthMismatch { expected: usize, found: usize }` and `Server(ServerError)` (ADR-0074). `GridError`, the alias `Result<T, E = GridError>` and `ConnKey` live in tetraloma-topology, the lowest mesh crate above the foundation crates; tetraloma re-exports all three, and the re-export of `GridError` (and its `Result` alias) from tetraloma-parallel ends (ADR-0009, ADR-0074). tetraloma also re-exports `CommError`, `DeviceError`, `ParallelError` and `PartitionError` at its root, not in its prelude, so that code which implements `Partitioner` or `CommDyn`, or matches an error of a foundation item, needs no foundation crate (ADR-0075). `GridError` is `#[non_exhaustive]`, implements `Display`, `std::error::Error`, `From<ServerError>`, `From<CommError>`, `From<DeviceError>` and `From<ParallelError>` — each mapping every error to the exact `GridError` variant produced before — and keeps every variant (ADR-0074). Its M2 variants are `TooLarge`, `AllocationTooLarge { bytes: usize, max: u64 }`, `UnsupportedPrecision { scalar: &'static str, device: &'static str }`, `LengthMismatch { expected: usize, found: usize }` and `Server(ServerError)`; later milestones add their variants when they first use them. M3 adds `UnsupportedNodeFamily { cell, family }`, `UnsupportedDegree { cell, degree: u32 }`, `WrongCellDim { found, expected_tdim: usize }`, `DimensionMismatch { expected: (usize, usize), found: (usize, usize) }`, `EntitiesNotCreated(usize)`, `ConnectivityNotCreated(ConnKey)`, `UnsupportedConnectivity(ConnKey)`, `DuplicateOriginId(i64)`, `IndexOutOfRange { index: usize, len: usize }`, `NodeRoleMismatch(usize)`, `DuplicateCellBlock(&'static str)`, `CellNotInRule(&'static str)` and `NotYetImplemented(&'static str)`. M4 adds `UnmatchedTagElement { dim: usize, tag: i64 }`, `Io(String)`, `Parse { format: &'static str, offset: u64, message: String }`, `UnsupportedElementType { format: &'static str, type_id: i32 }` and `UnknownTag { name: String, dim: usize }` (ADR-0022). M6 adds `MessageTooLarge { count: usize }` and `RemoteFailure { rank: usize }`; collective operations agree on errors, and ranks without a local error return `RemoteFailure` with the lowest failing rank (ADR-0026). M7 adds `PartitionerFailed { name: &'static str, code: i32 }` and `NeedsMpiCommunicator(&'static str)` (ADR-0029). M9 adds `NonManifold`, `InteriorFacet`, `NeedsReferencePoint` and `NonOrientable`, unit variants agreed across ranks (ADR-0039). M13 adds `UnsupportedQuadratureType { cell: &'static str, kind: &'static str }`, `UnsupportedDerivativeOrder(u32)` and `CellMismatch { expected: &'static str, found: &'static str }` (ADR-0081). M14 adds `UnsupportedElement { family: &'static str, cell: &'static str, degree: u32, variant: &'static str }` and `SpaceMismatch(&'static str)` (ADR-0074, ADR-0085). Cell types and node families stay named by `&'static str` for compatibility. `pad_len`, `debug_assert_bindings` and `device_properties(&Client) -> Arc<DeviceProperties>` are public: kernel launchers in every crate read device limits through `device_properties`, which honours `testing::with_properties` (ADR-0012). `Mesh` is not `Clone` either; `Mesh::try_clone` copies every array with `deep_clone`.
+tetraloma-device defines `DeviceError` (`#[non_exhaustive]`, `Debug`, `Clone`, `Display`, `std::error::Error`, `From<ServerError>`) and its alias `Result<T, E = DeviceError>`, with the five variants its functions return: `TooLarge`, `AllocationTooLarge { bytes: usize, max: u64 }`, `UnsupportedPrecision { scalar: &'static str, device: &'static str }`, `LengthMismatch { expected: usize, found: usize }` and `Server(ServerError)` (ADR-0074). `GridError`, the alias `Result<T, E = GridError>` and `ConnKey` live in tetraloma-topology, the lowest mesh crate above the foundation crates; tetraloma re-exports all three, and the re-export of `GridError` (and its `Result` alias) from tetraloma-parallel ends (ADR-0009, ADR-0074). tetraloma also re-exports `CommError`, `DeviceError`, `ParallelError`, `PartitionError` and `GraphError` at its root, not in its prelude, so that code which implements `Partitioner` or `CommDyn`, or matches an error of a foundation item, needs no foundation crate (ADR-0075, ADR-0086). `GridError` is `#[non_exhaustive]`, implements `Display`, `std::error::Error`, `From<ServerError>`, `From<CommError>`, `From<DeviceError>` and `From<ParallelError>` — each mapping every error to the exact `GridError` variant produced before — and keeps every variant (ADR-0074). Its M2 variants are `TooLarge`, `AllocationTooLarge { bytes: usize, max: u64 }`, `UnsupportedPrecision { scalar: &'static str, device: &'static str }`, `LengthMismatch { expected: usize, found: usize }` and `Server(ServerError)`; later milestones add their variants when they first use them. M3 adds `UnsupportedNodeFamily { cell, family }`, `UnsupportedDegree { cell, degree: u32 }`, `WrongCellDim { found, expected_tdim: usize }`, `DimensionMismatch { expected: (usize, usize), found: (usize, usize) }`, `EntitiesNotCreated(usize)`, `ConnectivityNotCreated(ConnKey)`, `UnsupportedConnectivity(ConnKey)`, `DuplicateOriginId(i64)`, `IndexOutOfRange { index: usize, len: usize }`, `NodeRoleMismatch(usize)`, `DuplicateCellBlock(&'static str)`, `CellNotInRule(&'static str)` and `NotYetImplemented(&'static str)`. M4 adds `UnmatchedTagElement { dim: usize, tag: i64 }`, `Io(String)`, `Parse { format: &'static str, offset: u64, message: String }`, `UnsupportedElementType { format: &'static str, type_id: i32 }` and `UnknownTag { name: String, dim: usize }` (ADR-0022). M6 adds `MessageTooLarge { count: usize }` and `RemoteFailure { rank: usize }`; collective operations agree on errors, and ranks without a local error return `RemoteFailure` with the lowest failing rank (ADR-0026). M7 adds `PartitionerFailed { name: &'static str, code: i32 }` (codes −4, −5 and −6 are `DeviceMultilevel`'s, section 34; ADR-0086) and `NeedsMpiCommunicator(&'static str)` (ADR-0029). M9 adds `NonManifold`, `InteriorFacet`, `NeedsReferencePoint` and `NonOrientable`, unit variants agreed across ranks (ADR-0039). M13 adds `UnsupportedQuadratureType { cell: &'static str, kind: &'static str }`, `UnsupportedDerivativeOrder(u32)` and `CellMismatch { expected: &'static str, found: &'static str }` (ADR-0081). M14 adds `UnsupportedElement { family: &'static str, cell: &'static str, degree: u32, variant: &'static str }` and `SpaceMismatch(&'static str)` (ADR-0074, ADR-0085). Cell types and node families stay named by `&'static str` for compatibility. `pad_len`, `debug_assert_bindings` and `device_properties(&Client) -> Arc<DeviceProperties>` are public: kernel launchers in every crate read device limits through `device_properties`, which honours `testing::with_properties` (ADR-0012). `Mesh` is not `Clone` either; `Mesh::try_clone` copies every array with `deep_clone`.
 
 ### Supported backends
 
@@ -1205,7 +1205,7 @@ Vectors pay off where a kernel does the same arithmetic for many independent ite
 | FunctionAccumulate | DOFs | transposed dofmap | indirect reads; expected to stay at size 1 (ADR-0071) |
 | Interpolate | cells | tiled points and factors | expression evaluation and pull-back; size 1 unless the expression is vectorizable (ADR-0071) |
 
-Histograms, connectivity inversion, segmented reductions over irregular segments and the scatter phase of the sort stay scalar. Kernels in the candidate list are written generic over `N: Size` from the start and run at the policy's size. All other kernels are scalar, plan as `KernelKind::Scalar`, and still take their CPU work distribution from `LaunchPlan`.
+Histograms, connectivity inversion, segmented reductions over irregular segments and the scatter phase of the sort stay scalar. So do the graph kernels of section 34 (ADR-0086). Kernels in the candidate list are written generic over `N: Size` from the start and run at the policy's size. All other kernels are scalar, plan as `KernelKind::Scalar`, and still take their CPU work distribution from `LaunchPlan`.
 
 ### Determinism across vector sizes
 
@@ -1590,7 +1590,7 @@ Locality ordering happens before any numbering, so global numbers are assigned o
 | --- | --- | --- | --- |
 | 1 Read | host, all ranks | Builder chunks (`MeshBuilder::build_on`) or file chunks: for files, rank r gets cells [rN/P, (r+1)N/P) with origin ids, types and tags, and an independent chunk of nodes (origin node ids and coordinates); for ASCII files, rank 0 reads and scatters. Cells reference nodes by origin id; global duplicate checks and cell-tag matching by rendezvous (ADR-0026). Binary files are scanned by block headers and read in byte-range chunks; ASCII files and files with serendipity elements are read on rank 0 and scattered in the same chunks (ADR-0035). | cell chunk, node chunk |
 | 2 Dual graph | host + MPI | Facet keys (sorted origin vertex ids) are hashed to ranks and matched; cells are adjacent if they share a facet (M6; vertex weights from M7: the Lagrange node count of the cell's type and degree; ADR-0026, ADR-0029). | distributed CSR graph (vtxdist, xadj, adjncy) |
-| 3 Partition | host | `Partitioner` trait; vertex weights from the cost model by cell type and degree (ADR-0029). Skipped when Block honours a file's partition data (ADR-0035). | destination rank per cell |
+| 3 Partition | host, or the ranks' devices with `DeviceMultilevel` (section 34; ADR-0086) | `Partitioner` trait; vertex weights from the cost model by cell type and degree (ADR-0029). Skipped when Block honours a file's partition data (ADR-0035). | destination rank per cell |
 | 4 Migrate | MPI all-to-all-v | Send cells with origin ids and tags to their destination. | owned cells per rank |
 | 5 Ghost cells | host + MPI | Cells sharing a vertex or facet with another rank's cells, per GhostMode. | ghost cells with owner ranks |
 | 6 Fetch nodes | MPI | Fetch the coordinates of all nodes of owned and ghost cells, by origin node id, from the rendezvous directory `owner_hash(id) mod P` (ADR-0026). A cell node id that no rank posted is `IndexOutOfRange { index: id, len: global node count }` (`usize::MAX` for a negative id; ADR-0028). | node coordinates by origin id |
@@ -1602,6 +1602,8 @@ Locality ordering happens before any numbering, so global numbers are assigned o
 ## 12. Partitioning
 
 Every supported backend partitions the distributed dual graph, so the `Partitioner` trait takes a graph only. PT-Scotch is the production default. The CI default is the built-in block partitioner for pipeline tests, plus vendored METIS on rank 0 for partition-quality tests.
+
+tetraloma's own partitioners need no library: `Multilevel` on the host (section 33) and `DeviceMultilevel` on the devices (section 34) (ADR-0086).
 
 **Listing S3 — partitioner interface (tetraloma-partition)**
 
@@ -1618,6 +1620,7 @@ pub struct DistGraph {
 /// RemoteFailure), with From<CommError>. All seven remain GridError variants; tetraloma converts
 /// PartitionError to GridError via a crate-private helper function where Partitioner::partition is
 /// called (ADR-0074, ADR-0075). tetraloma re-exports PartitionError (ADR-0075).
+/// `PartitionerFailed` codes −4, −5 and −6 are `DeviceMultilevel`'s (section 34; ADR-0086).
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum PartitionError { /* ... */ }
@@ -1634,6 +1637,9 @@ pub trait Partitioner {
 #[derive(Clone, Copy, Debug, Default)] pub struct Block;
 impl Partitioner for Block { /* ... */ }
 
+// tetraloma's own multilevel partitioners (ADR-0086): Multilevel (Listing G1, this crate) and
+// DeviceMultilevel (Listing G2, tetraloma-graph).
+
 // External partitioners, each behind its feature (ADR-0029); Metis and Scotch run on rank 0.
 #[cfg(feature = "ptscotch")] #[derive(Clone, Copy, Debug, Default)] pub struct PtScotch { /* seed */ }
 #[cfg(feature = "parmetis")] #[derive(Clone, Copy, Debug, Default)] pub struct ParMetis { /* seed */ }
@@ -1649,15 +1655,17 @@ impl Partitioner for PtScotch { /* ... */ }              // name(): "ptscotch", 
 | Backend | Integration | Feature | Role |
 | --- | --- | --- | --- |
 | Block | built in | – | CI default for pipeline tests. Also honours partition data stored in Gmsh files whose partition count equals the rank count (ADR-0035). |
+| Multilevel | built in (section 33) | – | Rank-0 partitioner without a library; small and medium meshes (ADR-0086) |
+| DeviceMultilevel | tetraloma-graph (section 34) | – | Partitioner on the ranks' devices, distributed above 2^22 cells (ADR-0086) |
 | METIS on rank 0 | `metis` crate with its `vendored` feature, which builds METIS from source | `metis` | CI default for partition-quality tests; small and medium meshes; not together with `parmetis` (ADR-0033) |
 | PT-Scotch | Scotch 7.0.x (context API; verified 7.0.4 and 7.0.14; 7.0.18 is not deterministic, ADR-0034); own `ptscotch-sys` (bindgen of `ptscotch.h`, `SCOTCH_Num` width probed at build time) plus a safe wrapper; the existing `scotch-sys` binds only `scotch.h`; feature `mpi` of ptscotch-sys; libraries from `SCOTCH_DIR` or the system paths | `ptscotch` | production default; tested in its own CI job on an image with a known PT-Scotch build |
 | Scotch on rank 0 | `scotch` crate, plus `scotch-sys` for the seed and strategy | `scotch` | rank-0 alternative; the reference edge cut in M7 |
 | ParMETIS | own `parmetis-sys` (no crate exists; `idx_t` and `real_t` widths probed at build time); feature `mpi` of parmetis-sys; libraries from `PARMETIS_DIR`, `METIS_DIR` or the system paths | `parmetis` | optional; check the licence terms before redistributing binaries; not together with `metis` (ADR-0033) |
 
-- **Rank-0 partitioners** gather the graph on rank 0, partition it and scatter the destinations, through `all_to_all_v`. Rank 0 then needs memory for the whole graph, which limits them to meshes of about 10^7 cells.
-- **Default choice** for distributed reads: PT-Scotch when the `ptscotch` feature is enabled and the communicator has an MPI handle, otherwise METIS on rank 0 when `metis` is enabled, otherwise Block with a warning (ADR-0035). Serial meshes need no partitioner.
-- **Reproducibility:** PT-Scotch and Scotch on rank 0 run each call in a `SCOTCH_Context` with `SCOTCH_OPTIONNUMDETERMINISTIC` set and a private random generator seeded with the fixed seed (`SCOTCH_contextRandomSeed`, then `SCOTCH_contextRandomReset`), under a process-wide mutex; threaded Scotch builds are otherwise not deterministic (ADR-0031). Scotch 7.0.18's threaded build is not deterministic even in this context; the verified versions are listed in the backend table (ADR-0034). METIS uses `METIS_OPTION_SEED` under the same mutex; ParMETIS takes the seed in `options`. Results are reproducible for a fixed number of ranks only.
-- **Checks and balance:** every external partitioner validates the graph (ranges, self-loops, symmetry, non-negative weights, totals within the library's index type) before calling the library, returns zeros for one part, and targets 3% imbalance. PT-Scotch builds with `SCOTCH_PTHREAD_MPI` are not supported (MPI runs at `Threading::Single`). ParMETIS needs every rank to hold a vertex (ADR-0029).
+- **Rank-0 partitioners** gather the graph on rank 0, partition it and scatter the destinations, through `all_to_all_v`. Rank 0 then needs memory for the whole graph, which limits them to meshes of about 10^7 cells. `Multilevel` is one of them, and `DeviceMultilevel` gathers its levels of at most 2^22 vertices in the same way (ADR-0086).
+- **Default choice** for distributed reads: PT-Scotch when the `ptscotch` feature is enabled and the communicator has an MPI handle, otherwise METIS on rank 0 when `metis` is enabled, otherwise Block with a warning (ADR-0035). Serial meshes need no partitioner. The native partitioners are used only when passed to the builder or reader (ADR-0086).
+- **Reproducibility:** PT-Scotch and Scotch on rank 0 run each call in a `SCOTCH_Context` with `SCOTCH_OPTIONNUMDETERMINISTIC` set and a private random generator seeded with the fixed seed (`SCOTCH_contextRandomSeed`, then `SCOTCH_contextRandomReset`), under a process-wide mutex; threaded Scotch builds are otherwise not deterministic (ADR-0031). Scotch 7.0.18's threaded build is not deterministic even in this context; the verified versions are listed in the backend table (ADR-0034). METIS uses `METIS_OPTION_SEED` under the same mutex; ParMETIS takes the seed in `options`. Results are reproducible for a fixed number of ranks only. `Multilevel` and `DeviceMultilevel` hold no process-wide state and take no mutex; sections 33 and 34 state what fixes their results (ADR-0086).
+- **Checks and balance:** every external partitioner validates the graph (ranges, self-loops, symmetry, non-negative weights, totals within the library's index type) before calling the library, returns zeros for one part, and targets 3% imbalance. PT-Scotch builds with `SCOTCH_PTHREAD_MPI` are not supported (MPI runs at `Threading::Single`). ParMETIS needs every rank to hold a vertex (ADR-0029). The native partitioners run the same checks and target the same 3% (ADR-0086).
 
 ## 13. Import and export
 
@@ -1721,7 +1729,7 @@ tetraloma has its own Gmsh MSH 4.1 reader and writer, a VTU/PVTU writer, and a V
 Users learn tetraloma from a book and from API documentation written for them, published together on one site. This design and the other developer documents are not part of it (ADR-0067).
 
 - **Location.** The book's sources are in `docs/user/` (mdBook root: `book.toml`, `src/SUMMARY.md`, `src/**/*.md`, `src/figures/*.svg`). The developer documents stay where they are (`docs/design.md`, `docs/adr/`, `docs/plans/`, `docs/perf/`, …); `docs/README.md` says which is which.
-- **Site.** One site at `https://tetracl.github.io/tetraloma/`: the book at `/`, and at `/api/` the rustdoc of the twelve published library crates (tetraloma, tetraloma-dims, tetraloma-refcell, tetraloma-comm, tetraloma-device, tetraloma-parallel, tetraloma-topology, tetraloma-geometry, tetraloma-partition, tetraloma-io, tetraloma-element, tetraloma-function) (ADR-0071, ADR-0074).
+- **Site.** One site at `https://tetracl.github.io/tetraloma/`: the book at `/`, and at `/api/` the rustdoc of the thirteen published library crates (tetraloma, tetraloma-dims, tetraloma-refcell, tetraloma-comm, tetraloma-device, tetraloma-parallel, tetraloma-topology, tetraloma-geometry, tetraloma-partition, tetraloma-graph, tetraloma-io, tetraloma-element, tetraloma-function) (ADR-0071, ADR-0074, ADR-0086).
     - The API is built with `cargo doc --no-deps` and one `-p` per crate, with the features `tetraloma/mpi,tetraloma/hdf5,tetraloma/scotch,tetraloma/ptscotch,tetraloma/metis`, into an empty output directory. No unpublished crate and no test-support feature (`testing`, `bench`) is built into the site.
     - `ParMetis` is not on the site (`metis` and `parmetis` are exclusive, ADR-0033); the book's features chapter describes it, and the checks audit it in a second run with `parmetis`.
     - A CI job builds the site on every push and deploys it to GitHub Pages from `main`. Until the first crates.io release the site documents `main`; per-release copies under `/vX.Y/` start with that release (a later decision).
@@ -1742,7 +1750,7 @@ Users learn tetraloma from a book and from API documentation written for them, p
     - Every `rust` block either runs as a doctest on the CPU runtime (a `#[cfg(doctest)]` module of tetraloma-examples includes each chapter with `include_str!`), or is marked `ignore` and consists only of an mdBook `{{#include}}` of a program in tetraloma-examples, which `scripts/run-examples.sh` runs on the CPU runtime, on Metal and on CUDA (MPI programs under `mpirun` on 1–4 ranks).
     - Snippets obtain devices the way a user does, through `cubecl::Device` (for example `Device::cpu()?.client()`), never through tetraloma-testing.
     - Links from the book into `/api/` target item pages, not method anchors.
-- **API documentation** of the twelve published library crates (ADR-0071, ADR-0074). In rendered docs (`///`, `//!`):
+- **API documentation** of the thirteen published library crates (ADR-0071, ADR-0074, ADR-0086). In rendered docs (`///`, `//!`):
     1. no citation of developer documents: no `docs/` path, ADR number, plan question or milestone id. The provenance goes in a plain `//` comment directly above the doc comment (`// Design: "Geometry", "Geometric factors"; ADR-0044.`);
     2. these items link to at least one section of the book with an absolute URL under the site's base URL (a reference-style link is fine): each crate's root, every public module, struct, enum, union, trait, type alias, constant, static, function and macro, every inherent method and associated function, and every method of a trait defined in these crates. Fields, variants and associated types and constants are documented but need no link;
     3. every function and method of item 2 has an `# Example` doctest that runs: not `ignore` and not `no_run`, and listed by `cargo test --doc -- --list`. An item is exempt only by an entry with a reason in `docs/user/doc-audit-allow.toml` (for example an accessor that its type's example calls). Examples of MPI-only items run as one-process programs in the CI job `docs`. API doctests may obtain their client and test meshes from tetraloma-testing (or, for the foundation crates below the mesh, `tetraloma-comm-testing` and `tetraloma-testing-base`) on hidden (`# `) lines, so they run on every backend of the standing matrix; a visible comment then names what the hidden line makes and, where a reader needs it, links to the tutorial that shows how to make it. tetraloma-comm and tetraloma-partition therefore have the dev-dependency `tetraloma-comm-testing` (host-only), and tetraloma-device and tetraloma-parallel have the dev-dependency `tetraloma-testing-base` (ADR-0074);
@@ -1758,7 +1766,7 @@ Users learn tetraloma from a book and from API documentation written for them, p
     - a fenced block without a language tag, an indented code block, or an `ignore` block that is not an include of a program that `scripts/run-examples.sh` runs;
     - while D1 is open, a difference from D1's base commit in the sources (`src/**/*.rs`) of the nine library crates other than in comments. A stdlib tokenizer strips `//`, `///`, `//!` and block comments, respecting strings, raw strings, characters and lifetimes, and compares the remaining tokens file by file.
 
-  The audit reads the generated HTML, so it sees exactly the items users see, and fails if it finds no items (a changed rustdoc markup). The `docs` job also runs the book's doctests and `cargo test --doc` of the twelve crates with the site's features (ADR-0071, ADR-0074), and the audit once more for tetraloma-partition with `parmetis`.
+  The audit reads the generated HTML, so it sees exactly the items users see, and fails if it finds no items (a changed rustdoc markup). The `docs` job also runs the book's doctests and `cargo test --doc` of the thirteen crates with the site's features (ADR-0071, ADR-0074, ADR-0086), and the audit once more for tetraloma-partition with `parmetis`.
 - **Keeping it current.** From D1 on, a milestone that adds or changes public items documents them by the rules above and updates the book in the same task; `scripts/check-user-docs.sh` runs in the `full` check tier of every such task and in the gate's `milestone` tier (`AGENTS.md`, Checks; ADR-0070).
 
 ## 15. Tags, regions and submeshes
@@ -1806,6 +1814,12 @@ Every acceptance test in the roadmap is automated and runs on the targets below.
     - continuity across a shared entity for every relative orientation;
     - adjoint identities ⟨Bu, v⟩ = ⟨u, Bᵀv⟩ of gather and evaluation;
     - interpolation exact on the space, with convergence rates.
+- **Partitioning and ordering** (ADR-0086):
+    - weighted imbalance, and edge cut against Scotch on rank 0, on the dual graphs of M7's meshes;
+    - the coarsening invariants of section 34 on every level;
+    - single passes of refinement against a host implementation of section 34's rules;
+    - committed partitions and orders that every target must reproduce;
+    - the tree invariants of section 35, and fill against a geometric order on grids and against Scotch's order.
 - **Parallel invariance** on 1, 2, 3 and 4 ranks, under both MPICH and Open MPI. Every MPI run checks that its world size equals the rank count requested, so a launcher that starts singletons fails (ADR-0068). The following must be identical to the one-rank run:
     - global entity counts, total volume and tag counts;
     - canonical entity vertex lists, as origin ids;
@@ -1893,27 +1907,28 @@ The crate graph keeps serial builds free of MPI and lets kernels live in the cra
 | tetraloma-parallel | `IndexMap`, `Scatterer`, `ReverseOp`, `ScatterNumeric`, `Transport`, `ParallelError`, re-exports of tetraloma-comm (ADR-0074) | tetraloma-comm (forwards `mpi`, ADR-0074); tetraloma-device; bytemuck; dev: proptest, tetraloma-testing-base (ADR-0074) |
 | tetraloma-topology | `GridError`, `Result`, `ConnKey` (ADR-0074), cell and entity blocks, sort-based entity creation, ownership, connectivity, permutation info, benchmark hooks (feature `bench`) | dims, refcell, device, parallel, cubecl; dev: tetraloma-testing |
 | tetraloma-geometry | Coordinate elements, geometry blocks, `DeviceGrid`, point sets and quadrature rules, factor kernels, orientation, E-vectors, pull-back, GLL → equispaced conversion (`equispaced_nodes`); `QuadRule::new`, `FacetQuadRule::new`, `PointSet::from_points` and `tabulate_element`, `CellPoints` (section 27; ADR-0071), `QuadratureType` re-exported from `tetraloma-refcell` (ADR-0081); hidden `Strategy`, degree-policy reader and device basis evaluator shared with tetraloma-function (section 10; ADR-0071, ADR-0074) | dims, refcell, element (ADR-0071), device, parallel, topology, cubecl; dev: tetraloma-testing |
-| tetraloma-partition | Host-only (no CubeCL, ADR-0074): `DistGraph`, `Partitioner`, `PartitionError`, block partitioner; METIS, Scotch, PT-Scotch and ParMETIS behind features | tetraloma-comm (forwards `mpi` under `ptscotch`/`parmetis`, ADR-0074); metis, scotch, scotch-sys, ptscotch-sys, parmetis-sys (all optional); build: scotch-sys-bindgen (bindgen 0.65.1, feature `scotch`; ADR-0039); dev: proptest, tetraloma-comm-testing (ADR-0074) |
+| tetraloma-partition | Host-only (no CubeCL, ADR-0074): `DistGraph`, `Partitioner`, `PartitionError`, block partitioner; `Graph`, `Multilevel` (section 33), `NestedDissection`, `Dissection` (section 35), and the hidden hooks `gather_graph`, `scatter_parts` and (behind `scotch`) `scotch_order` (ADR-0086); METIS, Scotch, PT-Scotch and ParMETIS behind features | tetraloma-comm (forwards `mpi` under `ptscotch`/`parmetis`, ADR-0074); metis, scotch, scotch-sys, ptscotch-sys, parmetis-sys (all optional); build: scotch-sys-bindgen (bindgen 0.65.1, feature `scotch`; ADR-0039); dev: proptest, tetraloma-comm-testing (ADR-0074) |
+| tetraloma-graph | Graphs and multilevel k-way partitioning on devices (section 34): `DeviceGraph`, `Quality`, `DeviceMultilevel`, `GraphError`; test hooks (feature `testing`) (ADR-0086) | tetraloma-partition, tetraloma-parallel, tetraloma-device, cubecl; dev: proptest, tetraloma-testing-base |
 | tetraloma-io | Gmsh reader and writer (file model and host mesh description), VTU/PVTU (file model, writer, `parse_vtu`), VTKHDF | dims, refcell, device, topology, geometry, parallel (ADR-0078); flate2; hdf5-metno and ndarray (optional, with `hdf5`; `mpio` with feature `mpi`; ADR-0039); dev: mshio, serde_json, tetraloma-testing |
 | tetraloma-element | Finite elements in f64 (section 26): families, variants, Ciarlet construction, tabulation, entity DOFs, interpolation data, map types, base transformations, tensor factors. Host only; usable in `comptime!`. Tests read committed JSON fixtures (ADR-0071). | tetraloma-dims, tetraloma-refcell; dev: serde_json |
 | tetraloma-function | Function spaces, dofmaps, grid functions (re-exporting `FieldScalar` from tetraloma-device, ADR-0074), evaluation, interpolation (sections 28–31); its degree policy (using tetraloma-geometry's hidden `Strategy` and policy reader, ADR-0074); test hooks (feature `testing`) (ADR-0071) | dims, refcell, element, device, parallel, topology, geometry, cubecl; bytemuck; num-complex (feature `bytemuck`); dev: tetraloma-testing |
-| tetraloma | Facade: `Mesh`, builder (distributed with `build_on`, `GhostMode`, `CellOrdering`; ADR-0026), `AnyMesh`, `AnyMeshRef`, `with_mesh!`, `DeviceGrid` (re-exported), `GridError`/`Result`/`ConnKey` (re-exported from tetraloma-topology, ADR-0074), `PartitionError` conversion by a crate-private helper (ADR-0074, ADR-0075), `CommError`, `DeviceError`, `ParallelError` and `PartitionError` (re-exported at the root, ADR-0075), `QuadratureType` and `CellPoints` (re-exported at the root and in `prelude`, ADR-0081), `FieldScalar` and the public items of tetraloma-element and tetraloma-function (re-exported at the root, with `PointSet`, `FacetPointSet`, `FieldScalar`, `Element`, `ElementKey`, `Family`, `Variant`, `MapType`, `Continuity`, `ElementFamily`, `FunctionSpace`, `DofMap` and `GridFunction` in `prelude`, ADR-0085), tags, submeshes, `gmsh::read` and `GmshWriter`, `VtkWriter`, prelude; `Mesh::create_entities_for` (section 28) and `VtkWriter::function` (section 32) (ADR-0071) | all of the above, including tetraloma-comm, tetraloma-element and tetraloma-function (ADR-0071, ADR-0074); log; mpi (optional, for `mpi::initialize` in MPI rustdoc examples; ADR-0028, ADR-0079) |
+| tetraloma | Facade: `Mesh`, builder (distributed with `build_on`, `GhostMode`, `CellOrdering`; ADR-0026), `AnyMesh`, `AnyMeshRef`, `with_mesh!`, `DeviceGrid` (re-exported), `GridError`/`Result`/`ConnKey` (re-exported from tetraloma-topology, ADR-0074), `PartitionError` conversion by a crate-private helper (ADR-0074, ADR-0075), `CommError`, `DeviceError`, `ParallelError` and `PartitionError` (re-exported at the root, ADR-0075), `Multilevel`, `DeviceMultilevel` and `GraphError` (re-exported at the root, ADR-0086), `QuadratureType` and `CellPoints` (re-exported at the root and in `prelude`, ADR-0081), `FieldScalar` and the public items of tetraloma-element and tetraloma-function (re-exported at the root, with `PointSet`, `FacetPointSet`, `FieldScalar`, `Element`, `ElementKey`, `Family`, `Variant`, `MapType`, `Continuity`, `ElementFamily`, `FunctionSpace`, `DofMap` and `GridFunction` in `prelude`, ADR-0085), tags, submeshes, `gmsh::read` and `GmshWriter`, `VtkWriter`, prelude; `Mesh::create_entities_for` (section 28) and `VtkWriter::function` (section 32) (ADR-0071) | all of the above, including tetraloma-comm, tetraloma-graph, tetraloma-element and tetraloma-function (ADR-0071, ADR-0074, ADR-0086); log; mpi (optional, for `mpi::initialize` in MPI rustdoc examples; ADR-0028, ADR-0079) |
 | ptscotch-sys | bindgen FFI to PT-Scotch, with `SCOTCH_Num` width detection | mpi, bindgen, build-probe-mpi (all behind the crate's feature `mpi`) |
 | parmetis-sys | bindgen FFI to ParMETIS, with `idx_t` and `real_t` width detection | mpi, bindgen, build-probe-mpi (all behind the crate's feature `mpi`) |
 | tetraloma-comm-testing (unpublished) | Host-only test support below the mesh (no CubeCL): `ThreadComm`, pure-communicator checks and the rank-count guard (`check_world_size`) (ADR-0074) | tetraloma-comm (feature `mpi` forwards to tetraloma-comm's; ADR-0078) |
 | tetraloma-testing-base (unpublished) | Device and parallel test support below the mesh: `test_client()`, `test_client_at(index)`, `cpu_client()`, `supports`, `bitwise_device`, `TEST_DEVICE_VAR`, `TOL_F32`, `TOL_F64`, `IndexMap` checks, the scatter and primitive checks (ADR-0075), re-exports of `tetraloma-comm-testing`; forwards runtime features (ADR-0074) | tetraloma-comm-testing; tetraloma-device (feature `testing`); tetraloma-parallel; cubecl with runtime features; feature `mpi` forwards to tetraloma-comm-testing and tetraloma-parallel (ADR-0078) |
-| tetraloma-testing (unpublished) | Re-exports `tetraloma-testing-base` (and `ThreadComm`, `check_world_size`), plus test-mesh generators, mesh tolerance references, the Python oracle helper and `gen-gmsh-box` (ADR-0035, ADR-0074); forwards runtime features | tetraloma; tetraloma-testing-base (ADR-0074); tetraloma-device (feature `testing`); tetraloma-dims; tetraloma-refcell; cubecl with runtime features; serde_json; feature `mpi` forwards to tetraloma and tetraloma-testing-base (ADR-0028, ADR-0074, ADR-0078) |
-| tetraloma-mpi-tests (unpublished) | MPI integration tests as `[[test]]` targets with `harness = false`, run by `scripts/mpi-test.sh` | tetraloma, tetraloma-testing; nix (unix; getrusage; ADR-0035) |
+| tetraloma-testing (unpublished) | Re-exports `tetraloma-testing-base` (and `ThreadComm`, `check_world_size`), plus test-mesh generators, mesh tolerance references, the Python oracle helper and `gen-gmsh-box` (ADR-0035, ADR-0074); forwards runtime features | tetraloma; tetraloma-testing-base (ADR-0074); tetraloma-device (feature `testing`); tetraloma-graph (feature `testing`, ADR-0086); tetraloma-dims; tetraloma-refcell; cubecl with runtime features; serde_json; feature `mpi` forwards to tetraloma and tetraloma-testing-base (ADR-0028, ADR-0074, ADR-0078) |
+| tetraloma-mpi-tests (unpublished) | MPI integration tests as `[[test]]` targets with `harness = false`, run by `scripts/mpi-test.sh` | tetraloma, tetraloma-graph (feature `testing`, ADR-0086), tetraloma-testing; nix (unix; getrusage; ADR-0035) |
 | tetraloma-foundation-tests (unpublished) | The tests of the foundation crates without a mesh crate in the build: primitives at 10^6 elements and the scatterer on thread ranks, through the checks of tetraloma-testing-base. No features: a run on a GPU backend names a runtime feature of tetraloma-testing-base (ADR-0075) | tetraloma-device, tetraloma-parallel, tetraloma-comm-testing, tetraloma-testing-base |
 | tetraloma-examples (unpublished) | The examples of the API walkthrough and the programs of the user book, each over a tested `run(&Client)`; forwards runtime features (ADR-0060); the doctest harness of the book (a `#[cfg(doctest)]` module that includes every chapter) and the figure generator (the binary `figures`, from tetraloma-refcell's tables) (ADR-0067) | tetraloma, tetraloma-refcell, tetraloma-element and tetraloma-function (for the book's examples of sections 26 to 32; ADR-0072), tetraloma-testing; cubecl with runtime features; mpi (optional) |
-| tetraloma-bench (unpublished) | Kernel benchmarks across vector sizes, tile widths and CPU block sizes; end-to-end throughput; JSON output for `docs/perf/`; the function families and the CEED BP1 and BP3 comparison benchmarks (sections 8, 29–30; ADR-0071) | tetraloma, tetraloma-device (feature `testing`), tetraloma-geometry (features `bench`, `testing`), tetraloma-dims, tetraloma-refcell, tetraloma-topology (feature `bench`), tetraloma-testing; cubecl with runtime features; serde_json, toml, bytemuck; mpi (optional, feature `mpi`, for `halo_exchange`; ADR-0060); dev: proptest (ADR-0039) |
+| tetraloma-bench (unpublished) | Kernel benchmarks across vector sizes, tile widths and CPU block sizes; end-to-end throughput; JSON output for `docs/perf/`; the function families and the CEED BP1 and BP3 comparison benchmarks (sections 8, 29–30; ADR-0071); the partition and ordering benchmarks (sections 33–35; ADR-0086) | tetraloma, tetraloma-device (feature `testing`), tetraloma-geometry (features `bench`, `testing`), tetraloma-dims, tetraloma-refcell, tetraloma-topology (feature `bench`), tetraloma-partition, tetraloma-graph (plus optional `metis`, `scotch`, `ptscotch` features; ADR-0086), tetraloma-testing; cubecl with runtime features; serde_json, toml, bytemuck; mpi (optional, feature `mpi`, for `halo_exchange`; ADR-0060); dev: proptest (ADR-0039) |
 | conformance/ (tetraloma-conformance, outside the workspace) | Compares tetraloma-refcell and tetraloma-element with ndelement at the pinned commit and exports JSON fixtures, including those of tetraloma-element (A.10; ADR-0071, ADR-0080). The only crate that depends on ndelement and BLAS/LAPACK. | tetraloma-dims, tetraloma-refcell and tetraloma-element (path; ADR-0080), ndelement (git), rlst (ndelement's array type, for the exporter's tabulations), serde_json, blas-src, lapack-src, openblas-src (ADR-0077) |
 | tools/env-check (outside the workspace) | Probe of a development target: devices, properties, sample kernels in f32 and f64, MPI allreduce; JSON report. Built in E0. | cubecl with the target's runtime features; mpi (optional) |
 | tools/defelement-verify (outside the workspace; ADR-0084) | Standalone unpublished CLI bridge (`tetraloma-defelement-verify`) exposing `tetraloma-element` to DefElement's `verify.py` (A.10). | tetraloma-dims, tetraloma-refcell and tetraloma-element (path); zero external crates |
 
 ### Dependency rules
 
-1. Every crate that defines or launches kernels may depend on `cubecl` without runtime features. This covers tetraloma-device, tetraloma-topology, tetraloma-geometry, tetraloma-function (ADR-0071) and tetraloma.
+1. Every crate that defines or launches kernels may depend on `cubecl` without runtime features. This covers tetraloma-device, tetraloma-graph (ADR-0086), tetraloma-topology, tetraloma-geometry, tetraloma-function (ADR-0071) and tetraloma.
 2. The launch API may be used anywhere: `Client`, `CubeCount`, `CubeDim`, `BufferArg`, `launch_unchecked`, `calculate_cube_count_elemwise` and `Client::properties`.
 3. Runtime types appear only in tetraloma-device: runtime structs such as `CudaRuntime`, `get_resource`, and `cubecl-runtime`.
 4. Runtime features (`cpu`, `cuda`, `hip`, `vulkan`, `metal`, `metal-native`, `wgpu`) are enabled only in tetraloma-testing-base, tetraloma-testing, examples, benchmarks and binaries (ADR-0074). `gpu-aware-cuda` is reserved and enables nothing (ADR-0059).
@@ -1921,13 +1936,13 @@ The crate graph keeps serial builds free of MPI and lets kernels live in the cra
 6. ndelement appears only in conformance/. The workspace excludes conformance/, tools/env-check/ and tools/defelement-verify/ (`exclude = ["conformance", "tools/env-check", "tools/defelement-verify"]`; ADR-0084).
 7. A workspace crate may expose a `#[doc(hidden)] pub` item to other workspace crates when no stable API serves the purpose (hidden hooks and test accessors). Such an item is documented as not part of the stable API, has a rustdoc example or a named test, is listed in its milestone plan, and is semver-exempt (ADR-0015, ADR-0028, ADR-0038).
 8. tetraloma-element depends only on tetraloma-dims and tetraloma-refcell, has no CubeCL dependency and allocates nothing on a device (ADR-0071).
-9. tetraloma-comm, tetraloma-device, tetraloma-parallel and tetraloma-partition depend on no mesh crate (tetraloma-dims, tetraloma-refcell, tetraloma-topology, tetraloma-geometry, tetraloma-io, tetraloma-element, tetraloma-function, tetraloma), and tetraloma-comm and tetraloma-partition depend on no `cubecl` crate (ADR-0074).
+9. tetraloma-comm, tetraloma-device, tetraloma-parallel, tetraloma-partition and tetraloma-graph depend on no mesh crate (tetraloma-dims, tetraloma-refcell, tetraloma-topology, tetraloma-geometry, tetraloma-io, tetraloma-element, tetraloma-function, tetraloma), and tetraloma-comm and tetraloma-partition depend on no `cubecl` crate (ADR-0074, ADR-0086).
 
 ### Cargo features
 
 - **Library features** (on tetraloma, forwarded to the crates concerned): `mpi`, `ptscotch`, `parmetis`, `metis`, `scotch`, `hdf5`, `gpu-aware-cuda` (reserved; enables nothing, ADR-0059). `ptscotch` and `parmetis` imply `mpi`. `metis` and `parmetis` are mutually exclusive: the vendored METIS and ParMETIS's METIS clash at run time (ADR-0033). The sys crates have a feature `mpi`, off by default, that tetraloma-partition enables (ADR-0029). `hdf5` builds the VTKHDF writer with any HDF5 1.10.10–2.2.0; with `mpi` it enables hdf5-metno's `mpio` and needs a parallel HDF5 (`HDF5_DIR`) (ADR-0035).
 - **Runtime features** (on tetraloma-testing-base, tetraloma-testing, tetraloma-examples and tetraloma-bench; ADR-0074): `cpu` (default), `cuda`, `hip`, `vulkan`, `metal`, `metal-native`, `wgpu`. Each maps to the cubecl feature of the same name; cubecl's `vulkan` is wgpu with SPIR-V and `metal` is wgpu with MSL. tetraloma-examples also has `hdf5`, which forwards `tetraloma/hdf5`, for the VTKHDF part of the book's parallel I/O program (ADR-0067).
-- **Test-support feature** (on tetraloma-device; not a library feature): `testing` enables `tetraloma_device::testing` (Listing S2). tetraloma-testing-base and tetraloma-testing turn it on, so every workspace test has it (ADR-0074). tetraloma-geometry has a `testing` feature too, for the hidden `tetraloma_geometry::testing` (strategy overrides; ADR-0042), also turned on by tetraloma-testing. tetraloma-function's `testing` feature enables the hidden `tetraloma_function::testing` (strategy overrides), turned on by tetraloma-testing (ADR-0071).
+- **Test-support feature** (on tetraloma-device; not a library feature): `testing` enables `tetraloma_device::testing` (Listing S2). tetraloma-testing-base and tetraloma-testing turn it on, so every workspace test has it (ADR-0074). tetraloma-geometry has a `testing` feature too, for the hidden `tetraloma_geometry::testing` (strategy overrides; ADR-0042), also turned on by tetraloma-testing. tetraloma-function's `testing` feature enables the hidden `tetraloma_function::testing` (strategy overrides), turned on by tetraloma-testing (ADR-0071). tetraloma-graph's `testing` feature enables the hidden `tetraloma_graph::testing` (single levels and passes, the gather threshold), turned on by tetraloma-testing (ADR-0086).
 - **Benchmark-support feature** (on tetraloma-topology; not a library feature): `bench` enables the hidden `tetraloma_topology::bench` module (ADR-0015). tetraloma-bench turns it on. tetraloma-geometry's `bench` feature enables the hidden `tetraloma_geometry::bench` (the basis-evaluator timing hook; the pull-back is timed through its public call at 1 and 9 iterations; ADR-0042), also turned on by tetraloma-bench.
 
 ### CI matrix
@@ -1935,11 +1950,11 @@ The crate graph keeps serial builds free of MPI and lets kernels live in the cra
 | Job | Runner | Runs | Trigger |
 | --- | --- | --- | --- |
 | local | the local Mac (developer machine) | CPU runtime in f32 and f64 (`scripts/test-cpu.sh`, capping CubeCL-crate libtest concurrency) and Metal in f32 (both scoped mechanically via `cargo metadata` on host-only `full`-tier changes when hosted CI runs on the head commit; full at every milestone gate; ADR-0073); MPI on 1–4 ranks; kernel tests also at `TETRALOMA_VECTOR_SIZE=scalar` and `widest` | every change, by Claude (verify skill, test-runner) |
-| cpu | hosted Linux | `cargo test --workspace` on the CPU runtime in f32 and f64; clippy; rustdoc; `scripts/check-workspace-deps.sh` (including rule 9, `--no-cubecl tetraloma-comm` and `--no-cubecl tetraloma-partition`) and the foundation public-name check (ADR-0074) | every push |
+| cpu | hosted Linux | `cargo test --workspace` on the CPU runtime in f32 and f64; clippy; rustdoc; `scripts/check-workspace-deps.sh` (including rule 9 covering tetraloma-graph, `--no-cubecl tetraloma-comm` and `--no-cubecl tetraloma-partition`) and the foundation public-name check (covering tetraloma-graph) (ADR-0074, ADR-0086) | every push |
 | mpi-mpich, mpi-openmpi | hosted Linux; the MPICH jobs on Ubuntu 26.04 with its MPICH 4.3.2 (Ubuntu 24.04's MPICH starts singletons, Launchpad bug 2072338; ADR-0068) | tetraloma-mpi-tests on 1–4 ranks with the Python oracles, and the VTKHDF targets with Ubuntu's parallel HDF5 (`--oversubscribe` for Open MPI); the MPI programs of tetraloma-examples on 1–4 ranks (`scripts/run-examples.sh --mpi`; ADR-0067); every run checks that the world size equals the rank count requested | every push |
 | vulkan | hosted Linux with a software Vulkan driver (Mesa lavapipe) | `TETRALOMA_TEST_DEVICE=vulkan`, f32, plus f64 if the adapter supports it | every push |
-| ptscotch | hosted Linux image with PT-Scotch | partitioner tests | changes to tetraloma-partition; nightly |
-| docs | hosted Linux, the image of the `ptscotch` job with MPI, parallel HDF5 and Scotch | `scripts/check-user-docs.sh` (the checks of "User documentation"); the book's doctests; `cargo test --doc` of the twelve library crates with the site's features (ADR-0071, ADR-0074); the audit of tetraloma-partition with `parmetis` (ADR-0067) | every push |
+| ptscotch | hosted Linux image with PT-Scotch | partitioner tests | changes to tetraloma-partition or tetraloma-graph (ADR-0086); nightly |
+| docs | hosted Linux, the image of the `ptscotch` job with MPI, parallel HDF5 and Scotch | `scripts/check-user-docs.sh` (the checks of "User documentation"); the book's doctests; `cargo test --doc` of the thirteen library crates with the site's features (ADR-0071, ADR-0074, ADR-0086); the audit of tetraloma-partition with `parmetis` (ADR-0067) | every push |
 | pages | hosted Linux (GitHub Actions) | builds the site and deploys it to GitHub Pages (ADR-0067) | pushes to `main` |
 | conformance | hosted Linux with OpenBLAS, or the local Mac with Accelerate | `cargo test --manifest-path conformance/Cargo.toml`; plus `fmt --check`, `clippy --all-targets -D warnings`, and `cargo test` for `tools/defelement-verify/Cargo.toml` (ADR-0084) | pushes touching `conformance/`, `tools/defelement-verify/`, `tetraloma-refcell/`, `tetraloma-element/` or `tetraloma-dims/`; nightly; every ndelement pin bump (ADR-0083, ADR-0084) |
 | cuda-v100 | Myriad E/F node through `scripts/hpc` | `TETRALOMA_TEST_DEVICE=cuda`, f32 and f64 | multi-GPU; fallback |
@@ -1983,6 +1998,11 @@ The largest risks are CubeCL churn, the capability gaps of wgpu and Metal, and t
 | Licences of quadrature tables | Checked and recorded in `tables/sources.json` before copying; `Gauss` as the fallback (ADR-0071) |
 | JIT compile time per element, degree and rule | Comptime specialisation per degree only; the 30 s first-use bound of ADR-0056 applies to the new families (ADR-0071) |
 | A future pyramid H(curl) family incompatible with DefElement's Definition 9 Lagrange space | Recorded under Open questions; checked before such a family is scheduled (ADR-0071) |
+| A new multilevel code gives worse partitions than the C libraries | Scotch is the reference of the tests; the C libraries and the defaults stay; `docs/perf/partition.md` records the ratios (ADR-0086) |
+| Synchronous, sort-based refinement costs time against racing updates | Accepted for reproducible partitions; times are recorded beside the cuts (ADR-0086) |
+| Host-staged exchange in every refinement pass of a distributed level | Only interface data travels; levels of at most 2^22 vertices run on one device; GPU-aware exchange stays deferred with section 11's (ADR-0086) |
+| Coarsening stalls on graphs with hubs | Two-hop matching; gather up to 2^24 vertices; a named error beyond (ADR-0086) |
+| Separator quality decides the fill of every factorisation built on section 35 | Vertex refinement on every level; fill tested against a geometric order and against Scotch's (ADR-0086) |
 
 ## 20. Appendix A — Reference cells and element tables
 
@@ -2419,21 +2439,29 @@ These rules apply to all code in the workspace (ADR-0069). They were the code ru
   tensor factors when a kernel first uses them, the per-block entity-to-DOF offset and
   pre-composed signed-permutation tables uploaded when `FunctionSpace::new` builds its
   dofmaps, the host-staged exchange of a function space's per-block DOF offsets, and the
-  download of interpolation points and upload of values in `interpolate_host` (ADR-0039,
-  ADR-0040, ADR-0042, ADR-0049, ADR-0071, ADR-0085).
+  download of interpolation points and upload of values in `interpolate_host`; in
+  tetraloma-graph, the upload of input graphs (`from_graph`, `from_dist`), the read-back of
+  `quality` and final parts (`partition_on` / `Partitioner::partition`), the host-staged exchange
+  of coarse interface rows and ghost lists when building a coarse level's `IndexMap`, gathering
+  levels of at most 2^22 (or 2^24 when stalled) vertices to rank 0 and scattering parts back,
+  reading the coarsest graph to the host and uploading its partition, and in refinement reading
+  back the cut, part weights and (on distributed levels) `(part, class)` weights and uploading
+  per-rank rebalancing cutoffs (halo exchanges use `Scatterer`, already allowed) (ADR-0039,
+  ADR-0040, ADR-0042, ADR-0049, ADR-0071, ADR-0085, ADR-0086).
 - FFI declarations only in *-sys crates. FFI calls only in tetraloma-comm (MPI; ADR-0074),
   tetraloma-device (GPU-aware; the macOS performance-core count, ADR-0017) and tetraloma-partition
   (Scotch, PT-Scotch, ParMETIS; ADR-0029), behind safe wrappers; a -sys crate's own tests
   and examples may call its declarations (ADR-0039). Every unsafe block needs a SAFETY comment.
-- Foundation errors (`CommError`, `DeviceError`, `ParallelError`, `PartitionError`) are
-  `#[non_exhaustive]`, so their conversions into one another and into `GridError` end in an
-  `unreachable!` arm. A task that adds a variant adds its arm to every one of those
-  conversions, and to the `GridError` variant it maps to, in the same task. The defining
-  crate's unit test, which matches its own enum without a wildcard, names the conversions
-  (ADR-0078).
+- Foundation errors (`CommError`, `DeviceError`, `ParallelError`, `PartitionError`, `GraphError`)
+  are `#[non_exhaustive]`, so their conversions into one another and into `GridError` end in an
+  `unreachable!` arm (`GraphError` converts from the first four and `ServerError`, and into
+  `PartitionError` inside `DeviceMultilevel`'s `Partitioner` implementation rather than directly
+  into `GridError`). A task that adds a variant adds its arm to every one of those conversions,
+  and to the `GridError` variant it maps to, in the same task. The defining crate's unit test,
+  which matches its own enum without a wildcard, names the conversions (ADR-0078, ADR-0086).
 - User documentation (ADR-0067): the book lives in docs/user/ (docs/README.md says which
-  documents are for users and which for developers). Public items of the twelve published
-  library crates are documented for users (ADR-0071, ADR-0074):
+  documents are for users and which for developers). Public items of the thirteen published
+  library crates are documented for users (ADR-0071, ADR-0074, ADR-0086):
   - no developer citations (docs/ paths, ADR numbers, plan questions, milestone ids) in
     `///` or `//!`; the provenance goes in a `//` comment directly above the doc comment;
   - a link to a book section (absolute URL under the site) on each crate root, public
@@ -2467,13 +2495,15 @@ What the design leaves undecided; an agent that meets one stops and asks (ADR-00
 
 - The throughput target of the comparison benchmarks (section 8, **Comparison frameworks**): set after M17's first measurement (ADR-0071).
 - Whether N1curl and RT are ever needed on prisms and pyramids. If they are, the pyramid family must form an exact sequence with the Lagrange space of Definition 9 (ADR-0071).
+- Whether a native partitioner replaces the vendored METIS as CI default and PT-Scotch as production default (fixed decision 9; section 12, **Default choice**): decided with the records of M21 and M22 (ADR-0086).
+- Whether vertex separators are computed on devices: decided with the records of M23 and the needs of the linear algebra library (ADR-0086).
 
 ## 25. Glossary
 
 The terms and symbols of the user book's glossary (`docs/user/src/glossary.md`) apply here (ADR-0069). Terms used only in the design and the agent rules:
 
 - **Standing matrix:** the runs every milestone keeps (ADR-0057, amended by ADR-0073): the CPU runtime and Metal on every change (host-only `full`-tier changes scoped mechanically via `cargo metadata` when hosted CI runs; full at every gate), Locust after kernel tasks, MPI on 1–4 ranks under both flavours, f32 and f64, scalar and widest vector sizes, the review targets.
-- **Foundation crates:** tetraloma-comm, tetraloma-device, tetraloma-parallel and tetraloma-partition, the published crates below the mesh (dependency rule 9; ADR-0074, ADR-0078).
+- **Foundation crates:** tetraloma-comm, tetraloma-device, tetraloma-parallel, tetraloma-partition and tetraloma-graph, the published crates below the mesh (dependency rule 9; ADR-0074, ADR-0078, ADR-0086).
 - **Candidate protocol:** how benchmarks time and choose among candidates; section 8, "Benchmarks".
 - **Benchmark platform:** a machine and backend the policies are measured on; sections 8 ("Benchmarks") and 17.
 - **Cpu and Gpu device classes:** the two `DeviceClass` variants the vector and degree policies are keyed on; section 8 (ADR-0058).
@@ -2481,6 +2511,9 @@ The terms and symbols of the user book's glossary (`docs/user/src/glossary.md`) 
 - **Writer bit:** the flag of the one (cell, slot) that writes a shared DOF during interpolation (section 28) (ADR-0071).
 - **Polyset superdegree:** the degree convention of section 26 (ADR-0071).
 - **Base transformation, signed-permutation fold:** section 26; section 28 (ADR-0071).
+- **Edge cut, imbalance:** the weight of the edges between different parts, and the heaviest part's weight over the mean part weight, minus one (sections 33–34) (ADR-0086).
+- **Level:** one graph of a multilevel hierarchy; level 0 is the input (section 34) (ADR-0086).
+- **Separator tree, fill:** section 35 (ADR-0086).
 
 The user book's glossary gains element, DOF, map type, Piola map and grid function in the same milestones (ADR-0071).
 
@@ -3137,3 +3170,246 @@ impl<'a> VtkWriter<'a> {
 ### Out of scope
 
 Gmsh `$NodeData` and `$ElementNodeData` output; checkpointing and restart; time series.
+
+## 33. Multilevel partitioning on the host
+
+### Purpose
+
+A graph partitioner in Rust that needs no library: multilevel recursive bisection on one process. It serves three callers: `Multilevel`, the built-in partitioner that reads the edges; the device partitioner of section 34, which gives it the coarsest graph; and the nested dissection of section 35, which starts from its bisection (ADR-0086).
+
+### Interface
+
+**Listing G1 — host graphs and the host partitioner (tetraloma-partition)**
+
+```rust
+// tetraloma-partition: host only, no CubeCL (dependency rule 9).
+
+/// A graph on one process in CSR form: symmetric and without self-loops.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Graph {
+    /// Row offsets: n + 1 entries, starting at 0.
+    pub xadj: Vec<u32>,
+    /// Neighbours, as vertex indices below n.
+    pub adjncy: Vec<u32>,
+    /// Vertex weights; None for unit weights.
+    pub vwgt: Option<Vec<u32>>,
+    /// Edge weights, at least 1 and equal in both directions of an edge; None for unit weights.
+    pub adjwgt: Option<Vec<u32>>,
+}
+impl Graph {
+    pub fn num_vertices(&self) -> usize;
+    /// The checks of section 12 on one process: lengths, ranges, self-loops, symmetry and totals.
+    pub fn validate(&self) -> Result<()>;
+    /// Total weight of the edges whose ends lie in different parts, each edge counted once.
+    pub fn edge_cut(&self, parts: &[u32]) -> Result<u64>;
+    /// The weight of each of `nparts` parts.
+    pub fn part_weights(&self, parts: &[u32], nparts: usize) -> Result<Vec<u64>>;
+}
+
+/// Multilevel recursive bisection. On several ranks the graph is gathered on rank 0, as for
+/// Metis and Scotch.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Multilevel { /* seed */ }
+impl Multilevel {
+    pub fn seed(self, seed: u32) -> Self;                                  // default 0
+    /// The part, in 0..nparts, of every vertex of a graph on this process. Not collective.
+    pub fn partition_graph(&self, g: &Graph, nparts: usize) -> Result<Vec<u32>>;
+}
+impl Partitioner for Multilevel { /* name(): "multilevel" */ }
+
+// Hidden hooks for tetraloma-graph and M23's Scotch reference (dependency rule 7).
+/// Section 12's checks under `name`, then the graph gathered on rank 0 with scaled weights:
+/// Some on rank 0, None elsewhere. Collective; the result is agreed.
+#[doc(hidden)]
+pub fn gather_graph(comm: &dyn CommDyn, g: &DistGraph, nparts: usize, name: &'static str)
+    -> Result<Option<Graph>>;
+/// Rank 0's parts, one per global vertex, sent to the owning ranks. Collective.
+#[doc(hidden)]
+pub fn scatter_parts(comm: &dyn CommDyn, vtxdist: &[i64], parts: Option<Result<Vec<u32>>>)
+    -> Result<Vec<i32>>;
+/// Scotch's default ordering (`SCOTCH_graphOrder`, deterministic context under `seed`),
+/// for M23's tests and benchmarks (keeps FFI in tetraloma-partition, section 22).
+#[cfg(feature = "scotch")]
+#[doc(hidden)]
+pub fn scotch_order(g: &Graph, seed: u32) -> Result<Vec<u32>>;
+```
+
+### Behaviour and invariants
+
+- **Recursive bisection.** A vertex set that must hold k parts is split in two, with target weights in the ratio ⌈k/2⌉ : ⌊k/2⌋, and each side is split again in its induced subgraph until it holds one part.
+- **One bisection** is multilevel.
+    - *Coarsening* is heavy-edge matching. Vertices are visited in a seeded pseudo-random order. An unmatched vertex is matched with the unmatched neighbour on its heaviest edge, ties to the lowest index, provided their weights sum to at most ⌈3 · W_s / 128⌉, with W_s the weight of the subgraph. A matched pair becomes one vertex; parallel edges merge and their weights add. Coarsening stops at 64 or fewer vertices, or when a level removes fewer than 10% of the vertices.
+    - *The initial bisection* is greedy graph growing, tried from 8 seeded start vertices. A region grows from its start vertex by the frontier vertex that reduces the cut most, ties to the lowest index, until it reaches its target weight. When the frontier is empty it continues from the unassigned vertex of lowest index, so disconnected graphs are handled. Each trial is refined as below, and the trial with the smallest cut within the bounds is kept.
+    - *Refinement* on every level is boundary Fiduccia–Mattheyses with at most 8 passes. In a pass every vertex moves at most once, highest gain first, ties to the lowest index. A move is admissible if both sides are within their bounds afterwards, or if it reduces the excess of a side above its bound. A pass ends after 100 consecutive moves without a new best state, and returns to the best state: the smallest cut within the bounds, or else the smallest excess.
+- **Balance.** The target is 3%, as for the partitioners of section 12. With d = ⌈log2 nparts⌉, a side with target weight t is bounded by ⌈t · (100 d + 3) / (100 d)⌉. All balance arithmetic is in integers.
+- **Weights.** `DistGraph` weights are `i64`, and the algorithms use `u32`. Validation checks that `DistGraph` vertex weights are non-negative `i64` (their unscaled sum may exceed 2^31 − 1). The weights are divided by their greatest common divisor; if their total then exceeds 2^31 − 1, they are divided by the smallest power of two that brings it below, rounding up. Balance is exact up to that rounding. `DistGraph` has no edge weights, so input edges weigh 1.
+- **Rank-0 path.** `Multilevel` runs section 12's checks (with the weight scaling above), gathers the graph on rank 0, partitions it there and scatters the parts, as `Metis` does. The limits of section 12's rank-0 partitioners apply.
+- **Determinism.** The algorithm is sequential and uses integers and one generator (SplitMix64, seeded with the seed) only. The same graph, part count and seed give the same partition on every platform. It holds no process-wide state and takes no mutex.
+- **Part counts.** 1 ≤ `nparts` ≤ `i32::MAX`, as for `Block` (`nparts` = 0 returns `LengthMismatch { expected: 1, found: 0 }`). One part gives zeros. Parts may stay empty when `nparts` exceeds the number of vertices.
+- **Limits.** At most 2^31 − 1 vertices and 2^31 − 1 `adjncy` entries; the scaled vertex-weight total and the edge-weight total over all `adjncy` entries are each at most 2^31 − 1. Otherwise `TooLarge`.
+- **Errors.** `LengthMismatch` (including empty `xadj`, non-zero `xadj[0]`, decreasing `xadj`, `xadj[n] != adjncy.len()`, wrong `vwgt`/`adjwgt` length, or `nparts == 0`), `IndexOutOfRange` and `TooLarge` (including `adjwgt` entries equal to 0) as in section 12; `PartitionerFailed { name, code }` with −2 for a self-loop and −3 for an edge without a matching reverse edge (or unequal reverse edge weight), using `name: "graph"` in `Graph::validate` and `name: "multilevel"` in `Multilevel`; on several ranks the errors of the gather, agreed over the ranks.
+
+### Out of scope
+
+- Direct k-way refinement on the host.
+- Host threads.
+- Edge weights in `DistGraph`, multi-constraint weights, fixed vertices.
+- Repartitioning with a migration cost.
+
+## 34. Multilevel partitioning on devices
+
+### Purpose
+
+k-way graph partitioning on the compute devices of the ranks. The graph is coarsened and refined in kernels, on one device or distributed over the ranks with the halo exchange of section 11. Only the coarsest graph goes to the host, to section 33. It partitions meshes that exceed rank 0's memory, and graphs that already live on a device (ADR-0086).
+
+### Interface
+
+**Listing G2 — device graphs and the device partitioner (tetraloma-graph)**
+
+```rust
+// tetraloma-graph: depends on tetraloma-partition, tetraloma-parallel, tetraloma-device and
+// cubecl; on no mesh crate (dependency rule 9).
+
+/// Errors of tetraloma-graph: the eight variants of ParallelError (section 11),
+/// PartitionerFailed { name, code } and NeedsMpiCommunicator(&'static str), with
+/// From<ServerError>, From<CommError>, From<DeviceError>, From<ParallelError> and
+/// From<PartitionError>. tetraloma re-exports it.
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub enum GraphError { /* ... */ }
+pub type Result<T, E = GraphError> = core::result::Result<T, E>;
+
+/// One rank's rows of a graph on a device. Local vertices are the owned vertices, then the
+/// ghosts: the neighbours that other ranks own.
+pub struct DeviceGraph { /* client, communicator, IndexMap, offsets, (neighbour, weight) pairs,
+                            vertex weights, global ids */ }
+impl DeviceGraph {
+    /// A graph on one process. Not collective.
+    pub fn from_graph(client: &Client, g: &Graph) -> Result<DeviceGraph>;
+    /// This rank's rows of a distributed graph. Collective: section 12's checks, the weight
+    /// scaling of section 33, the IndexMap of the vertices, then the upload.
+    pub fn from_dist(client: &Client, comm: &dyn CommDyn, g: &DistGraph) -> Result<DeviceGraph>;
+    pub fn index_map(&self) -> &IndexMap;
+    /// Edge cut and part weights of `parts` (one part per local vertex), summed over the
+    /// ranks. Collective.
+    pub fn quality(&self, parts: &DeviceBuffer<u32>, nparts: usize) -> Result<Quality>;
+}
+
+/// Edge cut, each edge counted once, and the weight of every part, in scaled weights.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quality { pub edge_cut: u64, pub part_weights: Vec<u64> }
+
+/// Multilevel k-way partitioner on the devices of the ranks.
+#[derive(Clone, Debug)]
+pub struct DeviceMultilevel { /* client, seed */ }
+impl DeviceMultilevel {
+    pub fn new(client: &Client) -> DeviceMultilevel;
+    pub fn seed(self, seed: u32) -> Self;                                  // default 0
+    /// As Partitioner::partition, with the errors of this crate. Collective.
+    pub fn partition_on(&self, comm: &dyn CommDyn, g: &DistGraph, nparts: usize)
+        -> Result<Vec<i32>>;
+    /// The part of every local vertex of a graph on the device. Collective over the graph's
+    /// communicator.
+    pub fn partition_device(&self, g: &DeviceGraph, nparts: usize) -> Result<DeviceBuffer<u32>>;
+}
+impl Partitioner for DeviceMultilevel { /* name(): "device-multilevel" */ }
+
+// Hidden test hooks (feature `testing`; dependency rule 7): tetraloma_graph::testing with one
+// coarsening level (the coarse graph and the fine-to-coarse map), one LP pass, one rebalancing
+// pass, the refinement of one level, and an override of the gather threshold.
+```
+
+### Behaviour and invariants
+
+- **Layout.** Local vertices are `u32`, owned first, then ghosts, as in the graph's `IndexMap`. Global ids fit one `u32`, because a graph has at most 2^31 − 1 vertices. Vertex and edge weights are `u32`, scaled as in section 33, identically on every rank. Each row stores `(neighbour, weight)` pairs interleaved in one buffer.
+- **Kernels.** Every kernel plans as `KernelKind::Scalar` and takes its launch shape from `LaunchPlan` (section 8). Kernels use integers only, one writer per output element, and no racing atomics (at most commutative `u32` addition atomics, as in `tetraloma-device`'s `histogram` and `radix_sort`). They bind at most six buffers (section 22). Sorting, scans, run-length encoding, gathers and segmented reductions are the primitives of section 7.
+- **Scheme.** Levels are numbered from the input graph, level 0.
+    1. Coarsen until a level has at most n_c = max(64 · `nparts`, 1024) vertices, or removes fewer than 10% of the vertices of the level before, or 48 levels exist.
+    2. Read the coarsest graph to the host and partition it with `Multilevel::partition_graph` and the same seed.
+    3. From the coarsest level back to level 0, project the partition to the finer level and refine it there.
+- **Matching.** A level is matched in at most 8 rounds; the rounds end early when one forms no pair. In a round every unmatched vertex selects one unmatched neighbour, among those whose weight added to its own is at most W_c = ⌈3 · W / (2 · n_c)⌉, with W the total vertex weight. It selects the edge with the largest key `(edge weight, h, smaller global id, larger global id)`, where `h` is a fixed 32-bit mixing function of the two global ids, the seed, the level and the round, the same on host and device. Two vertices that select each other are matched. The key is the same from both ends, so the largest remaining edge always forms a pair, and the result does not depend on how the graph is distributed.
+- **Two-hop matching.** If more than 25% of a level's vertices are unmatched after the rounds, each rank sorts its unmatched owned vertices by `(global id of the neighbour on their heaviest edge, vertex global id)` — with ties among equally heavy edges broken to the lowest neighbour global id — and pairs consecutive vertices with the same such neighbour, subject to W_c. This is Jet's threshold; it keeps stars and hubs from stalling the coarsening.
+- **Contraction.** A pair becomes one coarse vertex, owned by the rank that owns its endpoint of smaller global id; an unmatched vertex becomes a coarse vertex of its own rank. Each rank numbers its coarse vertices in the order of those endpoints, and an exclusive scan over the ranks gives global ids. Rows whose coarse vertex another rank owns are sent to that rank through the host; only rows of interface vertices travel. Coarse rows are sorted by `(coarse vertex, coarse neighbour)`; equal entries merge and their weights add; self-loops are dropped. Every level has its own `IndexMap` and scatterers.
+- **Coarsening invariants.** The total vertex weight is conserved. The edge cut of any partition of a coarse graph equals the cut of its projection to the finer graph. Every coarse graph is symmetric, without self-loops and duplicate entries. No coarse vertex is heavier than the larger of W_c and the heaviest vertex of the finer level.
+- **Gathered levels.** A level with at most 2^22 vertices in total is held on rank 0's device. The first such level is gathered there through the host, coarser levels are built there, and their refinement runs there; the parts are scattered to the ranks when refinement reaches the coarsest distributed level. A graph with at most 2^22 vertices is gathered at level 0. If coarsening stops for lack of progress on a distributed level, that level is gathered when it has at most 2^24 vertices; otherwise the partitioner fails with code −6.
+- **Refinement of a level** follows Jet, made deterministic as in Krause, Gottesbüren and Maas. L_max = ⌈103 · W / (100 · nparts)⌉. A pass is an LP pass when every part weighs at most L_max, and a rebalancing pass otherwise.
+    - *LP pass.* `conn(v, p)` is the weight of v's edges into part p. For every unlocked owned vertex v with a neighbour in another part, `d(v)` is the other part of largest `conn`, ties to the lower part, and `F(v) = conn(v, d(v)) − conn(v, part(v))`. v is a candidate if `F(v) ≥ 0`, or if `−F(v) < ⌊c · conn(v, part(v))⌋`, with `c = 3/4` above level 0 and `c = 1/4` on level 0. Candidates are ordered by `F`, largest first, then by global id. `F2(v)` is `F(v)` recomputed as if every candidate neighbour before v in that order had moved. The vertices with `F2(v) ≥ 0` move, all at once. A forward scatter brings `(d, F)` of ghost candidates before `F2` is computed, and the new parts afterwards. Moved vertices are locked in the next LP pass.
+    - *Rebalancing pass.* A part may receive if it weighs at most ⌊W / nparts⌋. For every vertex v of a part above L_max, `t(v)` is the receiving part of largest `conn`, or the lightest receiving part when none is adjacent, ties to the lower part, and its loss is `conn(v, part(v)) − conn(v, t(v))`. The class of a loss ℓ is `32 + sign(ℓ) · ⌈log2(|ℓ| + 1)⌉`. Per overweight part, its vertices are ordered by `(class, global id)`, and the shortest prefix whose weight covers the part's excess over L_max is selected. Per receiving part, the selected vertices bound for it are taken in the same order while the part stays at most L_max. The vertices taken move at once. Global ids are contiguous per rank in rank order, so the order is the same on one rank and on several: ranks all-reduce the weight per `(part, class)` and take their share in rank order by an exclusive scan.
+    - *End of a level.* The best partition seen is kept, and the projected partition counts as seen: among those within L_max the one of smallest cut, the earliest on ties; if none is within L_max, the one of smallest maximum part weight. The level ends after 12 consecutive passes without a new best whose cut is below 999/1000 of the previous best (Jet's values), after 256 passes, or at cut 0, and returns the best partition.
+    - *Reads.* On a single-device or gathered level, each pass reads back only the cut and the `nparts` part weights. On a distributed level, an LP pass also runs the host-staged halo exchange (`Scatterer::forward`), and a rebalancing pass reads back the local `(part, class)` weight arrays for the rank all-reduce and exclusive scan and uploads the per-rank cutoffs.
+- **Balance.** The target is 3%. Rebalancing does not guarantee it for every graph; the roadmap states what is tested.
+- **Determinism.** For the same graph, distribution over ranks, part count and seed, the partition is the same on every backend, vector size and CPU thread count. A graph with at most 2^22 vertices also gets the same partition on every number of ranks and for every distribution of its rows.
+- **Limits.**
+    - 1 ≤ `nparts` ≤ 4096: part weights are accumulated per cube in shared memory (using commutative `u32` addition atomics), of which section 7 assumes 16 KiB. `nparts` = 0 returns `LengthMismatch { expected: 1, found: 0 }`; more than 4096 parts return `TooLarge`; `nparts` = 1 returns zeros without coarsening; an empty graph returns empty output.
+    - At most 2^31 − 1 vertices in total. Per rank at most 2^31 − 1 local vertices and 2^31 − 1 row entries (the global sum of row entries across ranks may exceed 2^31 − 1). Scaled vertex-weight total (after section 33's GCD / power-of-two scaling from `i64`) and the weighted degree of every vertex on every level at most 2^31 − 1. Otherwise `TooLarge`.
+    - Every array fits the device's largest allocation (section 7); otherwise `AllocationTooLarge`.
+- **Errors.** `partition_on`, `partition_device`, `from_dist` and `quality` return `GraphError` and agree on it over the ranks, as section 11's collective operations do. Through `Partitioner::partition`, `AllocationTooLarge` becomes `PartitionerFailed { name: "device-multilevel", code: −4 }`, `UnsupportedPrecision` and `Server` become code −5, and the other variants map one to one. Code −6 is stalled coarsening. Codes −2 and −3 are section 12's.
+
+### Out of scope
+
+- GPU-aware exchange (deferred with section 11's).
+- Folding distributed levels onto fewer ranks, other than the gather on rank 0.
+- Initial partitioning on the device.
+- More than 4096 parts.
+- Repartitioning with a migration cost, multi-constraint weights, hypergraphs.
+- Vertex separators on the device.
+
+## 35. Nested dissection orderings
+
+### Purpose
+
+Fill-reducing elimination orders of symmetric sparse matrices by nested dissection, together with the separator tree, on the host. Sparse direct solvers built on the foundation crates use the order to limit fill, and the top of the tree to split a matrix among ranks (ADR-0086).
+
+### Interface
+
+**Listing G3 — nested dissection (tetraloma-partition)**
+
+```rust
+/// An elimination order with its separator tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dissection {
+    /// perm[i] is the vertex eliminated at position i.
+    pub perm: Vec<u32>,
+    /// Tree nodes in postorder: node t holds the positions ranges[t]..ranges[t + 1] of perm.
+    /// One entry more than there are nodes.
+    pub ranges: Vec<u32>,
+    /// The parent of every node; u32::MAX for a root.
+    pub parent: Vec<u32>,
+}
+impl Dissection {
+    /// The position of every vertex: inverse[perm[i]] = i.
+    pub fn inverse(&self) -> Vec<u32>;
+}
+
+/// Nested dissection by multilevel vertex separators, with minimum degree on small subgraphs.
+#[derive(Clone, Copy, Debug)]
+pub struct NestedDissection { /* seed: 0, leaf_size: 120 */ }
+impl Default for NestedDissection { /* ... */ }
+impl NestedDissection {
+    pub fn seed(self, seed: u32) -> Self;
+    /// Subgraphs of at most `n` vertices are ordered by minimum degree; clamped to 1..=65536.
+    pub fn leaf_size(self, n: usize) -> Self;
+    /// The order of g. Vertex weights are honoured; edge weights are ignored. Not collective.
+    pub fn order(&self, g: &Graph) -> Result<Dissection>;
+}
+```
+
+### Behaviour and invariants
+
+- **Dissection.** A subgraph with more than `leaf_size` vertices is split into A, B and a separator S, with no edge between A and B. Its positions are A's, then B's, then S's, so S is eliminated last. A and B are dissected in the same way. A subgraph of at most `leaf_size` vertices is a leaf.
+- **Tree.** Every leaf and every separator is one node. The nodes of A, then those of B, then S's node follow each other in `ranges`; S's node is the parent of the last node of A and of the last node of B. A separator may be empty; its node then holds no position.
+- **Separator.** The subgraph is coarsened as in one bisection of section 33 and bisected there. On the coarsest level S is a minimum vertex cover, by vertex count, of the cut edges, found by bipartite matching in vertex-index order. On every finer level the projection of S is refined by vertex Fiduccia–Mattheyses: moving a vertex v of S to a side puts v's neighbours on the other side into S, with gain w(v) minus their weight. Passes, pass ends and tie-breaks are those of section 33. A move is admissible if the heavier side then weighs at most ⌈6 · w / 10⌉, with w the weight of the subgraph, or if it reduces that side. The best state is the lightest separator within the bound.
+- **Leaves** are ordered by minimum degree: at each step the vertex with the fewest neighbours in the elimination graph, ties to the lowest index.
+- **Invariants.** `perm` is a permutation of the vertices. `ranges` starts at 0, does not decrease and ends at n. `parent[t]` is above t for every node but the roots, and the subtree of a node holds consecutive positions. No edge joins vertices held in the subtrees of two different children of a node.
+- **Fill** of an order is the number of entries of the Cholesky factor of a positive definite matrix with the graph's pattern, permuted by `perm`, the diagonal included. The tests compute it symbolically.
+- **Unsymmetric matrices.** The caller passes the pattern of A + Aᵀ.
+- **Determinism** as in section 33.
+- **Limits and errors** as `Graph::validate` in section 33. An empty graph gives an empty order without nodes.
+
+### Out of scope
+
+- Separators computed on devices, and host threads.
+- Orders of graphs distributed over ranks.
+- Elimination trees, column counts and supernodes, which belong to the solver.
+- Approximate minimum degree as an ordering of whole graphs.
+- Constrained orderings.
