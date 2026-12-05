@@ -92,7 +92,7 @@ pub use grid::DeviceGrid;
 pub use layout::GeomLayout;
 pub use measure::measure_block;
 #[doc(hidden)]
-pub use names::{cell_name, node_family_name};
+pub use names::{cell_name, map_refcell_error};
 pub use orient::OrientationRule;
 #[doc(hidden)]
 pub use orient::{
