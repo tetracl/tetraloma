@@ -28,8 +28,8 @@ enum Table {
 /// The uploaded tables of a point set, per coordinate element and table.
 type TableCache<F, TD> = HashMap<(CoordinateElement<TD>, Table), DeviceBuffer<F>>;
 
-/// The uploaded tables of a point set, per finite element and derivative order.
-type ElementTableCache<F> = HashMap<(ElementKey, u32), DeviceBuffer<F>>;
+/// The uploaded tables of a point set, per finite element, derivative order and weight folding.
+type ElementTableCache<F> = HashMap<(ElementKey, u32, bool), DeviceBuffer<F>>;
 
 // Design: "Geometry", "Tabulation and quadrature", Listing B4b; section 27, Listing Q1;
 // ADR-0012, ADR-0081.
@@ -512,7 +512,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
                 found: cell_name(found),
             });
         }
-        let key = (e.key(), nderivs);
+        let key = (e.key(), nderivs, false);
         if let Some(buffer) = self.element_cache.borrow().get(&key) {
             return Ok(buffer.share());
         }
@@ -520,6 +520,59 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
             .tabulate(&self.points, nderivs)
             .map_err(element_tabulation_error)?;
         let narrowed: Vec<F> = tab.values.iter().map(|&v| F::narrow(v)).collect();
+        let buffer = DeviceBuffer::from_host(&self.client, &narrowed)?;
+        let share = buffer.share();
+        self.element_cache.borrow_mut().insert(key, buffer);
+        Ok(share)
+    }
+
+    // Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
+    /// Weighted tabulation `w_q · tab[d, q, k, comp]` of `e` at the points of this set, computed
+    /// in `f64`, narrowed to `F`, and cached per `(e.key(), nderivs)`.
+    ///
+    /// Not part of the stable API; exposed for workspace crates (`tetraloma-function`'s
+    /// `integrate_basis`).
+    ///
+    /// # Errors
+    ///
+    /// `CellMismatch` if `e.key().cell` differs from this point set's cell; `LengthMismatch` if
+    /// this point set is non-empty and weightless; `UnsupportedDerivativeOrder` if `nderivs > 1`;
+    /// allocation and device errors.
+    #[doc(hidden)]
+    pub fn tabulate_element_weighted(&self, e: &Element, nderivs: u32) -> Result<DeviceBuffer<F>> {
+        let expected: CellType = self.cell.into();
+        let found = e.key().cell;
+        if found != expected {
+            return Err(GridError::CellMismatch {
+                expected: cell_name(expected),
+                found: cell_name(found),
+            });
+        }
+        if self.weights.len() != self.len() {
+            return Err(GridError::LengthMismatch {
+                expected: self.len(),
+                found: self.weights.len(),
+            });
+        }
+        let key = (e.key(), nderivs, true);
+        if let Some(buffer) = self.element_cache.borrow().get(&key) {
+            return Ok(buffer.share());
+        }
+        let tab = e
+            .tabulate(&self.points, nderivs)
+            .map_err(element_tabulation_error)?;
+        let num_points = tab.num_points;
+        let per_point = tab.dim * tab.value_size;
+        let mut narrowed = Vec::with_capacity(tab.values.len());
+        if num_points > 0 && per_point > 0 {
+            debug_assert!(tab.values.len().is_multiple_of(num_points * per_point));
+            for deriv_block in tab.values.chunks_exact(num_points * per_point) {
+                for (q, point_slice) in deriv_block.chunks_exact(per_point).enumerate() {
+                    let w = self.weights[q];
+                    narrowed.extend(point_slice.iter().map(|&v| F::narrow(w * v)));
+                }
+            }
+        }
         let buffer = DeviceBuffer::from_host(&self.client, &narrowed)?;
         let share = buffer.share();
         self.element_cache.borrow_mut().insert(key, buffer);
@@ -801,5 +854,114 @@ mod tests {
             ps.tabulate_element(&tri, 1).unwrap().to_host().unwrap(),
             want1
         );
+    }
+
+    fn check_tabulate_element_weighted<F: Real + tetraloma_device::DeviceScalar>(client: &Client) {
+        let pts = vec![0.1, 0.2, 0.5, 0.25, 0.2, 0.7];
+        let weights = vec![0.125, 0.375, 0.5];
+        let ps =
+            PointSet::<F, D2>::from_points(client, Cell2::Triangle, pts.clone(), weights.clone())
+                .unwrap();
+        let lag = Element::get(ElementKey {
+            family: Family::Lagrange,
+            cell: CellType::Triangle,
+            degree: 2,
+            variant: Variant::Nodal(NodeFamily::Equispaced),
+        })
+        .unwrap();
+        let n1 = Element::get(ElementKey {
+            family: Family::N1curl,
+            cell: CellType::Triangle,
+            degree: 2,
+            variant: Variant::Legendre,
+        })
+        .unwrap();
+        for el in [&lag, &n1] {
+            for nderivs in [0, 1] {
+                let host = el.tabulate(&pts, nderivs).unwrap();
+                let per_point = host.dim * host.value_size;
+                let mut want = Vec::with_capacity(host.values.len());
+                for d_block in host.values.chunks_exact(host.num_points * per_point) {
+                    for (q, slice) in d_block.chunks_exact(per_point).enumerate() {
+                        want.extend(slice.iter().map(|&v| F::narrow(weights[q] * v)));
+                    }
+                }
+                let got = ps
+                    .tabulate_element_weighted(el, nderivs)
+                    .unwrap()
+                    .to_host()
+                    .unwrap();
+                assert_eq!(got.len(), want.len());
+                for (g, w) in got.iter().zip(&want) {
+                    assert_eq!(g.widen().to_bits(), w.widen().to_bits());
+                }
+            }
+        }
+
+        // Weighted and unweighted caches are separate, and weighted calls reuse their cached buffer.
+        let unw = ps.tabulate_element(&lag, 0).unwrap().to_host().unwrap();
+        let mut wbuf = ps.tabulate_element_weighted(&lag, 0).unwrap();
+        tetraloma_device::fill(&mut wbuf, F::narrow(3.0)).unwrap();
+        assert_eq!(
+            ps.tabulate_element_weighted(&lag, 0)
+                .unwrap()
+                .to_host()
+                .unwrap()
+                .iter()
+                .map(|x| x.widen())
+                .collect::<Vec<_>>(),
+            vec![3.0; unw.len()]
+        );
+        assert_eq!(
+            ps.tabulate_element(&lag, 0)
+                .unwrap()
+                .to_host()
+                .unwrap()
+                .iter()
+                .map(|x| x.widen().to_bits())
+                .collect::<Vec<_>>(),
+            unw.iter().map(|x| x.widen().to_bits()).collect::<Vec<_>>()
+        );
+
+        // Weightless non-empty sets fail with LengthMismatch; empty sets return empty buffers.
+        let weightless =
+            PointSet::<F, D2>::from_points(client, Cell2::Triangle, pts, Vec::new()).unwrap();
+        assert!(matches!(
+            weightless.tabulate_element_weighted(&lag, 0),
+            Err(GridError::LengthMismatch {
+                expected: 3,
+                found: 0
+            })
+        ));
+        let empty = PointSet::<F, D2>::from_points(client, Cell2::Triangle, Vec::new(), Vec::new())
+            .unwrap();
+        assert_eq!(empty.tabulate_element_weighted(&lag, 0).unwrap().len(), 0);
+        assert!(matches!(
+            empty.tabulate_element_weighted(&lag, 2),
+            Err(GridError::UnsupportedDerivativeOrder(2))
+        ));
+        let quad = Element::get(ElementKey {
+            family: Family::Lagrange,
+            cell: CellType::Quadrilateral,
+            degree: 1,
+            variant: Variant::Nodal(NodeFamily::Equispaced),
+        })
+        .unwrap();
+        assert!(matches!(
+            ps.tabulate_element_weighted(&quad, 0),
+            Err(GridError::CellMismatch {
+                expected: "Triangle",
+                found: "Quadrilateral"
+            })
+        ));
+    }
+
+    #[test]
+    fn tabulate_element_weighted_matches_host() {
+        let client = tetraloma_testing::test_client();
+        check_tabulate_element_weighted::<f32>(&client);
+        if tetraloma_testing::supports::<f64>(&client) {
+            check_tabulate_element_weighted::<f64>(&client);
+        }
     }
 }

@@ -70,6 +70,68 @@ pub fn alloc_chunks<F: Real>(
     Ok(chunks)
 }
 
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
+/// A tile-aligned cell range lying inside one chunk of every intersected chunk slice.
+///
+/// Not part of the stable API; exposed for workspace crates that intersect chunked device buffers.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChunkRange {
+    /// Global index of the range's first cell.
+    pub first_cell: usize,
+    /// Number of actual (unpadded) cells in the range.
+    pub num_cells: usize,
+    /// `num_cells` rounded up to a whole multiple of `tile`.
+    pub padded_cells: usize,
+    /// Index of the covering chunk in each input slice (in input order).
+    pub chunks: Vec<usize>,
+}
+
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
+/// Tile-aligned cell ranges that each lie inside one chunk of every slice in `slices`, in cell
+/// order. Each input slice's chunks are ordered by non-overlapping `first_cell`, starting on
+/// multiples of `tile`.
+///
+/// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
+#[doc(hidden)]
+pub fn chunk_pairs_raw<F: Real>(slices: &[&[QuadChunk<F>]], tile: usize) -> Vec<ChunkRange> {
+    assert!(tile > 0, "chunk_pairs_raw: tile must be non-zero");
+    if slices.is_empty() || slices.iter().any(|s| s.is_empty()) {
+        return Vec::new();
+    }
+    let mut idx = vec![0usize; slices.len()];
+    let mut ranges = Vec::new();
+    while idx.iter().zip(slices).all(|(&i, s)| i < s.len()) {
+        let start = idx
+            .iter()
+            .zip(slices)
+            .map(|(&i, s)| s[i].first_cell)
+            .max()
+            .unwrap();
+        let end = idx
+            .iter()
+            .zip(slices)
+            .map(|(&i, s)| s[i].first_cell + s[i].num_cells)
+            .min()
+            .unwrap();
+        if start < end {
+            let num_cells = end - start;
+            ranges.push(ChunkRange {
+                first_cell: start,
+                num_cells,
+                padded_cells: num_cells.next_multiple_of(tile),
+                chunks: idx.clone(),
+            });
+        }
+        for (i, s) in idx.iter_mut().zip(slices) {
+            if s[*i].first_cell + s[*i].num_cells <= end {
+                *i += 1;
+            }
+        }
+    }
+    ranges
+}
+
 /// A tile-aligned cell range that lies in one E-vector chunk and one field chunk (Listing B5).
 #[allow(dead_code)] // the factor kernels of T13 use it
 pub(crate) struct ChunkPair<'a, F: Real> {
@@ -98,34 +160,22 @@ pub(crate) fn chunk_pairs<'a, F: Real, S: FieldShape>(
     out: &'a QuadField<F, S>,
 ) -> Vec<ChunkPair<'a, F>> {
     let tile = out.tile();
-    let mut pairs = Vec::new();
-    let (mut i, mut j) = (0, 0);
     let (xs, os) = (xe.chunks(), out.chunks());
-    while i < xs.len() && j < os.len() {
-        let (x, o) = (&xs[i], &os[j]);
-        let start = x.first_cell.max(o.first_cell);
-        let x_end = x.first_cell + x.num_cells;
-        let o_end = o.first_cell + o.num_cells;
-        let end = x_end.min(o_end);
-        if start < end {
-            pairs.push(ChunkPair {
+    chunk_pairs_raw(&[xs, os], tile)
+        .into_iter()
+        .map(|r| {
+            let (x, o) = (&xs[r.chunks[0]], &os[r.chunks[1]]);
+            ChunkPair {
                 x: &x.data,
-                x_first_cell: start - x.first_cell,
+                x_first_cell: r.first_cell - x.first_cell,
                 x_stride_cells: x.num_cells.next_multiple_of(VECTOR_PAD),
                 out: &o.data,
-                out_first_cell: start - o.first_cell,
-                first_cell: start,
-                padded_cells: (end - start).next_multiple_of(tile),
-            });
-        }
-        if x_end <= o_end {
-            i += 1;
-        }
-        if o_end <= x_end {
-            j += 1;
-        }
-    }
-    pairs
+                out_first_cell: r.first_cell - o.first_cell,
+                first_cell: r.first_cell,
+                padded_cells: r.padded_cells,
+            }
+        })
+        .collect()
 }
 
 // Design: "Geometry", "Padding and tiles", Listing B4b; ADR-0012.
@@ -560,5 +610,36 @@ mod tests {
         if tetraloma_testing::supports::<f64>(&client) {
             check_chunk_helpers::<f64>(&client);
         }
+    }
+
+    #[test]
+    fn chunk_pairs_raw_tiles_arbitrary_chunk_slices() {
+        let client = tetraloma_testing::test_client();
+        let num_cells = 133;
+        let tile = 4;
+        let a = alloc_chunks::<f32>(&client, num_cells, 1, VECTOR_PAD, 48).unwrap();
+        let b = alloc_chunks::<f32>(&client, num_cells, 1, tile, 28).unwrap();
+        let c = alloc_chunks::<f32>(&client, num_cells, 1, tile, 36).unwrap();
+
+        let ranges = chunk_pairs_raw(&[a.as_slice(), b.as_slice(), c.as_slice()], tile);
+        let mut next = 0;
+        for r in &ranges {
+            assert_eq!(r.first_cell, next);
+            assert_eq!(r.first_cell % tile, 0);
+            assert_eq!(r.padded_cells, r.num_cells.next_multiple_of(tile));
+            assert_eq!(r.chunks.len(), 3);
+            for (slice, &ci) in [a.as_slice(), b.as_slice(), c.as_slice()]
+                .iter()
+                .zip(&r.chunks)
+            {
+                let ch = &slice[ci];
+                assert!(r.first_cell >= ch.first_cell);
+                assert!(r.first_cell + r.num_cells <= ch.first_cell + ch.num_cells);
+            }
+            next += r.num_cells;
+        }
+        assert_eq!(next, num_cells);
+        assert!(chunk_pairs_raw::<f32>(&[], tile).is_empty());
+        assert!(chunk_pairs_raw(&[a.as_slice(), &[]], tile).is_empty());
     }
 }

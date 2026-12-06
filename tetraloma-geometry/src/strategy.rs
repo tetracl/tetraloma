@@ -208,60 +208,11 @@ impl DegreePolicy {
     /// The policy in the TOML text `text`: a table per class and family with an entry for every
     /// cell type of the family and every scalar size, and nothing else.
     fn parse(text: &str) -> std::result::Result<DegreePolicy, String> {
-        let table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
-        let mut ranges = HashMap::new();
-        for key in table.keys() {
-            if !CLASSES.iter().any(|(_, c)| c == key) {
-                return Err(format!("unknown device class [{key}]"));
-            }
-        }
-        for (class, c) in CLASSES {
-            let classes = table
-                .get(c)
-                .and_then(|v| v.as_table())
-                .ok_or_else(|| format!("no table [{c}]"))?;
-            for key in classes.keys() {
-                if !StrategyFamily::ALL.iter().any(|f| f.name() == key) {
-                    return Err(format!("unknown family [{c}.{key}]"));
-                }
-            }
-            for family in StrategyFamily::ALL {
-                let at = format!("[{c}.{}]", family.name());
-                let cells = classes
-                    .get(family.name())
-                    .and_then(|v| v.as_table())
-                    .ok_or_else(|| format!("no table {at}"))?;
-                for key in cells.keys() {
-                    if !family
-                        .cells()
-                        .iter()
-                        .any(|cell| format!("{cell:?}") == *key)
-                    {
-                        return Err(format!("{at}: unknown cell type {key}"));
-                    }
-                }
-                for &cell in family.cells() {
-                    let name = format!("{cell:?}");
-                    let sizes = cells
-                        .get(&name)
-                        .and_then(|v| v.as_table())
-                        .ok_or_else(|| format!("{at} has no table {name}"))?;
-                    for key in sizes.keys() {
-                        if !SCALAR_SIZES.iter().any(|s| s.to_string() == *key) {
-                            return Err(format!("{at} {name}: unknown scalar size {key}"));
-                        }
-                    }
-                    for size in SCALAR_SIZES {
-                        let at = format!("{at} {name} {size}");
-                        let list = sizes
-                            .get(&size.to_string())
-                            .ok_or_else(|| format!("{at}: missing"))?;
-                        let list = parse_ranges(list).map_err(|e| format!("{at}: {e}"))?;
-                        ranges.insert((family, cell, class, size), list);
-                    }
-                }
-            }
-        }
+        let families: Vec<_> = StrategyFamily::ALL
+            .into_iter()
+            .map(|f| (f, f.name(), f.cells()))
+            .collect();
+        let ranges = parse_policy_table(text, &families)?;
         Ok(DegreePolicy { ranges })
     }
 
@@ -313,34 +264,129 @@ fn parse_ranges(value: &toml::Value) -> std::result::Result<Vec<(u32, Strategy)>
     Ok(ranges)
 }
 
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
+/// Parsed degree-policy table: `(family, cell, device class, scalar bytes) -> [(first_degree, strategy)]`.
+///
+/// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
+pub type PolicyTable<F> = HashMap<(F, CellType, DeviceClass, usize), Vec<(u32, Strategy)>>;
+
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
+/// Parses a degree-policy TOML table for `families` (`(family, toml_name, allowed_cells)`):
+/// requires `[Cpu]` and `[Gpu]` tables, every family and allowed cell type, both 4- and 8-byte
+/// scalar sizes, ascending `[first_degree, strategy]` pairs starting at 1, and no unknown keys.
+///
+/// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
+pub fn parse_policy_table<F: Copy + Eq + std::hash::Hash>(
+    text: &str,
+    families: &[(F, &str, &[CellType])],
+) -> std::result::Result<PolicyTable<F>, String> {
+    let table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
+    let mut ranges = HashMap::new();
+    for key in table.keys() {
+        if !CLASSES.iter().any(|(_, c)| c == key) {
+            return Err(format!("unknown device class [{key}]"));
+        }
+    }
+    for (class, c) in CLASSES {
+        let classes = table
+            .get(c)
+            .and_then(|v| v.as_table())
+            .ok_or_else(|| format!("no table [{c}]"))?;
+        for key in classes.keys() {
+            if !families.iter().any(|(_, name, _)| name == key) {
+                return Err(format!("unknown family [{c}.{key}]"));
+            }
+        }
+        for &(family, fam_name, allowed_cells) in families {
+            let at = format!("[{c}.{fam_name}]");
+            let cells = classes
+                .get(fam_name)
+                .and_then(|v| v.as_table())
+                .ok_or_else(|| format!("no table {at}"))?;
+            for key in cells.keys() {
+                if !allowed_cells.iter().any(|cell| format!("{cell:?}") == *key) {
+                    return Err(format!("{at}: unknown cell type {key}"));
+                }
+            }
+            for &cell in allowed_cells {
+                let name = format!("{cell:?}");
+                let sizes = cells
+                    .get(&name)
+                    .and_then(|v| v.as_table())
+                    .ok_or_else(|| format!("{at} has no table {name}"))?;
+                for key in sizes.keys() {
+                    if !SCALAR_SIZES.iter().any(|s| s.to_string() == *key) {
+                        return Err(format!("{at} {name}: unknown scalar size {key}"));
+                    }
+                }
+                for size in SCALAR_SIZES {
+                    let at = format!("{at} {name} {size}");
+                    let list = sizes
+                        .get(&size.to_string())
+                        .ok_or_else(|| format!("{at}: missing"))?;
+                    let list = parse_ranges(list).map_err(|e| format!("{at}: {e}"))?;
+                    ranges.insert((family, cell, class, size), list);
+                }
+            }
+        }
+    }
+    Ok(ranges)
+}
+
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
+/// Parses a `TETRALOMA_*_STRATEGY` environment variable value: `policy` or a strategy name for
+/// every family in `families`, or a comma-separated list of `<family>=<policy or strategy>`
+/// (case-insensitive family names, no duplicates).
+///
+/// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
+pub fn parse_strategy_env<F: Copy + Eq + std::hash::Hash>(
+    var_name: &str,
+    value: &str,
+    families: &[(F, &str)],
+) -> std::result::Result<HashMap<F, StrategyOverride>, String> {
+    let format_families = || match families {
+        [] => String::new(),
+        [(_, only)] => (*only).to_owned(),
+        [init @ .., (_, last)] => {
+            let names: Vec<&str> = init.iter().map(|&(_, n)| n).collect();
+            format!("{} and {last}", names.join(", "))
+        }
+    };
+    let invalid = || {
+        format!(
+            "{var_name}={value}: expected policy, direct, loops, sumfact, shared or \
+             cooperative, or a comma list of <family>=<strategy> with the families {}",
+            format_families()
+        )
+    };
+    if let Some(s) = StrategyOverride::named(value) {
+        return Ok(families.iter().map(|&(f, _)| (f, s)).collect());
+    }
+    let mut out = HashMap::new();
+    for item in value.split(',') {
+        let (family, s) = item.split_once('=').ok_or_else(invalid)?;
+        let &(family, fam_name) = families
+            .iter()
+            .find(|(_, name)| name.eq_ignore_ascii_case(family.trim()))
+            .ok_or_else(invalid)?;
+        let s = StrategyOverride::named(s.trim()).ok_or_else(invalid)?;
+        if out.insert(family, s).is_some() {
+            return Err(format!("{}: {fam_name} given twice", invalid()));
+        }
+    }
+    Ok(out)
+}
+
 /// The overrides of a `TETRALOMA_GEOM_STRATEGY` value: `policy` or a strategy for every family,
 /// or a comma list of `<family>=<policy or strategy>` with the family in any case.
 fn parse_env(
     value: &str,
 ) -> std::result::Result<HashMap<StrategyFamily, StrategyOverride>, String> {
-    let invalid = || {
-        format!(
-            "{STRATEGY_VAR}={value}: expected policy, direct, loops, sumfact, shared or \
-             cooperative, or a comma list of <family>=<strategy> with the families EVector, \
-             Points, Jacobian, Normals, FacetNormals and PullBack"
-        )
-    };
-    if let Some(s) = StrategyOverride::named(value) {
-        return Ok(StrategyFamily::ALL.into_iter().map(|f| (f, s)).collect());
-    }
-    let mut out = HashMap::new();
-    for item in value.split(',') {
-        let (family, s) = item.split_once('=').ok_or_else(invalid)?;
-        let family = StrategyFamily::ALL
-            .into_iter()
-            .find(|f| f.name().eq_ignore_ascii_case(family.trim()))
-            .ok_or_else(invalid)?;
-        let s = StrategyOverride::named(s.trim()).ok_or_else(invalid)?;
-        if out.insert(family, s).is_some() {
-            return Err(format!("{}: {} given twice", invalid(), family.name()));
-        }
-    }
-    Ok(out)
+    let families: Vec<_> = StrategyFamily::ALL
+        .into_iter()
+        .map(|f| (f, f.name()))
+        .collect();
+    parse_strategy_env(STRATEGY_VAR, value, &families)
 }
 
 /// The override of `family` in `TETRALOMA_GEOM_STRATEGY`, read once per process; `None` when the
@@ -728,5 +774,98 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn generic_policy_parser_and_env_round_trip() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        enum CustomFamily {
+            Alpha,
+            Beta,
+        }
+        let families: &[(CustomFamily, &str, &[CellType])] = &[
+            (
+                CustomFamily::Alpha,
+                "Alpha",
+                &[CellType::Triangle, CellType::Quadrilateral],
+            ),
+            (CustomFamily::Beta, "Beta", &[CellType::Tetrahedron]),
+        ];
+        let toml = r#"
+[Cpu.Alpha]
+Triangle = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "loops"]] }
+Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+
+[Cpu.Beta]
+Tetrahedron = { 4 = [[1, "direct"], [5, "shared"]], 8 = [[1, "loops"]] }
+
+[Gpu.Alpha]
+Triangle = { 4 = [[1, "shared"]], 8 = [[1, "cooperative"]] }
+Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+
+[Gpu.Beta]
+Tetrahedron = { 4 = [[1, "shared"]], 8 = [[1, "loops"]] }
+"#;
+        let parsed = parse_policy_table(toml, families).unwrap();
+        assert_eq!(parsed.len(), 2 * (2 + 1) * 2);
+        assert_eq!(
+            parsed[&(CustomFamily::Alpha, CellType::Triangle, DeviceClass::Cpu, 4)],
+            vec![(1, Strategy::Direct), (5, Strategy::Loops)]
+        );
+        assert_eq!(
+            parsed[&(
+                CustomFamily::Beta,
+                CellType::Tetrahedron,
+                DeviceClass::Gpu,
+                4
+            )],
+            vec![(1, Strategy::Shared)]
+        );
+
+        let bad_cell = toml.replace("[Gpu.Beta]\nTetrahedron", "[Gpu.Beta]\nTriangle");
+        assert!(
+            parse_policy_table(&bad_cell, families)
+                .unwrap_err()
+                .contains("unknown cell type Triangle")
+        );
+
+        let env_fams = [(CustomFamily::Alpha, "Alpha"), (CustomFamily::Beta, "Beta")];
+        assert_eq!(
+            parse_strategy_env("TETRALOMA_TEST_STRATEGY", "shared", &env_fams).unwrap(),
+            HashMap::from([
+                (
+                    CustomFamily::Alpha,
+                    StrategyOverride::Fixed(Strategy::Shared)
+                ),
+                (
+                    CustomFamily::Beta,
+                    StrategyOverride::Fixed(Strategy::Shared)
+                ),
+            ])
+        );
+        assert_eq!(
+            parse_strategy_env(
+                "TETRALOMA_TEST_STRATEGY",
+                "alpha=direct, Beta = policy",
+                &env_fams
+            )
+            .unwrap(),
+            HashMap::from([
+                (
+                    CustomFamily::Alpha,
+                    StrategyOverride::Fixed(Strategy::Direct)
+                ),
+                (CustomFamily::Beta, StrategyOverride::Policy),
+            ])
+        );
+        let err = parse_strategy_env(
+            "TETRALOMA_TEST_STRATEGY",
+            "alpha=loops,Alpha=direct",
+            &env_fams,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("TETRALOMA_TEST_STRATEGY="), "{err}");
+        assert!(err.contains("Alpha and Beta"), "{err}");
+        assert!(err.contains("Alpha given twice"), "{err}");
     }
 }

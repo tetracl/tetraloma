@@ -45,11 +45,15 @@
 //! [The pull-back]: https://tetracl.github.io/tetraloma/concepts/pull-back.html
 //! [Orientation]: https://tetracl.github.io/tetraloma/concepts/orientation.html
 
+// `#[cube]` on `pub fn` expands undocumented companion helper modules/structs; these modules are
+// crate-private and re-exported only under `#[doc(hidden)]` modules below.
+#[allow(missing_docs)]
 mod basis_eval;
 #[doc(hidden)]
 #[cfg(feature = "bench")]
 pub mod bench;
 mod cell_points;
+#[allow(missing_docs)]
 mod cooperative;
 mod detj_pinv;
 mod element;
@@ -70,6 +74,7 @@ mod points_jac;
 mod pull_back;
 mod rule;
 mod shape;
+#[allow(missing_docs)]
 mod shared;
 mod strategy;
 mod sumfact;
@@ -86,7 +91,7 @@ pub use facet_rule::{FacetPointSet, FacetQuadRule};
 pub use facets::{facet_normals_block, normals_block};
 pub use field::{BlockFields, QuadChunk, QuadField};
 #[doc(hidden)]
-pub use field::{alloc_chunks, chunk_cells};
+pub use field::{ChunkRange, alloc_chunks, chunk_cells, chunk_pairs_raw};
 pub use geometry::Geometry;
 pub use grid::DeviceGrid;
 pub use layout::GeomLayout;
@@ -104,3 +109,46 @@ pub use pull_back::{PullBack, PullBackOptions, pull_back_block};
 pub use rule::QuadRule;
 pub use shape::{FieldShape, JacShape, PinvShape, ScalarShape, VecShape};
 pub use tetraloma_refcell::{NodeFamily, QuadratureType};
+
+// Dependency rule 7: workspace helpers shared with tetraloma-function (section 10; ADR-0087).
+#[doc(hidden)]
+pub mod policy {
+    //! Degree-policy and strategy-override helpers shared with `tetraloma-function`.
+    //!
+    //! Not part of the stable API.
+    pub use crate::strategy::{
+        PolicyTable, Strategy, StrategyOverride, parse_policy_table, parse_strategy_env,
+    };
+}
+
+// Dependency rule 7: workspace helpers shared with tetraloma-function (section 10; ADR-0087).
+#[doc(hidden)]
+pub mod shared_mem {
+    //! Shared-memory staging helpers shared with `tetraloma-function`.
+    //!
+    //! Not part of the stable API.
+    pub use crate::shared::{capacity, fits, plan, stage};
+}
+
+// Dependency rule 7: workspace helpers shared with tetraloma-function (section 10; ADR-0087).
+#[doc(hidden)]
+pub mod coop {
+    //! Cooperative reduction-tree helpers shared with `tetraloma-function`.
+    //!
+    //! Not part of the stable API.
+    pub use crate::cooperative::{
+        Group, MAX_LEAVES, fits, group_sum, leaves, plan, position, stack_levels, tree_live,
+        unit_partial, unit_tree,
+    };
+}
+
+// Dependency rule 7: workspace helpers shared with tetraloma-function (section 10; ADR-0087).
+#[doc(hidden)]
+pub mod basis {
+    //! Device orthogonal-basis evaluator helpers shared with `tetraloma-function`.
+    //!
+    //! Not part of the stable API.
+    pub use crate::basis_eval::{
+        device_coefficients, expansion, expansion_loops, loops_capacity, normalisation,
+    };
+}

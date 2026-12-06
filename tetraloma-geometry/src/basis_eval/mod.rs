@@ -30,9 +30,8 @@ mod tensor;
 
 #[cfg(any(test, feature = "bench"))]
 pub(crate) use loops::broadcast_rows;
-pub(crate) use loops::{
-    dubiner_into, expansion_cooperative, expansion_loops, legendre_into, loops_capacity,
-};
+pub(crate) use loops::{dubiner_into, expansion_cooperative, legendre_into};
+pub use loops::{expansion_loops, loops_capacity};
 
 use cubecl::prelude::*;
 use tetraloma_dims::CellType;
@@ -217,7 +216,7 @@ pub(crate) fn emit<F: Float, N: Size>(
 /// coordinate map. `zero` and `one` are the runtime constants of the module docs. The pyramid
 /// clamps ζ to at most 1 − 2^−10 first (ADR-0039, item 15).
 #[cube]
-pub(crate) fn expansion<F: Float, N: Size>(
+pub fn expansion<F: Float, N: Size>(
     xi: &Array<Vector<F, N>>,
     a: &Array<Vector<F, N>>,
     one: Vector<F, N>,
@@ -257,8 +256,8 @@ pub(crate) fn expansion<F: Float, N: Size>(
 }
 
 /// The normalisation c_k of every basis function, φ_k = c_k φ̃_k, in the order of
-/// [`expansion`].
-fn normalisation(cell: CellType, p: usize) -> Vec<f64> {
+/// `expansion`. Not part of the stable API.
+pub fn normalisation(cell: CellType, p: usize) -> Vec<f64> {
     let sqrt = |n: usize| (n as f64).sqrt();
     let triangle = |out: &mut Vec<f64>, scale: f64| {
         for i in 0..=p {
@@ -319,17 +318,13 @@ fn normalisation(cell: CellType, p: usize) -> Vec<f64> {
 }
 
 /// C' of the module docs, row-major N × N, in f64: the coefficients of the Lagrange basis of
-/// (cell, degree, family) over [`expansion`], followed by the runtime zero and one
-/// (N² + 2 entries).
+/// (cell, degree, family) over `expansion`, followed by the runtime zero and one
+/// (N² + 2 entries). Not part of the stable API.
 ///
 /// # Errors
 ///
 /// `UnsupportedDegree` and `UnsupportedNodeFamily` of the element.
-pub(crate) fn device_coefficients(
-    cell: CellType,
-    degree: u32,
-    family: NodeFamily,
-) -> Result<Vec<f64>> {
+pub fn device_coefficients(cell: CellType, degree: u32, family: NodeFamily) -> Result<Vec<f64>> {
     let element = LagrangeElement::new(cell, degree, family).map_err(element_error)?;
     let n = element.dim();
     let norms = normalisation(cell, degree as usize);

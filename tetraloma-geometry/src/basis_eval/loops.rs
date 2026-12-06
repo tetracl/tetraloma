@@ -28,10 +28,10 @@ use tetraloma_dims::CellType;
 use super::cst;
 use crate::cooperative::{Group, stack_levels, unit_partial, unit_tree};
 
-/// The comptime capacity of the 1D arrays of [`expansion_loops`] for `degree`: at least
+/// The comptime capacity of the 1D arrays of `expansion_loops` for `degree`: at least
 /// degree + 2 (the pyramid's powers of 1/s), a power of two and at least 4, so few kernels
-/// serve every degree.
-pub(crate) fn loops_capacity(degree: u32) -> usize {
+/// serve every degree. Not part of the stable API.
+pub fn loops_capacity(degree: u32) -> usize {
     (degree as usize + 2).next_power_of_two().max(4)
 }
 
@@ -361,13 +361,13 @@ pub(crate) fn dubiner_into<F: Float, N: Size>(
     }
 }
 
-/// [`super::expansion`] with the degree at run time: Σ_k a_k φ̃_k(ξ) and its first derivatives
+/// `super::expansion` with the degree at run time: Σ_k a_k φ̃_k(ξ) and its first derivatives
 /// for `g` columns, entry c (1 + tdim) the sum of column c and c (1 + tdim) + 1 + d its
 /// derivative along ξ_d. `cap` is [`loops_capacity`] of a degree at least `degree`; the
 /// pyramid clamps ζ to at most 1 − 2^−10 first (ADR-0039, item 15).
 #[cube]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn expansion_loops<F: Float, N: Size>(
+pub fn expansion_loops<F: Float, N: Size>(
     xi: &Array<Vector<F, N>>,
     a: &[Vector<F, N>],
     a_at: usize,
