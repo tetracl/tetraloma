@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use tetraloma_comm::{CommDyn, CommExt, agree};
 
 use crate::graph::{Checked, DistGraph, fits_message, local_weights};
-use crate::{PartitionError, Result};
+use crate::{Graph, PartitionError, Result};
 
 /// Held around every library call that uses process-global random state (GKlib's, Scotch's),
 /// so that seeding and partitioning are not interleaved when test threads or `ThreadComm` ranks
@@ -81,7 +81,7 @@ pub(crate) fn gather_to_root(
 /// The error in `parts` on rank 0; `LengthMismatch` on rank 0 if `parts` is `None` there or
 /// does not have `vtxdist[nranks]` entries; the errors of `CommExt::all_to_all_v`. Ranks without
 /// a local error return `RemoteFailure`.
-pub(crate) fn scatter_parts(
+pub(crate) fn scatter_parts_i32(
     comm: &dyn CommDyn,
     vtxdist: &[i64],
     parts: Option<Result<Vec<i32>>>,
@@ -127,6 +127,31 @@ pub(crate) fn narrow<T: TryFrom<i64>>(values: &[i64]) -> Result<Vec<T>> {
         .collect()
 }
 
+// Design: section 33, Listing G1; dependency rule 7. Not part of the stable API.
+/// Validates `g` under `name`, gathers it on rank 0 with scaled weights, and returns `Some` on
+/// rank 0 and `None` elsewhere. Collective; the result is agreed. Not part of the stable API.
+#[doc(hidden)]
+pub fn gather_graph(
+    _comm: &dyn CommDyn,
+    _g: &DistGraph,
+    _nparts: usize,
+    _name: &'static str,
+) -> Result<Option<Graph>> {
+    unimplemented!("pending M19.T2")
+}
+
+// Design: section 33, Listing G1; dependency rule 7. Not part of the stable API.
+/// Rank 0's parts, one per global vertex, sent to the owning ranks. Collective. Not part of the
+/// stable API.
+#[doc(hidden)]
+pub fn scatter_parts(
+    _comm: &dyn CommDyn,
+    _vtxdist: &[i64],
+    _parts: Option<Result<Vec<u32>>>,
+) -> Result<Vec<i32>> {
+    unimplemented!("pending M19.T2")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,7 +168,7 @@ mod tests {
         assert_eq!(csr.vwgt, g.vwgt);
         // Destinations: the vertex id mod 2.
         let parts = (0..csr.xadj.len() as i32 - 1).map(|v| v % 2).collect();
-        scatter_parts(&Serial, &g.vtxdist, Some(Ok(parts))).unwrap()
+        scatter_parts_i32(&Serial, &g.vtxdist, Some(Ok(parts))).unwrap()
     }
 
     #[test]
@@ -169,14 +194,14 @@ mod tests {
     fn scatter_reports_rank_zero_errors() {
         let vtxdist = [0, 3];
         assert!(matches!(
-            scatter_parts(&Serial, &vtxdist, Some(Ok(vec![0, 1]))).unwrap_err(),
+            scatter_parts_i32(&Serial, &vtxdist, Some(Ok(vec![0, 1]))).unwrap_err(),
             PartitionError::LengthMismatch {
                 expected: 3,
                 found: 2
             }
         ));
         assert!(matches!(
-            scatter_parts(&Serial, &vtxdist, None).unwrap_err(),
+            scatter_parts_i32(&Serial, &vtxdist, None).unwrap_err(),
             PartitionError::LengthMismatch { .. }
         ));
         let failed = Err(PartitionError::PartitionerFailed {
@@ -184,7 +209,7 @@ mod tests {
             code: 7,
         });
         assert!(matches!(
-            scatter_parts(&Serial, &vtxdist, Some(failed)).unwrap_err(),
+            scatter_parts_i32(&Serial, &vtxdist, Some(failed)).unwrap_err(),
             PartitionError::PartitionerFailed { code: 7, .. }
         ));
     }

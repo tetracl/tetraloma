@@ -23,6 +23,9 @@ metal-native = ["cubecl/metal-native", "tetraloma-testing/metal-native"]
 wgpu = ["cubecl/wgpu", "tetraloma-testing/wgpu"]
 # `halo_exchange` on MPI's world communicator (M10 T6); without it the binary runs on one rank.
 mpi = ["tetraloma/mpi", "tetraloma-testing/mpi", "dep:mpi"]
+# External rank-0 partitioners for the partition benchmark (M19; docs/design.md, section 18).
+metis = ["tetraloma/metis", "tetraloma-partition/metis"]
+scotch = ["tetraloma/scotch", "tetraloma-partition/scotch"]
 
 [dependencies]
 bytemuck.workspace = true
@@ -32,6 +35,7 @@ tetraloma-device = { path = "../tetraloma-device", features = ["testing"] }
 # The hidden bench hooks of the degree sweep (ADR-0038, ADR-0042).
 tetraloma-geometry = { path = "../tetraloma-geometry", features = ["bench", "testing"] }
 tetraloma-dims = { path = "../tetraloma-dims" }
+tetraloma-partition = { path = "../tetraloma-partition" }
 tetraloma-refcell = { path = "../tetraloma-refcell" }
 tetraloma-testing = { path = "../tetraloma-testing", default-features = false }
 # The hidden bench hooks of TopologyKeys and PermutationInfo (ADR-0015, item 4).

@@ -4434,6 +4434,7 @@ dependencies = [
  "tetraloma-device",
  "tetraloma-dims",
  "tetraloma-geometry",
+ "tetraloma-partition",
  "tetraloma-refcell",
  "tetraloma-testing",
  "tetraloma-topology",
