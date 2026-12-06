@@ -757,16 +757,20 @@ fn narrow_segments_probe_kernel<N: Size>(
     num_dofs: u32,
     last_entry: u32,
     num_vectors: u32,
+    items_per_unit: u32,
 ) {
     let last_dof = num_dofs - 1u32;
-    let v = ABSOLUTE_POS;
-    if v < num_vectors as usize {
-        let (sub_lo, sub_len, sub_max_len) = load_chunk_segments::<N>(
-            offsets, cells, v, first_cell, end_cell, num_dofs, last_dof, last_entry, true,
-        );
-        out_lo[v] = sub_lo;
-        out_len[v] = sub_len;
-        out_max_len[v] = sub_max_len;
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    for it in 0..items_per_unit as usize {
+        let v = first + it;
+        if v < num_vectors as usize {
+            let (sub_lo, sub_len, sub_max_len) = load_chunk_segments::<N>(
+                offsets, cells, v, first_cell, end_cell, num_dofs, last_dof, last_entry, true,
+            );
+            out_lo[v] = sub_lo;
+            out_len[v] = sub_len;
+            out_max_len[v] = sub_max_len;
+        }
     }
 }
 
@@ -1702,7 +1706,7 @@ mod tests {
         ] {
             push(seg);
         }
-        for len in [3usize, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65] {
+        for len in 0..=65usize {
             push(&(0..len).map(|i| ((i * 3) / 4) as u32).collect::<Vec<_>>());
         }
         let (num_dofs, last_entry) = (offsets.len() - 1, (cells.len() - 1) as u32);
@@ -1712,31 +1716,46 @@ mod tests {
 
         for (fc, ec) in [(0u32, 1u32), (2, 5), (4, 7), (5, 8), (8, 12), (0, 64)] {
             for &n in &sizes {
-                let padded = num_dofs.next_multiple_of(VECTOR_PAD);
-                let num_vecs = padded / n;
-                let out_lo = DeviceBuffer::<u32>::zeros(&client, padded).unwrap();
-                let out_len = DeviceBuffer::<u32>::zeros(&client, padded).unwrap();
-                let out_max = DeviceBuffer::<u32>::zeros(&client, num_vecs).unwrap();
-                // SAFETY: output lengths match `padded = num_vecs * n` and `num_vecs`; `off_dev`
-                // has `num_dofs + 1` u32s and `cells_dev` has `last_entry + 1` u32s.
-                unsafe {
-                    super::narrow_segments_probe_kernel::launch_unchecked(
-                        &client,
-                        cubecl::prelude::CubeCount::new_1d(num_vecs.div_ceil(64) as u32),
-                        cubecl::prelude::CubeDim::new_1d(64),
-                        n,
-                        off_dev.arg(),
-                        cells_dev.arg(),
-                        out_lo.vector_arg(n),
-                        out_len.vector_arg(n),
-                        out_max.arg(),
-                        fc,
-                        ec,
-                        num_dofs as u32,
-                        last_entry,
-                        num_vecs as u32,
-                    );
-                }
+                let (out_lo, out_len, out_max) =
+                    run_at_size(KernelKind::FunctionAccumulate, n, true, || {
+                        let plan = tetraloma_device::LaunchPlan::elementwise(
+                            &client,
+                            KernelKind::FunctionAccumulate,
+                            num_dofs,
+                            size_of::<u32>(),
+                            VECTOR_PAD,
+                            2,
+                        )
+                        .unwrap();
+                        let padded = plan.num_vectors as usize * plan.vector_size;
+                        let out_lo = DeviceBuffer::<u32>::zeros(&client, padded).unwrap();
+                        let out_len = DeviceBuffer::<u32>::zeros(&client, padded).unwrap();
+                        let out_max =
+                            DeviceBuffer::<u32>::zeros(&client, plan.num_vectors as usize).unwrap();
+                        // SAFETY: `out_lo`/`out_len` hold `plan.num_vectors * plan.vector_size`
+                        // u32s, `out_max` holds `plan.num_vectors` u32s, `off_dev` holds
+                        // `num_dofs + 1` u32s, and `cells_dev` holds `last_entry + 1` u32s.
+                        unsafe {
+                            super::narrow_segments_probe_kernel::launch_unchecked(
+                                &client,
+                                plan.cube_count,
+                                plan.cube_dim,
+                                plan.vector_size,
+                                off_dev.arg(),
+                                cells_dev.arg(),
+                                out_lo.vector_arg(plan.vector_size),
+                                out_len.vector_arg(plan.vector_size),
+                                out_max.arg(),
+                                fc,
+                                ec,
+                                num_dofs as u32,
+                                last_entry,
+                                plan.num_vectors,
+                                plan.items_per_unit,
+                            );
+                        }
+                        (out_lo, out_len, out_max)
+                    });
                 let (got_lo, got_len, got_max) = (
                     out_lo.to_host().unwrap(),
                     out_len.to_host().unwrap(),

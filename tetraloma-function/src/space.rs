@@ -251,6 +251,21 @@ struct ContinuousCarrierSpecs<'a> {
     cell_start: usize,
 }
 
+fn check_total_dofmap_entries(
+    block_shapes: impl IntoIterator<Item = (usize, usize)>,
+) -> Result<()> {
+    let mut total = 0_usize;
+    for (num_cells, dim) in block_shapes {
+        let entries = num_cells.checked_mul(dim).ok_or(GridError::TooLarge)?;
+        total = total.checked_add(entries).ok_or(GridError::TooLarge)?;
+    }
+    // Matches `build_writers`, which reserves `u32::MAX` as the `ReduceOp::Min` sentinel.
+    if total >= u32::MAX as usize {
+        return Err(GridError::TooLarge);
+    }
+    Ok(())
+}
+
 fn dofs_per_entity_type(elements: &[Arc<Element>], d: usize, e_ty: CellType) -> Result<usize> {
     let mut found: Option<usize> = None;
     for el in elements {
@@ -342,7 +357,15 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         let cell_types: Vec<CellType> = cell_blocks.iter().map(|b| b.cell.into()).collect();
         let elements = agree(
             comm,
-            validate_space_args(family, continuity, block_shape, &cell_types),
+            validate_space_args(family, continuity, block_shape, &cell_types).and_then(|els| {
+                check_total_dofmap_entries(
+                    cell_blocks
+                        .iter()
+                        .zip(&els)
+                        .map(|(cb, el)| (cb.index_map.num_local(), el.dim())),
+                )?;
+                Ok(els)
+            }),
         )?;
 
         let needed_dims = family.dof_dimensions(&cell_types, continuity);
@@ -593,6 +616,12 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
                 }
                 elements.push(el);
             }
+            check_total_dofmap_entries(
+                cell_blocks
+                    .iter()
+                    .zip(&elements)
+                    .map(|(cb, el)| (cb.index_map.num_local(), el.dim())),
+            )?;
             Ok((family, elements))
         })();
         let (family, elements) = agree(comm, validate)?;
@@ -909,15 +938,24 @@ mod tests {
     use tetraloma_testing::test_client;
     use tetraloma_topology::GridError;
 
-    use super::build_dg_dofs;
+    use super::{build_dg_dofs, check_total_dofmap_entries};
 
-    /// M14 gate G4: discontinuous dofmap entry count `num_cells * dim > u32::MAX` returns
-    /// `TooLarge` before attempting a device allocation.
+    /// M14 gate G4: discontinuous dofmap entry count `num_cells * dim > u32::MAX` and total rank
+    /// dofmap entries `Σ num_cells * dim >= u32::MAX` return `TooLarge` before allocation.
     #[test]
     fn build_dg_dofs_rejects_entries_above_u32_max() {
         if usize::BITS <= u32::BITS {
             return;
         }
+        assert!(check_total_dofmap_entries([(u32::MAX as usize - 1, 1)]).is_ok());
+        assert!(matches!(
+            check_total_dofmap_entries([(1_usize << 31, 1), (1_usize << 31, 1)]),
+            Err(GridError::TooLarge)
+        ));
+        assert!(matches!(
+            check_total_dofmap_entries([(u32::MAX as usize, 1)]),
+            Err(GridError::TooLarge)
+        ));
         let client = test_client();
         assert!(matches!(
             build_dg_dofs(&client, (u32::MAX as usize) + 1, 0, 1, 0, 0),

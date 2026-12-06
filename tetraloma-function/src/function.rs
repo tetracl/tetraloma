@@ -317,9 +317,7 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     ///
     /// Returns [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
     /// [`coefficients_mut`](Self::coefficients_mut), [`GridError::SpaceMismatch`] if `T::PARTS` is
-    /// not `1` or `2`, [`GridError::TooLarge`] if the coefficient-vector length
-    /// `num_local() * block_size() * T::PARTS` exceeds `u32::MAX`, or a communication or device
-    /// error.
+    /// not `1` or `2`, or a communication or device error.
     ///
     /// # Example
     ///
@@ -358,10 +356,8 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     ///
     /// Returns [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
     /// [`coefficients_mut`](Self::coefficients_mut), [`GridError::SpaceMismatch`] if `T::PARTS` is
-    /// not `1` or `2`, [`GridError::TooLarge`] if the coefficient-vector length
-    /// `num_local() * block_size() * T::PARTS` exceeds `u32::MAX`,
-    /// [`GridError::UnsupportedPrecision`] if `G::F` is not `f32` or `f64` (or is unsupported by
-    /// the device), or a communication or device error.
+    /// not `1` or `2`, [`GridError::UnsupportedPrecision`] if `G::F` is not `f32` or `f64` (or is
+    /// unsupported by the device), or a communication or device error.
     ///
     /// # Example
     ///

@@ -121,7 +121,8 @@ and a tensor `block_shape`:
   exchange—there is no per-DOF communication. Global DOF numbers partition $[0, N)$ identically in
   total count regardless of how many ranks the mesh is distributed over, with local DOF counts up
   to $2^{32} - 1$ per rank, total local dofmap entries $\sum_b n_{\text{cells}, b} \cdot m_b$
-  below $2^{32} - 1$ per rank, and global counts below $2^{63}$.
+  below $2^{32} - 1$ per rank (where cell block $b$ holds $n_{\text{cells}, b}$ local—owned and
+  ghost—cells of an element of dimension $m_b$), and global counts below $2^{63}$.
 
 ```rust
 use tetraloma::prelude::*;
