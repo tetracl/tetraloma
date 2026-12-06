@@ -1,6 +1,6 @@
 # ADR-0088: `GridFunctionRef::geometry` `FieldScalar` bound (Listing F2)
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-06
 Decision issue: #265
 Raised by: M15.T0a (#248, PR #264 Round 1 review findings A-F1 / F-F1)
@@ -55,4 +55,6 @@ For Option 2 (if Option 3 is chosen instead, amend Listing B3 in `docs/design.md
 
 ## Decision
 
-> (pending maintainer decision)
+> all options as recommended. accept adr 88, 2026-12-06, said to the agent in a session.
+
+Option 2 (the recommendation) applies as written. The design, ADR index and M15 plan edits are applied in this pull request.
