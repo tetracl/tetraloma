@@ -1,9 +1,13 @@
 //! Strategies of the degree-dependent kernel families and the degree policy that chooses one
 //! (docs/design.md, "Geometric factors"; ADR-0042, item 3).
 //!
-//! The types are `pub` in this private module and reach users only through the hidden
-//! [`testing`](crate::testing) module (feature `testing`). The policy itself
-//! (`degree-policy.toml`, `TETRALOMA_GEOM_STRATEGY`, the scoped hook) is crate-private.
+//! The types are `pub` in this private module: `Strategy`, `StrategyOverride`,
+//! `parse_policy_table` and `parse_strategy_env` are re-exported through the hidden
+//! [`policy`](crate::policy) module for workspace crates (`tetraloma-function`), and
+//! `Strategy`, `StrategyFamily` and `StrategyOverride` also reach tests through the hidden
+//! [`testing`](crate::testing) module (feature `testing`). `tetraloma-geometry`'s own policy
+//! table (`degree-policy.toml`), `TETRALOMA_GEOM_STRATEGY` lookup and scoped hook remain
+//! crate-private.
 //!
 //! Every launcher of a degree-dependent family asks [`choose`] for its strategy: the scoped
 //! hook, then `TETRALOMA_GEOM_STRATEGY`, then `degree-policy.toml` for the client's device class;
@@ -265,21 +269,17 @@ fn parse_ranges(value: &toml::Value) -> std::result::Result<Vec<(u32, Strategy)>
 }
 
 // Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
-/// Parsed degree-policy table: `(family, cell, device class, scalar bytes) -> [(first_degree, strategy)]`.
-///
-/// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
-pub type PolicyTable<F> = HashMap<(F, CellType, DeviceClass, usize), Vec<(u32, Strategy)>>;
-
-// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
 /// Parses a degree-policy TOML table for `families` (`(family, toml_name, allowed_cells)`):
 /// requires `[Cpu]` and `[Gpu]` tables, every family and allowed cell type, both 4- and 8-byte
 /// scalar sizes, ascending `[first_degree, strategy]` pairs starting at 1, and no unknown keys.
 ///
 /// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
-pub fn parse_policy_table<F: Copy + Eq + std::hash::Hash>(
+#[allow(clippy::type_complexity)]
+pub fn parse_policy_table<Fam: Copy + Eq + std::hash::Hash>(
     text: &str,
-    families: &[(F, &str, &[CellType])],
-) -> std::result::Result<PolicyTable<F>, String> {
+    families: &[(Fam, &str, &[CellType])],
+) -> std::result::Result<HashMap<(Fam, CellType, DeviceClass, usize), Vec<(u32, Strategy)>>, String>
+{
     let table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
     let mut ranges = HashMap::new();
     for key in table.keys() {
@@ -339,11 +339,11 @@ pub fn parse_policy_table<F: Copy + Eq + std::hash::Hash>(
 /// (case-insensitive family names, no duplicates).
 ///
 /// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
-pub fn parse_strategy_env<F: Copy + Eq + std::hash::Hash>(
+pub fn parse_strategy_env<Fam: Copy + Eq + std::hash::Hash>(
     var_name: &str,
     value: &str,
-    families: &[(F, &str)],
-) -> std::result::Result<HashMap<F, StrategyOverride>, String> {
+    families: &[(Fam, &str)],
+) -> std::result::Result<HashMap<Fam, StrategyOverride>, String> {
     let format_families = || match families {
         [] => String::new(),
         [(_, only)] => (*only).to_owned(),

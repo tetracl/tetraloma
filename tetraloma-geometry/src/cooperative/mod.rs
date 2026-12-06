@@ -182,118 +182,126 @@ pub fn plan(
     Ok((plan, g))
 }
 
-/// The unit's position in its group: (slot of the cube, unit of the group).
-/// Not part of the stable API.
-#[cube]
-pub fn position(#[comptime] g: Group) -> (usize, usize) {
-    let slot = UNIT_POS as usize / g.units;
-    (slot, UNIT_POS as usize - slot * g.units)
-}
-
-/// Adds `leaf` (C components), the unit's i-th leaf, into the pairwise tree over its leaves
-/// held in `stack`: (log₂(per unit) + 1) · C vectors, level by level. After the last leaf
-/// the unit's partial is at the top level (`unit_partial`). Not part of the stable API.
-#[cube]
-pub fn unit_tree<F: Float, N: Size>(
-    stack: &mut Array<Vector<F, N>>,
-    leaf: &mut Array<Vector<F, N>>,
-    i: usize,
-    #[comptime] comps: usize,
-) {
-    let mut level = 0usize;
-    let mut bits = i;
-    while (bits & 1) == 1 {
-        #[unroll]
-        for c in 0..comps {
-            leaf[c] = stack[level * comps + c] + leaf[c];
-        }
-        bits >>= 1;
-        level += 1;
-    }
-    #[unroll]
-    for c in 0..comps {
-        stack[level * comps + c] = leaf[c];
-    }
-}
-
-/// The unit's partial, the top level of `stack` after its L / U leaves went through
-/// `unit_tree`. Not part of the stable API.
-#[cube]
-pub fn unit_partial<F: Float, N: Size>(
-    stack: &Array<Vector<F, N>>,
-    #[comptime] comps: usize,
-    #[comptime] g: Group,
-) -> Array<Vector<F, N>> {
-    let top = comptime!((g.leaves / g.units).ilog2() as usize);
-    let mut out = Array::<Vector<F, N>>::new(comps);
-    #[unroll]
-    for c in 0..comps {
-        out[c] = stack[top * comps + c];
-    }
-    out
-}
-
 /// The levels of `unit_tree`'s stack: log₂(L / U) + 1. Not part of the stable API.
 pub fn stack_levels(g: Group) -> usize {
     (g.leaves / g.units).ilog2() as usize + 1
 }
 
-/// The sum of the group's partials, pairwise over its units (at strides t = 1, 2, …, unit u
-/// with u mod 2t = 0 adds unit u + t's partial), in every unit of the group: each reads unit
-/// 0's entries after the tree's last `sync_cube`. The components go through
-/// a shared array of [`Group::shared_len`] vectors (one per unit of the cube and component of
-/// a round) in rounds of `g.round`. Every unit of the cube calls it, in uniform control flow:
-/// it calls `sync_cube`. With one unit per group it returns `part` and declares no shared
-/// memory. A kernel calls it once (one shared array). Not part of the stable API.
-#[cube]
-pub fn group_sum<F: Float, N: Size>(
-    part: &Array<Vector<F, N>>,
-    u: usize,
-    #[comptime] comps: usize,
-    #[comptime] g: Group,
-) -> Array<Vector<F, N>> {
-    let mut total = Array::<Vector<F, N>>::new(comps);
-    if comptime!(g.units == 1) {
+// CubeCL C28: `#[cube]` on `pub fn` emits undocumented `#vis mod #name` and `pub struct #marker_ty`.
+#[allow(missing_docs)]
+mod cube_helpers {
+    use super::*;
+
+    /// The unit's position in its group: (slot of the cube, unit of the group).
+    /// Not part of the stable API.
+    #[cube]
+    pub fn position(#[comptime] g: Group) -> (usize, usize) {
+        let slot = UNIT_POS as usize / g.units;
+        (slot, UNIT_POS as usize - slot * g.units)
+    }
+
+    /// Adds `leaf` (C components), the unit's i-th leaf, into the pairwise tree over its leaves
+    /// held in `stack`: (log₂(per unit) + 1) · C vectors, level by level. After the last leaf
+    /// the unit's partial is at the top level (`unit_partial`). Not part of the stable API.
+    #[cube]
+    pub fn unit_tree<F: Float, N: Size>(
+        stack: &mut Array<Vector<F, N>>,
+        leaf: &mut Array<Vector<F, N>>,
+        i: usize,
+        #[comptime] comps: usize,
+    ) {
+        let mut level = 0usize;
+        let mut bits = i;
+        while (bits & 1) == 1 {
+            #[unroll]
+            for c in 0..comps {
+                leaf[c] = stack[level * comps + c] + leaf[c];
+            }
+            bits >>= 1;
+            level += 1;
+        }
         #[unroll]
         for c in 0..comps {
-            total[c] = part[c];
-        }
-    } else {
-        let mut shared = Shared::<[Vector<F, N>]>::new_slice(comptime!(g.shared_len()));
-        let p = UNIT_POS as usize * g.round;
-        // Unit 0 of the group.
-        let base = p - u * g.round;
-        #[unroll]
-        for r in 0..comptime!(comps.div_ceil(g.round)) {
-            let first = comptime!(r * g.round);
-            let len = comptime!(g.round.min(comps - r * g.round));
-            // The previous round's (or call's) reads of `shared` are done.
-            sync_cube();
-            #[unroll]
-            for c in 0..len {
-                shared[p + c] = part[first + c];
-            }
-            sync_cube();
-            let mut t = 1usize;
-            while t < g.units {
-                if (u & (2 * t - 1)) == 0 {
-                    let o = p + t * g.round;
-                    #[unroll]
-                    for c in 0..len {
-                        shared[p + c] = shared[p + c] + shared[o + c];
-                    }
-                }
-                sync_cube();
-                t *= 2;
-            }
-            #[unroll]
-            for c in 0..len {
-                total[first + c] = shared[base + c];
-            }
+            stack[level * comps + c] = leaf[c];
         }
     }
-    total
+
+    /// The unit's partial, the top level of `stack` after its L / U leaves went through
+    /// `unit_tree`. Not part of the stable API.
+    #[cube]
+    pub fn unit_partial<F: Float, N: Size>(
+        stack: &Array<Vector<F, N>>,
+        #[comptime] comps: usize,
+        #[comptime] g: Group,
+    ) -> Array<Vector<F, N>> {
+        let top = comptime!((g.leaves / g.units).ilog2() as usize);
+        let mut out = Array::<Vector<F, N>>::new(comps);
+        #[unroll]
+        for c in 0..comps {
+            out[c] = stack[top * comps + c];
+        }
+        out
+    }
+
+    /// The sum of the group's partials, pairwise over its units (at strides t = 1, 2, …, unit u
+    /// with u mod 2t = 0 adds unit u + t's partial), in every unit of the group: each reads unit
+    /// 0's entries after the tree's last `sync_cube`. The components go through
+    /// a shared array of [`Group::shared_len`] vectors (one per unit of the cube and component of
+    /// a round) in rounds of `g.round`. Every unit of the cube calls it, in uniform control flow:
+    /// it calls `sync_cube`. With one unit per group it returns `part` and declares no shared
+    /// memory. A kernel calls it once (one shared array). Not part of the stable API.
+    #[cube]
+    pub fn group_sum<F: Float, N: Size>(
+        part: &Array<Vector<F, N>>,
+        u: usize,
+        #[comptime] comps: usize,
+        #[comptime] g: Group,
+    ) -> Array<Vector<F, N>> {
+        let mut total = Array::<Vector<F, N>>::new(comps);
+        if comptime!(g.units == 1) {
+            #[unroll]
+            for c in 0..comps {
+                total[c] = part[c];
+            }
+        } else {
+            let mut shared = Shared::<[Vector<F, N>]>::new_slice(comptime!(g.shared_len()));
+            let p = UNIT_POS as usize * g.round;
+            // Unit 0 of the group.
+            let base = p - u * g.round;
+            #[unroll]
+            for r in 0..comptime!(comps.div_ceil(g.round)) {
+                let first = comptime!(r * g.round);
+                let len = comptime!(g.round.min(comps - r * g.round));
+                // The previous round's (or call's) reads of `shared` are done.
+                sync_cube();
+                #[unroll]
+                for c in 0..len {
+                    shared[p + c] = part[first + c];
+                }
+                sync_cube();
+                let mut t = 1usize;
+                while t < g.units {
+                    if (u & (2 * t - 1)) == 0 {
+                        let o = p + t * g.round;
+                        #[unroll]
+                        for c in 0..len {
+                            shared[p + c] = shared[p + c] + shared[o + c];
+                        }
+                    }
+                    sync_cube();
+                    t *= 2;
+                }
+                #[unroll]
+                for c in 0..len {
+                    total[first + c] = shared[base + c];
+                }
+            }
+        }
+        total
+    }
 }
+
+pub use cube_helpers::{group_sum, position, unit_partial, unit_tree};
 
 #[cfg(test)]
 mod tests {

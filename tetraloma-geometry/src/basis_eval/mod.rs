@@ -204,56 +204,64 @@ pub(crate) fn emit<F: Float, N: Size>(
     }
 }
 
-/// Σ_k a_k φ̃_k(ξ) and its first derivatives, for `g` columns of expansion coefficients:
-/// `a[k g + c]` is a_k of column c, k in the order of tetraloma-refcell's `orthonormal_at`
-/// (the unnormalised orthogonal set of degree `degree` on `cell`, module docs). Entry
-/// c (1 + tdim) of the result is the sum of column c and c (1 + tdim) + 1 + d its derivative
-/// along ξ_d. The set is never stored: each φ̃_k is added to the sums as the recurrences
-/// produce it, so a kernel keeps g (1 + tdim) sums live rather than a table of every basis
-/// function, which slowed the CUDA compiler by minutes at p = 4 and broke the launch of the
-/// f64 hexahedron at vector size 2 (M9 T10a). With a_k = C'[k N + j] (`device_coefficients`)
-/// the result is the Lagrange function ψ_j; with a_k = Σ_j C'[k N + j] x_j it is the
-/// coordinate map. `zero` and `one` are the runtime constants of the module docs. The pyramid
-/// clamps ζ to at most 1 − 2^−10 first (ADR-0039, item 15).
-#[cube]
-pub fn expansion<F: Float, N: Size>(
-    xi: &Array<Vector<F, N>>,
-    a: &Array<Vector<F, N>>,
-    one: Vector<F, N>,
-    zero: Vector<F, N>,
-    #[comptime] cell: CellType,
-    #[comptime] degree: usize,
-    #[comptime] g: usize,
-) -> Array<Vector<F, N>> {
-    let td = comptime!(tetraloma_refcell::tdim(cell));
-    let mut acc = Array::<Vector<F, N>>::new(comptime!(g * (td + 1)));
-    #[unroll]
-    for c in 0..g * (td + 1) {
-        acc[c] = zero;
-    }
-    if comptime!(cell == CellType::Interval) {
-        tensor::interval::<F, N>(xi, a, &mut acc, one, zero, degree, g);
-    } else if comptime!(cell == CellType::Quadrilateral) {
-        tensor::quadrilateral::<F, N>(xi, a, &mut acc, one, zero, degree, g);
-    } else if comptime!(cell == CellType::Hexahedron) {
-        tensor::hexahedron::<F, N>(xi, a, &mut acc, one, zero, degree, g);
-    } else if comptime!(cell == CellType::Triangle) {
-        simplex::triangle::<F, N>(xi, a, &mut acc, one, zero, degree, g);
-    } else if comptime!(cell == CellType::Tetrahedron) {
-        simplex::tetrahedron::<F, N>(xi, a, &mut acc, one, zero, degree, g);
-    } else if comptime!(cell == CellType::Prism) {
-        simplex::prism::<F, N>(xi, a, &mut acc, one, zero, degree, g);
-    } else if comptime!(cell == CellType::Pyramid) {
-        pyramid::pyramid::<F, N>(xi, a, &mut acc, one, zero, degree, g);
-    } else {
-        // The point cell: one basis function, the constant 1.
+// CubeCL C28: `#[cube]` on `pub fn` emits undocumented `#vis mod #name` and `pub struct #marker_ty`.
+#[allow(missing_docs)]
+mod cube_helpers {
+    use super::*;
+
+    /// Σ_k a_k φ̃_k(ξ) and its first derivatives, for `g` columns of expansion coefficients:
+    /// `a[k g + c]` is a_k of column c, k in the order of tetraloma-refcell's `orthonormal_at`
+    /// (the unnormalised orthogonal set of degree `degree` on `cell`, module docs). Entry
+    /// c (1 + tdim) of the result is the sum of column c and c (1 + tdim) + 1 + d its derivative
+    /// along ξ_d. The set is never stored: each φ̃_k is added to the sums as the recurrences
+    /// produce it, so a kernel keeps g (1 + tdim) sums live rather than a table of every basis
+    /// function, which slowed the CUDA compiler by minutes at p = 4 and broke the launch of the
+    /// f64 hexahedron at vector size 2 (M9 T10a). With a_k = C'[k N + j] (`device_coefficients`)
+    /// the result is the Lagrange function ψ_j; with a_k = Σ_j C'[k N + j] x_j it is the
+    /// coordinate map. `zero` and `one` are the runtime constants of the module docs. The pyramid
+    /// clamps ζ to at most 1 − 2^−10 first (ADR-0039, item 15).
+    #[cube]
+    pub fn expansion<F: Float, N: Size>(
+        xi: &Array<Vector<F, N>>,
+        a: &Array<Vector<F, N>>,
+        one: Vector<F, N>,
+        zero: Vector<F, N>,
+        #[comptime] cell: CellType,
+        #[comptime] degree: usize,
+        #[comptime] g: usize,
+    ) -> Array<Vector<F, N>> {
+        let td = comptime!(tetraloma_refcell::tdim(cell));
+        let mut acc = Array::<Vector<F, N>>::new(comptime!(g * (td + 1)));
         #[unroll]
-        for c in 0..g {
-            acc[c] = a[c];
+        for c in 0..g * (td + 1) {
+            acc[c] = zero;
         }
+        if comptime!(cell == CellType::Interval) {
+            tensor::interval::<F, N>(xi, a, &mut acc, one, zero, degree, g);
+        } else if comptime!(cell == CellType::Quadrilateral) {
+            tensor::quadrilateral::<F, N>(xi, a, &mut acc, one, zero, degree, g);
+        } else if comptime!(cell == CellType::Hexahedron) {
+            tensor::hexahedron::<F, N>(xi, a, &mut acc, one, zero, degree, g);
+        } else if comptime!(cell == CellType::Triangle) {
+            simplex::triangle::<F, N>(xi, a, &mut acc, one, zero, degree, g);
+        } else if comptime!(cell == CellType::Tetrahedron) {
+            simplex::tetrahedron::<F, N>(xi, a, &mut acc, one, zero, degree, g);
+        } else if comptime!(cell == CellType::Prism) {
+            simplex::prism::<F, N>(xi, a, &mut acc, one, zero, degree, g);
+        } else if comptime!(cell == CellType::Pyramid) {
+            pyramid::pyramid::<F, N>(xi, a, &mut acc, one, zero, degree, g);
+        } else {
+            // The point cell: one basis function, the constant 1.
+            #[unroll]
+            for c in 0..g {
+                acc[c] = a[c];
+            }
+        }
+        acc
     }
-    acc
 }
+
+pub use cube_helpers::expansion;
 
 /// The normalisation c_k of every basis function, φ_k = c_k φ̃_k, in the order of
 /// `expansion`. Not part of the stable API.

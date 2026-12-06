@@ -422,7 +422,7 @@ pub struct GridFunctionRef<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> {
 
 impl<'a, G: DeviceGrid> GridFunctionRef<'a, G, G::F>
 where
-    G::F: FieldScalar<Real = G::F>,
+    G::F: FieldScalar<Real = G::F>, // ADR-0088
 {
     /// Borrows the mesh's coordinate geometry as a read-only grid function relative to `origin()`.
     #[doc(hidden)]

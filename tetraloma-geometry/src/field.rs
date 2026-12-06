@@ -96,6 +96,15 @@ pub struct ChunkRange {
 #[doc(hidden)]
 pub fn chunk_pairs_raw<F: Real>(slices: &[&[QuadChunk<F>]], tile: usize) -> Vec<ChunkRange> {
     assert!(tile > 0, "chunk_pairs_raw: tile must be non-zero");
+    for s in slices {
+        for ch in *s {
+            debug_assert!(
+                ch.first_cell.is_multiple_of(tile),
+                "chunk_pairs_raw: chunk first_cell {} is not a multiple of tile {tile}",
+                ch.first_cell
+            );
+        }
+    }
     if slices.is_empty() || slices.iter().any(|s| s.is_empty()) {
         return Vec::new();
     }
@@ -641,5 +650,32 @@ mod tests {
         assert_eq!(next, num_cells);
         assert!(chunk_pairs_raw::<f32>(&[], tile).is_empty());
         assert!(chunk_pairs_raw(&[a.as_slice(), &[]], tile).is_empty());
+
+        // Zero-length chunks and non-overlapping gaps are skipped cleanly.
+        let gapped = [
+            QuadChunk {
+                first_cell: 0,
+                num_cells: 0,
+                data: DeviceBuffer::<f32>::uninit(&client, 0).unwrap(),
+            },
+            QuadChunk {
+                first_cell: 8,
+                num_cells: 12,
+                data: DeviceBuffer::<f32>::uninit(&client, 12).unwrap(),
+            },
+            QuadChunk {
+                first_cell: 32,
+                num_cells: 5,
+                data: DeviceBuffer::<f32>::uninit(&client, 8).unwrap(),
+            },
+        ];
+        let gapped_ranges = chunk_pairs_raw(&[gapped.as_slice(), b.as_slice()], tile);
+        assert_eq!(
+            gapped_ranges
+                .iter()
+                .map(|r| (r.first_cell, r.num_cells, r.padded_cells))
+                .collect::<Vec<_>>(),
+            vec![(8, 12, 12), (32, 5, 8)]
+        );
     }
 }

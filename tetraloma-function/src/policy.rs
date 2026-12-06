@@ -1,14 +1,13 @@
 // Design: section 29 ("Degree policy"); ADR-0071, ADR-0087.
 //! Degree policy and strategy selection for `tetraloma-function` kernel families.
 
-#![allow(dead_code)] // policy::choose and FunctionStrategyFamily are wired in M15.T1a
-
 use cubecl::prelude::Client;
 use tetraloma_dims::CellType;
 use tetraloma_geometry::policy::Strategy;
 use tetraloma_topology::Result;
 
 /// All seven cell types supported by general function kernel families.
+#[allow(dead_code)] // wired in M15.T1a
 const ALL_CELLS: [CellType; 7] = [
     CellType::Interval,
     CellType::Triangle,
@@ -22,6 +21,7 @@ const ALL_CELLS: [CellType; 7] = [
 /// Kernel families governed by `tetraloma-function/degree-policy.toml`.
 ///
 /// Not part of the stable API.
+#[allow(dead_code)] // wired in M15.T1a
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FunctionStrategyFamily {
     /// L → E gather with folded signed permutations.
@@ -38,6 +38,7 @@ pub enum FunctionStrategyFamily {
     Interpolate,
 }
 
+#[allow(dead_code)] // wired in M15.T1a
 impl FunctionStrategyFamily {
     /// Every family, in the order of `degree-policy.toml`.
     pub const ALL: [FunctionStrategyFamily; 6] = [
@@ -72,9 +73,11 @@ impl FunctionStrategyFamily {
 }
 
 /// Compiled-in degree policy table.
+#[allow(dead_code)] // wired in M15.T1a
 pub(crate) const POLICY_TOML: &str = include_str!("../degree-policy.toml");
 
 /// Chooses the evaluation strategy for a launch of `family` on `(cell, degree, elem_bytes)`.
+#[allow(dead_code)] // stub until M15.T1a
 pub(crate) fn choose(
     _client: &Client,
     _family: FunctionStrategyFamily,
@@ -91,7 +94,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn initial_degree_policy_parses_all_six_families() {
+    fn degree_policy_parses_all_six_families_and_non_direct_tails() {
         let families: Vec<_> = FunctionStrategyFamily::ALL
             .into_iter()
             .map(|f| (f, f.name(), f.cells()))
@@ -99,10 +102,12 @@ mod tests {
         let table = tetraloma_geometry::policy::parse_policy_table(POLICY_TOML, &families).unwrap();
         // 2 classes × (5 × 7 + 1) cells × 2 scalar sizes = 144 entries.
         assert_eq!(table.len(), 144);
-        assert!(
-            table
-                .values()
-                .all(|ranges| ranges.as_slice() == [(1, Strategy::Loops)])
-        );
+        for (key, ranges) in &table {
+            assert_ne!(
+                ranges.last().map(|r| r.1),
+                Some(Strategy::Direct),
+                "{key:?}: open-ended tail range must not select direct: {ranges:?}"
+            );
+        }
     }
 }

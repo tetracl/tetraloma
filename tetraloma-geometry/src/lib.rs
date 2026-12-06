@@ -45,15 +45,11 @@
 //! [The pull-back]: https://tetracl.github.io/tetraloma/concepts/pull-back.html
 //! [Orientation]: https://tetracl.github.io/tetraloma/concepts/orientation.html
 
-// `#[cube]` on `pub fn` expands undocumented companion helper modules/structs; these modules are
-// crate-private and re-exported only under `#[doc(hidden)]` modules below.
-#[allow(missing_docs)]
 mod basis_eval;
 #[doc(hidden)]
 #[cfg(feature = "bench")]
 pub mod bench;
 mod cell_points;
-#[allow(missing_docs)]
 mod cooperative;
 mod detj_pinv;
 mod element;
@@ -74,7 +70,6 @@ mod points_jac;
 mod pull_back;
 mod rule;
 mod shape;
-#[allow(missing_docs)]
 mod shared;
 mod strategy;
 mod sumfact;
@@ -116,9 +111,7 @@ pub mod policy {
     //! Degree-policy and strategy-override helpers shared with `tetraloma-function`.
     //!
     //! Not part of the stable API.
-    pub use crate::strategy::{
-        PolicyTable, Strategy, StrategyOverride, parse_policy_table, parse_strategy_env,
-    };
+    pub use crate::strategy::{Strategy, StrategyOverride, parse_policy_table, parse_strategy_env};
 }
 
 // Dependency rule 7: workspace helpers shared with tetraloma-function (section 10; ADR-0087).

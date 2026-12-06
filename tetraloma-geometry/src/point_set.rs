@@ -73,7 +73,7 @@ pub struct PointSet<F: Real, TD: TopoDim> {
     weights_device: DeviceBuffer<F>,
     /// Uploaded tabulations, per coordinate element and table.
     cache: RefCell<TableCache<F, TD>>,
-    /// Uploaded tabulations, per finite element key and derivative order.
+    /// Uploaded tabulations, per finite element key, derivative order and weight-folding flag.
     element_cache: RefCell<ElementTableCache<F>>,
     /// The tensor structure of the points, recorded by the rules that build tensor products
     /// (ADR-0042, item 5); `None` for every other point set.
@@ -879,11 +879,18 @@ mod tests {
         for el in [&lag, &n1] {
             for nderivs in [0, 1] {
                 let host = el.tabulate(&pts, nderivs).unwrap();
-                let per_point = host.dim * host.value_size;
+                let num_derivs = if nderivs == 0 { 1 } else { 1 + 2 };
                 let mut want = Vec::with_capacity(host.values.len());
-                for d_block in host.values.chunks_exact(host.num_points * per_point) {
-                    for (q, slice) in d_block.chunks_exact(per_point).enumerate() {
-                        want.extend(slice.iter().map(|&v| F::narrow(weights[q] * v)));
+                for d in 0..num_derivs {
+                    for (q, &w) in weights.iter().enumerate() {
+                        for k in 0..host.dim {
+                            for c in 0..host.value_size {
+                                let idx = ((d * host.num_points + q) * host.dim + k)
+                                    * host.value_size
+                                    + c;
+                                want.push(F::narrow(w * host.values[idx]));
+                            }
+                        }
                     }
                 }
                 let got = ps
@@ -894,6 +901,42 @@ mod tests {
                 assert_eq!(got.len(), want.len());
                 for (g, w) in got.iter().zip(&want) {
                     assert_eq!(g.widen().to_bits(), w.widen().to_bits());
+                }
+            }
+        }
+
+        // Also check a tensor cell (Quadrilateral) with a GLL element.
+        let q_pts = vec![0.25, 0.75, 0.6, 0.4];
+        let q_weights = vec![0.3, 0.7];
+        let q_ps = PointSet::<F, D2>::from_points(
+            client,
+            Cell2::Quadrilateral,
+            q_pts.clone(),
+            q_weights.clone(),
+        )
+        .unwrap();
+        let q_el = Element::get(ElementKey {
+            family: Family::Lagrange,
+            cell: CellType::Quadrilateral,
+            degree: 2,
+            variant: Variant::Nodal(NodeFamily::Gll),
+        })
+        .unwrap();
+        let q_host = q_el.tabulate(&q_pts, 1).unwrap();
+        let q_got = q_ps
+            .tabulate_element_weighted(&q_el, 1)
+            .unwrap()
+            .to_host()
+            .unwrap();
+        assert_eq!(q_got.len(), q_host.values.len());
+        for d in 0..3 {
+            for (q, &w) in q_weights.iter().enumerate() {
+                for k in 0..q_host.dim {
+                    let idx = (d * q_host.num_points + q) * q_host.dim + k;
+                    assert_eq!(
+                        q_got[idx].widen().to_bits(),
+                        F::narrow(w * q_host.values[idx]).widen().to_bits()
+                    );
                 }
             }
         }

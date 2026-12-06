@@ -89,23 +89,31 @@ pub fn plan(
     Ok((plan, cap))
 }
 
-// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
-/// `src[..len]` copied into a shared array of `cap` ≥ `len` entries by the units of the cube,
-/// each taking every `CUBE_DIM`-th entry, behind one `sync_cube`. Called in uniform control
-/// flow by every unit.
-///
-/// Not part of the stable API.
-#[cube]
-pub fn stage<F: Float>(src: &[F], len: u32, #[comptime] cap: usize) -> Shared<[F]> {
-    let mut staged = Shared::<[F]>::new_slice(cap);
-    let mut i = UNIT_POS;
-    while i < len {
-        staged[i as usize] = src[i as usize];
-        i += CUBE_DIM;
+// CubeCL C28: `#[cube]` on `pub fn` emits undocumented `#vis mod #name` and `pub struct #marker_ty`.
+#[allow(missing_docs)]
+mod cube_helpers {
+    use super::*;
+
+    // Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
+    /// `src[..len]` copied into a shared array of `cap` ≥ `len` entries by the units of the cube,
+    /// each taking every `CUBE_DIM`-th entry, behind one `sync_cube`. Called in uniform control
+    /// flow by every unit.
+    ///
+    /// Not part of the stable API.
+    #[cube]
+    pub fn stage<F: Float>(src: &[F], len: u32, #[comptime] cap: usize) -> Shared<[F]> {
+        let mut staged = Shared::<[F]>::new_slice(cap);
+        let mut i = UNIT_POS;
+        while i < len {
+            staged[i as usize] = src[i as usize];
+            i += CUBE_DIM;
+        }
+        sync_cube();
+        staged
     }
-    sync_cube();
-    staged
 }
+
+pub use cube_helpers::stage;
 
 /// [`factor_sumfact_body`] with the table's first `tab_len` entries staged in a shared array
 /// of `cap` entries. Five buffers.
