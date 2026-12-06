@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use tetraloma::{CommDyn, CommExt, DistGraph, Result};
+use tetraloma::{CommDyn, CommExt, DistGraph, Multilevel, Partitioner, Result, Serial};
 use tetraloma_dims::{Cell3, CellType};
 use tetraloma_refcell::{sub_entities, tdim, vertices};
 
@@ -270,6 +270,257 @@ pub fn num_cells_of(h: &HostMesh, cell: CellType) -> usize {
         .sum()
 }
 
+/// SplitMix64 step for deterministic test-graph generation.
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// Builds a deterministic, symmetric, loopless single-rank `DistGraph` of `n` vertices with
+/// approximate average degree `avg_degree` using SplitMix64 seeded with `seed`.
+///
+/// # Panics
+///
+/// If `vwgt` is `Some` and its length differs from `n`.
+pub fn random_symmetric_dist_graph(
+    n: usize,
+    avg_degree: usize,
+    seed: u64,
+    vwgt: Option<Vec<i64>>,
+) -> DistGraph {
+    if let Some(w) = &vwgt {
+        assert_eq!(w.len(), n, "vwgt length must match vertex count");
+    }
+    if n <= 1 {
+        return DistGraph {
+            vtxdist: vec![0, n as i64],
+            xadj: vec![0; n + 1],
+            adjncy: Vec::new(),
+            vwgt,
+        };
+    }
+    let mut state = seed;
+    let m = n * avg_degree / 2;
+    let mut rows: Vec<Vec<i64>> = vec![Vec::with_capacity(avg_degree + 2); n];
+    for _ in 0..m {
+        let u = (splitmix64(&mut state) % n as u64) as usize;
+        let mut v = (splitmix64(&mut state) % (n - 1) as u64) as usize;
+        if v >= u {
+            v += 1;
+        }
+        rows[u].push(v as i64);
+        rows[v].push(u as i64);
+    }
+    let mut xadj = Vec::with_capacity(n + 1);
+    xadj.push(0_i64);
+    let mut adjncy = Vec::with_capacity(2 * m);
+    for mut row in rows {
+        row.sort_unstable();
+        row.dedup();
+        adjncy.extend(row);
+        xadj.push(adjncy.len() as i64);
+    }
+    DistGraph {
+        vtxdist: vec![0, n as i64],
+        xadj,
+        adjncy,
+        vwgt,
+    }
+}
+
+/// Three deterministic random symmetric `DistGraph` instances of 100,000 vertices (average degree
+/// ~6) whose unscaled `i64` vertex weights sum to more than `2^31 - 1`:
+/// 1. common-factor weights (`k * 100_000`, testing GCD division);
+/// 2. coprime weights around `10^6` (sum `~10^11`, testing power-of-two scaling);
+/// 3. weights near `i64::MAX / 10^4` (sum `~9.2e19 > i64::MAX`, exercising `u128` sums).
+pub fn large_weight_dist_graphs() -> [(&'static str, DistGraph); 3] {
+    const N: usize = 100_000;
+    const AVG_DEG: usize = 6;
+
+    let mut s1 = 0x1111_2222_3333_4444_u64;
+    let mut w1: Vec<i64> = (0..N)
+        .map(|_| ((splitmix64(&mut s1) % 1000) as i64 + 1) * 100_000)
+        .collect();
+    w1[0] = 100_000;
+    w1[1] = 200_000;
+
+    let mut s2 = 0x5555_6666_7777_8888_u64;
+    let mut w2: Vec<i64> = (0..N)
+        .map(|_| 1_000_000 + (splitmix64(&mut s2) % 500_000) as i64)
+        .collect();
+    w2[0] = 1_000_000;
+    w2[1] = 1_000_001;
+
+    let base = i64::MAX / 10_000;
+    let mut s3 = 0x9999_aaaa_bbbb_cccc_u64;
+    let mut w3: Vec<i64> = (0..N)
+        .map(|_| base - (splitmix64(&mut s3) % 1_000_000) as i64)
+        .collect();
+    w3[0] = base;
+    w3[1] = base - 1;
+
+    [
+        (
+            "common-factor weights",
+            random_symmetric_dist_graph(N, AVG_DEG, 0x0001_a301, Some(w1)),
+        ),
+        (
+            "coprime ~10^6 weights",
+            random_symmetric_dist_graph(N, AVG_DEG, 0x0002_a302, Some(w2)),
+        ),
+        (
+            "near-i64::MAX/10^4 weights",
+            random_symmetric_dist_graph(N, AVG_DEG, 0x0003_a303, Some(w3)),
+        ),
+    ]
+}
+
+/// A single-rank `DistGraph` of 64 disconnected 16 x 16 5-point grids (16,384 vertices, unit
+/// weights), ordered by `component * 256 + y * 16 + x` with sorted neighbour rows.
+pub fn disconnected_grids_64x16x16() -> DistGraph {
+    const COMPONENTS: usize = 64;
+    const SIDE: usize = 16;
+    const PER_COMP: usize = SIDE * SIDE;
+    const N: usize = COMPONENTS * PER_COMP;
+
+    let mut xadj = Vec::with_capacity(N + 1);
+    let mut adjncy = Vec::with_capacity(N * 4);
+    xadj.push(0_i64);
+    for comp in 0..COMPONENTS {
+        let base = comp * PER_COMP;
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let u = base + y * SIDE + x;
+                if y > 0 {
+                    adjncy.push((u - SIDE) as i64);
+                }
+                if x > 0 {
+                    adjncy.push((u - 1) as i64);
+                }
+                if x + 1 < SIDE {
+                    adjncy.push((u + 1) as i64);
+                }
+                if y + 1 < SIDE {
+                    adjncy.push((u + SIDE) as i64);
+                }
+                xadj.push(adjncy.len() as i64);
+            }
+        }
+    }
+    DistGraph {
+        vtxdist: vec![0, N as i64],
+        xadj,
+        adjncy,
+        vwgt: None,
+    }
+}
+
+/// Computes `(max_part_weight, total_weight)` in `u128` for a single-rank `DistGraph` using its
+/// unscaled `i64` vertex weights (or 1 when `vwgt` is `None`).
+///
+/// Exact `<= 5%` imbalance is `max_w * (nparts as u128) * 100 <= 105 * total_w`.
+///
+/// # Panics
+///
+/// If `nparts == 0`, `parts.len()` mismatches the vertex count, a part is out of `0..nparts`, or
+/// a vertex weight is negative.
+pub fn unscaled_weighted_imbalance_u128(
+    g: &DistGraph,
+    parts: &[i32],
+    nparts: usize,
+) -> (u128, u128) {
+    assert!(nparts >= 1, "nparts must be at least 1");
+    let n = g.xadj.len().saturating_sub(1);
+    assert_eq!(parts.len(), n, "parts length must match vertex count");
+    let mut sums = vec![0_u128; nparts];
+    let mut total = 0_u128;
+    for (i, &p) in parts.iter().enumerate() {
+        let k = usize::try_from(p).expect("non-negative part");
+        assert!(k < nparts, "part {k} out of range 0..{nparts}");
+        let w = g.vwgt.as_ref().map_or(1_u128, |ws| {
+            u128::try_from(ws[i]).expect("non-negative vertex weight")
+        });
+        sums[k] = sums[k].checked_add(w).expect("part weight u128 overflow");
+        total = total.checked_add(w).expect("total weight u128 overflow");
+    }
+    let max_w = sums.into_iter().max().unwrap_or(0);
+    (max_w, total)
+}
+
+/// Rank `rank`'s distributed slice of the single-rank graph `g` under vertex counts `counts`.
+fn split_dist_graph(g: &DistGraph, counts: &[usize], rank: usize) -> DistGraph {
+    let mut vtxdist = Vec::with_capacity(counts.len() + 1);
+    vtxdist.push(0_i64);
+    for &c in counts {
+        vtxdist.push(*vtxdist.last().unwrap() + c as i64);
+    }
+    let (begin, end) = (vtxdist[rank] as usize, vtxdist[rank + 1] as usize);
+    let (lo, hi) = (g.xadj[begin], g.xadj[end]);
+    DistGraph {
+        vtxdist,
+        xadj: g.xadj[begin..=end].iter().map(|&x| x - lo).collect(),
+        adjncy: g.adjncy[lo as usize..hi as usize].to_vec(),
+        vwgt: g.vwgt.as_ref().map(|w| w[begin..end].to_vec()),
+    }
+}
+
+/// Verifies that `Multilevel` assigns every global vertex of a deterministic 10,000-vertex random
+/// weighted graph (8 parts, seed 0) the exact same part on `comm` as on a single rank, across
+/// even, uneven and all-on-last-rank vertex distributions.
+///
+/// # Panics
+///
+/// If partitioning fails or any vertex receives a different part than the 1-rank reference.
+pub fn multilevel_rank_invariance_check(comm: &dyn CommDyn) {
+    const N: usize = 10_000;
+    const NPARTS: usize = 8;
+
+    let mut w_state = 0x4d31_395f_7767_7400_u64;
+    let vwgt: Vec<i64> = (0..N)
+        .map(|_| (splitmix64(&mut w_state) % 10) as i64 + 1)
+        .collect();
+    let g = random_symmetric_dist_graph(N, 6, 0x4d31_395f_4137_0000, Some(vwgt));
+    let reference = Multilevel::default()
+        .seed(0)
+        .partition(&Serial, &g, NPARTS)
+        .unwrap_or_else(|e| panic!("Multilevel 1-rank reference failed: {e}"));
+    assert_eq!(reference.len(), N);
+
+    let size = comm.size();
+    let rank = comm.rank();
+    let even: Vec<usize> = (0..size)
+        .map(|r| (r + 1) * N / size - r * N / size)
+        .collect();
+    let weight_sum: usize = (0..size).map(|r| 3 * r + 1).sum();
+    let mut uneven: Vec<usize> = (0..size).map(|r| (3 * r + 1) * N / weight_sum).collect();
+    uneven[0] += N - uneven.iter().sum::<usize>();
+    let last: Vec<usize> = (0..size)
+        .map(|r| if r + 1 == size { N } else { 0 })
+        .collect();
+
+    for (label, counts) in [("even", even), ("uneven", uneven), ("all-on-last", last)] {
+        let local = split_dist_graph(&g, &counts, rank);
+        let parts = Multilevel::default()
+            .seed(0)
+            .partition(comm, &local, NPARTS)
+            .unwrap_or_else(|e| {
+                panic!("Multilevel ({label}) failed on rank {rank} of {size}: {e}")
+            });
+        let (begin, end) = (
+            local.vtxdist[rank] as usize,
+            local.vtxdist[rank + 1] as usize,
+        );
+        assert_eq!(
+            parts.as_slice(),
+            &reference[begin..end],
+            "rank {rank} of {size}, layout {label}: parts differ from 1-rank reference"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,6 +633,28 @@ mod tests {
                         "{kind:?}, n = {n}, {nparts} parts"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn m19_test_graph_generators_and_u128_imbalance() {
+        let grids = disconnected_grids_64x16x16();
+        assert_eq!(grids.vtxdist, [0, 16_384]);
+        assert_eq!(grids.xadj.len(), 16_385);
+        assert!(grids.vwgt.is_none());
+        // Each 16x16 grid has 2 * 16 * 15 = 480 undirected edges -> 960 directed entries.
+        assert_eq!(grids.adjncy.len(), 64 * 960);
+
+        let large = large_weight_dist_graphs();
+        for (i, (label, g)) in large.iter().enumerate() {
+            assert_eq!(g.vtxdist, [0, 100_000], "{label}");
+            let parts = vec![0_i32; 100_000];
+            let (max_w, total_w) = unscaled_weighted_imbalance_u128(g, &parts, 8);
+            assert_eq!(max_w, total_w, "{label}");
+            assert!(total_w > i32::MAX as u128, "{label}: total <= i32::MAX");
+            if i == 2 {
+                assert!(total_w > i64::MAX as u128, "{label}: total <= i64::MAX");
             }
         }
     }
