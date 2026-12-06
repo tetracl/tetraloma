@@ -36,11 +36,13 @@ fn expected_len<G: DeviceGrid, T: FieldScalar<Real = G::F>>(
         .block_size()
         .checked_mul(T::PARTS)
         .ok_or(GridError::TooLarge)?;
-    space
+    let len = space
         .index_map()
         .num_local()
         .checked_mul(width)
-        .ok_or(GridError::TooLarge)
+        .ok_or(GridError::TooLarge)?;
+    fit_u32(len)?;
+    Ok(len)
 }
 
 fn reverse_add<F: Real>(scatterer: &Scatterer, values: &mut DeviceBuffer<F>) -> Result<()> {
@@ -70,13 +72,13 @@ fn zero_ghosts<F: Real>(
     let start = num_owned.checked_mul(width).ok_or(GridError::TooLarge)?;
     let count = num_ghosts.checked_mul(width).ok_or(GridError::TooLarge)?;
     let end = start.checked_add(count).ok_or(GridError::TooLarge)?;
+    fit_u32(end)?;
     if end != values.len() {
         return Err(GridError::LengthMismatch {
             expected: end,
             found: values.len(),
         });
     }
-    fit_u32(end)?;
     let start_u32 = fit_u32(start)?;
     let count_u32 = fit_u32(count)?;
     let client = values.client();
@@ -145,8 +147,9 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     /// # Errors
     ///
     /// Returns [`GridError::SpaceMismatch`] if `T::PARTS` is not `1` or `2`,
-    /// [`GridError::TooLarge`] if the coefficient count overflows `usize`, or a device allocation
-    /// error such as [`GridError::AllocationTooLarge`].
+    /// [`GridError::TooLarge`] if the coefficient-vector length
+    /// `space.index_map().num_local() * space.block_size() * T::PARTS` exceeds `u32::MAX`, or a
+    /// device allocation error such as [`GridError::AllocationTooLarge`].
     ///
     /// # Example
     ///
@@ -183,9 +186,9 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     /// # Errors
     ///
     /// Returns [`GridError::SpaceMismatch`] if `T::PARTS` is not `1` or `2`,
-    /// [`GridError::LengthMismatch`] if `values.len()` does not equal
-    /// `space.index_map().num_local() * space.block_size() * T::PARTS`, or
-    /// [`GridError::TooLarge`] if that product overflows `usize`.
+    /// [`GridError::TooLarge`] if the coefficient-vector length
+    /// `space.index_map().num_local() * space.block_size() * T::PARTS` exceeds `u32::MAX`, or
+    /// [`GridError::LengthMismatch`] if `values.len()` does not equal that product.
     ///
     /// # Example
     ///
@@ -595,5 +598,68 @@ mod tests {
         if supports::<f64>(&client) {
             check_distributed_ghost_zeroing::<f64>();
         }
+    }
+
+    /// M14 gate G4: coefficient-vector length `num_local * block_size * PARTS > u32::MAX`
+    /// returns `TooLarge` across `GridFunction`, `Scatterer`, `zero_ghosts` and E-vector kernels.
+    #[test]
+    fn grid_function_rejects_coeff_len_above_u32_max() {
+        if usize::BITS <= u32::BITS {
+            return;
+        }
+        let client = test_client();
+        let half_plus_one = (u32::MAX as usize / 2) + 1;
+        let big_map = || {
+            tetraloma_parallel::IndexMap::new(&tetraloma_parallel::Serial, half_plus_one).unwrap()
+        };
+        let empty_mesh: PlanarMesh<f32> = MeshBuilder::new(&client).build().unwrap();
+        let sp_vec = FunctionSpace::new(&empty_mesh, p1(), Continuity::Continuous, &[2])
+            .unwrap()
+            .with_test_index_map(big_map());
+        let sp_sca = FunctionSpace::new(&empty_mesh, p1(), Continuity::Continuous, &[])
+            .unwrap()
+            .with_test_index_map(big_map());
+        let mut empty = DeviceBuffer::<f32>::uninit(&client, 0).unwrap();
+
+        assert!(matches!(
+            GridFunction::<_, f32>::zeros(&sp_vec),
+            Err(GridError::TooLarge)
+        ));
+        assert!(matches!(
+            GridFunction::<_, f32>::from_coefficients(
+                &sp_vec,
+                DeviceBuffer::<f32>::uninit(&client, 0).unwrap()
+            ),
+            Err(GridError::TooLarge)
+        ));
+        assert!(matches!(sp_vec.scatterer(1), Err(GridError::TooLarge)));
+        assert!(matches!(
+            GridFunction::<_, Complex<f32>>::zeros(&sp_sca),
+            Err(GridError::TooLarge)
+        ));
+        assert!(matches!(
+            GridFunction::<_, Complex<f32>>::from_coefficients(
+                &sp_sca,
+                DeviceBuffer::<f32>::uninit(&client, 0).unwrap()
+            ),
+            Err(GridError::TooLarge)
+        ));
+        assert!(matches!(sp_sca.scatterer(2), Err(GridError::TooLarge)));
+        assert!(matches!(
+            super::zero_ghosts(&mut empty, half_plus_one, 1, 2),
+            Err(GridError::TooLarge)
+        ));
+        assert!(matches!(
+            crate::kernels::gather_to_evector(&sp_vec, &empty, 1),
+            Err(GridError::TooLarge)
+        ));
+        assert!(matches!(
+            crate::kernels::accumulate_from_evector(
+                &sp_vec,
+                &crate::kernels::FunctionEVector { blocks: vec![] },
+                1
+            ),
+            Err(GridError::TooLarge)
+        ));
     }
 }

@@ -846,4 +846,57 @@ mod tests {
             check_space_transposed::<f64>(&client);
         }
     }
+
+    /// M14 gate G4: total rank dofmap entries `Σ num_cells * dim >= u32::MAX` returns `TooLarge`.
+    #[test]
+    fn build_writers_rejects_total_entries_at_u32_max() {
+        if usize::BITS <= u32::BITS {
+            return;
+        }
+        let client = test_client();
+        let make = |num_cells: usize, dim: usize| {
+            let n = num_cells * dim;
+            let dofs = DeviceStrided {
+                data: DeviceBuffer::<u32>::uninit(&client, n).unwrap(),
+                stride: dim as u32,
+            };
+            let tb = TransposedBlock {
+                offsets: DeviceBuffer::<u32>::zeros(&client, 2).unwrap(),
+                cells: DeviceBuffer::<u32>::uninit(&client, n).unwrap(),
+                slots: DeviceBuffer::<u32>::uninit(&client, n).unwrap(),
+            };
+            (dofs, tb)
+        };
+        let (d_full, tb_full) = make(1024, 1024); // 2^20 entries
+        let (d_rem, tb_rem) = make((1 << 20) - 1, 1);
+        let full = WriterBlockInput {
+            dofs: &d_full,
+            transposed: &tb_full,
+            num_cells: 1024,
+            num_owned_cells: 1024,
+            dim: 1024,
+        };
+        let rem = WriterBlockInput {
+            dofs: &d_rem,
+            transposed: &tb_rem,
+            num_cells: (1 << 20) - 1,
+            num_owned_cells: (1 << 20) - 1,
+            dim: 1,
+        };
+        // Exact boundary `u32::MAX` (reserved as ReduceOp::Min sentinel) and `u32::MAX + 1`.
+        let mut at_max = vec![full; 4095];
+        at_max.push(rem);
+        assert_eq!(
+            at_max.iter().map(|b| b.num_cells * b.dim).sum::<usize>(),
+            u32::MAX as usize
+        );
+        assert!(matches!(
+            build_writers(&client, &at_max, 1, 1),
+            Err(GridError::TooLarge)
+        ));
+        assert!(matches!(
+            build_writers(&client, &vec![full; 4096], 1, 1),
+            Err(GridError::TooLarge)
+        ));
+    }
 }
