@@ -8,7 +8,7 @@ use cubecl::prelude::*;
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings};
 use tetraloma_dims::{CellType, Dim};
 use tetraloma_element::{Element, Family, Variant};
-use tetraloma_geometry::DeviceGrid;
+use tetraloma_geometry::{DeviceGrid, QuadRule};
 use tetraloma_parallel::{IndexMap, Scatterer, agree};
 use tetraloma_refcell::{NodeFamily, sub_entity_types};
 use tetraloma_topology::{ConnKey, Connectivity, EntityBlock, GridError, Result};
@@ -924,6 +924,17 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     /// [Building a function space]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#building-a-function-space
     pub fn num_global_dofs(&self) -> u64 {
         self.index_map.size_global() as u64
+    }
+
+    /// Integrates `values` against the basis functions of this space over owned cells.
+    #[doc(hidden)]
+    pub fn integrate_basis(
+        &self,
+        _rule: &QuadRule<G::F, G::TD>,
+        _values: &crate::FunctionFields<G::F>,
+        _op: crate::Op,
+    ) -> Result<DeviceBuffer<G::F>> {
+        unimplemented!("pending M15.T4")
     }
 
     #[cfg(test)]

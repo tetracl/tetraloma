@@ -6,12 +6,12 @@ use std::marker::PhantomData;
 
 use cubecl::prelude::*;
 use tetraloma_device::{DeviceBuffer, FieldScalar, Real, debug_assert_bindings};
-use tetraloma_geometry::DeviceGrid;
+use tetraloma_geometry::{CellPoints, DeviceGrid, QuadRule};
 use tetraloma_parallel::{ReverseOp, Scatterer};
 use tetraloma_topology::{GridError, Result};
 
-use crate::FunctionSpace;
 use crate::util::{check_parts, fit_u32, scalar_plan};
+use crate::{FunctionFields, FunctionSpace, Op};
 
 /// Zeroes `values[start .. start + count]` on the device with `+0.0`.
 #[cube(launch_unchecked)]
@@ -389,6 +389,117 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
             .ok_or(GridError::TooLarge)?;
         zero_ghosts(&mut self.values, im.num_owned(), im.num_ghosts(), width)?;
         Ok(())
+    }
+
+    /// Evaluates this grid function at the points of `rule`.
+    #[doc(hidden)]
+    pub fn evaluate(&self, rule: &QuadRule<G::F, G::TD>, op: Op) -> Result<FunctionFields<G::F>> {
+        crate::eval::evaluate_source(self, rule, op)
+    }
+
+    /// Evaluates this grid function at per-cell reference points `points`.
+    #[doc(hidden)]
+    pub fn evaluate_at(
+        &self,
+        points: &CellPoints<G::F, G::TD>,
+        op: Op,
+    ) -> Result<FunctionFields<G::F>> {
+        crate::eval::evaluate_source_at(self, points, op)
+    }
+}
+
+mod private {
+    pub trait Sealed {}
+}
+
+// Design: section 29, Listing F2; ADR-0087.
+/// Read-only view of a grid function that borrows its space and coefficients.
+#[doc(hidden)]
+pub struct GridFunctionRef<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> {
+    _space: PhantomData<&'a FunctionSpace<'a, G>>,
+    _scalar: PhantomData<T>,
+}
+
+impl<'a, G: DeviceGrid> GridFunctionRef<'a, G, G::F>
+where
+    G::F: FieldScalar<Real = G::F>,
+{
+    /// Borrows the mesh's coordinate geometry as a read-only grid function relative to `origin()`.
+    #[doc(hidden)]
+    pub fn geometry(_space: &'a FunctionSpace<'a, G>) -> Result<Self> {
+        unimplemented!("pending M15.T1a")
+    }
+}
+
+impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunctionRef<'a, G, T> {
+    /// Returns the function space this view belongs to.
+    #[doc(hidden)]
+    pub fn space(&self) -> &FunctionSpace<'a, G> {
+        unimplemented!("pending M15.T1a")
+    }
+
+    /// Returns a shared reference to the device coefficient buffer.
+    #[doc(hidden)]
+    pub fn coefficients(&self) -> &DeviceBuffer<G::F> {
+        unimplemented!("pending M15.T1a")
+    }
+
+    /// Evaluates this grid-function view at the points of `rule`.
+    #[doc(hidden)]
+    pub fn evaluate(&self, rule: &QuadRule<G::F, G::TD>, op: Op) -> Result<FunctionFields<G::F>> {
+        crate::eval::evaluate_source(self, rule, op)
+    }
+
+    /// Evaluates this grid-function view at per-cell reference points `points`.
+    #[doc(hidden)]
+    pub fn evaluate_at(
+        &self,
+        points: &CellPoints<G::F, G::TD>,
+        op: Op,
+    ) -> Result<FunctionFields<G::F>> {
+        crate::eval::evaluate_source_at(self, points, op)
+    }
+}
+
+// Design: section 29, Listing F2; ADR-0087.
+/// Sealed trait implemented by `GridFunction` and `GridFunctionRef`.
+#[doc(hidden)]
+pub trait Source<G: DeviceGrid>: private::Sealed {
+    /// Coefficient scalar type (`f32`, `f64`, `Complex<f32>`, or `Complex<f64>`).
+    type Scalar: FieldScalar<Real = G::F>;
+
+    /// Underlying function space.
+    fn space(&self) -> &FunctionSpace<'_, G>;
+
+    /// Underlying device coefficient buffer.
+    fn coefficients(&self) -> &DeviceBuffer<G::F>;
+}
+
+impl<G: DeviceGrid, T: FieldScalar<Real = G::F>> private::Sealed for GridFunction<'_, G, T> {}
+
+impl<G: DeviceGrid, T: FieldScalar<Real = G::F>> Source<G> for GridFunction<'_, G, T> {
+    type Scalar = T;
+
+    fn space(&self) -> &FunctionSpace<'_, G> {
+        unimplemented!("pending M15.T1a")
+    }
+
+    fn coefficients(&self) -> &DeviceBuffer<G::F> {
+        unimplemented!("pending M15.T1a")
+    }
+}
+
+impl<G: DeviceGrid, T: FieldScalar<Real = G::F>> private::Sealed for GridFunctionRef<'_, G, T> {}
+
+impl<G: DeviceGrid, T: FieldScalar<Real = G::F>> Source<G> for GridFunctionRef<'_, G, T> {
+    type Scalar = T;
+
+    fn space(&self) -> &FunctionSpace<'_, G> {
+        unimplemented!("pending M15.T1a")
+    }
+
+    fn coefficients(&self) -> &DeviceBuffer<G::F> {
+        unimplemented!("pending M15.T1a")
     }
 }
 

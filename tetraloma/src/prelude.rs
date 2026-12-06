@@ -51,3 +51,5 @@ pub use crate::{
     ScatterNumeric, Scatterer, Serial, SurfaceMesh, TagRegistry, TopoDim, Transport, Variant,
     VolumeMesh, VtkWriter, gmsh, local_gpu_index, vtk, with_mesh,
 };
+#[doc(hidden)]
+pub use crate::{FunctionFields, GridFunctionRef, Op, Source};

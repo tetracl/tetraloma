@@ -12,9 +12,12 @@ autotests = false
 workspace = true
 
 [features]
-# Test support, not part of the stable API: reserved for strategy overrides (docs/design.md,
-# "Cargo features"; ADR-0071). tetraloma-testing turns it on for every workspace test.
+# Test support, not part of the stable API: strategy overrides (docs/design.md, "Cargo features";
+# ADR-0071, ADR-0087). tetraloma-testing turns it on for every workspace test.
 testing = []
+# Benchmark hooks, not part of the stable API: direct timing entry points for the M15 function
+# families (docs/design.md, "Cargo features"; ADR-0087). tetraloma-bench turns it on.
+bench = []
 
 [dependencies]
 bytemuck.workspace = true

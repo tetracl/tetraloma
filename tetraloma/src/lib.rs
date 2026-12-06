@@ -140,6 +140,8 @@ pub use tetraloma_element::{
 pub use tetraloma_function::{
     Continuity, DofMap, ElementFamily, FieldScalar, FunctionSpace, GridFunction,
 };
+#[doc(hidden)]
+pub use tetraloma_function::{FunctionFields, GridFunctionRef, Op, Source};
 pub use tetraloma_geometry::{
     BlockFields, CellPoints, CoordinateElement, DeviceGrid, EVector, FacetPointSet, FacetQuadRule,
     FieldShape, GeomLayout, GeometryBlock, JacShape, NodeFamily, OrientationRule, PinvShape,
