@@ -1,7 +1,7 @@
-//! Partition quality for the M7 acceptance tests (docs/plans/M7.md, T0; ADR-0029, item 11):
-//! the edge cut and the weighted imbalance of a partition of a distributed graph, the slab
-//! bound on the cut, the two acceptance meshes, a hash of a partition, and a serial facet dual
-//! graph of a host mesh.
+//! Partition quality and test-graph helpers for the M7 and M19 acceptance tests:
+//! the edge cut and weighted imbalance of a distributed graph partition, the slab cut bound,
+//! M7's two acceptance meshes, a partition hash, a serial facet dual graph, plus M19's
+//! deterministic graph generators, exact `u128` unscaled weight totals, and rank-invariance check.
 
 use std::collections::HashMap;
 
@@ -637,21 +637,96 @@ mod tests {
         }
     }
 
+    fn assert_valid_symmetric_csr(g: &DistGraph, label: &str) {
+        let n = g.xadj.len() - 1;
+        assert_eq!(g.vtxdist, [0, n as i64], "{label}: vtxdist");
+        assert_eq!(g.xadj[0], 0, "{label}: xadj[0]");
+        assert_eq!(g.xadj[n] as usize, g.adjncy.len(), "{label}: xadj[n]");
+        if let Some(w) = &g.vwgt {
+            assert_eq!(w.len(), n, "{label}: vwgt len");
+            assert!(w.iter().all(|&x| x >= 0), "{label}: negative weight");
+        }
+        let row = |u: usize| &g.adjncy[g.xadj[u] as usize..g.xadj[u + 1] as usize];
+        for u in 0..n {
+            let r = row(u);
+            assert!(
+                r.windows(2).all(|w| w[0] < w[1]),
+                "{label}: row {u} not strictly sorted"
+            );
+            for &v in r {
+                assert!(
+                    v >= 0 && (v as usize) < n,
+                    "{label}: neighbour out of range"
+                );
+                assert_ne!(v, u as i64, "{label}: self-loop at {u}");
+                assert!(
+                    row(v as usize).binary_search(&(u as i64)).is_ok(),
+                    "{label}: missing reverse edge ({v}, {u})"
+                );
+            }
+        }
+    }
+
     #[test]
     fn m19_test_graph_generators_and_u128_imbalance() {
         let grids = disconnected_grids_64x16x16();
-        assert_eq!(grids.vtxdist, [0, 16_384]);
         assert_eq!(grids.xadj.len(), 16_385);
         assert!(grids.vwgt.is_none());
         // Each 16x16 grid has 2 * 16 * 15 = 480 undirected edges -> 960 directed entries.
         assert_eq!(grids.adjncy.len(), 64 * 960);
+        assert_valid_symmetric_csr(&grids, "disconnected_grids");
+        assert_eq!(grids, disconnected_grids_64x16x16(), "grids determinism");
+
+        let small = random_symmetric_dist_graph(200, 6, 42, Some((1..=200).collect()));
+        assert_valid_symmetric_csr(&small, "random_200");
+        assert_eq!(
+            small,
+            random_symmetric_dist_graph(200, 6, 42, Some((1..=200).collect())),
+            "random determinism"
+        );
+        // Verify split_dist_graph reconstructs the full graph across 1..=4 ranks.
+        for size in 1..=4 {
+            let n = 200;
+            let even: Vec<usize> = (0..size)
+                .map(|r| (r + 1) * n / size - r * n / size)
+                .collect();
+            let last: Vec<usize> = (0..size)
+                .map(|r| if r + 1 == size { n } else { 0 })
+                .collect();
+            for counts in [even, last] {
+                let mut xadj = vec![0_i64];
+                let mut adjncy = Vec::new();
+                let mut vwgt = Vec::new();
+                for r in 0..size {
+                    let s = split_dist_graph(&small, &counts, r);
+                    assert_eq!(s.xadj.len(), counts[r] + 1);
+                    let base = adjncy.len() as i64;
+                    adjncy.extend_from_slice(&s.adjncy);
+                    for &x in &s.xadj[1..] {
+                        xadj.push(base + x);
+                    }
+                    vwgt.extend_from_slice(s.vwgt.as_ref().unwrap());
+                }
+                assert_eq!(xadj, small.xadj);
+                assert_eq!(adjncy, small.adjncy);
+                assert_eq!(Some(vwgt), small.vwgt);
+            }
+        }
+
+        // Non-trivial partition with near-i64::MAX weights overflowing i64.
+        let big = i64::MAX / 2;
+        let big_g = random_symmetric_dist_graph(4, 2, 7, Some(vec![big, big, big, big + 1]));
+        let (max_w, total_w) = unscaled_weighted_imbalance_u128(&big_g, &[0, 0, 1, 1], 2);
+        assert_eq!(max_w, 2 * big as u128 + 1);
+        assert_eq!(total_w, 4 * big as u128 + 1);
+        assert!(total_w > i64::MAX as u128);
 
         let large = large_weight_dist_graphs();
         for (i, (label, g)) in large.iter().enumerate() {
-            assert_eq!(g.vtxdist, [0, 100_000], "{label}");
-            let parts = vec![0_i32; 100_000];
+            assert_valid_symmetric_csr(g, label);
+            let parts: Vec<i32> = (0..100_000_i32).map(|v| v % 8).collect();
             let (max_w, total_w) = unscaled_weighted_imbalance_u128(g, &parts, 8);
-            assert_eq!(max_w, total_w, "{label}");
+            assert!(max_w < total_w, "{label}");
             assert!(total_w > i32::MAX as u128, "{label}: total <= i32::MAX");
             if i == 2 {
                 assert!(total_w > i64::MAX as u128, "{label}: total <= i64::MAX");

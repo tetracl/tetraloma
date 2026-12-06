@@ -191,7 +191,7 @@ fn invalid_graphs_return_section_33_errors() {
     };
     for (lbl, g) in [
         ("empty xadj", graph(&[], &[])),
-        ("non-zero xadj[0]", graph(&[1, 1], &[])),
+        ("non-zero xadj[0]", graph(&[1, 1], &[0])),
         ("decreasing xadj", graph(&[0, 2, 1], &[1])),
         ("xadj[n] != adjncy.len()", graph(&[0, 1, 2], &[1])),
         ("wrong vwgt len", wrong_vwgt),

@@ -387,13 +387,21 @@ fn m7_multilevel_cache() -> &'static [M7MultilevelEntry; 2] {
     CACHE.get_or_init(|| {
         tetraloma_testing::partition::acceptance_meshes().map(|mesh| {
             let graph = host_dual_graph(&mesh.host(1));
+            let n = graph.xadj.len() - 1;
             let seed0_parts = M7_NPARTS.map(|nparts| {
-                tetraloma::Multilevel::default()
+                let parts = tetraloma::Multilevel::default()
                     .seed(0)
                     .partition(&tetraloma::Serial, &graph, nparts)
                     .unwrap_or_else(|e| {
                         panic!("Multilevel seed 0 on {} ({nparts} parts): {e}", mesh.name)
-                    })
+                    });
+                assert_eq!(parts.len(), n, "{} ({nparts} parts): part count", mesh.name);
+                assert!(
+                    parts.iter().all(|&p| (0..nparts as i32).contains(&p)),
+                    "{} ({nparts} parts): part out of 0..{nparts}",
+                    mesh.name
+                );
+                parts
             });
             M7MultilevelEntry {
                 name: mesh.name,
@@ -536,16 +544,20 @@ fn multilevel_seed_reproducibility() {
         }
     }
     for (label, g) in tetraloma_testing::partition::large_weight_dist_graphs() {
+        let n = g.xadj.len() - 1;
         let first = s0.partition(&tetraloma::Serial, &g, 8).unwrap();
+        assert_eq!(first.len(), n, "{label} seed 0 len");
         let other = s1.partition(&tetraloma::Serial, &g, 8).unwrap();
-        assert_eq!(other.len(), first.len());
+        assert_eq!(other.len(), n, "{label} seed 1 len");
         let again = s0.partition(&tetraloma::Serial, &g, 8).unwrap();
         assert_eq!(again, first, "{label} seed 0 differs");
     }
     let grids = tetraloma_testing::partition::disconnected_grids_64x16x16();
+    let n = grids.xadj.len() - 1;
     let first = s0.partition(&tetraloma::Serial, &grids, 8).unwrap();
+    assert_eq!(first.len(), n, "disconnected grids seed 0 len");
     let other = s1.partition(&tetraloma::Serial, &grids, 8).unwrap();
-    assert_eq!(other.len(), first.len());
+    assert_eq!(other.len(), n, "disconnected grids seed 1 len");
     let again = s0.partition(&tetraloma::Serial, &grids, 8).unwrap();
     assert_eq!(again, first, "disconnected grids seed 0 differs");
 }

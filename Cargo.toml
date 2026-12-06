@@ -102,8 +102,8 @@ opt-level = 3
 [profile.dev.package.tetraloma-element]
 opt-level = 3
 
-# tetraloma-partition's acceptance tests partition M7's 10^6-cell dual graphs in debug builds
-# (docs/plans/M19.md, T0). Debug assertions and overflow checks stay on.
+# Optimise tetraloma-partition in debug builds for the M7-size 10^6-cell dual-graph tests in
+# tetraloma (docs/plans/M19.md, T0). Debug assertions and overflow checks stay on.
 [profile.dev.package.tetraloma-partition]
 opt-level = 3
 
