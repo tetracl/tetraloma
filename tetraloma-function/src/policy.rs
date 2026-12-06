@@ -1,6 +1,8 @@
 // Design: section 29 ("Degree policy"); ADR-0071, ADR-0087.
 //! Degree policy and strategy selection for `tetraloma-function` kernel families.
 
+#![allow(dead_code)] // policy::choose and FunctionStrategyFamily are wired in M15.T1a
+
 use cubecl::prelude::Client;
 use tetraloma_dims::CellType;
 use tetraloma_geometry::policy::Strategy;
@@ -70,11 +72,9 @@ impl FunctionStrategyFamily {
 }
 
 /// Compiled-in degree policy table.
-#[allow(dead_code)] // read by policy::choose starting in M15.T1a
 pub(crate) const POLICY_TOML: &str = include_str!("../degree-policy.toml");
 
 /// Chooses the evaluation strategy for a launch of `family` on `(cell, degree, elem_bytes)`.
-#[allow(dead_code)] // stub until M15.T1a
 pub(crate) fn choose(
     _client: &Client,
     _family: FunctionStrategyFamily,
