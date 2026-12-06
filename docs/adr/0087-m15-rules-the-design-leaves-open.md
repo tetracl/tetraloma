@@ -1,6 +1,6 @@
 # ADR-0087: M15, rules the design leaves open: Listing F2 contracts, surface orientation sign, A10 tolerance, degree-policy scope and M14 gate follow-ups
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-06
 Decision issue: #236
 Raised by: the plan of M15 (`docs/plans/M15.md`), M12 gate finding G14 (`docs/reviews/M12.md`), and M14 gate findings G3, G4, G11, G12 and G13 (`docs/reviews/M14.md`)
@@ -139,4 +139,6 @@ For Option 2. Every edit carries the marker `(ADR-0087)`.
 
 ## Decision
 
-> Pending maintainer acceptance of ADR-0087.
+> accept adr 87. then merge 237 and 238, 2026-12-06, said to the agent in a session.
+
+Option 2 (the recommendation) applies as written. The design, roadmap and ADR index edits are applied in this pull request; `docs/plans/M15.md` already reflects these rules on PR #238.

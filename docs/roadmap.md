@@ -432,20 +432,20 @@ Runs: none
 Depends on: M13, M14
 Design: 8, 29
 Acceptance:
-- For every family, cell and variant of section 26 with p ≤ 6, on affine meshes and on curved meshes of geometry degree 2 and 3, `evaluate` with `Op::Value` matches a host reference to the tolerances of section 16.
-- Under the same conditions, `evaluate` with the family's derivative (`Grad`, `Curl` or `Div`) matches a host reference to the tolerances of section 16.
+- For every family, cell and variant of section 26 with p ≤ 6 (pyramids p ≤ 3, matching section 29's verified range and ADR-0041; ADR-0087), on affine meshes and on curved meshes of geometry degree 2 and 3, `evaluate` with `Op::Value` matches a host reference to the tolerances of section 16.
+- Under the same conditions (pyramids p ≤ 3; ADR-0087), `evaluate` with the family's derivative (`Grad`, `Curl` or `Div`) matches a host reference to the tolerances of section 16.
 - On triangles and quadrilaterals in 3D and intervals in 2D and 3D, `evaluate` with `Value` and the family's derivative matches a host reference to the tolerances of section 16 for p ≤ 6.
-- On meshes with randomly permuted vertex order, at matched facet points, Lagrange values evaluated from both cells agree to 10^−12 in f64 on 1–4 ranks for p ≤ 6.
+- On meshes with randomly permuted vertex order, at matched facet points, Lagrange values evaluated from both cells agree to 10^−12 in f64 on 1–4 ranks for p ≤ 6 (pyramids p ≤ 3; ADR-0087).
 - Under the same conditions, N1curl tangential components agree to 10^−12 in f64, including tetrahedra with dense transformations at p = 2–5.
 - Under the same conditions, RT normal components agree to 10^−12 in f64, and on surface meshes the in-plane conormal components agree.
 - The geometry view evaluated at a rule's points equals `physical_points` minus `origin()` to 10^−12 in f64 for geometry degree 1–4.
-- `evaluate` and `integrate_basis` satisfy ⟨Bu, v⟩ = ⟨u, Bᵀv⟩ to 10^−12 in f64 for every family with p ≤ 6.
+- `evaluate` and `integrate_basis` satisfy ⟨Bu, v⟩ = ⟨u, Bᵀv⟩ to 10^−12 in f64 for every family with p ≤ 6 (pyramids p ≤ 3; ADR-0087).
 - The sum over all DOFs of `integrate_basis` of the constant 1 with `Op::Value` and Lagrange_p equals `measure` to 10^−12 in f64 for p = 1–4.
-- `evaluate_at` with `CellPoints` at a rule's points equals `evaluate` with the rule bitwise on the CPU runtime.
+- `evaluate_at` with `CellPoints` at a rule's points agrees with `evaluate` with the rule to the tolerances of section 16 on every backend, and is bitwise identical across two runs and at vector sizes 1 and widest on the CPU runtime (ADR-0087).
 - A complex function evaluates to its real and imaginary parts evaluated separately, bitwise on the CPU runtime.
 - Evaluation is bitwise identical with 1 and 7 chunks and at vector sizes 1 and widest on the CPU runtime, for every strategy of section 29.
 - The strategies loops, shared and cooperative agree with each other to the tolerances of section 16 for p = 1–8 on every cell type except pyramids (p = 1–3), and with direct for p = 1–4 (pyramids p = 1–3).
-- A test checks that `tetraloma-function/degree-policy.toml` holds the four sets for FunctionGather, DofTransform, FunctionEval, FunctionEvalComplex, FunctionAccumulate and Interpolate, each following the generic decision rule on the committed records of p = 1, 4 and 8.
+- A test checks that `tetraloma-function/degree-policy.toml` holds the four sets for FunctionGather, DofTransform, FunctionEval, FunctionEvalComplex, FunctionAccumulate and Interpolate, each following the generic decision rule and deterministic degree-range rule on the committed records of p = 1, 4 and 8 (`p = 1, 3` pyramids; `DofTransform` `Tetrahedron` `p = 2, 4, 8`) for the five M15 families while `Interpolate` holds its default `[[1, "loops"]]` four-set entry until M16 benchmarks interpolation (ADR-0087).
 
 Out of scope: sum factorisation (M17); interpolation (M16).
 Runs: the benchmark platforms of section 8 (local Mac CPU runtime and Metal, Locust Grace and H100, one Kathleen socket) for the candidate protocol at p = 1, 4 and 8.
