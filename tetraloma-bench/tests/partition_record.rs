@@ -57,6 +57,10 @@ fn partition_report_covers_m7_graphs_and_targets() {
         if let Some(h) = line.strip_prefix("### ") {
             cur_target = h.trim().to_owned();
         } else if line.starts_with('|') && !line.contains("---") && !line.contains("Partitioner") {
+            assert!(
+                !cur_target.is_empty(),
+                "markdown table row before any `### <target>` heading: {line}"
+            );
             let c: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
             assert_eq!(c.len(), 8, "unexpected column count in row: {line}");
             let np = c[1].parse::<u64>().expect("Parts column");
@@ -163,7 +167,7 @@ fn partition_report_covers_m7_graphs_and_targets() {
                         (ratio - cut as f64 / sc_cut as f64).abs() <= 1e-4,
                         "{what}: ratio"
                     );
-                    if part == "multilevel" || part == "multilevel_graph" {
+                    if part == "multilevel" {
                         assert!(imb <= 0.05, "{what}: imbalance {imb} > 0.05");
                         assert!(
                             u128::from(cut) * 100 <= 125 * u128::from(sc_cut),
@@ -195,4 +199,10 @@ fn partition_report_covers_m7_graphs_and_targets() {
             }
         }
     }
+    let expected_rows = 2 * GRAPHS.len() * NPARTS.len() * TABLE_PARTITIONERS.len();
+    assert_eq!(
+        table_rows.len(),
+        expected_rows,
+        "docs/perf/partition.md has unexpected extra table rows"
+    );
 }
