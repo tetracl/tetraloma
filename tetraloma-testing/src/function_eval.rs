@@ -4,10 +4,12 @@
 //! Built on the host in `f64` from `tetraloma-element::Element::tabulate`, [`crate::reference`],
 //! `CellBlock::flags` (codimension-1 surface sign `s_c = (-1)^{flags & 1}` for `TD = 2, GD = 3`),
 //! the space's folded `DofMap::{dofs, signs}` for signed-permutation sub-entities (independently
-//! verified by M14's `function_space_bijection` and M15's A4–A6), and composed `M_c = M_R^rot M_S^refl`
-//! matrices from `Element::base_transformation` and `permutation_info` for `Dense` sub-entities
-//! (tetrahedral `N1curl`/`RaviartThomas` triangular faces at `p >= 2`, combining `SignedPermutation`
-//! and `Dense` generator matrices).
+//! verified by M14 A5 `tetraloma-function/tests/dofmap.rs::shared_entity_dofs_agree_after_folding`
+//! and M15 A4–A6; A1–A3 against this reference cannot independently catch a folding bug in
+//! `tetraloma-function/src/dofmap.rs`), and composed `M_c = M_R^rot M_S^refl` matrices from
+//! `Element::base_transformation` and `permutation_info` for `Dense` sub-entities (tetrahedral
+//! `N1curl`/`RaviartThomas` triangular faces at `p >= 2`, combining `SignedPermutation` and
+//! `Dense` generator matrices).
 //!
 //! Results of [`reference_evaluate`] and [`reference_evaluate_coefficients`] are flat
 //! `[cell][point][block_comp][op_comp][part]` in `f64`, matching
@@ -428,7 +430,7 @@ fn raw_element_amplification(element: &Element, points: &[f64], nderivs: u32) ->
 /// The reference element uses [`crate::reference::reference_degree`] (`4`, or `3` on pyramids) of
 /// the same family and cell, with `Variant::Nodal(Equispaced)` for nodal `Lagrange` and
 /// `Variant::Legendre` for `Lagrange(Legendre)`, `N1curl` and `RaviartThomas` (keeping the factor
-/// `<= 1.01` at `p <= 4` across every family and variant).
+/// `<= 1.01` at `p <= 4` on the reference cells; M15 short decision, 2026-12-07).
 ///
 /// # Panics
 ///
@@ -467,15 +469,19 @@ pub fn element_tolerance_scale(element: &Element, points: &[f64], op: Op) -> f64
 
 /// Section 16 tolerance scale for evaluating block `b` of `space` with `op` at `points`:
 /// [`element_tolerance_scale`] multiplied by the geometric factor scale of the push-forward
-/// (`1.0` for `Identity` `Op::Value`; [`crate::reference::pinv_scale`] when `K` enters, i.e.
-/// `Identity` `Op::Grad` and `CovariantPiola` `Op::Value`; [`crate::reference::jacobian_scale`]
-/// when only `J` or `det J` enters, i.e. `L2Piola` `Op::Value`, `CovariantPiola` `Op::Curl`, and
-/// `ContravariantPiola` `Op::Value`/`Op::Div`).
+/// (`1.0` for `Identity` `Op::Value`; [`crate::reference::pinv_scale`] whenever `K` or `1 / det J`
+/// enters, covering sheared-cell `det J` cancellation as well as `K`; M15 short decision,
+/// 2026-12-07).
 ///
 /// # Errors
 ///
 /// Returns `GridError::SpaceMismatch` for invalid `(MapType, Op)` or out-of-range `b`,
 /// `GridError::LengthMismatch` for malformed `points`, or device errors.
+///
+/// # Panics
+///
+/// Panics if [`element_tolerance_scale`] panics on the block's element (e.g. if its
+/// reference-degree counterpart cannot be constructed).
 pub fn function_tolerance_scale<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     b: usize,
@@ -487,12 +493,10 @@ pub fn function_tolerance_scale<G: DeviceGrid>(
     if points.is_empty() || grid.cell_blocks()[b].index_map.num_local() == 0 {
         return Ok(1.0);
     }
-    let geom_scale = match (map_type, op) {
-        (MapType::Identity, Op::Value) => 1.0,
-        (MapType::Identity, Op::Grad) | (MapType::CovariantPiola, Op::Value) => {
-            reference::pinv_scale(grid, b, points)?
-        }
-        _ => reference::jacobian_scale(grid, b, points)?,
+    let geom_scale = if (map_type, op) == (MapType::Identity, Op::Value) {
+        1.0
+    } else {
+        reference::pinv_scale(grid, b, points)?
     };
     Ok(element_tolerance_scale(&space.dofmap(b).element, points, op) * geom_scale)
 }
@@ -503,6 +507,11 @@ pub fn function_tolerance_scale<G: DeviceGrid>(
 /// # Errors
 ///
 /// Same as [`function_tolerance_scale`].
+///
+/// # Panics
+///
+/// Same as [`function_tolerance_scale`], or if the resulting scale is non-finite (e.g. from a
+/// singular reference Jacobian, via [`crate::reference::tolerance`]).
 pub fn function_tolerance<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     b: usize,
@@ -876,6 +885,15 @@ mod tests {
         let x2 = reference::points(&m2, 0, &q2).unwrap();
         let w_l2: Vec<f64> = x2.as_chunks::<2>().0.iter().map(|x| f_l2(x)[0]).collect();
         check_eval(&u_l2, 0, &q2, Op::Value, &w_l2);
+        // Independent planar all-ones L2Piola check verifies signed det J directly (catches |det J|).
+        let ones_m2 = vec![F::narrow(1.0); sp_l2.index_map().num_local()];
+        let u_l2_one = GridFunction::<_, F>::from_coefficients(
+            &sp_l2,
+            DeviceBuffer::from_host(client, &ones_m2).unwrap(),
+        )
+        .unwrap();
+        let want_inv_det: Vec<f64> = dets.iter().map(|&d| 1.0 / d).collect();
+        check_eval(&u_l2_one, 0, &q2, Op::Value, &want_inv_det);
 
         // 2D planar (TD = GD = 2) N1curl Value and scalar Curl (rot).
         let n1_2d = vec_ef(Family::N1curl, 1);
@@ -1059,13 +1077,16 @@ mod tests {
         ) * reference::node_ratio(CellType::Triangle, 6);
         assert!((got - want).abs() < 1e-12 * want && got > 1.0);
 
-        let stretched = square_box(Cell2::Quadrilateral, 1, 1)
-            .mapped(2, |x| vec![x[0], 0.01 * x[1]])
+        // Sheared 2D quad (J = [[1, 1], [0, 0.01]], det J = 0.01 cancels under perturbation):
+        // Identity Value stays 1.0 while both Identity Grad (K) and L2Piola Value (1/det J)
+        // scale by κ_F(J)/TD via pinv_scale.
+        let sheared = square_box(Cell2::Quadrilateral, 1, 1)
+            .mapped(2, |x| vec![x[0] + x[1], 0.01 * x[1]])
             .build::<F, D2, D2>(client)
             .unwrap();
-        let sp = FunctionSpace::new(&stretched, lag(1, None), Continuity::Continuous, &[]).unwrap();
+        let sp = FunctionSpace::new(&sheared, lag(1, None), Continuity::Continuous, &[]).unwrap();
         let sp_l2 = FunctionSpace::new(
-            &stretched,
+            &sheared,
             lag(1, Some(MapType::L2Piola)),
             Continuity::Discontinuous,
             &[],
@@ -1076,15 +1097,16 @@ mod tests {
             function_tolerance_scale(&sp, 0, &pt, Op::Value).unwrap(),
             1.0
         );
-        // L2Piola Value uses det J (jacobian_scale, without κ_F/TD), not pinv_scale.
-        assert_eq!(
-            function_tolerance_scale(&sp_l2, 0, &pt, Op::Value).unwrap(),
-            1.0
-        );
-        let s_grad = function_tolerance_scale(&sp, 0, &pt, Op::Grad).unwrap();
-        let kappa = (1.0001_f64 * 10_001.0).sqrt() / 2.0;
+        let j_sh = [1.0, 0.0, 1.0, 0.01];
+        let want_pinv = reference::pinv_scale(&sheared, 0, &pt).unwrap();
+        let kappa = reference::condition_of(&j_sh, 2, 2) / 2.0;
         let rel_tol = if size_of::<F>() == 4 { 1e-5 } else { 1e-9 };
-        assert!((s_grad - kappa).abs() < rel_tol * kappa);
+        assert!(kappa > 50.0);
+        let s_grad = function_tolerance_scale(&sp, 0, &pt, Op::Grad).unwrap();
+        let s_l2 = function_tolerance_scale(&sp_l2, 0, &pt, Op::Value).unwrap();
+        assert!((s_grad - want_pinv).abs() <= rel_tol * want_pinv);
+        assert!((s_l2 - want_pinv).abs() <= rel_tol * want_pinv);
+        assert!(s_l2 >= kappa * (1.0 - rel_tol));
         // Verifies G::F precision dispatch (TOL_F32 vs TOL_F64).
         assert_eq!(
             function_tolerance(&sp, 0, &pt, Op::Grad).unwrap(),
