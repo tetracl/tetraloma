@@ -20,8 +20,7 @@ const ALL_CELLS: [CellType; 7] = [
 /// Section 23 row 7: `tetraloma-function/degree-policy.toml` holds exactly the four generic sets
 /// (`[Cpu.<family>]` and `[Gpu.<family>]` for 4- and 8-byte scalars) across all six families
 /// (`DofTransform` on `Tetrahedron` only; the rest on all seven cells), with ascending ranges
-/// starting at 1, distinct adjacent strategies, and non-`direct` open-ended tails, and the policy
-/// test hooks are wired.
+/// starting at 1, distinct adjacent strategies, and non-`direct` open-ended tails.
 #[test]
 #[ignore = "pending M15.T1a"]
 fn function_degree_policy_has_four_sets() {
@@ -50,8 +49,9 @@ fn function_degree_policy_has_four_sets() {
         };
         assert_eq!(cells, want, "{name}: cell set");
     }
-    // Parse through `with_strategy` so T0c fails with `pending M15.T1a` and T1a+ verifies the
-    // hook returns the parsed 4-set policy cleanly.
+    // Parse through `with_strategy` solely so this ignored test fails with `pending M15.T1a`
+    // before T1a lands (T1a's lib unit test `policy::tests::with_strategy_and_record_strategies_override_policy`
+    // verifies override and recording behaviour).
     let table = with_strategy(
         FunctionStrategyFamily::FunctionEval,
         StrategyOverride::Policy,

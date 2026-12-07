@@ -312,15 +312,17 @@ fn geometry_view_matches_physical_points_minus_origin() {
                 let h2 = if g > 1 { h2.perturbed(0.04) } else { h2 };
                 let m2 = shifted(h2).build::<F, D2, D2>(client).unwrap();
                 check_geom_view(&m2, &format!("2D g={g} {nf:?}"));
+                let h3 = cube_box(Cell3::Tetrahedron, 1, g).with_node_family(nf);
+                let h3 = if g > 1 { h3.perturbed(0.03) } else { h3 };
+                let m3 = shifted(h3).build::<F, D3, D3>(client).unwrap();
+                check_geom_view(&m3, &format!("3D tet g={g} {nf:?}"));
             }
-            let m3 = shifted(cube_box(Cell3::Tetrahedron, 1, g))
-                .build::<F, D3, D3>(client)
-                .unwrap();
-            check_geom_view(&m3, &format!("3D tet g={g}"));
             let s3 = shifted(sphere(0, g)).build::<F, D2, D3>(client).unwrap();
             check_geom_view(&s3, &format!("sphere g={g}"));
             if g <= 3 {
-                let mix = shifted(mixed_box(1, g)).build::<F, D3, D3>(client).unwrap();
+                let hm = mixed_box(1, g);
+                let hm = if g > 1 { hm.perturbed(0.03) } else { hm };
+                let mix = shifted(hm).build::<F, D3, D3>(client).unwrap();
                 check_geom_view(&mix, &format!("mixed g={g}"));
             }
         }
@@ -418,15 +420,14 @@ fn check_eval_at_case<F, TD, GD>(
             &widen(&vev),
             tol,
         );
+        assert_eq!(bits(&v1), bits(&v2), "A10 determinism {fam:?} {op:?}");
         if bw {
-            assert_eq!(bits(&v1), bits(&v2), "A10 determinism {fam:?} {op:?}");
             assert_eq!(
                 bits(&vsc),
                 bits(&vwi),
                 "A10 vector invariance {fam:?} {op:?}"
             );
         } else {
-            assert_close("A10 det", &widen(&v1), &widen(&v2), tol);
             assert_close("A10 vec", &widen(&vsc), &widen(&vwi), tol);
         }
         // Complex `evaluate_at` matches real/imag evaluated separately (bitwise on CPU).

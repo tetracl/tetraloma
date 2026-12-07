@@ -139,7 +139,7 @@ fn evaluate_and_integrate_basis_adjoint_identity() {
             QuadRule::for_grid(&pyr, 2).unwrap(),
             QuadRule::for_grid(&surf, 2).unwrap(),
         );
-        for p in 1..=6 {
+        for p in 0..=6 {
             let lag_gll = ef(Family::Lagrange, p, Variant::Nodal(NodeFamily::Gll), None);
             let lag_l2 = ef(
                 Family::Lagrange,
@@ -147,27 +147,36 @@ fn evaluate_and_integrate_basis_adjoint_identity() {
                 Variant::Legendre,
                 Some(MapType::L2Piola),
             );
-            let n1 = ef(Family::N1curl, p, Variant::Legendre, None);
-            let rt = ef(Family::RaviartThomas, p, Variant::Legendre, None);
             for op in [Op::Value, Op::Grad] {
-                check_adjoint::<F, F, _, _>(
-                    &q2,
-                    &rq2,
-                    lag_gll,
-                    Continuity::Continuous,
-                    &[],
-                    op,
-                    10 + u64::from(p),
-                );
-                check_adjoint::<F, Complex<F>, _, _>(
-                    &t2,
-                    &rt2,
-                    lag_gll,
-                    Continuity::Continuous,
-                    &[3],
-                    op,
-                    20 + u64::from(p),
-                );
+                if p >= 1 {
+                    check_adjoint::<F, F, _, _>(
+                        &q2,
+                        &rq2,
+                        lag_gll,
+                        Continuity::Continuous,
+                        &[],
+                        op,
+                        10 + u64::from(p),
+                    );
+                    check_adjoint::<F, Complex<F>, _, _>(
+                        &t2,
+                        &rt2,
+                        lag_gll,
+                        Continuity::Continuous,
+                        &[3],
+                        op,
+                        20 + u64::from(p),
+                    );
+                    check_adjoint::<F, F, _, _>(
+                        &surf,
+                        &rsurf,
+                        lag_gll,
+                        Continuity::Continuous,
+                        &[],
+                        op,
+                        40 + u64::from(p),
+                    );
+                }
                 check_adjoint::<F, F, _, _>(
                     &hex,
                     &rhex,
@@ -176,15 +185,6 @@ fn evaluate_and_integrate_basis_adjoint_identity() {
                     &[],
                     op,
                     30 + u64::from(p),
-                );
-                check_adjoint::<F, F, _, _>(
-                    &surf,
-                    &rsurf,
-                    lag_gll,
-                    Continuity::Continuous,
-                    &[],
-                    op,
-                    40 + u64::from(p),
                 );
             }
             check_adjoint::<F, F, _, _>(
@@ -205,81 +205,85 @@ fn evaluate_and_integrate_basis_adjoint_identity() {
                 Op::Value,
                 60 + u64::from(p),
             );
-            for op in [Op::Value, Op::Curl] {
-                check_adjoint::<F, F, _, _>(
-                    &q2,
-                    &rq2,
-                    n1,
-                    Continuity::Continuous,
-                    &[],
-                    op,
-                    65 + u64::from(p),
-                );
-                check_adjoint::<F, F, _, _>(
-                    &tet,
-                    &rtet,
-                    n1,
-                    Continuity::Continuous,
-                    &[],
-                    op,
-                    70 + u64::from(p),
-                );
-                check_adjoint::<F, Complex<F>, _, _>(
-                    &hex,
-                    &rhex,
-                    n1,
-                    Continuity::Continuous,
-                    &[],
-                    op,
-                    75 + u64::from(p),
-                );
-                check_adjoint::<F, Complex<F>, _, _>(
-                    &surf,
-                    &rsurf,
-                    n1,
-                    Continuity::Continuous,
-                    &[],
-                    op,
-                    80 + u64::from(p),
-                );
-            }
-            for op in [Op::Value, Op::Div] {
-                check_adjoint::<F, F, _, _>(
-                    &q2,
-                    &rq2,
-                    rt,
-                    Continuity::Continuous,
-                    &[],
-                    op,
-                    85 + u64::from(p),
-                );
-                check_adjoint::<F, F, _, _>(
-                    &tet,
-                    &rtet,
-                    rt,
-                    Continuity::Continuous,
-                    &[],
-                    op,
-                    90 + u64::from(p),
-                );
-                check_adjoint::<F, Complex<F>, _, _>(
-                    &hex,
-                    &rhex,
-                    rt,
-                    Continuity::Continuous,
-                    &[],
-                    op,
-                    95 + u64::from(p),
-                );
-                check_adjoint::<F, Complex<F>, _, _>(
-                    &surf,
-                    &rsurf,
-                    rt,
-                    Continuity::Continuous,
-                    &[],
-                    op,
-                    100 + u64::from(p),
-                );
+            if p >= 1 {
+                let n1 = ef(Family::N1curl, p, Variant::Legendre, None);
+                let rt = ef(Family::RaviartThomas, p, Variant::Legendre, None);
+                for op in [Op::Value, Op::Curl] {
+                    check_adjoint::<F, F, _, _>(
+                        &q2,
+                        &rq2,
+                        n1,
+                        Continuity::Continuous,
+                        &[],
+                        op,
+                        65 + u64::from(p),
+                    );
+                    check_adjoint::<F, F, _, _>(
+                        &tet,
+                        &rtet,
+                        n1,
+                        Continuity::Continuous,
+                        &[],
+                        op,
+                        70 + u64::from(p),
+                    );
+                    check_adjoint::<F, Complex<F>, _, _>(
+                        &hex,
+                        &rhex,
+                        n1,
+                        Continuity::Continuous,
+                        &[],
+                        op,
+                        75 + u64::from(p),
+                    );
+                    check_adjoint::<F, Complex<F>, _, _>(
+                        &surf,
+                        &rsurf,
+                        n1,
+                        Continuity::Continuous,
+                        &[],
+                        op,
+                        80 + u64::from(p),
+                    );
+                }
+                for op in [Op::Value, Op::Div] {
+                    check_adjoint::<F, F, _, _>(
+                        &q2,
+                        &rq2,
+                        rt,
+                        Continuity::Continuous,
+                        &[],
+                        op,
+                        85 + u64::from(p),
+                    );
+                    check_adjoint::<F, F, _, _>(
+                        &tet,
+                        &rtet,
+                        rt,
+                        Continuity::Continuous,
+                        &[],
+                        op,
+                        90 + u64::from(p),
+                    );
+                    check_adjoint::<F, Complex<F>, _, _>(
+                        &hex,
+                        &rhex,
+                        rt,
+                        Continuity::Continuous,
+                        &[],
+                        op,
+                        95 + u64::from(p),
+                    );
+                    check_adjoint::<F, Complex<F>, _, _>(
+                        &surf,
+                        &rsurf,
+                        rt,
+                        Continuity::Continuous,
+                        &[],
+                        op,
+                        100 + u64::from(p),
+                    );
+                }
             }
             if p <= 3 {
                 let lag_eq = ef(
@@ -288,12 +292,17 @@ fn evaluate_and_integrate_basis_adjoint_identity() {
                     Variant::Nodal(NodeFamily::Equispaced),
                     None,
                 );
+                let cont = if p == 0 {
+                    Continuity::Discontinuous
+                } else {
+                    Continuity::Continuous
+                };
                 for op in [Op::Value, Op::Grad] {
                     check_adjoint::<F, F, _, _>(
                         &pyr,
                         &rpyr,
                         lag_eq,
-                        Continuity::Continuous,
+                        cont,
                         &[],
                         op,
                         110 + u64::from(p),

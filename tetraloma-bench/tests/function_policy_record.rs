@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use tetraloma_bench::record::{DegreeRecord, STRATEGIES, Scalar, read_records};
+use serde_json::Value;
+use tetraloma_bench::record::{STRATEGIES, Scalar};
 use tetraloma_device::DeviceClass;
 
 const CELLS: [&str; 7] = [
@@ -44,7 +45,146 @@ fn read(rel: &str) -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-fn load_m15_records() -> Vec<DegreeRecord> {
+struct FunctionRecord {
+    backend: String,
+    device_class: DeviceClass,
+    target: String,
+    family: String,
+    cell: String,
+    degree: u32,
+    scalar: Scalar,
+    strategy: String,
+    strategy_ran: String,
+    nominal_points: usize,
+    cells: usize,
+    points_per_cell: usize,
+    status: String,
+    launch_only: bool,
+    interleaved: bool,
+    times_s_len: usize,
+    median_s: f64,
+    compile_s: f64,
+    kernel_cache: String,
+    profile: String,
+    threads: u32,
+    load_width: Option<u32>,
+    fallback_reason: Option<String>,
+    node_load: Option<(String, String)>,
+}
+
+impl FunctionRecord {
+    fn from_json(v: &Value) -> Self {
+        let obj = v.as_object().expect("record is a JSON object");
+        let str_f = |k: &str| {
+            obj.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("missing string {k}"))
+                .to_owned()
+        };
+        let u64_f = |k: &str| {
+            obj.get(k)
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| panic!("missing integer {k}"))
+        };
+        let f64_f = |k: &str| {
+            obj.get(k)
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| panic!("missing float {k}"))
+        };
+        let family = str_f("family");
+        assert!(
+            M15_FAMILIES.contains(&family.as_str()),
+            "unexpected M15 family {family}"
+        );
+        let cell = str_f("cell");
+        assert!(CELLS.contains(&cell.as_str()), "unexpected cell {cell}");
+        let scalar = match str_f("scalar").as_str() {
+            "f32" => Scalar::F32,
+            "f64" => Scalar::F64,
+            other => panic!("unexpected scalar {other}"),
+        };
+        let device_class = match str_f("device_class").as_str() {
+            "Cpu" => DeviceClass::Cpu,
+            "Gpu" => DeviceClass::Gpu,
+            other => panic!("unexpected device_class {other}"),
+        };
+        let strategy = str_f("strategy");
+        let strategy_ran = str_f("strategy_ran");
+        assert!(
+            STRATEGIES.contains(&strategy.as_str()),
+            "unknown strategy {strategy}"
+        );
+        assert!(
+            STRATEGIES.contains(&strategy_ran.as_str()),
+            "unknown strategy_ran {strategy_ran}"
+        );
+        let threads = obj
+            .get("cores")
+            .and_then(|c| c.get("threads"))
+            .and_then(Value::as_u64)
+            .expect("missing cores.threads") as u32;
+        let node_load = obj.get("node_load").and_then(Value::as_object).map(|nl| {
+            (
+                nl.get("before")
+                    .and_then(Value::as_str)
+                    .expect("node_load.before")
+                    .to_owned(),
+                nl.get("after")
+                    .and_then(Value::as_str)
+                    .expect("node_load.after")
+                    .to_owned(),
+            )
+        });
+        Self {
+            backend: str_f("backend"),
+            device_class,
+            target: str_f("target"),
+            family,
+            cell,
+            degree: u64_f("degree") as u32,
+            scalar,
+            strategy,
+            strategy_ran,
+            nominal_points: u64_f("nominal_points") as usize,
+            cells: u64_f("cells") as usize,
+            points_per_cell: u64_f("points_per_cell") as usize,
+            status: str_f("status"),
+            launch_only: obj
+                .get("launch_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            interleaved: obj
+                .get("interleaved")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            times_s_len: obj
+                .get("times_s")
+                .and_then(Value::as_array)
+                .expect("times_s array")
+                .len(),
+            median_s: f64_f("median_s"),
+            compile_s: f64_f("compile_s"),
+            kernel_cache: str_f("kernel_cache"),
+            profile: str_f("profile"),
+            threads,
+            load_width: obj
+                .get("load_width")
+                .and_then(Value::as_u64)
+                .map(|w| w as u32),
+            fallback_reason: obj
+                .get("fallback_reason")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            node_load,
+        }
+    }
+
+    fn time_per_point(&self) -> f64 {
+        self.median_s / (self.cells * self.points_per_cell) as f64
+    }
+}
+
+fn load_m15_records() -> Vec<FunctionRecord> {
     let dir = root().join("docs/perf/data");
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
@@ -58,7 +198,9 @@ fn load_m15_records() -> Vec<DegreeRecord> {
     );
     let mut out = Vec::new();
     for name in names {
-        out.extend(read_records(&dir.join(name), DegreeRecord::from_json).unwrap());
+        let text = std::fs::read_to_string(dir.join(&name)).expect("read record file");
+        let arr: Vec<Value> = serde_json::from_str(&text).expect("parse JSON array");
+        out.extend(arr.iter().map(FunctionRecord::from_json));
     }
     out
 }
@@ -277,13 +419,7 @@ fn function_degree_policy_matches_generic_rule() {
             );
         }
         if r.status == "ok" && !r.launch_only {
-            assert_eq!(
-                r.times_s.len(),
-                5,
-                "{} {}: 5 timed runs",
-                r.target,
-                r.family
-            );
+            assert_eq!(r.times_s_len, 5, "{} {}: 5 timed runs", r.target, r.family);
             if r.backend == "cpu" {
                 assert!(
                     r.interleaved,
@@ -292,17 +428,17 @@ fn function_degree_policy_matches_generic_rule() {
                 );
             }
             if r.target == "locust" {
-                let nl = r.node_load.as_ref().expect("Locust node_load");
+                let (before, after) = r.node_load.as_ref().expect("Locust node_load");
                 assert!(
-                    nl.before == "idle" && nl.after == "idle",
-                    "Locust busy: {nl:?}"
+                    before == "idle" && after == "idle",
+                    "Locust busy: ({before}, {after})"
                 );
                 if r.backend == "cuda" {
                     assert_eq!(r.kernel_cache, "disabled", "CUDA_CACHE_DISABLE=1 required");
                 }
             }
             if r.target == "kathleen" {
-                assert_eq!(r.cores.threads, 20, "Kathleen one socket");
+                assert_eq!(r.threads, 20, "Kathleen one socket");
             }
         }
     }
@@ -369,8 +505,32 @@ fn function_degree_policy_matches_generic_rule() {
                     };
                     let mut picks = Vec::new();
                     for &p in degs {
+                        let all_cands = m15_candidates(class, fam, p);
+                        for &s in &all_cands {
+                            for &d in &devs {
+                                for &n in sizes {
+                                    assert!(
+                                        records.iter().any(|r| {
+                                            r.target == d.0
+                                                && r.backend == d.1
+                                                && r.family == fam
+                                                && r.cell == cell
+                                                && r.degree == p
+                                                && r.scalar == scalar
+                                                && r.nominal_points == n
+                                                && r.strategy == s
+                                                && !r.launch_only
+                                        }),
+                                        "missing record for {} {} {fam} {cell} p={p} {} {s} n={n}",
+                                        d.0,
+                                        d.1,
+                                        scalar.name()
+                                    );
+                                }
+                            }
+                        }
                         let time = |d: (&str, &str), n: usize, s: &str| -> Option<f64> {
-                            let ok: Vec<&DegreeRecord> = records
+                            let ok: Vec<&FunctionRecord> = records
                                 .iter()
                                 .filter(|r| {
                                     r.target == d.0
@@ -403,7 +563,7 @@ fn function_degree_policy_matches_generic_rule() {
                                     || (r.status == "ok" && r.compile_s <= 30.0)
                             })
                         };
-                        let cand: Vec<&'static str> = m15_candidates(class, fam, p)
+                        let cand: Vec<&'static str> = all_cands
                             .into_iter()
                             .filter(|&s| {
                                 first_use_ok(s)
@@ -424,8 +584,9 @@ fn function_degree_policy_matches_generic_rule() {
                         if fallback {
                             let (b_str, p_str) = (bytes.to_string(), p.to_string());
                             let marked = rows.iter().any(|row| {
-                                let keys = [class, fam, cell, b_str.as_str(), p_str.as_str()];
-                                keys.iter().all(|k| row.contains(k))
+                                row.len() >= 7
+                                    && row[..5]
+                                        == [class, fam, cell, b_str.as_str(), p_str.as_str()]
                                     && row.iter().any(|c| c.contains("worst case"))
                                     && row.last().is_some_and(|cause| {
                                         !["", "–", "-"].contains(cause)
