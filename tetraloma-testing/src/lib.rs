@@ -21,6 +21,7 @@
 //! [Compute devices]: https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time
 
 pub mod facet_rule;
+pub mod function_eval;
 pub mod function_space;
 pub mod io_parallel;
 mod meshes;
