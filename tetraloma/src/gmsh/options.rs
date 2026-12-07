@@ -230,16 +230,14 @@ impl GmshOptions {
                 false,
             );
         }
+        let _ = comm;
         #[cfg(feature = "metis")]
         return (
             Shared(Rc::new(tetraloma_partition::Metis::default())),
             false,
         );
         #[cfg(not(feature = "metis"))]
-        {
-            let _ = comm;
-            (Shared(Rc::new(tetraloma_partition::Block)), true)
-        }
+        (Shared(Rc::new(tetraloma_partition::Block)), true)
     }
 }
 

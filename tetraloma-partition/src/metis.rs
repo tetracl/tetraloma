@@ -7,7 +7,7 @@ use metis::option::{Seed, UFactor};
 use tetraloma_comm::CommDyn;
 
 use crate::graph::validate;
-use crate::rank0::{Csr, RANDOM_STATE, gather_to_root, narrow, scatter_parts};
+use crate::rank0::{Csr, RANDOM_STATE, gather_to_root, narrow, scatter_parts_i32};
 use crate::{DistGraph, PartitionError, Partitioner, Result};
 
 // Design: "Partitioning"; ADR-0029 (item 9: the validation), ADR-0033 (`metis` excludes
@@ -152,6 +152,6 @@ impl Partitioner for Metis {
             return Ok(vec![0; (checked.end - checked.begin) as usize]);
         }
         let parts = gather_to_root(comm, g, &checked)?.map(|csr| self.run(&csr, nparts));
-        scatter_parts(comm, &g.vtxdist, parts)
+        scatter_parts_i32(comm, &g.vtxdist, parts)
     }
 }

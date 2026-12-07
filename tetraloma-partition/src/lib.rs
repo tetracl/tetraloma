@@ -58,8 +58,10 @@ compile_error!(
 mod block;
 mod error;
 mod graph;
+mod host_graph;
 #[cfg(feature = "metis")]
 mod metis;
+mod multilevel;
 #[cfg(any(feature = "scotch", feature = "ptscotch"))]
 mod owned;
 #[cfg(feature = "parmetis")]
@@ -73,11 +75,17 @@ mod scotch;
 pub use block::Block;
 pub use error::{PartitionError, Result};
 pub use graph::{DistGraph, Partitioner};
+#[doc(hidden)]
+pub use host_graph::Graph;
 #[cfg(feature = "metis")]
 pub use metis::Metis;
+#[doc(hidden)]
+pub use multilevel::Multilevel;
 #[cfg(feature = "parmetis")]
 pub use parmetis::ParMetis;
 #[cfg(feature = "ptscotch")]
 pub use ptscotch::PtScotch;
+#[doc(hidden)]
+pub use rank0::{gather_graph, scatter_parts};
 #[cfg(feature = "scotch")]
 pub use scotch::Scotch;

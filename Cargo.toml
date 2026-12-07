@@ -102,6 +102,11 @@ opt-level = 3
 [profile.dev.package.tetraloma-element]
 opt-level = 3
 
+# Optimise tetraloma-partition in debug builds for the M7-size 10^6-cell dual-graph tests in
+# tetraloma (docs/plans/M19.md, T0). Debug assertions and overflow checks stay on.
+[profile.dev.package.tetraloma-partition]
+opt-level = 3
+
 # Dependencies (not workspace members) optimised in debug builds: the CPU runtime's kernel
 # compilation and execution dominate debug test times (docs/plans/M3.md, question 20, step 2).
 # Workspace crates keep opt-level 0, debug assertions and overflow checks.

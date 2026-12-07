@@ -152,6 +152,9 @@ pub use tetraloma_parallel::{
 };
 #[cfg(feature = "metis")]
 pub use tetraloma_partition::Metis;
+// Re-exported at the root (not in prelude); unhidden in M19.T4.
+#[doc(hidden)]
+pub use tetraloma_partition::Multilevel;
 #[cfg(feature = "parmetis")]
 pub use tetraloma_partition::ParMetis;
 #[cfg(feature = "ptscotch")]

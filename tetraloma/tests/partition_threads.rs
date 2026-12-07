@@ -371,3 +371,204 @@ fn distributed_partitioners_need_mpi() {
         }
     }
 }
+
+/// Cached M7 dual graphs and seed-0 `Multilevel` partitions shared by M19 acceptance tests
+/// A1, A2 and A5.
+struct M7MultilevelEntry {
+    name: &'static str,
+    graph: DistGraph,
+    seed0_parts: [Vec<i32>; 3],
+}
+
+const M7_NPARTS: [usize; 3] = [4, 8, 64];
+
+fn m7_multilevel_cache() -> &'static [M7MultilevelEntry; 2] {
+    static CACHE: std::sync::OnceLock<[M7MultilevelEntry; 2]> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        tetraloma_testing::partition::acceptance_meshes().map(|mesh| {
+            let graph = host_dual_graph(&mesh.host(1));
+            let n = graph.xadj.len() - 1;
+            let seed0_parts = M7_NPARTS.map(|nparts| {
+                let parts = tetraloma::Multilevel::default()
+                    .seed(0)
+                    .partition(&tetraloma::Serial, &graph, nparts)
+                    .unwrap_or_else(|e| {
+                        panic!("Multilevel seed 0 on {} ({nparts} parts): {e}", mesh.name)
+                    });
+                assert_eq!(parts.len(), n, "{} ({nparts} parts): part count", mesh.name);
+                assert!(
+                    parts.iter().all(|&p| (0..nparts as i32).contains(&p)),
+                    "{} ({nparts} parts): part out of 0..{nparts}",
+                    mesh.name
+                );
+                parts
+            });
+            M7MultilevelEntry {
+                name: mesh.name,
+                graph,
+                seed0_parts,
+            }
+        })
+    })
+}
+
+/// M19 A1: weighted imbalance <= 5% on M7's two graphs at 4, 8 and 64 parts.
+#[test]
+#[ignore = "pending M19.T4"]
+fn multilevel_imbalance_on_m7_graphs() {
+    for entry in m7_multilevel_cache() {
+        for (nparts, parts) in M7_NPARTS.into_iter().zip(&entry.seed0_parts) {
+            let imb = tetraloma_testing::partition::weighted_imbalance(
+                &tetraloma::Serial,
+                &entry.graph,
+                parts,
+                nparts,
+            )
+            .unwrap();
+            assert!(
+                imb <= 0.05,
+                "{} ({nparts} parts): weighted imbalance {imb:.6} > 0.05",
+                entry.name
+            );
+        }
+    }
+}
+
+/// M19 A2: edge cut <= 1.25 * Scotch (seed 0) on M7's two graphs at 4, 8 and 64 parts.
+#[cfg(feature = "scotch")]
+#[test]
+#[ignore = "pending M19.T4"]
+fn multilevel_edge_cut_within_1_25_of_scotch() {
+    use tetraloma_testing::partition::edge_cut;
+
+    for entry in m7_multilevel_cache() {
+        for (nparts, ml_parts) in M7_NPARTS.into_iter().zip(&entry.seed0_parts) {
+            let scotch_parts = tetraloma::Scotch::default()
+                .seed(0)
+                .partition(&tetraloma::Serial, &entry.graph, nparts)
+                .unwrap();
+            let cut_ml = edge_cut(&tetraloma::Serial, &entry.graph, ml_parts).unwrap();
+            let cut_sc = edge_cut(&tetraloma::Serial, &entry.graph, &scotch_parts).unwrap();
+            let ratio = cut_ml as f64 / cut_sc as f64;
+            eprintln!(
+                "M19 A2 {} ({nparts} parts): multilevel={cut_ml}, scotch={cut_sc}, ratio={ratio:.4}",
+                entry.name
+            );
+            assert!(
+                i128::from(cut_ml) * 100 <= 125 * i128::from(cut_sc),
+                "{} ({nparts} parts): multilevel cut {cut_ml} > 1.25 * scotch cut {cut_sc} ({ratio:.4}x)",
+                entry.name
+            );
+        }
+    }
+}
+
+/// M19 A3: random 100,000-vertex `DistGraph` instances with unscaled `i64` weight sum > 2^31 - 1
+/// achieve weighted imbalance <= 5% at 8 parts.
+#[test]
+#[ignore = "pending M19.T4"]
+fn multilevel_large_weight_dist_graphs_within_5_percent() {
+    for (label, g) in tetraloma_testing::partition::large_weight_dist_graphs() {
+        let parts = tetraloma::Multilevel::default()
+            .seed(0)
+            .partition(&tetraloma::Serial, &g, 8)
+            .unwrap();
+        let (max_w, total_w) =
+            tetraloma_testing::partition::unscaled_weighted_imbalance_u128(&g, &parts, 8);
+        assert!(
+            total_w > i32::MAX as u128,
+            "{label}: total weight <= 2^31 - 1"
+        );
+        assert!(
+            max_w * 8 * 100 <= 105 * total_w,
+            "{label}: weighted imbalance {:.6} > 0.05",
+            max_w as f64 * 8.0 / total_w as f64 - 1.0
+        );
+    }
+}
+
+/// M19 A4: 64 disconnected 16 x 16 grids at 8 parts achieve imbalance <= 5% via both
+/// `partition_graph` and `Partitioner::partition`.
+#[test]
+#[ignore = "pending M19.T4"]
+fn multilevel_disconnected_grids_within_5_percent() {
+    let dist = tetraloma_testing::partition::disconnected_grids_64x16x16();
+    let host = tetraloma_partition::Graph {
+        xadj: dist.xadj.iter().map(|&x| x as u32).collect(),
+        adjncy: dist.adjncy.iter().map(|&x| x as u32).collect(),
+        vwgt: None,
+        adjwgt: None,
+    };
+    let ml = tetraloma::Multilevel::default().seed(0);
+    let parts_graph = ml.partition_graph(&host, 8).unwrap();
+    let parts_graph_i32: Vec<i32> = parts_graph.iter().map(|&p| p as i32).collect();
+    let (max_g, total_g) =
+        tetraloma_testing::partition::unscaled_weighted_imbalance_u128(&dist, &parts_graph_i32, 8);
+    assert!(
+        max_g * 8 * 100 <= 105 * total_g,
+        "partition_graph imbalance {:.6} > 0.05",
+        max_g as f64 * 8.0 / total_g as f64 - 1.0
+    );
+
+    let parts_dist = ml.partition(&tetraloma::Serial, &dist, 8).unwrap();
+    let (max_d, total_d) =
+        tetraloma_testing::partition::unscaled_weighted_imbalance_u128(&dist, &parts_dist, 8);
+    assert!(
+        max_d * 8 * 100 <= 105 * total_d,
+        "Partitioner::partition imbalance {:.6} > 0.05",
+        max_d as f64 * 8.0 / total_d as f64 - 1.0
+    );
+}
+
+/// M19 A5: `Multilevel` returns bitwise identical partitions across two seed-0 runs with an
+/// intervening seed-1 call, on M7's graphs, A3's large-weight graphs and A4's disconnected grids.
+#[test]
+#[ignore = "pending M19.T4"]
+fn multilevel_seed_reproducibility() {
+    let s0 = tetraloma::Multilevel::default().seed(0);
+    let s1 = tetraloma::Multilevel::default().seed(1);
+    for entry in m7_multilevel_cache() {
+        for (nparts, first) in M7_NPARTS.into_iter().zip(&entry.seed0_parts) {
+            let other = s1
+                .partition(&tetraloma::Serial, &entry.graph, nparts)
+                .unwrap();
+            assert_eq!(other.len(), first.len());
+            let again = s0
+                .partition(&tetraloma::Serial, &entry.graph, nparts)
+                .unwrap();
+            assert_eq!(
+                &again, first,
+                "{} ({nparts} parts) seed 0 differs",
+                entry.name
+            );
+        }
+    }
+    for (label, g) in tetraloma_testing::partition::large_weight_dist_graphs() {
+        let n = g.xadj.len() - 1;
+        let first = s0.partition(&tetraloma::Serial, &g, 8).unwrap();
+        assert_eq!(first.len(), n, "{label} seed 0 len");
+        let other = s1.partition(&tetraloma::Serial, &g, 8).unwrap();
+        assert_eq!(other.len(), n, "{label} seed 1 len");
+        let again = s0.partition(&tetraloma::Serial, &g, 8).unwrap();
+        assert_eq!(again, first, "{label} seed 0 differs");
+    }
+    let grids = tetraloma_testing::partition::disconnected_grids_64x16x16();
+    let n = grids.xadj.len() - 1;
+    let first = s0.partition(&tetraloma::Serial, &grids, 8).unwrap();
+    assert_eq!(first.len(), n, "disconnected grids seed 0 len");
+    let other = s1.partition(&tetraloma::Serial, &grids, 8).unwrap();
+    assert_eq!(other.len(), n, "disconnected grids seed 1 len");
+    let again = s0.partition(&tetraloma::Serial, &grids, 8).unwrap();
+    assert_eq!(again, first, "disconnected grids seed 0 differs");
+}
+
+/// M19 A7: rank invariance of `Multilevel` on 1–4 ranks of `ThreadComm`.
+#[test]
+#[ignore = "pending M19.T4"]
+fn multilevel_thread_comm_rank_invariance() {
+    for nranks in 1..=4 {
+        ThreadComm::run(nranks, |comm| {
+            tetraloma_testing::partition::multilevel_rank_invariance_check(&comm);
+        });
+    }
+}
