@@ -6,15 +6,10 @@ use crate::{PartitionError, Result};
 // Design: "Multilevel partitioning on the host", Listing G1; ADR-0086.
 /// A graph on one process in compressed sparse row (CSR) form: symmetric and without self-loops.
 ///
-/// The neighbours of vertex `u` (`0 <= u < n`, where `n = xadj.len().saturating_sub(1)`) sit in
+/// The neighbours of vertex `u` (`0 <= u < n`, `n = xadj.len().saturating_sub(1)`) sit in
 /// `adjncy[xadj[u] as usize..xadj[u + 1] as usize]`. Every undirected edge `{u, v}` appears in
 /// both rows with the same multiplicity and, when `adjwgt` is `Some`, the same multiset of
-/// positive weights. Parallel edges are allowed; self-loops are not.
-///
-/// Use [`validate`](Graph::validate) to check these invariants and the size limits,
-/// [`edge_cut`](Graph::edge_cut) to measure the cut weight of a partition, and
-/// [`part_weights`](Graph::part_weights) to sum vertex weights per part. See [Distributed meshes]
-/// for how graphs relate to mesh partitioners.
+/// positive weights. Parallel edges are allowed; self-loops are not. See [Distributed meshes].
 ///
 /// # Example
 ///
@@ -29,8 +24,7 @@ use crate::{PartitionError, Result};
 ///     adjwgt: Some(vec![4, 4, 7, 7]),
 /// };
 /// g.validate()?;
-/// assert_eq!(g.num_vertices(), 3);
-/// assert_eq!(g.edge_cut(&[0, 0, 1])?, 7);
+/// assert_eq!((g.num_vertices(), g.edge_cut(&[0, 0, 1])?), (3, 7));
 /// assert_eq!(g.part_weights(&[0, 0, 1], 2)?, [2, 1]);
 /// # Ok::<(), PartitionError>(())
 /// ```
@@ -49,10 +43,8 @@ pub struct Graph {
 }
 
 impl Graph {
-    /// Number of vertices in the graph, `xadj.len().saturating_sub(1)`.
-    ///
-    /// Returns `0` for an empty graph (`xadj = [0]`) as well as an uninitialised `Graph` with an
-    /// empty `xadj`. See [Distributed meshes].
+    /// Number of vertices in the graph, `xadj.len().saturating_sub(1)` (0 if `xadj` is empty or
+    /// `[0]`). See [Distributed meshes].
     ///
     /// # Example
     ///
@@ -60,8 +52,7 @@ impl Graph {
     /// use tetraloma_partition::Graph;
     ///
     /// let g = Graph { xadj: vec![0, 1, 2], adjncy: vec![1, 0], vwgt: None, adjwgt: None };
-    /// assert_eq!(g.num_vertices(), 2);
-    /// assert_eq!(Graph::default().num_vertices(), 0);
+    /// assert_eq!((g.num_vertices(), Graph::default().num_vertices()), (2, 0));
     /// ```
     ///
     /// [Distributed meshes]: https://tetracl.github.io/tetraloma/tutorials/distributed.html#partitioners
@@ -70,25 +61,18 @@ impl Graph {
     }
 
     /// Checks lengths, index ranges, self-loops, symmetry, reverse edge weights and size limits
-    /// on one process.
-    ///
-    /// A valid graph has `xadj.len() >= 1`, `xadj[0] == 0`, non-decreasing `xadj` ending at
-    /// `adjncy.len()`, at most `i32::MAX` vertices and `adjncy` entries, `vwgt` (if present) of
-    /// length `n` with total weight at most `i32::MAX`, `adjwgt` (if present) of length
-    /// `adjncy.len()` with every entry at least `1` and total weight at most `i32::MAX`, every
-    /// neighbour in `0..n`, no self-loops, and exact undirected symmetry (including parallel-edge
-    /// multiplicities and reverse edge weights). See [Distributed meshes].
+    /// on one process. See [Distributed meshes].
     ///
     /// # Errors
     ///
     /// - [`PartitionError::LengthMismatch`] for empty `xadj`, non-zero `xadj[0]`, decreasing
-    ///   `xadj`, `xadj[n] != adjncy.len()`, or mismatched `vwgt` or `adjwgt` length.
+    ///   `xadj`, `xadj[n] != adjncy.len()`, or wrong `vwgt` / `adjwgt` length.
     /// - [`PartitionError::TooLarge`] if `n`, `adjncy.len()`, total vertex weight or total edge
-    ///   weight exceeds `i32::MAX`, or if any `adjwgt` entry is `0`.
+    ///   weight exceeds `i32::MAX`, or any `adjwgt` entry is `0`.
     /// - [`PartitionError::IndexOutOfRange`] if any neighbour is `>= n`.
-    /// - [`PartitionError::PartitionerFailed`] with `name: "graph"` and `code: -2` for a
-    ///   self-loop, or `code: -3` for a missing reverse edge, mismatched parallel-edge
-    ///   multiplicity, or unequal reverse edge weight.
+    /// - [`PartitionError::PartitionerFailed`] (`name: "graph"`) with `code: -2` for a self-loop,
+    ///   or `code: -3` for a missing reverse edge, mismatched parallel-edge multiplicity or
+    ///   unequal reverse edge weight.
     ///
     /// # Example
     ///
@@ -97,12 +81,8 @@ impl Graph {
     ///
     /// let ok = Graph { xadj: vec![0, 1, 2], adjncy: vec![1, 0], vwgt: None, adjwgt: None };
     /// ok.validate()?;
-    ///
-    /// let self_loop = Graph { xadj: vec![0, 1], adjncy: vec![0], vwgt: None, adjwgt: None };
-    /// assert!(matches!(
-    ///     self_loop.validate(),
-    ///     Err(PartitionError::PartitionerFailed { name: "graph", code: -2 })
-    /// ));
+    /// let bad = Graph { xadj: vec![0, 1], adjncy: vec![0], vwgt: None, adjwgt: None };
+    /// assert!(matches!(bad.validate(), Err(PartitionError::PartitionerFailed { name: "graph", code: -2 })));
     /// # Ok::<(), PartitionError>(())
     /// ```
     ///
@@ -118,9 +98,7 @@ impl Graph {
             return mismatch(1, 0);
         }
         let n = self.xadj.len() - 1;
-        if i32::try_from(n).is_err() {
-            return Err(PartitionError::TooLarge);
-        }
+        check_count_limit(n)?;
         if self.xadj[0] != 0 {
             return mismatch(0, self.xadj[0] as usize);
         }
@@ -130,16 +108,13 @@ impl Graph {
         if self.xadj[n] as usize != self.adjncy.len() {
             return mismatch(self.adjncy.len(), self.xadj[n] as usize);
         }
-        if i32::try_from(self.adjncy.len()).is_err() {
-            return Err(PartitionError::TooLarge);
-        }
+        check_count_limit(self.adjncy.len())?;
         if let Some(vwgt) = &self.vwgt {
             if vwgt.len() != n {
                 return mismatch(n, vwgt.len());
             }
             // n <= i32::MAX and each w <= u32::MAX, so the u64 sum cannot overflow.
-            let total_w: u64 = vwgt.iter().map(|&w| u64::from(w)).sum();
-            if total_w > i32::MAX as u64 {
+            if vwgt.iter().map(|&w| u64::from(w)).sum::<u64>() > i32::MAX as u64 {
                 return Err(PartitionError::TooLarge);
             }
         }
@@ -147,14 +122,9 @@ impl Graph {
             if adjwgt.len() != self.adjncy.len() {
                 return mismatch(self.adjncy.len(), adjwgt.len());
             }
-            let mut total_ew: u64 = 0;
-            for &w in adjwgt {
-                if w == 0 {
-                    return Err(PartitionError::TooLarge);
-                }
-                total_ew += u64::from(w);
-            }
-            if total_ew > i32::MAX as u64 {
+            if adjwgt.contains(&0)
+                || adjwgt.iter().map(|&w| u64::from(w)).sum::<u64>() > i32::MAX as u64
+            {
                 return Err(PartitionError::TooLarge);
             }
         }
@@ -190,33 +160,13 @@ impl Graph {
             return Ok(());
         }
         match &self.adjwgt {
-            Some(ew) => check_symmetry(
-                &self.xadj,
-                &self.adjncy,
-                &bwd_counts,
-                bwd_total,
-                true,
-                name,
-                |end, idx| (end, ew[idx]),
-            ),
-            None => check_symmetry(
-                &self.xadj,
-                &self.adjncy,
-                &bwd_counts,
-                bwd_total,
-                false,
-                name,
-                |end, _| end,
-            ),
+            Some(ew) => self.check_symmetry(&bwd_counts, bwd_total, true, name, |e, i| (e, ew[i])),
+            None => self.check_symmetry(&bwd_counts, bwd_total, false, name, |e, _| e),
         }
     }
 
     /// Total weight of the edges whose ends lie in different parts, each undirected edge counted
-    /// once.
-    ///
-    /// Calls [`validate`](Graph::validate) first so that every undirected edge appears symmetrically
-    /// with equal weight in both directions. See [Distributed meshes] and the [Glossary] entry for
-    /// *Edge cut*.
+    /// once. Calls [`validate`](Graph::validate) first. See [Distributed meshes] and [Glossary].
     ///
     /// # Errors
     ///
@@ -228,13 +178,8 @@ impl Graph {
     /// ```
     /// use tetraloma_partition::{Graph, PartitionError};
     ///
-    /// // Triangle 0 - 1 - 2 - 0 with unit edge weights; separating vertex 0 cuts two edges.
-    /// let g = Graph {
-    ///     xadj: vec![0, 2, 4, 6],
-    ///     adjncy: vec![1, 2, 0, 2, 0, 1],
-    ///     vwgt: None,
-    ///     adjwgt: None,
-    /// };
+    /// // Triangle 0 - 1 - 2 - 0; separating vertex 0 cuts two unit-weight edges.
+    /// let g = Graph { xadj: vec![0, 2, 4, 6], adjncy: vec![1, 2, 0, 2, 0, 1], vwgt: None, adjwgt: None };
     /// assert_eq!(g.edge_cut(&[0, 1, 1])?, 2);
     /// # Ok::<(), PartitionError>(())
     /// ```
@@ -252,14 +197,13 @@ impl Graph {
         }
         let mut doubled: u64 = 0;
         for (u, row) in self.xadj.windows(2).enumerate() {
-            let pu = parts[u];
-            let (start, end) = (row[0] as usize, row[1] as usize);
-            for (offset, &v) in self.adjncy[start..end].iter().enumerate() {
+            let (pu, start, end) = (parts[u], row[0] as usize, row[1] as usize);
+            for (off, &v) in self.adjncy[start..end].iter().enumerate() {
                 if pu != parts[v as usize] {
                     doubled += self
                         .adjwgt
                         .as_ref()
-                        .map_or(1_u64, |ew| u64::from(ew[start + offset]));
+                        .map_or(1_u64, |ew| u64::from(ew[start + off]));
                 }
             }
         }
@@ -267,16 +211,14 @@ impl Graph {
         Ok(doubled / 2)
     }
 
-    /// The summed vertex weight of each of `nparts` parts.
-    ///
-    /// Uses unit weight `1` per vertex when `vwgt` is `None`. Does not inspect `adjncy` or
-    /// `adjwgt`. See [Distributed meshes] and the [Glossary] entry for *Imbalance*.
+    /// The summed vertex weight of each of `nparts` parts (unit weight `1` when `vwgt` is `None`).
+    /// Does not inspect `adjncy` or `adjwgt`. See [Distributed meshes] and [Glossary].
     ///
     /// # Errors
     ///
-    /// - [`PartitionError::LengthMismatch`] if `xadj` is empty, `vwgt` (when `Some`) does not have
-    ///   length `n`, `parts.len() != n`, or `nparts == 0` (`expected: 1, found: 0`).
-    /// - [`PartitionError::TooLarge`] if `nparts` exceeds `i32::MAX` or a part sum overflows `u64`.
+    /// - [`PartitionError::LengthMismatch`] if `xadj` is empty, `vwgt` (when `Some`) has length
+    ///   `!= n`, `parts.len() != n`, or `nparts == 0` (`expected: 1, found: 0`).
+    /// - [`PartitionError::TooLarge`] if `nparts > i32::MAX` or a part sum overflows `u64`.
     /// - [`PartitionError::IndexOutOfRange`] if any entry of `parts` is `>= nparts`.
     ///
     /// # Example
@@ -284,12 +226,7 @@ impl Graph {
     /// ```
     /// use tetraloma_partition::{Graph, PartitionError};
     ///
-    /// let g = Graph {
-    ///     xadj: vec![0, 1, 2, 2],
-    ///     adjncy: vec![1, 0],
-    ///     vwgt: Some(vec![3, 5, 2]),
-    ///     adjwgt: None,
-    /// };
+    /// let g = Graph { xadj: vec![0, 1, 2, 2], adjncy: vec![1, 0], vwgt: Some(vec![3, 5, 2]), adjwgt: None };
     /// assert_eq!(g.part_weights(&[0, 1, 0], 3)?, [5, 5, 0]);
     /// # Ok::<(), PartitionError>(())
     /// ```
@@ -313,9 +250,7 @@ impl Graph {
         if nparts == 0 {
             return mismatch(1, 0);
         }
-        if i32::try_from(nparts).is_err() {
-            return Err(PartitionError::TooLarge);
-        }
+        check_count_limit(nparts)?;
         let mut weights = vec![0_u64; nparts];
         for (i, &p) in parts.iter().enumerate() {
             let idx = p as usize;
@@ -332,68 +267,69 @@ impl Graph {
         }
         Ok(weights)
     }
+    /// Multiset symmetry and equal reverse edge weight check in `O(n + m log d)`: buckets backward
+    /// edges `(v < u)` by their smaller end `v`, then compares each bucket against row `a`'s
+    /// forward edges `(v > a)`. Unweighted backward buckets are already sorted because `u` visits
+    /// `0..n` in ascending order.
+    fn check_symmetry<T: Copy + Default + Ord>(
+        &self,
+        bwd_counts: &[u32],
+        bwd_total: usize,
+        sort_bwd: bool,
+        name: &'static str,
+        mut entry: impl FnMut(u32, usize) -> T,
+    ) -> Result<()> {
+        let n = bwd_counts.len();
+        let mut bwd_offsets = Vec::with_capacity(n + 1);
+        bwd_offsets.push(0);
+        for &c in bwd_counts {
+            bwd_offsets.push(bwd_offsets.last().unwrap() + c as usize);
+        }
+        debug_assert_eq!(*bwd_offsets.last().unwrap(), bwd_total);
+
+        let mut next = bwd_offsets[..n].to_vec();
+        let mut bwd_buf = vec![T::default(); bwd_total];
+        for (u, row) in self.xadj.windows(2).enumerate() {
+            let (u_u32, start, end) = (u as u32, row[0] as usize, row[1] as usize);
+            for (off, &v) in self.adjncy[start..end].iter().enumerate() {
+                if v < u_u32 {
+                    let slot = &mut next[v as usize];
+                    bwd_buf[*slot] = entry(u_u32, start + off);
+                    *slot += 1;
+                }
+            }
+        }
+
+        let mut fwd_buf = Vec::new();
+        for (a, row) in self.xadj.windows(2).enumerate() {
+            let (a_u32, start, end) = (a as u32, row[0] as usize, row[1] as usize);
+            fwd_buf.clear();
+            for (off, &v) in self.adjncy[start..end].iter().enumerate() {
+                if v > a_u32 {
+                    fwd_buf.push(entry(v, start + off));
+                }
+            }
+            let bwd = &mut bwd_buf[bwd_offsets[a]..bwd_offsets[a + 1]];
+            if fwd_buf.len() != bwd.len() {
+                return Err(PartitionError::PartitionerFailed { name, code: -3 });
+            }
+            fwd_buf.sort_unstable();
+            if sort_bwd {
+                bwd.sort_unstable();
+            }
+            if fwd_buf.as_slice() != bwd {
+                return Err(PartitionError::PartitionerFailed { name, code: -3 });
+            }
+        }
+        Ok(())
+    }
 }
 
-/// Multiset symmetry and equal reverse edge weight check in `O(n + m log d)`: buckets backward
-/// edges `(v < u)` by their smaller end `v`, then compares each bucket against row `a`'s forward
-/// edges `(v > a)`. When `sort_bwd` is `false` (unweighted), each backward bucket is already
-/// sorted because `u` visits `0..n` in ascending order.
-fn check_symmetry<T: Copy + Default + Ord>(
-    xadj: &[u32],
-    adjncy: &[u32],
-    bwd_counts: &[u32],
-    bwd_total: usize,
-    sort_bwd: bool,
-    name: &'static str,
-    mut entry: impl FnMut(u32, usize) -> T,
-) -> Result<()> {
-    let n = bwd_counts.len();
-    let mut bwd_offsets = Vec::with_capacity(n + 1);
-    let mut acc: usize = 0;
-    bwd_offsets.push(0);
-    for &c in bwd_counts {
-        acc += c as usize;
-        bwd_offsets.push(acc);
-    }
-    debug_assert_eq!(acc, bwd_total);
-
-    let mut next = bwd_offsets[..n].to_vec();
-    let mut bwd_buf = vec![T::default(); bwd_total];
-    for (u, row) in xadj.windows(2).enumerate() {
-        let u_u32 = u as u32;
-        let (start, end) = (row[0] as usize, row[1] as usize);
-        for (offset, &v) in adjncy[start..end].iter().enumerate() {
-            if v < u_u32 {
-                let slot = &mut next[v as usize];
-                bwd_buf[*slot] = entry(u_u32, start + offset);
-                *slot += 1;
-            }
-        }
-    }
-
-    let mut fwd_buf = Vec::new();
-    for (a, row) in xadj.windows(2).enumerate() {
-        let a_u32 = a as u32;
-        fwd_buf.clear();
-        let (start, end) = (row[0] as usize, row[1] as usize);
-        for (offset, &v) in adjncy[start..end].iter().enumerate() {
-            if v > a_u32 {
-                fwd_buf.push(entry(v, start + offset));
-            }
-        }
-        let bwd = &mut bwd_buf[bwd_offsets[a]..bwd_offsets[a + 1]];
-        if fwd_buf.len() != bwd.len() {
-            return Err(PartitionError::PartitionerFailed { name, code: -3 });
-        }
-        fwd_buf.sort_unstable();
-        if sort_bwd {
-            bwd.sort_unstable();
-        }
-        if fwd_buf.as_slice() != bwd {
-            return Err(PartitionError::PartitionerFailed { name, code: -3 });
-        }
-    }
-    Ok(())
+/// Checks that a vertex, edge or part count fits `i32`.
+fn check_count_limit(count: usize) -> Result<()> {
+    i32::try_from(count)
+        .map(|_| ())
+        .map_err(|_| PartitionError::TooLarge)
 }
 
 #[cfg(test)]
@@ -415,24 +351,6 @@ mod tests {
         }
     }
 
-    fn random_edges(n: usize, deg: usize, weighted_e: bool, rng: &mut Rng) -> Vec<(u32, u32, u32)> {
-        let mut edges = Vec::new();
-        if n >= 2 {
-            for _ in 0..deg * n / 2 {
-                let u = rng.below(n as u64) as u32;
-                let raw_v = rng.below(n as u64 - 1) as u32;
-                let v = if raw_v >= u { raw_v + 1 } else { raw_v };
-                let w = if weighted_e {
-                    rng.below(17) as u32 + 1
-                } else {
-                    1
-                };
-                edges.push((u, v, w));
-            }
-        }
-        edges
-    }
-
     fn from_undirected(
         n: usize,
         edges: &[(u32, u32, u32)],
@@ -445,16 +363,12 @@ mod tests {
             rows[u as usize].push((v, w));
             rows[v as usize].push((u, w));
         }
-        for row in &mut rows {
+        let (mut xadj, mut adjncy) = (vec![0], Vec::with_capacity(edges.len() * 2));
+        let mut adjwgt = weighted_e.then(|| Vec::with_capacity(edges.len() * 2));
+        for mut row in rows {
             for i in (1..row.len()).rev() {
                 row.swap(i, rng.below(i as u64 + 1) as usize);
             }
-        }
-        let mut xadj = Vec::with_capacity(n + 1);
-        let mut adjncy = Vec::with_capacity(edges.len() * 2);
-        let mut adjwgt = weighted_e.then(|| Vec::with_capacity(edges.len() * 2));
-        xadj.push(0);
-        for row in rows {
             for (v, w) in row {
                 adjncy.push(v);
                 if let Some(ew) = &mut adjwgt {
@@ -476,9 +390,8 @@ mod tests {
         assert_eq!(g_raw(&[], &[]).num_vertices(), 0);
         assert_eq!(g_raw(&[0], &[]).num_vertices(), 0);
         assert_eq!(g_raw(&[0, 1, 2, 2], &[1, 0]).num_vertices(), 3);
-
         let half = (i32::MAX as u32) / 2;
-        let cases = [
+        for g in [
             g_raw(&[0], &[]),
             g_w(&[0], &[], Some(&[]), Some(&[])),
             g_w(&[0; 5], &[], Some(&[0; 4]), None),
@@ -496,8 +409,7 @@ mod tests {
                 Some(&[i32::MAX as u32, 0]),
                 Some(&[half, half]),
             ),
-        ];
-        for g in &cases {
+        ] {
             assert!(g.validate().is_ok());
             assert!(g.validate_with_name("multilevel").is_ok());
         }
@@ -505,26 +417,25 @@ mod tests {
 
     #[test]
     fn invalid_graphs_return_expected_errors() {
-        let half_over = (i32::MAX as u32) / 2 + 1;
+        assert!(check_count_limit(0).is_ok());
+        assert!(check_count_limit(i32::MAX as usize).is_ok());
         assert!(matches!(
-            g_raw(&[], &[]).validate(),
-            Err(PartitionError::LengthMismatch {
-                expected: 1,
-                found: 0
-            })
+            check_count_limit(i32::MAX as usize + 1),
+            Err(PartitionError::TooLarge)
         ));
-        for g in [
-            g_raw(&[1, 1], &[0]),
-            g_raw(&[0, 2, 1], &[1]),
-            g_raw(&[0, 1, 2], &[1]),
-            g_w(&[0, 1, 2], &[1, 0], Some(&[1]), None),
-            g_w(&[0, 1, 2], &[1, 0], None, Some(&[1])),
+        for (g, exp, fnd) in [
+            (g_raw(&[], &[]), 1, 0),
+            (g_raw(&[1, 1], &[0]), 0, 1),
+            (g_raw(&[0, 2, 1], &[1]), 2, 1),
+            (g_raw(&[0, 1, 2], &[1]), 1, 2),
+            (g_w(&[0, 1, 2], &[1, 0], Some(&[1]), None), 2, 1),
+            (g_w(&[0, 1, 2], &[1, 0], None, Some(&[1])), 2, 1),
         ] {
-            assert!(matches!(
-                g.validate(),
-                Err(PartitionError::LengthMismatch { .. })
-            ));
+            assert!(
+                matches!(g.validate(), Err(PartitionError::LengthMismatch { expected, found }) if (expected, found) == (exp, fnd))
+            );
         }
+        let half_over = (i32::MAX as u32) / 2 + 1;
         for g in [
             g_w(&[0, 1, 2], &[1, 0], Some(&[i32::MAX as u32, 1]), None),
             g_w(&[0, 1, 2], &[1, 0], Some(&[u32::MAX, 0]), None),
@@ -540,14 +451,12 @@ mod tests {
         ));
 
         let check_code = |g: &Graph, want: i32| {
-            assert!(matches!(
-                g.validate(),
-                Err(PartitionError::PartitionerFailed { name: "graph", code }) if code == want
-            ));
-            assert!(matches!(
-                g.validate_with_name("multilevel"),
-                Err(PartitionError::PartitionerFailed { name: "multilevel", code }) if code == want
-            ));
+            assert!(
+                matches!(g.validate(), Err(PartitionError::PartitionerFailed { name: "graph", code }) if code == want)
+            );
+            assert!(
+                matches!(g.validate_with_name("multilevel"), Err(PartitionError::PartitionerFailed { name: "multilevel", code }) if code == want)
+            );
         };
         check_code(&g_raw(&[0, 1, 1], &[0]), -2);
         for g in [
@@ -566,7 +475,6 @@ mod tests {
     fn edge_cut_and_part_weights_exactness_and_errors() {
         assert_eq!(g_raw(&[0], &[]).edge_cut(&[]).unwrap(), 0);
         assert_eq!(g_raw(&[0], &[]).part_weights(&[], 3).unwrap(), [0, 0, 0]);
-
         let g = g_w(
             &[0, 1, 4, 7, 8],
             &[1, 0, 2, 2, 1, 1, 3, 2],
@@ -581,15 +489,29 @@ mod tests {
         let unw = g_raw(&g.xadj, &g.adjncy);
         assert_eq!(unw.edge_cut(&[0, 0, 1, 1]).unwrap(), 2);
         assert_eq!(unw.part_weights(&[1, 1, 0, 1], 2).unwrap(), [1, 3]);
-        // u64 accumulation handles sums exceeding u32::MAX.
         let big = g_w(&[0, 0, 0], &[], Some(&[u32::MAX, u32::MAX]), None);
         assert_eq!(
             big.part_weights(&[0, 0], 1).unwrap(),
             [2 * u64::from(u32::MAX)]
         );
 
-        let is_lm = |e: PartitionError, exp, fnd| matches!(e, PartitionError::LengthMismatch { expected, found } if expected == exp && found == fnd);
-        assert!(is_lm(unw.edge_cut(&[0, 1]).unwrap_err(), 4, 2));
+        for (e, exp, fnd) in [
+            (unw.edge_cut(&[0, 1]).unwrap_err(), 4, 2),
+            (g_raw(&[], &[]).part_weights(&[], 1).unwrap_err(), 1, 0),
+            (
+                g_w(&unw.xadj, &unw.adjncy, Some(&[1]), None)
+                    .part_weights(&[0; 4], 1)
+                    .unwrap_err(),
+                4,
+                1,
+            ),
+            (unw.part_weights(&[0, 1], 2).unwrap_err(), 4, 2),
+            (unw.part_weights(&[0; 4], 0).unwrap_err(), 1, 0),
+        ] {
+            assert!(
+                matches!(e, PartitionError::LengthMismatch { expected, found } if (expected, found) == (exp, fnd))
+            );
+        }
         assert!(matches!(
             g_raw(&[0, 1, 1], &[1]).edge_cut(&[0, 1]),
             Err(PartitionError::PartitionerFailed {
@@ -597,20 +519,6 @@ mod tests {
                 code: -3
             })
         ));
-        assert!(is_lm(
-            g_raw(&[], &[]).part_weights(&[], 1).unwrap_err(),
-            1,
-            0
-        ));
-        assert!(is_lm(
-            g_w(&unw.xadj, &unw.adjncy, Some(&[1]), None)
-                .part_weights(&[0; 4], 1)
-                .unwrap_err(),
-            4,
-            1
-        ));
-        assert!(is_lm(unw.part_weights(&[0, 1], 2).unwrap_err(), 4, 2));
-        assert!(is_lm(unw.part_weights(&[0; 4], 0).unwrap_err(), 1, 0));
         assert!(matches!(
             g_raw(&[0], &[]).part_weights(&[], i32::MAX as usize + 1),
             Err(PartitionError::TooLarge)
@@ -639,7 +547,15 @@ mod tests {
             kind in 0_u8..6,
         ) {
             let mut rng = Rng(seed);
-            let edges = random_edges(n, degree, weighted_e, &mut rng);
+            let mut edges = Vec::new();
+            if n >= 2 {
+                for _ in 0..degree * n / 2 {
+                    let u = rng.below(n as u64) as u32;
+                    let raw_v = rng.below(n as u64 - 1) as u32;
+                    let w = if weighted_e { rng.below(17) as u32 + 1 } else { 1 };
+                    edges.push((u, if raw_v >= u { raw_v + 1 } else { raw_v }, w));
+                }
+            }
             let vwgt = weighted_v.then(|| (0..n).map(|_| rng.below(100) as u32).collect::<Vec<_>>());
             let mut g = from_undirected(n, &edges, vwgt.clone(), weighted_e, &mut rng);
 
@@ -647,11 +563,7 @@ mod tests {
             prop_assert!(g.validate().is_ok());
 
             let parts: Vec<u32> = (0..n).map(|_| rng.below(nparts as u64) as u32).collect();
-            let want_cut: u64 = edges
-                .iter()
-                .filter(|&&(u, v, _)| parts[u as usize] != parts[v as usize])
-                .map(|&(_, _, w)| u64::from(w))
-                .sum();
+            let want_cut: u64 = edges.iter().filter(|&&(u, v, _)| parts[u as usize] != parts[v as usize]).map(|&(_, _, w)| u64::from(w)).sum();
             prop_assert_eq!(g.edge_cut(&parts).unwrap(), want_cut);
 
             let mut want_pw = vec![0_u64; nparts];
@@ -667,14 +579,9 @@ mod tests {
             let at = g.xadj[u + 1] as usize;
             let push_edge = |g: &mut Graph, target: u32, w: u32| {
                 g.adjncy.insert(at, target);
-                if let Some(ew) = &mut g.adjwgt {
-                    ew.insert(at, w);
-                }
-                for x in &mut g.xadj[u + 1..] {
-                    *x += 1;
-                }
+                if let Some(ew) = &mut g.adjwgt { ew.insert(at, w); }
+                for x in &mut g.xadj[u + 1..] { *x += 1; }
             };
-
             let bad = n as u32 + rng.below(5) as u32;
             match kind {
                 0 => push_edge(&mut g, bad, 1),
@@ -689,9 +596,7 @@ mod tests {
                     ew[idx] = if kind == 3 { ew[idx] + 1 } else { 0 };
                     g.adjwgt = Some(ew);
                 }
-                _ => {
-                    g.adjncy.pop();
-                }
+                _ => { g.adjncy.pop(); }
             }
             let e = g.validate();
             let ok = match kind {

@@ -5,10 +5,11 @@
 //!
 //! When you build a mesh on several ranks, tetraloma forms its dual graph: one vertex per cell,
 //! and an edge between two cells that share a facet. The graph is spread over the ranks as a
-//! [`DistGraph`] in the format of ParMETIS and PT-Scotch; [`Graph`] holds a symmetric graph on a
-//! single process in compressed sparse row form, with validation and partition-metric methods. A
-//! [`Partitioner`] then gives every vertex its destination rank, and the cells move there. Vertex
-//! weights estimate the work of each cell from its type and degree.
+//! [`DistGraph`] in the format of ParMETIS and PT-Scotch. A [`Partitioner`] then gives every
+//! vertex its destination rank, and the cells move there. Vertex weights estimate the work of
+//! each cell from its type and degree. For standalone single-process graphs, this crate also
+//! provides [`Graph`] in compressed sparse row form, with validation and partition-metric
+//! methods.
 //!
 //! - [`Block`] is built in and needs no library: it splits the cells into contiguous ranges in
 //!   input order and ignores the edges.
@@ -22,9 +23,10 @@
 //! graph, seed and number of ranks. The features `metis` and `parmetis` exclude each other: the
 //! two METIS libraries they link clash at run time.
 //!
-//! You usually reach these types through the crate `tetraloma`, which re-exports them (including
-//! [`PartitionError`]), and pass a partitioner to its mesh builder or Gmsh reader. The crate is
-//! host-only and returns [`PartitionError`] via [`Result`]. The tutorial [Distributed meshes]
+//! You usually reach [`DistGraph`], [`Partitioner`], [`PartitionError`] and the partitioners
+//! through the crate `tetraloma`, which re-exports them, and pass a partitioner to its mesh
+//! builder or Gmsh reader; [`Graph`] is reached through `tetraloma-partition` directly. The crate
+//! is host-only and returns [`PartitionError`] via [`Result`]. The tutorial [Distributed meshes]
 //! shows the partitioners at work, and [Cargo features] says which system libraries each feature
 //! needs.
 //!
