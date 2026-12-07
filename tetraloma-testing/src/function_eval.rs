@@ -1,18 +1,22 @@
 //! Independent host `f64` reference evaluator for grid functions and section 16 function
 //! tolerance scaling (docs/plans/M15.md, T0b; docs/design.md, sections 16, 26 and 29; ADR-0087).
 //!
-//! Built independently from `tetraloma-element::Element::tabulate`, [`crate::reference`],
-//! `CellBlock::flags` (codimension-1 surface sign `s_c = (-1)^{flags & 1}`), and composed
-//! `BaseTransformation` matrices (`SignedPermutation` and tetrahedral `Dense` faces).
+//! Built on the host in `f64` from `tetraloma-element::Element::tabulate`, [`crate::reference`],
+//! `CellBlock::flags` (codimension-1 surface sign `s_c = (-1)^{flags & 1}` for `TD = 2, GD = 3`),
+//! the space's folded `DofMap::{dofs, signs}` for signed-permutation sub-entities (independently
+//! verified by M14's `function_space_bijection` and M15's A4–A6), and composed `M_c = M_R^rot M_S^refl`
+//! matrices from `Element::base_transformation` and `permutation_info` for `Dense` sub-entities
+//! (tetrahedral `N1curl`/`RaviartThomas` triangular faces at `p >= 2`, combining `SignedPermutation`
+//! and `Dense` generator matrices).
 //!
 //! Results of [`reference_evaluate`] and [`reference_evaluate_coefficients`] are flat
 //! `[cell][point][block_comp][op_comp][part]` in `f64`, matching
 //! `FunctionFields::to_host_cell_major(b)` widened to `f64`.
 
 use tetraloma::{
-    BaseTransformation, CellType, DeviceBuffer, DeviceGrid, Dim, Element, ElementKey,
+    BaseTransformation, CellType, Continuity, DeviceBuffer, DeviceGrid, Dim, Element, ElementKey,
     ElementTabulation, Family, FieldScalar, FunctionSpace, Generator, GridError, GridFunction,
-    MapType, NodeFamily, Op, Real, Result, Variant,
+    MapType, NodeFamily, Op, Real, Result, TransformationKind, Variant,
 };
 use tetraloma_refcell::{num_sub_entities, sub_entity_types, tdim};
 
@@ -243,7 +247,10 @@ pub fn reference_evaluate_coefficients<G: DeviceGrid>(
         .as_ref()
         .map(|s| Ok::<_, GridError>((s.stride as usize, s.data.to_host()?)))
         .transpose()?;
-    let (perm_info, dense_subs) = if dm.dense_transforms {
+    let is_dense = space.continuity() == Continuity::Continuous
+        && el.transformation_kind() == TransformationKind::Dense;
+    assert_eq!(dm.dense_transforms, is_dense, "dense_transforms flag");
+    let (perm_info, dense_subs) = if is_dense {
         let p = grid
             .permutation_info(b)
             .ok_or(GridError::SpaceMismatch("missing permutation_info"))?
@@ -414,8 +421,19 @@ fn raw_element_amplification(element: &Element, points: &[f64], nderivs: u32) ->
     best
 }
 
-/// Element-only section 16 amplification scale `max(1, A / A_ref) · max(1, dim / dim_ref)` for
-/// evaluating `element` with `op` at `points` (`[q][tdim]`).
+/// Element-only section 16 amplification scale for evaluating `element` with `op` at `points`
+/// (`[q][tdim]`): `max(1, A / A_ref)` for `Op::Value` (matching §16's physical-point scale), and
+/// `max(1, A / A_ref) · max(1, dim / dim_ref)` for derivative operators (`Grad`, `Curl`, `Div`).
+///
+/// The reference element uses [`crate::reference::reference_degree`] (`4`, or `3` on pyramids) of
+/// the same family and cell, with `Variant::Nodal(Equispaced)` for nodal `Lagrange` and
+/// `Variant::Legendre` for `Lagrange(Legendre)`, `N1curl` and `RaviartThomas` (keeping the factor
+/// `<= 1.01` at `p <= 4` across every family and variant).
+///
+/// # Panics
+///
+/// Panics if `points.len()` is not a multiple of `tdim(element.key().cell)` or if `element`'s
+/// reference-degree counterpart cannot be constructed.
 pub fn element_tolerance_scale(element: &Element, points: &[f64], op: Op) -> f64 {
     if points.is_empty() {
         return 1.0;
@@ -440,12 +458,19 @@ pub fn element_tolerance_scale(element: &Element, points: &[f64], op: Op) -> f64
     } else {
         1.0
     };
-    amp_ratio * (element.dim() as f64 / ref_el.dim() as f64).max(1.0)
+    if op == Op::Value {
+        amp_ratio
+    } else {
+        amp_ratio * (element.dim() as f64 / ref_el.dim() as f64).max(1.0)
+    }
 }
 
 /// Section 16 tolerance scale for evaluating block `b` of `space` with `op` at `points`:
-/// [`element_tolerance_scale`] times [`crate::reference::pinv_scale`] when geometric factors are
-/// used (`1.0` for `Identity` `Op::Value`).
+/// [`element_tolerance_scale`] multiplied by the geometric factor scale of the push-forward
+/// (`1.0` for `Identity` `Op::Value`; [`crate::reference::pinv_scale`] when `K` enters, i.e.
+/// `Identity` `Op::Grad` and `CovariantPiola` `Op::Value`; [`crate::reference::jacobian_scale`]
+/// when only `J` or `det J` enters, i.e. `L2Piola` `Op::Value`, `CovariantPiola` `Op::Curl`, and
+/// `ContravariantPiola` `Op::Value`/`Op::Div`).
 ///
 /// # Errors
 ///
@@ -462,10 +487,12 @@ pub fn function_tolerance_scale<G: DeviceGrid>(
     if points.is_empty() || grid.cell_blocks()[b].index_map.num_local() == 0 {
         return Ok(1.0);
     }
-    let geom_scale = if (map_type, op) == (MapType::Identity, Op::Value) {
-        1.0
-    } else {
-        reference::pinv_scale(grid, b, points)?
+    let geom_scale = match (map_type, op) {
+        (MapType::Identity, Op::Value) => 1.0,
+        (MapType::Identity, Op::Grad) | (MapType::CovariantPiola, Op::Value) => {
+            reference::pinv_scale(grid, b, points)?
+        }
+        _ => reference::jacobian_scale(grid, b, points)?,
     };
     Ok(element_tolerance_scale(&space.dofmap(b).element, points, op) * geom_scale)
 }
@@ -701,6 +728,19 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        assert!(matches!(
+            reference_evaluate_coefficients(&sp, u.coefficients(), 0, 0, &[0.2, 0.3], Op::Value),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        assert!(matches!(
+            reference_evaluate_coefficients(&sp, u.coefficients(), 3, 0, &[0.2, 0.3], Op::Value),
+            Err(GridError::SpaceMismatch(_))
+        ));
+        let short = DeviceBuffer::<f32>::zeros(&client, 1).unwrap();
+        assert!(matches!(
+            reference_evaluate_coefficients(&sp, &short, 1, 0, &[0.2, 0.3], Op::Value),
+            Err(GridError::LengthMismatch { .. })
+        ));
         let empty: PlanarMesh<f32> = MeshBuilder::new(&client).build().unwrap();
         let sp_e = FunctionSpace::new(&empty, lag(1, None), Continuity::Continuous, &[]).unwrap();
         let u_e = GridFunction::<_, f32>::zeros(&sp_e).unwrap();
@@ -787,6 +827,27 @@ mod tests {
             .collect();
         check_eval(&u_c, 0, &q1, Op::Value, &wcv);
         check_eval(&u_c, 0, &q1, Op::Grad, &wcg);
+
+        // Tilted 2D surface in 3D: tangential surface gradient of a·x is a - (a·n) n.
+        let n_s = [0.0, -0.6, 0.8];
+        let a_dot_n: f64 = a_vec.iter().zip(n_s).map(|(a, n)| a * n).sum();
+        let surf_grad = [
+            a_vec[0] - a_dot_n * n_s[0],
+            a_vec[1] - a_dot_n * n_s[1],
+            a_vec[2] - a_dot_n * n_s[2],
+        ];
+        let surf = square_box(Cell2::Triangle, 1, 1)
+            .mapped(3, |x| vec![x[0], 0.8 * x[1], 0.6 * x[1]])
+            .build::<F, D2, D3>(client)
+            .unwrap();
+        let sp_s = FunctionSpace::new(&surf, lag(1, None), Continuity::Continuous, &[]).unwrap();
+        let u_s = interp_real(&sp_s, f_c);
+        let q2 = gauss_rule(CellType::Triangle, 2).points;
+        let x2 = reference::points(&surf, 0, &q2).unwrap();
+        let wsv: Vec<f64> = x2.as_chunks::<3>().0.iter().map(|x| f_c(x)[0]).collect();
+        let wsg: Vec<f64> = (0..wsv.len()).flat_map(|_| surf_grad).collect();
+        check_eval(&u_s, 0, &q2, Op::Value, &wsv);
+        check_eval(&u_s, 0, &q2, Op::Grad, &wsg);
     }
 
     #[test]
@@ -797,9 +858,12 @@ mod tests {
         );
     }
 
-    fn check_piola_and_dense_transforms<F: Real + FieldScalar<Real = F>>(client: &Client) {
+    fn check_piola_and_dense_transforms<F: Real + FieldScalar<Real = F>>(client: &Client)
+    where
+        Complex<F>: FieldScalar<Real = F>,
+    {
         let dg1 = lag(1, Some(MapType::L2Piola));
-        let m2 = with_permuted_vertices(&square_box(Cell2::Triangle, 2, 1), 17)
+        let mut m2 = with_permuted_vertices(&square_box(Cell2::Triangle, 2, 1), 17)
             .mapped(2, |x| vec![2.5 * x[0], 3.0 * x[1]])
             .build::<F, D2, D2>(client)
             .unwrap();
@@ -812,6 +876,17 @@ mod tests {
         let x2 = reference::points(&m2, 0, &q2).unwrap();
         let w_l2: Vec<f64> = x2.as_chunks::<2>().0.iter().map(|x| f_l2(x)[0]).collect();
         check_eval(&u_l2, 0, &q2, Op::Value, &w_l2);
+
+        // 2D planar (TD = GD = 2) N1curl Value and scalar Curl (rot).
+        let n1_2d = vec_ef(Family::N1curl, 1);
+        m2.create_entities_for(&n1_2d, Continuity::Continuous)
+            .unwrap();
+        let sp_2d = FunctionSpace::new(&m2, n1_2d, Continuity::Continuous, &[]).unwrap();
+        let f_2d = |x: &[f64]| vec![1.3 - 0.7 * x[1], -0.4 + 0.7 * x[0]];
+        let u_2d = interp_real(&sp_2d, f_2d);
+        let w_2d: Vec<f64> = x2.as_chunks::<2>().0.iter().flat_map(|x| f_2d(x)).collect();
+        check_eval(&u_2d, 0, &q2, Op::Value, &w_2d);
+        check_eval(&u_2d, 0, &q2, Op::Curl, &vec![1.4; x2.len() / 2]);
 
         let mut ms = with_permuted_vertices(&mixed_surface(1, 1), 23)
             .build::<F, D2, D3>(client)
@@ -872,6 +947,24 @@ mod tests {
         check_eval(&u_nc, 0, &q3, Op::Curl, &wcurl);
         check_eval(&u_rt, 0, &q3, Op::Value, &wv3);
         check_eval(&u_rt, 0, &q3, Op::Div, &vec![2.2; x3.len() / 3]);
+
+        // Complex (parts = 2) N1curl on permuted tetrahedra exercises signs + dense M_c with parts = 2.
+        let c_re = u_nc.coefficients().to_host().unwrap();
+        let c_im: Vec<F> = c_re.iter().map(|&v| F::narrow(-0.5 * v.widen())).collect();
+        let c_cx: Vec<F> = c_re
+            .into_iter()
+            .zip(c_im)
+            .flat_map(|(r, i)| [r, i])
+            .collect();
+        let u_nc_cx = GridFunction::<_, Complex<F>>::from_coefficients(
+            &sp_nc,
+            DeviceBuffer::from_host(client, &c_cx).unwrap(),
+        )
+        .unwrap();
+        let wv3_cx: Vec<f64> = wv3.iter().flat_map(|&v| [v, -0.5 * v]).collect();
+        let wcurl_cx: Vec<f64> = wcurl.iter().flat_map(|&v| [v, -0.5 * v]).collect();
+        check_eval(&u_nc_cx, 0, &q3, Op::Value, &wv3_cx);
+        check_eval(&u_nc_cx, 0, &q3, Op::Curl, &wcurl_cx);
 
         // Oriented planar 3D tri & quad surfaces (mixed flags 0/1): RT Value/Div & N1curl Value/Curl.
         for cell2 in [Cell2::Triangle, Cell2::Quadrilateral] {
@@ -944,7 +1037,19 @@ mod tests {
             degree: 6,
             variant: Variant::Nodal(NodeFamily::Equispaced),
         };
-        let got = element_tolerance_scale(&Element::get(key6).unwrap(), &q_hi, Op::Grad);
+        let el6 = Element::get(key6).unwrap();
+        // Op::Value uses max(1, A/A_ref) alone (no node_ratio), matching §16 physical points X.
+        let got_val = element_tolerance_scale(&el6, &q_hi, Op::Value);
+        let want_val = reference::tolerance_scale(
+            CellType::Triangle,
+            6,
+            NodeFamily::Equispaced,
+            &q_hi,
+            reference::Amplification::Values,
+        );
+        assert!((got_val - want_val).abs() < 1e-12 * want_val && got_val > 1.0);
+        // Derivative ops include node_ratio, matching §16 J and derivatives.
+        let got = element_tolerance_scale(&el6, &q_hi, Op::Grad);
         let want = reference::tolerance_scale(
             CellType::Triangle,
             6,
@@ -959,15 +1064,28 @@ mod tests {
             .build::<F, D2, D2>(client)
             .unwrap();
         let sp = FunctionSpace::new(&stretched, lag(1, None), Continuity::Continuous, &[]).unwrap();
+        let sp_l2 = FunctionSpace::new(
+            &stretched,
+            lag(1, Some(MapType::L2Piola)),
+            Continuity::Discontinuous,
+            &[],
+        )
+        .unwrap();
         let pt = [0.5, 0.5];
         assert_eq!(
             function_tolerance_scale(&sp, 0, &pt, Op::Value).unwrap(),
+            1.0
+        );
+        // L2Piola Value uses det J (jacobian_scale, without κ_F/TD), not pinv_scale.
+        assert_eq!(
+            function_tolerance_scale(&sp_l2, 0, &pt, Op::Value).unwrap(),
             1.0
         );
         let s_grad = function_tolerance_scale(&sp, 0, &pt, Op::Grad).unwrap();
         let kappa = (1.0001_f64 * 10_001.0).sqrt() / 2.0;
         let rel_tol = if size_of::<F>() == 4 { 1e-5 } else { 1e-9 };
         assert!((s_grad - kappa).abs() < rel_tol * kappa);
+        // Verifies G::F precision dispatch (TOL_F32 vs TOL_F64).
         assert_eq!(
             function_tolerance(&sp, 0, &pt, Op::Grad).unwrap(),
             reference::tolerance::<F>(s_grad)
