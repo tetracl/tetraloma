@@ -7,7 +7,7 @@ use tetraloma_geometry::policy::Strategy;
 use tetraloma_topology::Result;
 
 /// All seven cell types supported by general function kernel families.
-#[allow(dead_code)] // wired in M15.T1a
+#[allow(dead_code)] // pending M15.T1a
 const ALL_CELLS: [CellType; 7] = [
     CellType::Interval,
     CellType::Triangle,
@@ -21,7 +21,7 @@ const ALL_CELLS: [CellType; 7] = [
 /// Kernel families governed by `tetraloma-function/degree-policy.toml`.
 ///
 /// Not part of the stable API.
-#[allow(dead_code)] // wired in M15.T1a
+#[allow(dead_code)] // pending M15.T1a
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FunctionStrategyFamily {
     /// L → E gather with folded signed permutations.
@@ -38,7 +38,7 @@ pub enum FunctionStrategyFamily {
     Interpolate,
 }
 
-#[allow(dead_code)] // wired in M15.T1a
+#[allow(dead_code)] // pending M15.T1a
 impl FunctionStrategyFamily {
     /// Every family, in the order of `degree-policy.toml`.
     pub const ALL: [FunctionStrategyFamily; 6] = [
@@ -73,11 +73,11 @@ impl FunctionStrategyFamily {
 }
 
 /// Compiled-in degree policy table.
-#[allow(dead_code)] // wired in M15.T1a
+#[allow(dead_code)] // pending M15.T1a
 pub(crate) const POLICY_TOML: &str = include_str!("../degree-policy.toml");
 
 /// Chooses the evaluation strategy for a launch of `family` on `(cell, degree, elem_bytes)`.
-#[allow(dead_code)] // stub until M15.T1a
+#[allow(dead_code)] // pending M15.T1a
 pub(crate) fn choose(
     _client: &Client,
     _family: FunctionStrategyFamily,

@@ -89,23 +89,59 @@ pub struct ChunkRange {
 
 // Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
 /// Tile-aligned cell ranges that each lie inside one chunk of every slice in `slices`, in cell
-/// order. Each input slice's chunks are ordered by non-overlapping `first_cell`, starting on
-/// multiples of `tile`.
+/// order.
+///
+/// Every slice in `slices` must partition the same contiguous cell range `0..num_cells` without
+/// gaps or overlaps, with every chunk starting on a multiple of `tile` and every non-final chunk
+/// having a non-zero multiple of `tile` cells. Under this contract, only the final range can have
+/// `padded_cells > num_cells`, and its padding stays inside the trailing padding of every slice's
+/// last chunk.
+///
+/// # Panics
+///
+/// Panics if `tile == 0` or any slice violates the contiguous, tile-aligned partition contract.
 ///
 /// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
 #[doc(hidden)]
 pub fn chunk_pairs_raw<F: Real>(slices: &[&[QuadChunk<F>]], tile: usize) -> Vec<ChunkRange> {
     assert!(tile > 0, "chunk_pairs_raw: tile must be non-zero");
-    for s in slices {
-        for ch in *s {
-            debug_assert!(
-                ch.first_cell.is_multiple_of(tile),
-                "chunk_pairs_raw: chunk first_cell {} is not a multiple of tile {tile}",
+    if slices.is_empty() {
+        return Vec::new();
+    }
+    let mut expected_total: Option<usize> = None;
+    for (si, s) in slices.iter().enumerate() {
+        let mut next = 0usize;
+        for (ci, ch) in s.iter().enumerate() {
+            assert_eq!(
+                ch.first_cell, next,
+                "chunk_pairs_raw: slice {si} chunk {ci} starts at {}, expected {next}",
                 ch.first_cell
             );
+            assert!(
+                ch.first_cell.is_multiple_of(tile),
+                "chunk_pairs_raw: slice {si} chunk {ci} first_cell {} is not a multiple of tile {tile}",
+                ch.first_cell
+            );
+            let is_last = ci + 1 == s.len();
+            assert!(
+                is_last || (ch.num_cells > 0 && ch.num_cells.is_multiple_of(tile)),
+                "chunk_pairs_raw: slice {si} non-final chunk {ci} has num_cells {} not a positive multiple of tile {tile}",
+                ch.num_cells
+            );
+            next = ch
+                .first_cell
+                .checked_add(ch.num_cells)
+                .expect("chunk_pairs_raw: chunk cell range overflow");
+        }
+        match expected_total {
+            None => expected_total = Some(next),
+            Some(total) => assert_eq!(
+                next, total,
+                "chunk_pairs_raw: slice {si} covers {next} cells, expected {total}"
+            ),
         }
     }
-    if slices.is_empty() || slices.iter().any(|s| s.is_empty()) {
+    if expected_total == Some(0) {
         return Vec::new();
     }
     let mut idx = vec![0usize; slices.len()];
@@ -648,34 +684,58 @@ mod tests {
             next += r.num_cells;
         }
         assert_eq!(next, num_cells);
+        for (i, r) in ranges.iter().enumerate() {
+            if i + 1 < ranges.len() {
+                assert_eq!(r.padded_cells, r.num_cells);
+            }
+        }
         assert!(chunk_pairs_raw::<f32>(&[], tile).is_empty());
-        assert!(chunk_pairs_raw(&[a.as_slice(), &[]], tile).is_empty());
+        assert!(chunk_pairs_raw::<f32>(&[&[], &[]], tile).is_empty());
 
-        // Zero-length chunks and non-overlapping gaps are skipped cleanly.
+        // Contract violations (mismatched totals, gaps, misaligned boundaries) panic in all builds.
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                chunk_pairs_raw(&[a.as_slice(), &[]], tile)
+            }))
+            .is_err()
+        );
         let gapped = [
             QuadChunk {
                 first_cell: 0,
-                num_cells: 0,
-                data: DeviceBuffer::<f32>::uninit(&client, 0).unwrap(),
-            },
-            QuadChunk {
-                first_cell: 8,
-                num_cells: 12,
-                data: DeviceBuffer::<f32>::uninit(&client, 12).unwrap(),
-            },
-            QuadChunk {
-                first_cell: 32,
-                num_cells: 5,
+                num_cells: 8,
                 data: DeviceBuffer::<f32>::uninit(&client, 8).unwrap(),
             },
+            QuadChunk {
+                first_cell: 12,
+                num_cells: num_cells - 12,
+                data: DeviceBuffer::<f32>::uninit(&client, (num_cells - 12).next_multiple_of(tile))
+                    .unwrap(),
+            },
         ];
-        let gapped_ranges = chunk_pairs_raw(&[gapped.as_slice(), b.as_slice()], tile);
-        assert_eq!(
-            gapped_ranges
-                .iter()
-                .map(|r| (r.first_cell, r.num_cells, r.padded_cells))
-                .collect::<Vec<_>>(),
-            vec![(8, 12, 12), (32, 5, 8)]
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                chunk_pairs_raw(&[gapped.as_slice(), b.as_slice()], tile)
+            }))
+            .is_err()
+        );
+        let misaligned = [
+            QuadChunk {
+                first_cell: 0,
+                num_cells: 6,
+                data: DeviceBuffer::<f32>::uninit(&client, 8).unwrap(),
+            },
+            QuadChunk {
+                first_cell: 6,
+                num_cells: num_cells - 6,
+                data: DeviceBuffer::<f32>::uninit(&client, (num_cells - 6).next_multiple_of(tile))
+                    .unwrap(),
+            },
+        ];
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                chunk_pairs_raw(&[misaligned.as_slice(), b.as_slice()], tile)
+            }))
+            .is_err()
         );
     }
 }
