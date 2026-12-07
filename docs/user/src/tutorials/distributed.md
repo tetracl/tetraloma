@@ -124,15 +124,20 @@ The partitioner decides which rank owns each cell. The partitioners live in the 
 [`DistGraph`](../api/tetraloma/struct.DistGraph.html) in the format of ParMETIS: each rank holds a
 contiguous range of graph vertices, `vtxdist` gives the ranges, and `xadj` and `adjncy` give each
 local vertex's neighbours as global vertex numbers. Vertex weights estimate the work of each cell
-from its type and degree. On one rank, `build_on` calls no partitioner.
+from its type and degree. On one rank, `build_on` calls no partitioner. For working with a
+standalone graph on a single process, `tetraloma-partition` also provides
+[`Graph`](../api/tetraloma_partition/struct.Graph.html), a symmetric compressed sparse row graph
+with optional vertex and edge weights and methods to validate the graph and compute a partition's
+edge cut and part weights.
 
 The built-in [`Block`](../api/tetraloma/struct.Block.html) partitioner is the default. It sends
 graph vertex $i$ of $N$ to rank $\lfloor i p / N \rfloor$ on $p$ ranks. The graph numbers the
 cells in input order, by rank and then by position, so `Block` keeps the input's order and
 splits it into even pieces. It ignores the edges: it is fast, and it is good when the input is
-already ordered so that neighbouring cells are close in the order. Graph partitioners keep the
-number of cut edges small, which keeps the ghost layers and the halo exchanges small. Each is
-behind a Cargo feature (see [Cargo features](../features.md#partitioners)):
+already ordered so that neighbouring cells are close in the order. Graph partitioners balance
+the vertex weights across the ranks (targeting 3% imbalance) while keeping the edge cut small,
+which keeps the ghost layers and the halo exchanges small. Each is behind a Cargo feature (see
+[Cargo features](../features.md#partitioners)):
 
 - [`Metis`](../api/tetraloma/struct.Metis.html) (feature `metis`) and
   [`Scotch`](../api/tetraloma/struct.Scotch.html) (feature `scotch`) gather the graph on rank 0
