@@ -2981,7 +2981,10 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
 
 /// A read-only function that shares its coefficients, such as the geometry.
 pub struct GridFunctionRef<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> { /* space, shared L-vector */ }
-impl<'a, G: DeviceGrid> GridFunctionRef<'a, G, G::F> {
+impl<'a, G: DeviceGrid> GridFunctionRef<'a, G, G::F>
+where
+    G::F: FieldScalar<Real = G::F>, // ADR-0088
+{
     /// Requires a space from FunctionSpace::geometry (otherwise SpaceMismatch); values relative to origin() (ADR-0087).
     pub fn geometry(space: &'a FunctionSpace<'a, G>) -> Result<Self>;
 }
