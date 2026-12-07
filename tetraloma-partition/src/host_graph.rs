@@ -82,7 +82,10 @@ impl Graph {
     /// let ok = Graph { xadj: vec![0, 1, 2], adjncy: vec![1, 0], vwgt: None, adjwgt: None };
     /// ok.validate()?;
     /// let bad = Graph { xadj: vec![0, 1], adjncy: vec![0], vwgt: None, adjwgt: None };
-    /// assert!(matches!(bad.validate(), Err(PartitionError::PartitionerFailed { name: "graph", code: -2 })));
+    /// assert!(matches!(
+    ///     bad.validate(),
+    ///     Err(PartitionError::PartitionerFailed { name: "graph", code: -2 })
+    /// ));
     /// # Ok::<(), PartitionError>(())
     /// ```
     ///
@@ -179,7 +182,12 @@ impl Graph {
     /// use tetraloma_partition::{Graph, PartitionError};
     ///
     /// // Triangle 0 - 1 - 2 - 0; separating vertex 0 cuts two unit-weight edges.
-    /// let g = Graph { xadj: vec![0, 2, 4, 6], adjncy: vec![1, 2, 0, 2, 0, 1], vwgt: None, adjwgt: None };
+    /// let g = Graph {
+    ///     xadj: vec![0, 2, 4, 6],
+    ///     adjncy: vec![1, 2, 0, 2, 0, 1],
+    ///     vwgt: None,
+    ///     adjwgt: None,
+    /// };
     /// assert_eq!(g.edge_cut(&[0, 1, 1])?, 2);
     /// # Ok::<(), PartitionError>(())
     /// ```
@@ -226,7 +234,12 @@ impl Graph {
     /// ```
     /// use tetraloma_partition::{Graph, PartitionError};
     ///
-    /// let g = Graph { xadj: vec![0, 1, 2, 2], adjncy: vec![1, 0], vwgt: Some(vec![3, 5, 2]), adjwgt: None };
+    /// let g = Graph {
+    ///     xadj: vec![0, 1, 2, 2],
+    ///     adjncy: vec![1, 0],
+    ///     vwgt: Some(vec![3, 5, 2]),
+    ///     adjwgt: None,
+    /// };
     /// assert_eq!(g.part_weights(&[0, 1, 0], 3)?, [5, 5, 0]);
     /// # Ok::<(), PartitionError>(())
     /// ```
@@ -431,9 +444,11 @@ mod tests {
             (g_w(&[0, 1, 2], &[1, 0], Some(&[1]), None), 2, 1),
             (g_w(&[0, 1, 2], &[1, 0], None, Some(&[1])), 2, 1),
         ] {
-            assert!(
-                matches!(g.validate(), Err(PartitionError::LengthMismatch { expected, found }) if (expected, found) == (exp, fnd))
-            );
+            assert!(matches!(
+                g.validate(),
+                Err(PartitionError::LengthMismatch { expected, found })
+                    if (expected, found) == (exp, fnd)
+            ));
         }
         let half_over = (i32::MAX as u32) / 2 + 1;
         for g in [
@@ -451,12 +466,15 @@ mod tests {
         ));
 
         let check_code = |g: &Graph, want: i32| {
-            assert!(
-                matches!(g.validate(), Err(PartitionError::PartitionerFailed { name: "graph", code }) if code == want)
-            );
-            assert!(
-                matches!(g.validate_with_name("multilevel"), Err(PartitionError::PartitionerFailed { name: "multilevel", code }) if code == want)
-            );
+            assert!(matches!(
+                g.validate(),
+                Err(PartitionError::PartitionerFailed { name: "graph", code }) if code == want
+            ));
+            assert!(matches!(
+                g.validate_with_name("multilevel"),
+                Err(PartitionError::PartitionerFailed { name: "multilevel", code })
+                    if code == want
+            ));
         };
         check_code(&g_raw(&[0, 1, 1], &[0]), -2);
         for g in [
@@ -508,9 +526,11 @@ mod tests {
             (unw.part_weights(&[0, 1], 2).unwrap_err(), 4, 2),
             (unw.part_weights(&[0; 4], 0).unwrap_err(), 1, 0),
         ] {
-            assert!(
-                matches!(e, PartitionError::LengthMismatch { expected, found } if (expected, found) == (exp, fnd))
-            );
+            assert!(matches!(
+                e,
+                PartitionError::LengthMismatch { expected, found }
+                    if (expected, found) == (exp, fnd)
+            ));
         }
         assert!(matches!(
             g_raw(&[0, 1, 1], &[1]).edge_cut(&[0, 1]),
@@ -556,14 +576,19 @@ mod tests {
                     edges.push((u, if raw_v >= u { raw_v + 1 } else { raw_v }, w));
                 }
             }
-            let vwgt = weighted_v.then(|| (0..n).map(|_| rng.below(100) as u32).collect::<Vec<_>>());
+            let vwgt = weighted_v
+                .then(|| (0..n).map(|_| rng.below(100) as u32).collect::<Vec<_>>());
             let mut g = from_undirected(n, &edges, vwgt.clone(), weighted_e, &mut rng);
 
             prop_assert_eq!(g.num_vertices(), n);
             prop_assert!(g.validate().is_ok());
 
             let parts: Vec<u32> = (0..n).map(|_| rng.below(nparts as u64) as u32).collect();
-            let want_cut: u64 = edges.iter().filter(|&&(u, v, _)| parts[u as usize] != parts[v as usize]).map(|&(_, _, w)| u64::from(w)).sum();
+            let want_cut: u64 = edges
+                .iter()
+                .filter(|&&(u, v, _)| parts[u as usize] != parts[v as usize])
+                .map(|&(_, _, w)| u64::from(w))
+                .sum();
             prop_assert_eq!(g.edge_cut(&parts).unwrap(), want_cut);
 
             let mut want_pw = vec![0_u64; nparts];
@@ -579,8 +604,12 @@ mod tests {
             let at = g.xadj[u + 1] as usize;
             let push_edge = |g: &mut Graph, target: u32, w: u32| {
                 g.adjncy.insert(at, target);
-                if let Some(ew) = &mut g.adjwgt { ew.insert(at, w); }
-                for x in &mut g.xadj[u + 1..] { *x += 1; }
+                if let Some(ew) = &mut g.adjwgt {
+                    ew.insert(at, w);
+                }
+                for x in &mut g.xadj[u + 1..] {
+                    *x += 1;
+                }
             };
             let bad = n as u32 + rng.below(5) as u32;
             match kind {
@@ -596,13 +625,25 @@ mod tests {
                     ew[idx] = if kind == 3 { ew[idx] + 1 } else { 0 };
                     g.adjwgt = Some(ew);
                 }
-                _ => { g.adjncy.pop(); }
+                _ => {
+                    g.adjncy.pop();
+                }
             }
             let e = g.validate();
             let ok = match kind {
-                0 => matches!(e, Err(PartitionError::IndexOutOfRange { index, len }) if index == bad as usize && len == n),
-                1 => matches!(e, Err(PartitionError::PartitionerFailed { name: "graph", code: -2 })),
-                2 | 3 => matches!(e, Err(PartitionError::PartitionerFailed { name: "graph", code: -3 })),
+                0 => matches!(
+                    e,
+                    Err(PartitionError::IndexOutOfRange { index, len })
+                        if index == bad as usize && len == n
+                ),
+                1 => matches!(
+                    e,
+                    Err(PartitionError::PartitionerFailed { name: "graph", code: -2 })
+                ),
+                2 | 3 => matches!(
+                    e,
+                    Err(PartitionError::PartitionerFailed { name: "graph", code: -3 })
+                ),
                 4 => matches!(e, Err(PartitionError::TooLarge)),
                 _ => matches!(e, Err(PartitionError::LengthMismatch { .. })),
             };

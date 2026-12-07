@@ -134,9 +134,10 @@ The built-in [`Block`](../api/tetraloma/struct.Block.html) partitioner is the de
 graph vertex $i$ of $N$ to rank $\lfloor i p / N \rfloor$ on $p$ ranks. The graph numbers the
 cells in input order, by rank and then by position, so `Block` keeps the input's order and
 splits it into even pieces. It ignores the edges: it is fast, and it is good when the input is
-already ordered so that neighbouring cells are close in the order. Graph partitioners keep the
-number of cut edges small, which keeps the ghost layers and the halo exchanges small. Each is
-behind a Cargo feature (see [Cargo features](../features.md#partitioners)):
+already ordered so that neighbouring cells are close in the order. Graph partitioners balance
+the vertex weights across the ranks (targeting 3% imbalance) while keeping the edge cut small,
+which keeps the ghost layers and the halo exchanges small. Each is behind a Cargo feature (see
+[Cargo features](../features.md#partitioners)):
 
 - [`Metis`](../api/tetraloma/struct.Metis.html) (feature `metis`) and
   [`Scotch`](../api/tetraloma/struct.Scotch.html) (feature `scotch`) gather the graph on rank 0
