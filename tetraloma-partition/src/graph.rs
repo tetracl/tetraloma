@@ -230,7 +230,15 @@ pub(crate) fn local_weights(g: &DistGraph, weighted: bool) -> Option<Cow<'_, [i6
 enum ValidationMode {
     /// External partitioners: unscaled vertex-weight sum capped at `max`, set-membership reverse
     /// edge check.
-    #[allow(dead_code)] // Constructed by external partitioners and tests.
+    #[cfg_attr(
+        not(any(
+            feature = "metis",
+            feature = "scotch",
+            feature = "ptscotch",
+            feature = "parmetis"
+        )),
+        allow(dead_code)
+    )]
     External { max: i64 },
     /// Native partitioners (`gather_graph`, `Multilevel`): `i32::MAX` vertex/edge/part limits,
     /// uncapped non-negative `i64` vertex-weight sum (scaled after gather), and exact multiset
@@ -260,7 +268,15 @@ enum ValidationMode {
 /// enters it); the errors of
 /// `CommExt::all_to_all_v`. Ranks without a local error return `RemoteFailure { rank }` with
 /// the lowest failing rank.
-#[allow(dead_code)] // Used by external partitioners and tests.
+#[cfg_attr(
+    not(any(
+        feature = "metis",
+        feature = "scotch",
+        feature = "ptscotch",
+        feature = "parmetis"
+    )),
+    allow(dead_code)
+)]
 pub(crate) fn validate(
     comm: &dyn CommDyn,
     g: &DistGraph,
@@ -476,8 +492,8 @@ fn check_totals(
     })
 }
 
-/// Step 3 of [`validate`], the local part: `adjncy` in `[0, N)`, no self-loops, non-negative
-/// weights.
+/// Step 3 of [`validate`] and [`validate_unscaled_weights`], the local part: `adjncy` in
+/// `[0, N)`, no self-loops, non-negative weights.
 fn check_entries(g: &DistGraph, checked: &Checked, name: &'static str) -> Result<()> {
     let n = checked.num_vertices;
     for (i, row) in g.xadj.windows(2).enumerate() {
@@ -636,7 +652,7 @@ pub(crate) mod tests {
         from_rows(&rows, vwgt)
     }
 
-    fn from_rows(rows: &[Vec<i64>], vwgt: Option<Vec<i64>>) -> DistGraph {
+    pub(crate) fn from_rows(rows: &[Vec<i64>], vwgt: Option<Vec<i64>>) -> DistGraph {
         let mut xadj = vec![0_i64];
         for r in rows {
             xadj.push(xadj.last().unwrap() + r.len() as i64);
@@ -654,7 +670,7 @@ pub(crate) mod tests {
     }
 
     /// The rows of a graph on one rank.
-    fn rows_of(g: &DistGraph) -> Vec<Vec<i64>> {
+    pub(crate) fn rows_of(g: &DistGraph) -> Vec<Vec<i64>> {
         g.xadj
             .windows(2)
             .map(|w| g.adjncy[w[0] as usize..w[1] as usize].to_vec())

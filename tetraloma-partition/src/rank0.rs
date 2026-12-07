@@ -47,8 +47,9 @@ fn to_root(comm: &dyn CommDyn, len: usize) -> Vec<usize> {
     counts
 }
 
-/// The graph `g`, which passed [`validate`](crate::graph::validate) as `checked`, gathered on
-/// rank 0: `Some` there, `None` on the other ranks. Collective; the result is agreed.
+/// The graph `g`, which passed [`validate`](crate::graph::validate) or
+/// [`validate_unscaled_weights`](crate::graph::validate_unscaled_weights) as `checked`, gathered
+/// on rank 0: `Some` there, `None` on the other ranks. Collective; the result is agreed.
 ///
 /// # Errors
 ///
@@ -152,7 +153,7 @@ pub(crate) fn gather_checked(
 ) -> Result<Option<Graph>> {
     let csr = gather_to_root(comm, g, checked)?;
     let local = match csr {
-        Some(csr) => {
+        Some(csr) => (|| -> Result<_> {
             let xadj: Vec<u32> = narrow(&csr.xadj)?;
             let adjncy: Vec<u32> = narrow(&csr.adjncy)?;
             let vwgt = csr.vwgt.as_deref().map(scale_weights);
@@ -162,7 +163,7 @@ pub(crate) fn gather_checked(
                 vwgt,
                 adjwgt: None,
             }))
-        }
+        })(),
         None => Ok(None),
     };
     agree(comm, local)
@@ -183,8 +184,10 @@ pub fn gather_graph(
 }
 
 // Design: section 33, Listing G1; dependency rule 7. Not part of the stable API.
-/// Rank 0's parts, one per global vertex, sent to the owning ranks. Collective. Not part of the
-/// stable API.
+/// Rank 0's parts, one per global vertex, sent to the owning ranks according to `vtxdist` (which
+/// must come from a validated graph: `comm.size() + 1` non-decreasing entries from `0`, identical
+/// on every rank). Only rank 0's `parts` argument is read; non-zero ranks' `parts` are ignored.
+/// Collective; the result is agreed. Not part of the stable API.
 #[doc(hidden)]
 pub fn scatter_parts(
     comm: &dyn CommDyn,
@@ -208,8 +211,8 @@ pub fn scatter_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::tests::{random_graph, size, split};
-    use crate::graph::{scale_weights, validate};
+    use crate::graph::tests::{from_rows, random_graph, rows_of, size, split};
+    use crate::graph::{owner, scale_weights, validate};
     use proptest::prelude::*;
     use tetraloma_comm::Serial;
     use tetraloma_comm_testing::ThreadComm;
@@ -342,59 +345,49 @@ mod tests {
         }
 
         #[test]
-        fn gather_graph_and_scatter_parts_round_trip_across_ranks(
-            n in 0_usize..200,
+        fn gather_graph_and_scatter_parts_round_trip_and_perturb_across_ranks(
+            n in 0_usize..160,
             degree in 0_usize..6,
             seed in any::<u64>(),
             nranks in 1_usize..=4,
-            cuts in proptest::collection::vec(0_usize..=200, 0..3),
+            cuts in proptest::collection::vec(0_usize..=160, 0..3),
             weight_mode in 0_u8..4,
+            kind in 0_u8..5,
         ) {
             let mut g = random_graph(n, degree, weight_mode != 0, seed);
             if weight_mode == 2
                 && let Some(w) = &mut g.vwgt
             {
-                // Weights whose unscaled sum can exceed i64::MAX.
-                for x in w.iter_mut() {
-                    *x = (*x + 1) * 1_000_000_000_000_000;
+                // Odd offset on vertex 0 prevents GCD from eliminating 10^15, so the
+                // power-of-two shift runs across ranks whenever n >= 2.
+                for (i, x) in w.iter_mut().enumerate() {
+                    *x = (*x + 1) * 1_000_000_000_000_000 + i64::from(i == 0);
                 }
             }
             let mut cuts: Vec<i64> = cuts.into_iter().take(nranks - 1).map(|c| c.min(n) as i64).collect();
-            while cuts.len() < nranks - 1 {
-                cuts.push(n as i64);
-            }
+            cuts.resize(nranks - 1, n as i64);
             cuts.sort_unstable();
             let vtxdist: Vec<i64> = [0].into_iter().chain(cuts).chain([n as i64]).collect();
             let mut locals = split(&g, &vtxdist);
             if weight_mode == 3 && nranks > 1 {
-                // Mixed Some / None weights across ranks; None ranks contribute unit weights.
                 for (r, local) in locals.iter_mut().enumerate() {
-                    if r % 2 == 1 {
-                        local.vwgt = None;
-                    }
+                    if r % 2 == 1 { local.vwgt = None; }
                 }
             }
-            let expected_vwgt = if locals.iter().any(|l| l.vwgt.is_some()) {
-                let raw: Vec<i64> = locals
-                    .iter()
-                    .flat_map(|l| match &l.vwgt {
-                        Some(w) => w.clone(),
-                        None => vec![1; l.xadj.len() - 1],
-                    })
-                    .collect();
-                Some(scale_weights(&raw))
-            } else {
-                None
-            };
+            let expected_vwgt = locals.iter().any(|l| l.vwgt.is_some()).then(|| {
+                let raw: Vec<i64> = locals.iter().flat_map(|l| match &l.vwgt {
+                    Some(w) => w.clone(),
+                    None => vec![1; l.xadj.len() - 1],
+                }).collect();
+                scale_weights(&raw)
+            });
             let per_rank = ThreadComm::run(nranks, |comm| {
                 let local = &locals[comm.rank()];
                 let gathered = gather_graph(&comm, local, nranks, "multilevel").unwrap();
                 let parts_u32 = if comm.rank() == 0 {
                     let host = gathered.expect("rank 0 receives Some(Graph)");
                     host.validate().expect("gathered Graph must validate");
-                    assert_eq!(host.num_vertices(), n);
-                    assert_eq!(host.vwgt, expected_vwgt);
-                    assert_eq!(host.adjwgt, None);
+                    assert_eq!((host.num_vertices(), &host.vwgt, &host.adjwgt), (n, &expected_vwgt, &None));
                     Some(Ok((0..n as u32).map(|v| v % nranks as u32).collect()))
                 } else {
                     assert!(gathered.is_none());
@@ -405,6 +398,60 @@ mod tests {
             let flattened: Vec<i32> = per_rank.into_iter().flatten().collect();
             let want: Vec<i32> = (0..n as i32).map(|v| v % nranks as i32).collect();
             prop_assert_eq!(flattened, want);
+
+            // Perturb and verify multi-rank `gather_graph` agrees with single-process `Graph::validate`.
+            if n < 3 { return Ok(()); }
+            let mut rows = rows_of(&g);
+            let mut vwgt = g.vwgt.clone();
+            let (u, v, w) = ((seed % n as u64) as usize, ((seed + 1) % n as u64) as usize, ((seed + 2) % n as u64) as usize);
+            let fault_ranks: Vec<usize> = match kind {
+                0 => {
+                    let target = rows[u].first().copied().unwrap_or(v as i64);
+                    rows[u].push(target);
+                    vec![owner(&vtxdist, u as i64), owner(&vtxdist, target)]
+                }
+                1 => {
+                    // Directed 3-cycle preserves every vertex's in_deg == out_deg while breaking multiset symmetry.
+                    rows[u].push(v as i64);
+                    rows[v].push(w as i64);
+                    rows[w].push(u as i64);
+                    vec![owner(&vtxdist, u as i64), owner(&vtxdist, v as i64), owner(&vtxdist, w as i64)]
+                }
+                2 => { rows[u].push(u as i64); vec![owner(&vtxdist, u as i64)] }
+                3 => { rows[u].push(n as i64); vec![owner(&vtxdist, u as i64)] }
+                _ => {
+                    let mut weights = vwgt.unwrap_or_else(|| vec![1; n]);
+                    weights[u] = -1;
+                    vwgt = Some(weights);
+                    vec![owner(&vtxdist, u as i64)]
+                }
+            };
+            let min_fault = *fault_ranks.iter().min().unwrap();
+            let bad = from_rows(&rows, vwgt);
+            let bad_locals = split(&bad, &vtxdist);
+            let matches_err = |e: &PartitionError, expected_name: &str| match kind {
+                0 | 1 => matches!(e, PartitionError::PartitionerFailed { name, code: -3 } if *name == expected_name),
+                2 => matches!(e, PartitionError::PartitionerFailed { name, code: -2 } if *name == expected_name),
+                3 => matches!(e, PartitionError::IndexOutOfRange { index, len } if *index == n && *len == n),
+                _ => matches!(e, PartitionError::TooLarge),
+            };
+            if kind < 4 {
+                let host_bad = Graph {
+                    xadj: bad.xadj.iter().map(|&x| x as u32).collect(),
+                    adjncy: bad.adjncy.iter().map(|&x| x as u32).collect(),
+                    vwgt: None,
+                    adjwgt: None,
+                };
+                prop_assert!(matches_err(&host_bad.validate().unwrap_err(), "graph"));
+            }
+            ThreadComm::run(nranks, |comm| {
+                let err = gather_graph(&comm, &bad_locals[comm.rank()], nranks, "multilevel").unwrap_err();
+                if fault_ranks.contains(&comm.rank()) {
+                    assert!(matches_err(&err, "multilevel"), "kind={kind} rank={} got {err:?}", comm.rank());
+                } else {
+                    assert!(matches!(err, PartitionError::RemoteFailure { rank } if rank == min_fault));
+                }
+            });
         }
     }
 
