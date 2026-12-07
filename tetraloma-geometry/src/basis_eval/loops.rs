@@ -28,10 +28,10 @@ use tetraloma_dims::CellType;
 use super::cst;
 use crate::cooperative::{Group, stack_levels, unit_partial, unit_tree};
 
-/// The comptime capacity of the 1D arrays of [`expansion_loops`] for `degree`: at least
+/// The comptime capacity of the 1D arrays of `expansion_loops` for `degree`: at least
 /// degree + 2 (the pyramid's powers of 1/s), a power of two and at least 4, so few kernels
-/// serve every degree.
-pub(crate) fn loops_capacity(degree: u32) -> usize {
+/// serve every degree. Not part of the stable API.
+pub fn loops_capacity(degree: u32) -> usize {
     (degree as usize + 2).next_power_of_two().max(4)
 }
 
@@ -361,43 +361,51 @@ pub(crate) fn dubiner_into<F: Float, N: Size>(
     }
 }
 
-/// [`super::expansion`] with the degree at run time: Σ_k a_k φ̃_k(ξ) and its first derivatives
-/// for `g` columns, entry c (1 + tdim) the sum of column c and c (1 + tdim) + 1 + d its
-/// derivative along ξ_d. `cap` is [`loops_capacity`] of a degree at least `degree`; the
-/// pyramid clamps ζ to at most 1 − 2^−10 first (ADR-0039, item 15).
-#[cube]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn expansion_loops<F: Float, N: Size>(
-    xi: &Array<Vector<F, N>>,
-    a: &[Vector<F, N>],
-    a_at: usize,
-    a_stride: usize,
-    one: Vector<F, N>,
-    zero: Vector<F, N>,
-    degree: usize,
-    #[comptime] cell: CellType,
-    #[comptime] g: usize,
-    #[comptime] cap: usize,
-) -> Array<Vector<F, N>> {
-    // No tree: `emit` leaves both untouched.
-    let mut stack = Array::<Vector<F, N>>::new(1usize);
-    let mut ctl = Array::<u32>::new(1usize);
-    expansion_split::<F, N>(
-        xi,
-        a,
-        a_at,
-        a_stride,
-        one,
-        zero,
-        degree,
-        &mut stack,
-        &mut ctl,
-        cell,
-        g,
-        cap,
-        comptime!(None),
-    )
+// CubeCL C28: `#[cube]` on `pub fn` emits undocumented `#vis mod #name` and `pub struct #marker_ty`.
+#[allow(missing_docs)]
+mod cube_helpers {
+    use super::*;
+
+    /// `super::expansion` with the degree at run time: Σ_k a_k φ̃_k(ξ) and its first derivatives
+    /// for `g` columns, entry c (1 + tdim) the sum of column c and c (1 + tdim) + 1 + d its
+    /// derivative along ξ_d. `cap` is [`loops_capacity`] of a degree at least `degree`; the
+    /// pyramid clamps ζ to at most 1 − 2^−10 first (ADR-0039, item 15).
+    #[cube]
+    #[allow(clippy::too_many_arguments)]
+    pub fn expansion_loops<F: Float, N: Size>(
+        xi: &Array<Vector<F, N>>,
+        a: &[Vector<F, N>],
+        a_at: usize,
+        a_stride: usize,
+        one: Vector<F, N>,
+        zero: Vector<F, N>,
+        degree: usize,
+        #[comptime] cell: CellType,
+        #[comptime] g: usize,
+        #[comptime] cap: usize,
+    ) -> Array<Vector<F, N>> {
+        // No tree: `emit` leaves both untouched.
+        let mut stack = Array::<Vector<F, N>>::new(1usize);
+        let mut ctl = Array::<u32>::new(1usize);
+        expansion_split::<F, N>(
+            xi,
+            a,
+            a_at,
+            a_stride,
+            one,
+            zero,
+            degree,
+            &mut stack,
+            &mut ctl,
+            cell,
+            g,
+            cap,
+            comptime!(None),
+        )
+    }
 }
+
+pub use cube_helpers::expansion_loops;
 
 /// The unit's partial of [`expansion_loops`] in the `cooperative` strategy (module docs): the
 /// sum of its leaves of the `nodes` basis functions through [`unit_tree`], unit `u` of a

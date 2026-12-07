@@ -31,18 +31,31 @@
 //! [Function spaces]: https://tetracl.github.io/tetraloma/fem/function-spaces.html
 //! [Coefficient scalars]: https://tetracl.github.io/tetraloma/concepts/precision.html#coefficient-scalars
 
+#[cfg(feature = "bench")]
+#[doc(hidden)]
+pub mod bench;
 mod dofmap;
+mod eval;
 mod family;
+mod fields;
 mod function;
 mod kernels;
 mod numbering;
+mod policy;
 mod space;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub mod testing;
 mod transpose;
 mod util;
 
 #[doc(hidden)]
 pub use family::validate_family_cells;
 pub use family::{Continuity, ElementFamily};
+#[doc(hidden)]
+pub use fields::{FunctionFields, Op};
 pub use function::GridFunction;
+#[doc(hidden)]
+pub use function::{GridFunctionRef, Source};
 pub use space::{DofMap, FunctionSpace};
 pub use tetraloma_device::FieldScalar;

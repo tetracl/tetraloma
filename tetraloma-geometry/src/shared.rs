@@ -28,10 +28,13 @@ use crate::pull_back::pull_back_setup_body;
 use crate::sumfact::pull_back::pull_back_sumfact_setup_body;
 use crate::sumfact::tensor::factor_sumfact_body;
 
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
 /// Shared-memory entries of a staged table of `len` entries of `elem_bytes` bytes: the next
 /// power of two, so few kernels serve every degree, or the largest count within `limit`
 /// bytes when that power exceeds it. `None` when the table itself exceeds `limit`.
-pub(crate) fn capacity(len: usize, elem_bytes: usize, limit: usize) -> Option<usize> {
+///
+/// Not part of the stable API.
+pub fn capacity(len: usize, elem_bytes: usize, limit: usize) -> Option<usize> {
     let most = limit / elem_bytes;
     (len <= most).then(|| {
         len.max(1)
@@ -41,22 +44,28 @@ pub(crate) fn capacity(len: usize, elem_bytes: usize, limit: usize) -> Option<us
     })
 }
 
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
 /// Whether a table of `len` entries of `elem_bytes` bytes fits `client`'s shared memory per
 /// cube (`hardware.max_shared_memory_size`, the injected properties in tests).
-pub(crate) fn fits(client: &Client, len: usize, elem_bytes: usize) -> bool {
+///
+/// Not part of the stable API.
+pub fn fits(client: &Client, len: usize, elem_bytes: usize) -> bool {
     let limit = device_properties(client).hardware.max_shared_memory_size;
     capacity(len, elem_bytes, limit).is_some()
 }
 
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
 /// The plan and the shared capacity of a staged launch over `cells` cells (padded to whole
 /// tiles) with a table of `len` entries: `LaunchPlan::per_group` with one unit per group and
 /// the capacity's bytes of shared memory per cube.
+///
+/// Not part of the stable API.
 ///
 /// # Errors
 ///
 /// `TooLarge` where the table exceeds the shared memory (`strategy::choose` has checked it
 /// fits) and as `per_group`.
-pub(crate) fn plan(
+pub fn plan(
     client: &Client,
     kind: KernelKind,
     cells: usize,
@@ -80,20 +89,31 @@ pub(crate) fn plan(
     Ok((plan, cap))
 }
 
-/// `src[..len]` copied into a shared array of `cap` ≥ `len` entries by the units of the cube,
-/// each taking every `CUBE_DIM`-th entry, behind one `sync_cube`. Called in uniform control
-/// flow by every unit.
-#[cube]
-pub(crate) fn stage<F: Float>(src: &[F], len: u32, #[comptime] cap: usize) -> Shared<[F]> {
-    let mut staged = Shared::<[F]>::new_slice(cap);
-    let mut i = UNIT_POS;
-    while i < len {
-        staged[i as usize] = src[i as usize];
-        i += CUBE_DIM;
+// CubeCL C28: `#[cube]` on `pub fn` emits undocumented `#vis mod #name` and `pub struct #marker_ty`.
+#[allow(missing_docs)]
+mod cube_helpers {
+    use super::*;
+
+    // Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
+    /// `src[..len]` copied into a shared array of `cap` ≥ `len` entries by the units of the cube,
+    /// each taking every `CUBE_DIM`-th entry, behind one `sync_cube`. Called in uniform control
+    /// flow by every unit.
+    ///
+    /// Not part of the stable API.
+    #[cube]
+    pub fn stage<F: Float>(src: &[F], len: u32, #[comptime] cap: usize) -> Shared<[F]> {
+        let mut staged = Shared::<[F]>::new_slice(cap);
+        let mut i = UNIT_POS;
+        while i < len {
+            staged[i as usize] = src[i as usize];
+            i += CUBE_DIM;
+        }
+        sync_cube();
+        staged
     }
-    sync_cube();
-    staged
 }
+
+pub use cube_helpers::stage;
 
 /// [`factor_sumfact_body`] with the table's first `tab_len` entries staged in a shared array
 /// of `cap` entries. Five buffers.
@@ -280,5 +300,27 @@ mod tests {
                 "{len} × {bytes} within {limit}"
             );
         }
+    }
+
+    #[test]
+    fn shared_capacity_and_fits_respect_limit() {
+        let client = tetraloma_testing::test_client();
+        let mut props = (*device_properties(&client)).clone();
+        props.hardware.max_shared_memory_size = 256;
+        tetraloma_device::testing::with_properties(props, || {
+            assert_eq!(capacity(64, 4, 256), Some(64));
+            assert_eq!(capacity(65, 4, 256), None);
+            assert!(fits(&client, 64, 4));
+            assert!(!fits(&client, 65, 4));
+            assert!(fits(&client, 32, 8));
+            assert!(!fits(&client, 33, 8));
+            let (launch, cap) = plan(&client, KernelKind::GeomFactors, 32, 4, 16, 8, 50).unwrap();
+            assert_eq!(cap, 64);
+            assert_eq!(launch.units_per_group, 1);
+            assert!(matches!(
+                plan(&client, KernelKind::GeomFactors, 32, 4, 16, 8, 65),
+                Err(tetraloma_topology::GridError::TooLarge)
+            ));
+        });
     }
 }

@@ -30,8 +30,12 @@ scotch = ["tetraloma/scotch", "tetraloma-partition/scotch"]
 [dependencies]
 bytemuck.workspace = true
 cubecl.workspace = true
+num-complex = { workspace = true, features = ["bytemuck"] }
 tetraloma = { path = "../tetraloma" }
 tetraloma-device = { path = "../tetraloma-device", features = ["testing"] }
+tetraloma-element = { path = "../tetraloma-element" }
+# The hidden bench hooks of the function evaluation sweep (ADR-0087).
+tetraloma-function = { path = "../tetraloma-function", features = ["bench", "testing"] }
 # The hidden bench hooks of the degree sweep (ADR-0038, ADR-0042).
 tetraloma-geometry = { path = "../tetraloma-geometry", features = ["bench", "testing"] }
 tetraloma-dims = { path = "../tetraloma-dims" }
