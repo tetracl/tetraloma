@@ -3,7 +3,7 @@
 
 use tetraloma::CellType;
 use tetraloma_function::testing::{
-    FunctionStrategyFamily, Strategy, StrategyOverride, record_strategies, with_strategy,
+    FunctionStrategyFamily, Strategy, StrategyOverride, with_strategy,
 };
 use tetraloma_geometry::policy::parse_policy_table;
 
@@ -50,7 +50,13 @@ fn function_degree_policy_has_four_sets() {
         };
         assert_eq!(cells, want, "{name}: cell set");
     }
-    let table = parse_policy_table(text, &families).expect("degree-policy.toml parses");
+    // Parse through `with_strategy` so T0c fails with `pending M15.T1a` and T1a+ verifies the
+    // hook returns the parsed 4-set policy cleanly.
+    let table = with_strategy(
+        FunctionStrategyFamily::FunctionEval,
+        StrategyOverride::Policy,
+        || parse_policy_table(text, &families).expect("degree-policy.toml parses"),
+    );
     // 2 classes × (5 × 7 + 1) cells × 2 scalar sizes = 144 entries.
     assert_eq!(table.len(), 144);
     for (key, ranges) in &table {
@@ -65,11 +71,4 @@ fn function_degree_policy_has_four_sets() {
             "{key:?}: open-ended tail must not select direct"
         );
     }
-    // Exercises the T1a policy override/recording hooks (fails with pending M15.T1a until T1a).
-    let ((), ran) = with_strategy(
-        FunctionStrategyFamily::FunctionEval,
-        StrategyOverride::Policy,
-        || record_strategies(|| ()),
-    );
-    assert!(ran.is_empty());
 }

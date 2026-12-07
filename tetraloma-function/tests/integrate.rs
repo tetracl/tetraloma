@@ -100,8 +100,8 @@ fn check_adjoint<F, T, TD, GD>(
     }
     let scale = lhs.abs() + bu_n2.sqrt() * v_n2.sqrt() + u_n2.sqrt() * btv_n2.sqrt();
     assert!(
-        (lhs - rhs).abs() <= max_tol * scale.max(1.0),
-        "A8 {fam:?} {cont:?} {bshape:?} {op:?} parts={}: lhs={lhs:e} rhs={rhs:e} tol={max_tol:e}",
+        scale > 0.0 && (lhs - rhs).abs() <= max_tol * scale,
+        "A8 {fam:?} {cont:?} {bshape:?} {op:?} parts={}: lhs={lhs:e} rhs={rhs:e} scale={scale:e} tol={max_tol:e}",
         T::PARTS
     );
 }
@@ -207,6 +207,15 @@ fn evaluate_and_integrate_basis_adjoint_identity() {
             );
             for op in [Op::Value, Op::Curl] {
                 check_adjoint::<F, F, _, _>(
+                    &q2,
+                    &rq2,
+                    n1,
+                    Continuity::Continuous,
+                    &[],
+                    op,
+                    65 + u64::from(p),
+                );
+                check_adjoint::<F, F, _, _>(
                     &tet,
                     &rtet,
                     n1,
@@ -214,6 +223,15 @@ fn evaluate_and_integrate_basis_adjoint_identity() {
                     &[],
                     op,
                     70 + u64::from(p),
+                );
+                check_adjoint::<F, Complex<F>, _, _>(
+                    &hex,
+                    &rhex,
+                    n1,
+                    Continuity::Continuous,
+                    &[],
+                    op,
+                    75 + u64::from(p),
                 );
                 check_adjoint::<F, Complex<F>, _, _>(
                     &surf,
@@ -227,6 +245,15 @@ fn evaluate_and_integrate_basis_adjoint_identity() {
             }
             for op in [Op::Value, Op::Div] {
                 check_adjoint::<F, F, _, _>(
+                    &q2,
+                    &rq2,
+                    rt,
+                    Continuity::Continuous,
+                    &[],
+                    op,
+                    85 + u64::from(p),
+                );
+                check_adjoint::<F, F, _, _>(
                     &tet,
                     &rtet,
                     rt,
@@ -234,6 +261,15 @@ fn evaluate_and_integrate_basis_adjoint_identity() {
                     &[],
                     op,
                     90 + u64::from(p),
+                );
+                check_adjoint::<F, Complex<F>, _, _>(
+                    &hex,
+                    &rhex,
+                    rt,
+                    Continuity::Continuous,
+                    &[],
+                    op,
+                    95 + u64::from(p),
                 );
                 check_adjoint::<F, Complex<F>, _, _>(
                     &surf,

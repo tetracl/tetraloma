@@ -32,9 +32,9 @@ pub(crate) fn ef(
 pub(crate) fn synth<F: Real>(n: usize, seed: u64) -> Vec<F> {
     (0..n)
         .map(|i| {
-            let x = ((i as u64)
+            let x = ((i as u64) ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15))
                 .wrapping_mul(6364136223846793005)
-                .wrapping_add(seed))
+                .wrapping_add(1442695040888963407)
                 >> 33;
             F::narrow(((x % 2001) as f64 - 1000.0) / 500.0)
         })

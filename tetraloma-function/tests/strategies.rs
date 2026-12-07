@@ -74,9 +74,18 @@ fn check_a12_case<F, T>(
         .unwrap_or_else(|| tmp_sp.dofmap(0).element.map_type());
     let out_comps = function_eval::op_value_size(mt, op, 3, 3).unwrap() * T::PARTS;
     let out_per_cell = nq * out_comps;
-    let max_per_cell = out_per_cell.max(dim * T::PARTS).max(nq * max_geom_comps);
-    let elems = (tile * max_per_cell).next_multiple_of(VECTOR_PAD);
+    // `FunctionGather` aligns `FunctionEVector` chunks to `VECTOR_PAD` (16 cells), while
+    // `QuadField`/`FunctionFields` align to `tile` (4 on CPU, 16 on GPU). Size the page to hold at
+    // least one whole aligned chunk of every buffer.
+    let e_elems = VECTOR_PAD * dim * T::PARTS;
+    let field_elems = tile * out_per_cell.max(nq * max_geom_comps);
+    let elems = e_elems.max(field_elems).next_multiple_of(VECTOR_PAD);
     let out_per_chunk = (elems / out_per_cell / tile) * tile;
+    assert!(out_per_chunk >= tile, "A12 chunk size underflow");
+    assert!(
+        elems / (dim * T::PARTS) / VECTOR_PAD >= 1,
+        "A12 page too small for one FunctionEVector chunk"
+    );
     let need_cells = 6 * out_per_chunk + 1;
     let n_box = (1usize..).find(|&n| 6 * n * n * n >= need_cells).unwrap();
     let mesh = build_with_entities::<F, D3, D3>(
@@ -187,9 +196,15 @@ where
             .unwrap();
             let ur = make_gf::<_, F>(&sp, 200 + u64::from(p));
             let uc = make_gf::<_, Complex<F>>(&sp, 300 + u64::from(p));
-            let pts = rule.get(mesh.cell_blocks()[0].cell).unwrap().points();
+            let ps = rule.get(mesh.cell_blocks()[0].cell).unwrap();
+            let pts = ps.points();
+            let (dim, vs) = (
+                sp.dofmap(0).element.dim(),
+                sp.dofmap(0).element.reference_value_size(),
+            );
             for op in ops {
                 let tol = function_eval::function_tolerance(&sp, 0, pts, op).unwrap();
+                let tab_len = (1 + usize::from(op != Op::Value) * TD::N) * ps.len() * dim * vs;
                 let want_r: Vec<f64> = eval_with_strategy(&ur, &rule, op, Strategy::Loops)
                     .0
                     .to_host_cell_major(0)
@@ -210,14 +225,26 @@ where
                     }
                     let (fr, ran_r) = eval_with_strategy(&ur, &rule, op, s);
                     let (fc, ran_c) = eval_with_strategy(&uc, &rule, op, s);
-                    if p == 1 {
+                    let must_run = match s {
+                        Strategy::Direct => true,
+                        Strategy::Cooperative => {
+                            tetraloma_geometry::coop::fits(mesh.client(), size_of::<F>())
+                        }
+                        Strategy::Shared => tetraloma_geometry::shared_mem::fits(
+                            mesh.client(),
+                            tab_len,
+                            size_of::<F>(),
+                        ),
+                        _ => unreachable!(),
+                    };
+                    if must_run {
                         assert!(
                             ran_r.contains(&(FunctionStrategyFamily::FunctionEval, s)),
-                            "p={p} {family:?} {s:?}: {ran_r:?}"
+                            "p={p} {family:?} {op:?} {s:?}: {ran_r:?}"
                         );
                         assert!(
                             ran_c.contains(&(FunctionStrategyFamily::FunctionEvalComplex, s)),
-                            "p={p} {family:?} {s:?}: {ran_c:?}"
+                            "p={p} {family:?} {op:?} {s:?}: {ran_c:?}"
                         );
                     } else {
                         assert!(
@@ -226,7 +253,7 @@ where
                                     FunctionStrategyFamily::FunctionEval,
                                     Strategy::Loops
                                 )),
-                            "p={p} {family:?} {s:?}: {ran_r:?}"
+                            "p={p} {family:?} {op:?} {s:?}: {ran_r:?}"
                         );
                         assert!(
                             ran_c.contains(&(FunctionStrategyFamily::FunctionEvalComplex, s))
@@ -234,7 +261,7 @@ where
                                     FunctionStrategyFamily::FunctionEvalComplex,
                                     Strategy::Loops
                                 )),
-                            "p={p} {family:?} {s:?}: {ran_c:?}"
+                            "p={p} {family:?} {op:?} {s:?}: {ran_c:?}"
                         );
                     }
                     let got_r: Vec<f64> = fr

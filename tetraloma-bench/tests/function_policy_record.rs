@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use tetraloma_bench::record::{DegreeRecord, STRATEGIES, Scalar, read_records};
+use tetraloma_device::DeviceClass;
 
 const CELLS: [&str; 7] = [
     "Interval",
@@ -227,6 +228,12 @@ fn m15_candidates(class: &str, fam: &str, degree: u32) -> Vec<&'static str> {
     c
 }
 
+fn row_cells(line: &str) -> Option<Vec<&str>> {
+    let line = line.trim();
+    (line.starts_with('|') && line.ends_with('|'))
+        .then(|| line[1..line.len() - 1].split('|').map(str::trim).collect())
+}
+
 /// M15 A14 (ADR-0087): `tetraloma-function/degree-policy.toml` holds the four sets across all six
 /// families, matches the M10c generic rule + deterministic degree-range mapping on `m15-function-*.json`
 /// (`p = 1, 4, 8`; pyramids `1, 3`; `DofTransform` `2, 4, 8`), keeps `Interpolate` at `[[1, "loops"]]`,
@@ -242,6 +249,33 @@ fn function_degree_policy_matches_generic_rule() {
             "{} {}: release only",
             r.target, r.family
         );
+        let want_class = if r.backend == "cpu" {
+            DeviceClass::Cpu
+        } else {
+            DeviceClass::Gpu
+        };
+        assert_eq!(
+            r.device_class, want_class,
+            "{} {}: device class",
+            r.target, r.family
+        );
+        assert!(
+            r.load_width.is_some(),
+            "{} {}: missing load_width",
+            r.target,
+            r.family
+        );
+        assert_ne!(
+            r.target, "a4000",
+            "{} {}: A4000 does not vote (ADR-0037)",
+            r.target, r.family
+        );
+        if r.target.starts_with("myriad-") {
+            assert!(
+                r.fallback_reason.as_deref().is_some_and(|s| !s.is_empty()),
+                "Myriad fallback_reason"
+            );
+        }
         if r.status == "ok" && !r.launch_only {
             assert_eq!(
                 r.times_s.len(),
@@ -250,6 +284,13 @@ fn function_degree_policy_matches_generic_rule() {
                 r.target,
                 r.family
             );
+            if r.backend == "cpu" {
+                assert!(
+                    r.interleaved,
+                    "{} {}: CPU runs must be interleaved (ADR-0055)",
+                    r.target, r.family
+                );
+            }
             if r.target == "locust" {
                 let nl = r.node_load.as_ref().expect("Locust node_load");
                 assert!(
@@ -262,12 +303,6 @@ fn function_degree_policy_matches_generic_rule() {
             }
             if r.target == "kathleen" {
                 assert_eq!(r.cores.threads, 20, "Kathleen one socket");
-            }
-            if r.target.starts_with("myriad-") {
-                assert!(
-                    r.fallback_reason.as_deref().is_some_and(|s| !s.is_empty()),
-                    "Myriad fallback_reason"
-                );
             }
         }
     }
@@ -302,7 +337,7 @@ fn function_degree_policy_matches_generic_rule() {
     let e_idx = report
         .find("END M15 GENERATED")
         .expect("missing END M15 GENERATED in high-order.md");
-    let section = &report[b_idx..e_idx];
+    let rows: Vec<Vec<&str>> = report[b_idx..e_idx].lines().filter_map(row_cells).collect();
 
     for class in ["Cpu", "Gpu"] {
         let sizes: &[usize] = if class == "Gpu" {
@@ -387,13 +422,20 @@ fn function_degree_policy_matches_generic_rule() {
                                 time(devs[m], sizes[k], s).unwrap()
                             });
                         if fallback {
+                            let (b_str, p_str) = (bytes.to_string(), p.to_string());
+                            let marked = rows.iter().any(|row| {
+                                let keys = [class, fam, cell, b_str.as_str(), p_str.as_str()];
+                                keys.iter().all(|k| row.contains(k))
+                                    && row.iter().any(|c| c.contains("worst case"))
+                                    && row.last().is_some_and(|cause| {
+                                        !["", "–", "-"].contains(cause)
+                                            && !cause.contains("worst case")
+                                    })
+                            });
                             assert!(
-                                section.lines().any(|l| l.contains(class)
-                                    && l.contains(fam)
-                                    && l.contains(cell)
-                                    && l.contains(&bytes.to_string())
-                                    && l.contains("worst case")),
-                                "{class} {fam} {cell} {bytes} p={p}: fallback unmarked in high-order.md"
+                                marked,
+                                "{class} {fam} {cell} {bytes} p={p}: fallback unmarked or missing \
+                                 cause in high-order.md"
                             );
                         }
                         picks.push((p, choice));
@@ -404,13 +446,18 @@ fn function_degree_policy_matches_generic_rule() {
                         got, &want,
                         "{class} {fam} {cell} {bytes}: policy vs generic rule"
                     );
-                    assert!(
-                        section.lines().any(|l| l.contains(class)
-                            && l.contains(fam)
-                            && l.contains(cell)
-                            && l.contains(&bytes.to_string())),
-                        "high-order.md M15 section missing row for {class} {fam} {cell} {bytes}"
-                    );
+                    for (i, (first, s)) in want.iter().enumerate() {
+                        let range = match want.get(i + 1) {
+                            Some((next, _)) => format!("{first}–{}", next - 1),
+                            None => format!("{first}–"),
+                        };
+                        let want_row = [fam, cell, class, scalar.name(), &range, s.as_str()];
+                        assert!(
+                            rows.iter()
+                                .any(|row| want_row.iter().all(|w| row.contains(w))),
+                            "high-order.md M15 section missing policy row {want_row:?}"
+                        );
+                    }
                 }
             }
         }
