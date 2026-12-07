@@ -211,6 +211,12 @@ Edge
 second.
 See [Cells and entities](concepts/meshes.md#cells-and-entities).
 
+Edge cut
+: The total weight of the edges whose ends lie in different parts of a partition, each undirected
+edge counted once. Keeping the edge cut small reduces the number of ghost cells and the volume of
+halo exchanges.
+See [Partitioners](tutorials/distributed.md#partitioners).
+
 Element, finite element
 : A Ciarlet triple $(\hat K, \mathcal V, \mathcal L)$ of a reference cell, a finite-dimensional
 function space and a dual basis of degrees of freedom, represented by `Element` in
@@ -346,6 +352,12 @@ Hilbert ordering
 : A cell ordering that sorts the owned cells along a Hilbert curve through their vertex
 centroids, so that cells close in space are close in memory.
 See [Cell ordering](tutorials/distributed.md#cell-ordering).
+
+Imbalance
+: How far the heaviest part of a partition lies above the mean part weight: for $p$ parts with
+weights $W_0, \dots, W_{p-1}$ and total weight $W = \sum_k W_k > 0$, the imbalance is
+$(\max_k W_k) / (W / p) - 1$. Zero means every part has the same weight.
+See [Partitioners](tutorials/distributed.md#partitioners).
 
 Index map
 : The description of how a set of objects is shared between ranks (`IndexMap`): the number of

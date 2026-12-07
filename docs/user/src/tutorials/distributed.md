@@ -124,7 +124,11 @@ The partitioner decides which rank owns each cell. The partitioners live in the 
 [`DistGraph`](../api/tetraloma/struct.DistGraph.html) in the format of ParMETIS: each rank holds a
 contiguous range of graph vertices, `vtxdist` gives the ranges, and `xadj` and `adjncy` give each
 local vertex's neighbours as global vertex numbers. Vertex weights estimate the work of each cell
-from its type and degree. On one rank, `build_on` calls no partitioner.
+from its type and degree. On one rank, `build_on` calls no partitioner. For working with a
+standalone graph on a single process, `tetraloma-partition` also provides
+[`Graph`](../api/tetraloma_partition/struct.Graph.html), a symmetric compressed sparse row graph
+with optional vertex and edge weights and methods to validate the graph and compute a partition's
+edge cut and part weights.
 
 The built-in [`Block`](../api/tetraloma/struct.Block.html) partitioner is the default. It sends
 graph vertex $i$ of $N$ to rank $\lfloor i p / N \rfloor$ on $p$ ranks. The graph numbers the

@@ -55,10 +55,11 @@ pub type Result<T, E = PartitionError> = core::result::Result<T, E>;
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum PartitionError {
-    // ADR-0029, item 6.
+    // ADR-0029, item 6; ADR-0086.
     /// A partitioner library returned the status `code`; tetraloma's own conditions use negative
     /// codes: −1 for ParMETIS with an empty rank, −2 for a self-loop, −3 for an asymmetric
-    /// graph. With `name` `"metis"`, a code after validation is METIS's own status
+    /// graph (a missing reverse edge, mismatched parallel-edge multiplicity, or an unequal
+    /// reverse edge weight). With `name` `"metis"`, a code after validation is METIS's own status
     /// (`rstatus_et`: −2 input error, −3 out of memory, −4 other error).
     PartitionerFailed {
         /// The partitioner's name, as `"metis"`.

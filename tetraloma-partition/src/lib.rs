@@ -5,9 +5,10 @@
 //!
 //! When you build a mesh on several ranks, tetraloma forms its dual graph: one vertex per cell,
 //! and an edge between two cells that share a facet. The graph is spread over the ranks as a
-//! [`DistGraph`] in the format of ParMETIS and PT-Scotch. A [`Partitioner`] then gives every
-//! vertex its destination rank, and the cells move there. Vertex weights estimate the work of
-//! each cell from its type and degree.
+//! [`DistGraph`] in the format of ParMETIS and PT-Scotch; [`Graph`] holds a symmetric graph on a
+//! single process in compressed sparse row form, with validation and partition-metric methods. A
+//! [`Partitioner`] then gives every vertex its destination rank, and the cells move there. Vertex
+//! weights estimate the work of each cell from its type and degree.
 //!
 //! - [`Block`] is built in and needs no library: it splits the cells into contiguous ranges in
 //!   input order and ignores the edges.
@@ -75,7 +76,6 @@ mod scotch;
 pub use block::Block;
 pub use error::{PartitionError, Result};
 pub use graph::{DistGraph, Partitioner};
-#[doc(hidden)]
 pub use host_graph::Graph;
 #[cfg(feature = "metis")]
 pub use metis::Metis;
