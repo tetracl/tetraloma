@@ -145,3 +145,8 @@ required-features = ["mpi"]
 name = "function_complex_halo"
 harness = false
 required-features = ["mpi"]
+
+[[test]]
+name = "multilevel_ranks"
+harness = false
+required-features = ["mpi"]

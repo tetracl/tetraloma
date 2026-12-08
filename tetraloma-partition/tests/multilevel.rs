@@ -78,7 +78,6 @@ fn split_dist(g: &DistGraph, rank: usize, nranks: usize) -> DistGraph {
 
 /// A6: 32 x 32 x 32 7-point grid into 8 parts with seed 0 matches the committed fixture.
 #[test]
-#[ignore = "pending M19.T4"]
 fn grid32_matches_committed_fixture() {
     let g = grid32_graph();
     let parts = Multilevel::default()
@@ -141,7 +140,6 @@ fn grid32_matches_committed_fixture() {
 /// A9: invalid graphs return the section 33 errors from `Multilevel` (`name: "multilevel"`) and
 /// `Graph::validate` (`name: "graph"`), including at `nparts == 1`.
 #[test]
-#[ignore = "pending M19.T4"]
 fn invalid_graphs_return_section_33_errors() {
     let ml = Multilevel::default();
     let check_all = |label: &str, g: &Graph, ok: &dyn Fn(&PartitionError, &'static str) -> bool| {
@@ -257,7 +255,6 @@ fn invalid_graphs_return_section_33_errors() {
 /// A10: `nparts = 1` returns all zeros on empty, connected, disconnected, weighted and unweighted
 /// graphs, via `partition_graph`, `Partitioner::partition(&Serial, ..)` and 1–4 `ThreadComm` ranks.
 #[test]
-#[ignore = "pending M19.T4"]
 fn single_part_returns_all_zeros() {
     let ml = Multilevel::default().seed(0);
     let graphs = [
@@ -310,5 +307,80 @@ fn single_part_returns_all_zeros() {
                 );
             });
         }
+    }
+}
+
+/// Standalone host-only `ThreadComm` test of `Multilevel` on a distributed ring graph across
+/// 1–4 ranks (without CubeCL or any mesh crate, matching `block_threads.rs`), checking rank
+/// invariance against `&Serial` and collective error agreement across ranks.
+#[test]
+fn multilevel_partitions_ring_and_agrees_on_errors_across_thread_ranks() {
+    let ring = |total: usize| {
+        let mut xadj = vec![0_u32];
+        let mut adjncy = Vec::with_capacity(2 * total);
+        for v in 0..total {
+            let prev = ((v + total - 1) % total) as u32;
+            let next = ((v + 1) % total) as u32;
+            adjncy.push(prev.min(next));
+            adjncy.push(prev.max(next));
+            xadj.push(adjncy.len() as u32);
+        }
+        to_dist(&graph(&xadj, &adjncy))
+    };
+
+    let ml = Multilevel::default().seed(0);
+    for total in [16_usize, 25] {
+        let serial_g = ring(total);
+        for nparts in 1..=4 {
+            let expected = ml.partition(&Serial, &serial_g, nparts).unwrap();
+            assert!(expected.iter().all(|&p| (0..nparts as i32).contains(&p)));
+            let mut counts = vec![0_usize; nparts];
+            for &p in &expected {
+                counts[p as usize] += 1;
+            }
+            let max_c = *counts.iter().max().unwrap();
+            assert!(
+                max_c * nparts * 100 <= 115 * total,
+                "total={total}, nparts={nparts}: imbalanced counts {counts:?}"
+            );
+            for nranks in 1..=4 {
+                let per_rank = ThreadComm::run(nranks, |comm| {
+                    let local = split_dist(&serial_g, comm.rank(), comm.size());
+                    let parts = ml.partition(&comm, &local, nparts).unwrap();
+                    let begin = local.vtxdist[comm.rank()] as usize;
+                    let end = local.vtxdist[comm.rank() + 1] as usize;
+                    assert_eq!(parts.len(), end - begin);
+                    parts
+                });
+                let gathered: Vec<i32> = per_rank.into_iter().flatten().collect();
+                assert_eq!(
+                    gathered, expected,
+                    "total={total}, nparts={nparts}, nranks={nranks}"
+                );
+            }
+        }
+    }
+
+    let serial_g = ring(12);
+    for nranks in 2..=4 {
+        ThreadComm::run(nranks, |comm| {
+            let mut local = split_dist(&serial_g, comm.rank(), comm.size());
+            if comm.rank() == 1 {
+                local.xadj.pop();
+            }
+            let err = ml.partition(&comm, &local, nranks).unwrap_err();
+            if comm.rank() == 1 {
+                assert!(
+                    matches!(err, PartitionError::LengthMismatch { .. }),
+                    "rank 1: unexpected {err:?}"
+                );
+            } else {
+                assert!(
+                    matches!(err, PartitionError::RemoteFailure { rank: 1 }),
+                    "rank {}: unexpected {err:?}",
+                    comm.rank()
+                );
+            }
+        });
     }
 }

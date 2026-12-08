@@ -95,12 +95,15 @@ export HDF5_DIR=~/hdf5-openmpi
 ## Partitioners
 
 A distributed mesh is partitioned when it is built: its cells are assigned to ranks so that each
-rank gets about the same number of cells and few cells have neighbours on other ranks. The
-built-in [`Block`](api/tetraloma/struct.Block.html) partitioner needs no library: it splits the
-cells into contiguous ranges in input order. The features below add graph partitioners, which cut
-fewer cell faces between ranks. Each of them implements
-[`Partitioner`](api/tetraloma/trait.Partitioner.html) and takes a `seed`; for a fixed seed and
-number of ranks, the partition is reproducible.
+rank gets about the same number of cells and few cells have neighbours on other ranks. Two
+partitioners are built in and need no feature or external library:
+[`Block`](api/tetraloma/struct.Block.html) splits the cells into contiguous ranges in input order,
+and [`Multilevel`](api/tetraloma/struct.Multilevel.html) (re-exported at the root of `tetraloma`,
+not in `prelude`) is a deterministic rank-0 multilevel graph partitioner that reads the edges and
+produces the same partition across platforms for a given graph, part count and seed. The features
+below add external graph partitioners, which also cut fewer cell faces between ranks. Each graph
+partitioner implements [`Partitioner`](api/tetraloma/trait.Partitioner.html) and takes a `seed`;
+for a fixed seed and number of ranks, the partition is reproducible.
 
 | Feature | Partitioner | Runs | Library and how the build finds it |
 | --- | --- | --- | --- |
@@ -111,11 +114,13 @@ number of ranks, the partition is reproducible.
 
 Some choices to know about:
 
-- **Rank-0 partitioners** gather the whole graph on rank 0, so rank 0 needs memory for it. They
-  suit meshes up to about $10^7$ cells; beyond that, use PT-Scotch or ParMETIS.
+- **Rank-0 partitioners** (`Multilevel`, `Metis` and `Scotch`) gather the whole graph on rank 0, so
+  rank 0 needs memory for it. They suit meshes up to about $10^7$ cells; beyond that, use PT-Scotch
+  or ParMETIS.
 - **The default for distributed reads.** When you read a Gmsh file on several ranks without
   naming a partitioner, tetraloma uses PT-Scotch if `ptscotch` is on, else METIS if `metis` is on,
-  else `Block` with a warning.
+  else `Block` with a warning (`Multilevel` is never chosen as a default; pass it explicitly to the
+  builder or reader).
 - **`metis` and `parmetis` exclude each other.** The METIS that the crate `metis` builds and the
   METIS that ParMETIS links clash at run time, so the build stops with an error if both are on.
 - **Scotch versions.** tetraloma's results are reproducible with Scotch 7.0.4 and 7.0.14. Scotch

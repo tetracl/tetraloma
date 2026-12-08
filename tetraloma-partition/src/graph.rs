@@ -82,9 +82,9 @@ pub struct DistGraph {
 ///
 /// [Distributed meshes]: https://tetracl.github.io/tetraloma/tutorials/distributed.html#partitioners
 pub trait Partitioner {
-    /// The partitioner's name, for logs and error messages: `"block"`, `"metis"`, `"scotch"`,
-    /// `"ptscotch"` or `"parmetis"` for tetraloma's partitioners. The tutorial [Distributed meshes]
-    /// introduces them.
+    /// The partitioner's name, for logs and error messages: `"block"`, `"multilevel"`, `"metis"`,
+    /// `"scotch"`, `"ptscotch"` or `"parmetis"` for tetraloma's partitioners. The tutorial
+    /// [Distributed meshes] introduces them.
     ///
     /// # Example
     ///
