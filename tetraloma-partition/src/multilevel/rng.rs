@@ -6,7 +6,8 @@
 /// One instance is seeded from `Multilevel::seed` and passed by `&mut SplitMix64` through every
 /// phase of a partition call so the output depends only on the graph, part count and seed on
 /// every platform.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct SplitMix64 {
     state: u64,
 }
@@ -75,6 +76,13 @@ mod tests {
 
     #[test]
     fn below_range_coverage_and_shuffle() {
+        // Golden values for SplitMix64::new(0) pin unbiased rejection and shuffle direction.
+        let mut g = SplitMix64::new(0);
+        assert_eq!([g.below(10), g.below(10), g.below(10)], [5, 0, 9]);
+        let mut perm: Vec<u32> = (0..8).collect();
+        SplitMix64::new(0).shuffle(&mut perm);
+        assert_eq!(perm, [2, 5, 0, 3, 4, 6, 1, 7]);
+
         let mut rng = SplitMix64::new(7);
         assert!((0..16).all(|_| rng.below(1) == 0));
         let mut seen = [false; 8];
@@ -84,6 +92,16 @@ mod tests {
             seen[v] = true;
         }
         assert!(seen.into_iter().all(|x| x));
+
+        // Exercise the rejection branch of `below`: bound = 3 * 2^62 rejects ~1/4 of draws.
+        #[cfg(target_pointer_width = "64")]
+        {
+            let big = 3_usize << 62;
+            let mut r = SplitMix64::new(0);
+            for _ in 0..64 {
+                assert!(r.below(big) < big);
+            }
+        }
 
         let mut empty: [u32; 0] = [];
         SplitMix64::new(0).shuffle(&mut empty);

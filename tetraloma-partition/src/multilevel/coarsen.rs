@@ -58,10 +58,14 @@ pub(super) fn coarsening_stalled(n_fine: usize, n_coarse: usize) -> bool {
 /// Heavy-edge matching in seeded Fisher–Yates order.
 ///
 /// Each unmatched vertex `u` matches the unmatched neighbour `v` on its heaviest incident edge
-/// (ties to the lowest vertex index `v`) with `w[u] + w[v] <= max_pair_weight(total_w)`.
+/// entry (ties to the lowest vertex index `v`) with `w[u] + w[v] <= max_pair_weight(total_w)`.
+/// When an input graph contains parallel edges, edge weights are compared per adjacency entry;
+/// coarse levels have no parallel edges because [`contract`] merges them. Coarse vertices are
+/// numbered in the seeded visit order.
 fn heavy_edge_matching(g: &Graph, total_w: u64, rng: &mut SplitMix64) -> Matching {
     let n = g.num_vertices();
     debug_assert!(n <= i32::MAX as usize && g.adjncy.len() <= i32::MAX as usize);
+    debug_assert_eq!(total_vertex_weight(g), total_w);
     let cap = max_pair_weight(total_w);
     let mut order: Vec<u32> = (0..n as u32).collect();
     rng.shuffle(&mut order);
@@ -181,8 +185,9 @@ pub(super) fn match_and_contract(g: &Graph, total_w: u64, rng: &mut SplitMix64) 
 }
 
 /// Performs one coarsening step, returning `None` when `g.num_vertices() <= 64` or matching
-/// removes fewer than 10% of the vertices.
+/// removes fewer than 10% of the vertices (discarding the stalled matching without contracting).
 pub(super) fn coarsen_step(g: &Graph, total_w: u64, rng: &mut SplitMix64) -> Option<CoarseLevel> {
+    debug_assert_eq!(total_vertex_weight(g), total_w);
     let n = g.num_vertices();
     if n <= MIN_COARSE_VERTICES {
         return None;
@@ -302,21 +307,42 @@ mod tests {
             row.sort_unstable();
             assert!(!row.windows(2).any(|p| p[0] == p[1]), "duplicate neighbour");
         }
-        let (mut counts, mut expected_w, mut max_fine_w) =
-            (vec![0_u32; n_coarse], vec![0_u64; n_coarse], 0_u64);
+        let (mut members, mut expected_w, mut max_fine_w) = (
+            vec![Vec::<u32>::new(); n_coarse],
+            vec![0_u64; n_coarse],
+            0_u64,
+        );
         for (u, &c) in lvl.fine_to_coarse.iter().enumerate() {
             let wu = u64::from(vertex_weight(fine, u));
-            counts[c as usize] += 1;
+            members[c as usize].push(u as u32);
             expected_w[c as usize] += wu;
             max_fine_w = max_fine_w.max(wu);
         }
         let cap = max_pair_weight(total_w);
         let coarse_vw = lvl.graph.vwgt.as_ref().expect("coarse vwgt");
         for c in 0..n_coarse {
-            assert!(counts[c] == 1 || counts[c] == 2);
+            assert!(matches!(members[c].len(), 1 | 2));
             assert_eq!(u64::from(coarse_vw[c]), expected_w[c]);
-            assert!(counts[c] == 1 || u64::from(coarse_vw[c]) <= cap);
+            assert!(members[c].len() == 1 || u64::from(coarse_vw[c]) <= cap);
             assert!(u64::from(coarse_vw[c]) <= cap.max(max_fine_w));
+            // Matched pairs must be adjacent in `fine`; no two adjacent singletons may fit cap.
+            if members[c].len() == 2 {
+                let (u, v) = (members[c][0] as usize, members[c][1]);
+                let adj = &fine.adjncy[fine.xadj[u] as usize..fine.xadj[u + 1] as usize];
+                assert!(adj.contains(&v), "matched pair ({u}, {v}) is not an edge");
+            } else {
+                let u = members[c][0] as usize;
+                let wu = u64::from(vertex_weight(fine, u));
+                for &v in &fine.adjncy[fine.xadj[u] as usize..fine.xadj[u + 1] as usize] {
+                    let cv = lvl.fine_to_coarse[v as usize] as usize;
+                    if members[cv].len() == 1 {
+                        assert!(
+                            wu + u64::from(vertex_weight(fine, v as usize)) > cap,
+                            "adjacent singletons ({u}, {v}) fit under cap {cap}"
+                        );
+                    }
+                }
+            }
         }
         assert_eq!(total_vertex_weight(&lvl.graph), total_w);
         for _ in 0..4 {
@@ -350,6 +376,11 @@ mod tests {
         assert_eq!(level.fine_to_coarse[0], level.fine_to_coarse[2]);
         assert_ne!(level.fine_to_coarse[0], level.fine_to_coarse[1]);
         assert_ne!(level.fine_to_coarse[0], level.fine_to_coarse[3]);
+        // Golden coarse numbering for seed 0 pins visit order + tie-break across platforms.
+        assert_eq!(
+            match_and_contract(&g, total_w, &mut SplitMix64::new(0)).fine_to_coarse,
+            [0, 2, 0, 1, 3]
+        );
         check_level_invariants(&g, &level, total_w, &mut SplitMix64::new(9));
 
         // Total weight = 1280 => cap = 30. 0 (w=10) skips heavier edge to 2 (w=21, sum=31 > 30)
