@@ -23,16 +23,19 @@ acceptance graphs at 4, 8 and 64 parts. Tables under "M19 records" are generated
 
 ## Conditions
 
-Measured on 2026-12-08 at clean commit `2e4fcb386e42` (release, Rust 1.99.1, Scotch 7.0.14 with
-deterministic context, vendored METIS 5.2.1 from `metis-sys 0.3.2`):
+Measured on 2026-12-08 at clean commit `2e4fcb386e42` (release, Rust 1.99.1, Scotch 7.0.14 built
+with `-DTHREADS=ON` in deterministic context with default threads, sequential vendored METIS 5.2.1
+from `metis-sys 0.3.2`, sequential `Multilevel`):
 
-- **macmini:** Apple M6 (macOS arm64; 2 Super, 4 Performance, 6 Efficiency cores; 24 GB), Scotch
-  7.0.14 (`libscotch.7.0.14.dylib` verified via `DYLD_PRINT_LIBRARIES=1`). Run after build load
-  settled: 1-minute load average 1.99 before and 1.95 after; IQRs 0.10–5.1 ms (≤ 4.1% of median).
+- **macmini:** Apple M6 desktop (mains power; macOS arm64; 2 Super, 4 Performance, 6 Efficiency
+  cores; 24 GB), Scotch 7.0.14 (`libscotch.7.0.14.dylib` verified via `DYLD_PRINT_LIBRARIES=1`).
+  Run after build load settled (background OS daemons and the Kathleen SSH poll active; 1-minute
+  load average 1.99 before and 1.95 after); IQRs 0.10–5.1 ms (≤ 4.1% of median).
 - **kathleen:** one whole Kathleen node (Intel Xeon Gold 6248 @ 2.50 GHz, Cascade Lake, x86-64;
   Slurm job 689752, QoS `singlenode`, queue wait 2 s, run time 255 s), bound to socket 0 and its
-  memory with `numactl --physcpubind=0-19 --membind=0` (ADR-0020); Scotch 7.0.14 from
-  `scripts/hpc/build-partition-libs.sh`. IQRs 0.06–51.0 ms (≤ 3.0% of median).
+  memory with `numactl --physcpubind=0-19 --membind=0` (ADR-0020; up to 20 cores available to
+  threaded Scotch); Scotch 7.0.14 from `scripts/hpc/build-partition-libs.sh`. IQRs 0.06–51.0 ms
+  (≤ 3.0% of median).
 
 ## Observations
 
@@ -41,16 +44,17 @@ deterministic context, vendored METIS 5.2.1 from `metis-sys 0.3.2`):
   `tetrahedra n=56` at 4 parts and beating Metis on 5 of 6 cases on `macmini` and 4 of 6 on
   `kathleen`. It produces identical edge cuts and imbalances across Apple M6 (arm64) and Xeon
   Gold 6248 (x86-64) on all 6 cases, whereas `Metis` differs on all 6 and `Scotch` at 64 parts.
-- **Speed:** on `macmini`, `Multilevel` takes 0.32–0.86 s on `tetrahedra n=56` (1.84–2.10×
-  Scotch, 2.16–4.76× Metis) and 0.060–0.195 s on `hex/prism/pyramid n=41` (0.75× and 0.82× Scotch
-  at 4 and 8 parts, 1.60× at 64; 2.01–4.10× Metis). On `kathleen`, it takes 1.19–2.72 s on
+- **Speed:** comparing sequential `Multilevel` against sequential `Metis` and threaded `Scotch`:
+  on `macmini`, `Multilevel` takes 0.32–0.86 s on `tetrahedra n=56` (1.84–2.10× Scotch,
+  2.16–4.76× Metis) and 0.060–0.195 s on `hex/prism/pyramid n=41` (0.75× and 0.82× Scotch at 4
+  and 8 parts, 1.60× at 64; 2.01–4.10× Metis). On `kathleen`, it takes 1.19–2.72 s on
   `tetrahedra n=56` (2.47–2.89× Scotch, 2.64–5.12× Metis) and 0.19–0.52 s on
   `hex/prism/pyramid n=41` (1.16–1.81× Scotch, 2.19–4.05× Metis).
 - **`DistGraph` wrapper overhead:** with identical `gather_graph`-scaled inputs and verified
-  bitwise-equal outputs, `DistGraph` validation, weight scaling and conversion add 17–20 ms
-  (1.9%–5.9%) on `macmini` and 101–142 ms (4.0%–8.8%) on `kathleen` for `tetrahedra n=56`, and
-  5.0–5.9 ms (2.8%–8.4%) on `macmini` and 23–32 ms (6.1%–14.3%) on `kathleen` for
-  `hex/prism/pyramid n=41`.
+  bitwise-equal outputs, the net extra cost of `Partitioner::partition` over `partition_graph`
+  (differences of medians from sequential loops; both paths validate) is 17–20 ms (1.9%–5.9%) on
+  `macmini` and 101–142 ms (4.0%–8.8%) on `kathleen` for `tetrahedra n=56`, and 5.0–5.9 ms
+  (2.8%–8.4%) on `macmini` and 23–32 ms (6.1%–14.3%) on `kathleen` for `hex/prism/pyramid n=41`.
 
 ## M19 records
 
