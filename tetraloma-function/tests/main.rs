@@ -9,6 +9,7 @@ use tetraloma_testing::{HostMesh, reference};
 
 mod dofmap;
 mod eval;
+mod eval_parallel;
 mod integrate;
 mod parallel;
 mod policy;
