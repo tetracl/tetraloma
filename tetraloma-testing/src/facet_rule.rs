@@ -7,10 +7,14 @@
 use cubecl::prelude::Client;
 use tetraloma::{
     Cell3, Comm, CommExt, ConnKey, Connectivity, D2, D3, DeviceGrid, Dim, EmbeddedIn,
-    FacetQuadRule, GhostMode, QuadratureType, Real, TopoDim, physical_points_block,
+    FacetPointSet, FacetQuadRule, GhostMode, Mesh, NodeFamily, QuadratureType, Real, TopoDim,
+    physical_points_block,
 };
 use tetraloma_dims::CellType;
-use tetraloma_refcell::{num_sub_entities, quadrature_rule, rule_permutation, sub_entities};
+use tetraloma_refcell::{
+    lagrange_points, num_sub_entities, permute_vertices, quadrature_rule, rule_permutation,
+    sub_entities, tdim,
+};
 
 use crate::{HostMesh, TOL_F32, TOL_F64, supports};
 
@@ -76,12 +80,37 @@ fn collect_syms(cur: &mut [usize], i: usize, edges: &[(usize, usize)], out: &mut
     }
 }
 
-/// Randomises origin ids and permutes each P1 cell's local vertex order by a cell symmetry.
+fn block_node_symmetries(cell: CellType, degree: u32, family: NodeFamily) -> Vec<Vec<usize>> {
+    let v_syms = cell_symmetries(cell);
+    if degree == 1 {
+        return v_syms;
+    }
+    let pts = lagrange_points(cell, degree, family).expect("lagrange_points");
+    let td = tdim(cell);
+    let rows: Vec<&[f64]> = pts.chunks_exact(td).collect();
+    v_syms
+        .into_iter()
+        .map(|vp| {
+            let mapped = permute_vertices(cell, &vp, &pts).expect("permute_vertices");
+            mapped
+                .chunks_exact(td)
+                .map(|m| {
+                    rows.iter()
+                        .position(|q| q.iter().zip(m).all(|(a, b)| (a - b).abs() < 1e-12))
+                        .expect("Lagrange node set invariant under cell symmetry")
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Randomises origin ids and permutes each cell's local vertex (and higher-order node) order by a
+/// combinatorial cell symmetry, preserving geometry at any degree `p >= 1`.
 pub fn with_permuted_vertices(mesh: &HostMesh, mut s: u64) -> HostMesh {
     let mut out = mesh.with_shuffled_ids(s);
     for block in &mut out.blocks {
-        assert_eq!(block.degree, 1, "expected P1 block");
-        let (syms, nv) = (cell_symmetries(block.cell), block.nodes_per_cell());
+        let syms = block_node_symmetries(block.cell, block.degree, block.family);
+        let nv = block.nodes_per_cell();
         let mut orig = vec![0u32; nv];
         for row in block.cells.chunks_exact_mut(nv) {
             orig.copy_from_slice(row);
@@ -99,11 +128,11 @@ pub fn with_permuted_vertices(mesh: &HostMesh, mut s: u64) -> HostMesh {
     out
 }
 
-/// Exact number of interior facets (facets shared by two cells) in a P1 `HostMesh`.
-fn expected_interior_facets(host: &HostMesh, td: usize) -> u64 {
+/// Exact number of interior facets (facets shared by two cells) in a `HostMesh` of any degree
+/// `p >= 1` (vertex nodes occupy slots `0..num_vertices` in A.5 order).
+pub(crate) fn expected_interior_facets(host: &HostMesh, td: usize) -> u64 {
     let mut counts: std::collections::HashMap<Vec<u32>, usize> = std::collections::HashMap::new();
     for block in &host.blocks {
-        assert_eq!(block.degree, 1, "expected P1 block");
         let nv = block.nodes_per_cell();
         let facets = sub_entities(block.cell, td - 1);
         for row in block.cells.chunks_exact(nv) {
@@ -115,6 +144,129 @@ fn expected_interior_facets(host: &HostMesh, td: usize) -> u64 {
         }
     }
     counts.values().filter(|&&c| c == 2).count() as u64
+}
+
+/// One incident cell of a matched interior facet.
+pub(crate) struct FacetSide<'a, F: Real, TD: TopoDim> {
+    pub block: usize,
+    pub cell: usize,
+    pub cell_type: CellType,
+    pub local_facet: usize,
+    pub fps: &'a FacetPointSet<F, TD>,
+    pub offset: usize,
+    pub perm: Vec<u32>,
+}
+
+/// Cached host copies of facet downward/upward connectivity and cell orientation words for
+/// iterating owned interior facets and matching symmetric facet quadrature points.
+pub(crate) struct FacetTopology {
+    down: Vec<(usize, Vec<u32>)>,
+    up_off: Vec<u32>,
+    up_idx: Vec<u32>,
+    perms: Vec<Vec<u32>>,
+    starts: Vec<usize>,
+}
+
+impl FacetTopology {
+    pub(crate) fn of<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
+        mesh: &Mesh<F, TD, GD, C>,
+    ) -> Self {
+        let (d, f) = (TD::N as u8, (TD::N - 1) as u8);
+        let Connectivity::Downward(dr) = mesh.connectivity(ConnKey { from: d, to: f }).unwrap()
+        else {
+            unreachable!()
+        };
+        let down = dr
+            .iter()
+            .map(|s| (s.stride as usize, s.data.to_host().unwrap()))
+            .collect();
+        let Connectivity::Upward(uc) = mesh.connectivity(ConnKey { from: f, to: d }).unwrap()
+        else {
+            unreachable!()
+        };
+        let cbs = mesh.cell_blocks();
+        let perms = (0..cbs.len())
+            .map(|b| mesh.permutation_info(b).unwrap().to_host().unwrap())
+            .collect();
+        let starts = core::iter::once(0)
+            .chain(cbs.iter().scan(0, |acc, cb| {
+                *acc += cb.index_map.num_local();
+                Some(*acc)
+            }))
+            .collect();
+        Self {
+            down,
+            up_off: uc.offsets.to_host().unwrap(),
+            up_idx: uc.indices.to_host().unwrap(),
+            perms,
+            starts,
+        }
+    }
+
+    /// Visits every owned interior facet (`row.len() == 2`), asserting manifold incidence
+    /// (`row.len() == 1 || row.len() == 2`) and matching facet point counts (`nq`), and returns
+    /// the local count of owned interior facets.
+    pub(crate) fn for_each_owned_interior<F, TD, GD, C>(
+        &self,
+        mesh: &Mesh<F, TD, GD, C>,
+        name: &str,
+        frule: &FacetQuadRule<F, TD>,
+        degree: u32,
+        mut visit: impl FnMut(usize, usize, FacetSide<'_, F, TD>, FacetSide<'_, F, TD>),
+    ) -> u64
+    where
+        F: Real,
+        TD: TopoDim + EmbeddedIn<GD>,
+        GD: Dim,
+        C: Comm,
+    {
+        let (td, cbs) = (TD::N, mesh.cell_blocks());
+        let mut owned_interior = 0u64;
+        for eb in mesh.entity_blocks(td - 1).unwrap() {
+            let rrule = quadrature_rule(eb.cell, degree, QuadratureType::Default).unwrap();
+            let nq = rrule.weights.len();
+            for f_local in 0..eb.index_map.num_owned() {
+                let f_flat = eb.offset as usize + f_local;
+                let row =
+                    &self.up_idx[self.up_off[f_flat] as usize..self.up_off[f_flat + 1] as usize];
+                assert!(row.len() == 1 || row.len() == 2, "{name}: facet {f_flat}");
+                if row.len() != 2 {
+                    continue;
+                }
+                owned_interior += 1;
+                let side = |cf: usize| {
+                    let b = self.starts.partition_point(|&s| s <= cf) - 1;
+                    let c = cf - self.starts[b];
+                    let (st, ref data) = self.down[b];
+                    let lf = data[c * st..(c + 1) * st]
+                        .iter()
+                        .position(|&x| x as usize == f_flat)
+                        .unwrap();
+                    let ct: CellType = cbs[b].cell.into();
+                    let bits = if td == 2 {
+                        (self.perms[b][c] >> lf) & 1
+                    } else {
+                        (self.perms[b][c] >> (num_sub_entities(ct, 1) + 3 * lf)) & 0b111
+                    };
+                    let perm = rule_permutation(eb.cell, &rrule, bits).unwrap();
+                    let fps = frule.get(cbs[b].cell).unwrap();
+                    let offset = fps.facet_offsets()[lf];
+                    assert_eq!((fps.facet_offsets()[lf + 1] - offset, perm.len()), (nq, nq));
+                    FacetSide {
+                        block: b,
+                        cell: c,
+                        cell_type: ct,
+                        local_facet: lf,
+                        fps,
+                        offset,
+                        perm,
+                    }
+                };
+                visit(f_flat, nq, side(row[0] as usize), side(row[1] as usize));
+            }
+        }
+        owned_interior
+    }
 }
 
 fn check_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
@@ -139,29 +291,8 @@ fn check_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
     mesh.create_entities(td - 1).unwrap();
     mesh.create_connectivity(td - 1, td).unwrap();
 
-    let (d, f) = (td as u8, (td - 1) as u8);
-    let down: Vec<_> = match mesh.connectivity(ConnKey { from: d, to: f }).unwrap() {
-        Connectivity::Downward(dr) => dr
-            .iter()
-            .map(|s| (s.stride as usize, s.data.to_host().unwrap()))
-            .collect(),
-        _ => unreachable!(),
-    };
-    let (up_off, up_idx) = match mesh.connectivity(ConnKey { from: f, to: d }).unwrap() {
-        Connectivity::Upward(uc) => (uc.offsets.to_host().unwrap(), uc.indices.to_host().unwrap()),
-        _ => unreachable!(),
-    };
-
+    let topo = FacetTopology::of(&mesh);
     let cbs = mesh.cell_blocks();
-    let perms: Vec<_> = (0..cbs.len())
-        .map(|b| mesh.permutation_info(b).unwrap().to_host().unwrap())
-        .collect();
-    let starts: Vec<usize> = core::iter::once(0)
-        .chain(cbs.iter().scan(0, |acc, cb| {
-            *acc += cb.index_map.num_local();
-            Some(*acc)
-        }))
-        .collect();
     let cell_types: Vec<TD::Cell> = cbs.iter().map(|b| b.cell).collect();
 
     for degree in [3u32, 5] {
@@ -178,45 +309,12 @@ fn check_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
             })
             .collect();
 
-        let mut owned_interior = 0u64;
-        for eb in mesh.entity_blocks(td - 1).unwrap() {
-            let rrule = quadrature_rule(eb.cell, degree, QuadratureType::Default).unwrap();
-            let nq = rrule.weights.len();
-            for f_local in 0..eb.index_map.num_owned() {
-                let f_flat = eb.offset as usize + f_local;
-                let row = &up_idx[up_off[f_flat] as usize..up_off[f_flat + 1] as usize];
-                assert!(row.len() == 1 || row.len() == 2, "{name}: facet {f_flat}");
-                if row.len() != 2 {
-                    continue;
-                }
-                owned_interior += 1;
-                let side = |cf: usize| {
-                    let b = starts.partition_point(|&s| s <= cf) - 1;
-                    let c = cf - starts[b];
-                    let (st, ref data) = down[b];
-                    let lf = data[c * st..(c + 1) * st]
-                        .iter()
-                        .position(|&x| x as usize == f_flat)
-                        .unwrap();
-                    let ct: CellType = cbs[b].cell.into();
-                    let bits = if td == 2 {
-                        (perms[b][c] >> lf) & 1
-                    } else {
-                        (perms[b][c] >> (num_sub_entities(ct, 1) + 3 * lf)) & 0b111
-                    };
-                    let perm = rule_permutation(eb.cell, &rrule, bits).unwrap();
-                    let fps = frule.get(cbs[b].cell).unwrap();
-                    let s = fps.facet_offsets()[lf];
-                    assert_eq!((fps.facet_offsets()[lf + 1] - s, perm.len()), (nq, nq));
-                    (b, c, fps.points().len(), s, perm)
-                };
-                let (b0, c0, n0, s0, p0) = side(row[0] as usize);
-                let (b1, c1, n1, s1, p1) = side(row[1] as usize);
+        let owned_interior =
+            topo.for_each_owned_interior(&mesh, name, &frule, degree, |f_flat, nq, s0, s1| {
+                let (n0, n1) = (s0.fps.points().len(), s1.fps.points().len());
                 for q in 0..nq {
-                    let (x0, x1) = (
-                        phys[b0][c0 * n0 + s0 + p0[q] as usize],
-                        phys[b1][c1 * n1 + s1 + p1[q] as usize],
-                    );
+                    let x0 = phys[s0.block][s0.cell * n0 + s0.offset + s0.perm[q] as usize];
+                    let x1 = phys[s1.block][s1.cell * n1 + s1.offset + s1.perm[q] as usize];
                     for (g, (&a, &b)) in x0.as_ref().iter().zip(x1.as_ref()).enumerate() {
                         let d = (a.widen() - b.widen()).abs();
                         assert!(
@@ -225,8 +323,7 @@ fn check_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
                         );
                     }
                 }
-            }
-        }
+            });
         let expected_interior = expected_interior_facets(host, td);
         assert!(expected_interior > 0, "{name}: mesh has no interior facets");
         assert_eq!(
@@ -280,6 +377,42 @@ mod tests {
             s.sort();
             s.dedup();
             assert_eq!(s.len(), n, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn high_order_vertex_permutation_preserves_curved_geometry() {
+        use super::{expected_interior_facets, with_permuted_vertices};
+        use crate::{mixed_surface, sphere, supports, test_client};
+        use tetraloma::{Cell2, D2, D3, DeviceGrid, QuadRule, QuadratureType, measure_block};
+        let client = test_client();
+        for (h, seed, want_edges) in [(sphere(0, 2), 109, 30), (mixed_surface(1, 2), 107, 56)] {
+            let p = with_permuted_vertices(&h, seed);
+            assert_eq!(expected_interior_facets(&h, 2), want_edges);
+            assert_eq!(expected_interior_facets(&p, 2), want_edges);
+            macro_rules! check_area {
+                ($f:ty, $tol:expr) => {{
+                    let m0 = h.build::<$f, D2, D3>(&client).unwrap();
+                    let m1 = p.build::<$f, D2, D3>(&client).unwrap();
+                    let cells = [Cell2::Triangle, Cell2::Quadrilateral];
+                    let r = QuadRule::<$f, D2>::new(&client, &cells, 6, QuadratureType::Default)
+                        .unwrap();
+                    let area = |m: &tetraloma::Mesh<$f, D2, D3>| -> f64 {
+                        (0..m.cell_blocks().len())
+                            .map(|b| {
+                                measure_block(m, b, r.get(m.cell_blocks()[b].cell).unwrap())
+                                    .unwrap()
+                            })
+                            .sum()
+                    };
+                    let (a0, a1) = (area(&m0), area(&m1));
+                    assert!((a0 - a1).abs() <= $tol * a0, "{a0} vs {a1}");
+                }};
+            }
+            check_area!(f32, 1e-5);
+            if supports::<f64>(&client) {
+                check_area!(f64, 1e-12);
+            }
         }
     }
 }
