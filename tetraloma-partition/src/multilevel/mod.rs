@@ -1,5 +1,11 @@
 //! Built-in host multilevel recursive bisection partitioner (`Multilevel`).
 
+// Used by bisect/refine in M19.T3b and Multilevel in M19.T4.
+#[cfg_attr(not(test), allow(dead_code))]
+mod coarsen;
+#[cfg_attr(not(test), allow(dead_code))]
+mod rng;
+
 use tetraloma_comm::CommDyn;
 
 use crate::{DistGraph, Graph, Partitioner, Result};
