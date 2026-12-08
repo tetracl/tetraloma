@@ -180,6 +180,7 @@ fn contract(g: &Graph, matching: Matching) -> CoarseLevel {
 
 /// Performs one heavy-edge matching and `O(n + m)` contraction step unconditionally (without
 /// applying the stopping rule).
+#[cfg(test)]
 pub(super) fn match_and_contract(g: &Graph, total_w: u64, rng: &mut SplitMix64) -> CoarseLevel {
     contract(g, heavy_edge_matching(g, total_w, rng))
 }

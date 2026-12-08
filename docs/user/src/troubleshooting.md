@@ -231,8 +231,8 @@ Scotch 7.0.14 ([Partitioners](features.md#partitioners)).
 MPI counts and displacements are 32-bit signed integers. When one MPI message would hold more
 than `i32::MAX` elements, `GridError::MessageTooLarge` reports it instead of letting MPI fail.
 Spread the mesh over more ranks, so that each rank sends and receives less. A rank-0 partitioner
-(`Metis`, `Scotch`) gathers the whole dual graph on rank 0 and can meet this limit on its own;
-use `PtScotch` or `ParMetis` for very large meshes.
+(`Multilevel`, `Metis`, `Scotch`) gathers the whole dual graph on rank 0 and can meet this limit on
+its own; use `PtScotch` or `ParMetis` for very large meshes.
 
 ## Numerical problems
 

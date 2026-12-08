@@ -1,11 +1,8 @@
 // Design: "Multilevel partitioning on the host", section 33, Listing G1; ADR-0086.
 //! Built-in host multilevel recursive bisection partitioner (`Multilevel`).
 
-#[cfg_attr(not(test), allow(dead_code))]
 mod bisect;
-#[cfg_attr(not(test), allow(dead_code))]
 mod coarsen;
-#[cfg_attr(not(test), allow(dead_code))]
 mod refine;
 mod rng;
 
@@ -40,6 +37,24 @@ pub(super) fn edge_weight(g: &Graph, idx: usize) -> u32 {
 /// cells. For standalone single-process graphs, [`partition_graph`](Multilevel::partition_graph)
 /// partitions a [`Graph`] directly without a communicator. See [Distributed meshes] and
 /// [Cargo features].
+///
+/// # Errors
+///
+/// [`Partitioner::partition`] checks the distributed graph on every rank before gathering:
+///
+/// - [`PartitionError::LengthMismatch`] for `nparts == 0` (`expected: 1, found: 0`), for
+///   inconsistent arrays, or for a `vtxdist` that disagrees with the ranks' vertex counts;
+/// - [`PartitionError::IndexOutOfRange`] for a neighbour outside `0..num_vertices`;
+/// - [`PartitionError::PartitionerFailed`] (`name: "multilevel"`) with `code: -2` for a
+///   self-loop, and `code: -3` for a missing reverse edge or mismatched parallel-edge
+///   multiplicity;
+/// - [`PartitionError::TooLarge`] for a negative `i64` vertex weight, or for `nparts`, vertex
+///   count, or edge count exceeding `i32::MAX`;
+/// - [`PartitionError::MessageTooLarge`] if the reverse-edge check or the rank-0 gather would
+///   send a rank more than `i32::MAX` values.
+///
+/// Errors are agreed over the ranks: ranks without a local error return
+/// [`PartitionError::RemoteFailure`] with the lowest failing rank.
 ///
 /// # Example
 ///
@@ -412,5 +427,52 @@ mod tests {
             ml.partition_graph(&path3, i32::MAX as usize + 1),
             Err(PartitionError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn induce_subgraphs_preserves_order_and_edge_weights() {
+        let mut rng = rng::SplitMix64::new(77);
+        let g = random_test_graph(40, 5, true, true, true, &mut rng);
+        g.validate().unwrap();
+        let gids: Vec<u32> = (100..140).collect();
+        let side: Vec<u8> = (0..40).map(|_| rng.below(2) as u8).collect();
+        let [sub0, sub1] = induce_subgraphs(&g, &gids, &side, [true, true]);
+        let (g0, ids0) = sub0.expect("side 0 built");
+        let (g1, ids1) = sub1.expect("side 1 built");
+
+        for (s, (sub, ids)) in [(0_u8, (&g0, &ids0)), (1_u8, (&g1, &ids1))] {
+            sub.validate().unwrap();
+            let kept: Vec<usize> = (0..40).filter(|&u| side[u] == s).collect();
+            let want_ids: Vec<u32> = kept.iter().map(|&u| gids[u]).collect();
+            assert_eq!(ids, &want_ids);
+            let src_vw = g.vwgt.as_ref().unwrap();
+            let want_vw: Vec<u32> = kept.iter().map(|&u| src_vw[u]).collect();
+            assert_eq!(sub.vwgt.as_deref(), Some(want_vw.as_slice()));
+            let mut pos = [u32::MAX; 40];
+            for (local, &u) in kept.iter().enumerate() {
+                pos[u] = local as u32;
+            }
+            let src_ew = g.adjwgt.as_ref().unwrap();
+            let sub_ew = sub.adjwgt.as_ref().unwrap();
+            for (local, &u) in kept.iter().enumerate() {
+                let (lo, hi) = (g.xadj[u] as usize, g.xadj[u + 1] as usize);
+                let want_row: Vec<(u32, u32)> = (lo..hi)
+                    .filter(|&i| side[g.adjncy[i] as usize] == s)
+                    .map(|i| (pos[g.adjncy[i] as usize], src_ew[i]))
+                    .collect();
+                let (slo, shi) = (sub.xadj[local] as usize, sub.xadj[local + 1] as usize);
+                let got_row: Vec<(u32, u32)> =
+                    (slo..shi).map(|i| (sub.adjncy[i], sub_ew[i])).collect();
+                assert_eq!(got_row, want_row);
+            }
+        }
+
+        // Requesting only one side skips the other.
+        let [only0, none1] = induce_subgraphs(&g, &gids, &side, [true, false]);
+        assert_eq!(only0, Some((g0, ids0)));
+        assert!(none1.is_none());
+        let [none0, only1] = induce_subgraphs(&g, &gids, &side, [false, true]);
+        assert!(none0.is_none());
+        assert_eq!(only1, Some((g1, ids1)));
     }
 }

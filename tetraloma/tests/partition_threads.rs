@@ -603,8 +603,9 @@ fn multilevel_build_on_matches_serial_entity_counts() {
 
     for nranks in 1..=4 {
         ThreadComm::run(nranks, |comm| {
+            let rank = comm.rank();
             let client = tetraloma_testing::test_client();
-            let chunk = h.chunk(comm.rank(), comm.size());
+            let chunk = h.chunk(rank, comm.size());
             let mut mesh = chunk
                 .builder::<f32, D3, D3>(&client)
                 .unwrap()
@@ -620,6 +621,14 @@ fn multilevel_build_on_matches_serial_entity_counts() {
                 serial_counts,
                 "entity counts on {nranks} ranks"
             );
+            if nranks >= 2 {
+                let owned_cells: usize = mesh
+                    .cell_blocks()
+                    .iter()
+                    .map(|b| b.index_map.num_owned())
+                    .sum();
+                assert!(owned_cells > 0, "rank {rank} owns no cells");
+            }
             let measure = mesh.measure(2).unwrap();
             assert!(
                 (measure - serial_measure).abs() < 1e-5,

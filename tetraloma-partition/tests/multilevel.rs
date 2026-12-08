@@ -333,6 +333,16 @@ fn multilevel_partitions_ring_and_agrees_on_errors_across_thread_ranks() {
         let serial_g = ring(total);
         for nparts in 1..=4 {
             let expected = ml.partition(&Serial, &serial_g, nparts).unwrap();
+            assert!(expected.iter().all(|&p| (0..nparts as i32).contains(&p)));
+            let mut counts = vec![0_usize; nparts];
+            for &p in &expected {
+                counts[p as usize] += 1;
+            }
+            let max_c = *counts.iter().max().unwrap();
+            assert!(
+                max_c * nparts * 100 <= 115 * total,
+                "total={total}, nparts={nparts}: imbalanced counts {counts:?}"
+            );
             for nranks in 1..=4 {
                 let per_rank = ThreadComm::run(nranks, |comm| {
                     let local = split_dist(&serial_g, comm.rank(), comm.size());
