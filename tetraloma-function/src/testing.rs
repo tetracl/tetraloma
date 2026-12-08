@@ -11,19 +11,17 @@ pub use tetraloma_geometry::policy::{Strategy, StrategyOverride};
 ///
 /// Not part of the stable API.
 pub fn with_strategy<R>(
-    _family: FunctionStrategyFamily,
-    _s: StrategyOverride,
-    _f: impl FnOnce() -> R,
+    family: FunctionStrategyFamily,
+    s: StrategyOverride,
+    f: impl FnOnce() -> R,
 ) -> R {
-    unimplemented!("pending M15.T1a")
+    crate::policy::hook::with(family, s, f)
 }
 
 /// Runs `f` and returns, with its result, the `(family, strategy)` of every function-kernel
 /// launch inside `f` on this thread, in order.
 ///
 /// Not part of the stable API.
-pub fn record_strategies<R>(
-    _f: impl FnOnce() -> R,
-) -> (R, Vec<(FunctionStrategyFamily, Strategy)>) {
-    unimplemented!("pending M15.T1a")
+pub fn record_strategies<R>(f: impl FnOnce() -> R) -> (R, Vec<(FunctionStrategyFamily, Strategy)>) {
+    crate::policy::hook::recording(f)
 }

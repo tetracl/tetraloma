@@ -22,7 +22,6 @@ const ALL_CELLS: [CellType; 7] = [
 /// (`DofTransform` on `Tetrahedron` only; the rest on all seven cells), with ascending ranges
 /// starting at 1, distinct adjacent strategies, and non-`direct` open-ended tails.
 #[test]
-#[ignore = "pending M15.T1a"]
 fn function_degree_policy_has_four_sets() {
     let text = include_str!("../degree-policy.toml");
     let expected_names = [

@@ -32,6 +32,7 @@
 - [Finite elements](fem/elements.md)
 - [DOF transformations](fem/dof-transformations.md)
 - [Function spaces](fem/function-spaces.md)
+- [Evaluating grid functions](fem/evaluation.md)
 
 # Tutorials
 

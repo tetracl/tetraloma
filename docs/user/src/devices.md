@@ -286,7 +286,7 @@ profile, but the host code of tetraloma and CubeCL is much slower in a debug bui
 
 tetraloma chooses vector widths, tile widths and kernel strategies from built-in policies, which
 were measured on CPUs and GPUs of several vendors. The defaults are good on every platform tested,
-so you need not change them. To experiment, three environment variables override the policies.
+so you need not change them. To experiment, four environment variables override the policies.
 Each is read once, when tetraloma first needs it, and an invalid value stops the program with a
 panic that names the valid ones.
 
@@ -295,6 +295,7 @@ panic that names the valid ones.
 | `TETRALOMA_VECTOR_SIZE` | `policy`, `scalar`, `widest`, or a power of two from 1 to 16 | the number of SIMD lanes of every vectorised kernel |
 | `TETRALOMA_QUAD_TILE` | 1, 2, 4, 8 or 16 | how many cells are interleaved in fields at quadrature points |
 | `TETRALOMA_GEOM_STRATEGY` | `policy`, `direct`, `loops`, `sumfact`, `shared`, `cooperative`, or a list such as `Jacobian=sumfact,Points=loops` | the strategy of the geometric-factor kernels |
+| `TETRALOMA_FUNCTION_STRATEGY` | `policy`, `direct`, `loops`, `sumfact`, `shared`, `cooperative`, or a list such as `FunctionEval=shared,DofTransform=loops` | the strategy of the function-space kernel families |
 
 The vector size is capped by what the device and the data allow, so a large value is safe. A
 strategy that does not apply to a cell type, degree or rule falls back to `loops`. These settings are
@@ -312,7 +313,9 @@ The six function-space kernel families of
 [`KernelKind`](api/tetraloma_device/enum.KernelKind.html) (`FunctionGather`, `DofTransform`,
 `FunctionEval`, `FunctionEvalComplex`, `FunctionAccumulate` and `Interpolate`) default to vector
 size 1 (and 16 KiB blocks across all threads on the CPU runtime) until their built-in policy
-entries are measured, and `TETRALOMA_VECTOR_SIZE` overrides them like any other vectorised family.
+entries are measured; `TETRALOMA_VECTOR_SIZE` overrides their vector width and
+`TETRALOMA_FUNCTION_STRATEGY` overrides their evaluation strategy like `TETRALOMA_GEOM_STRATEGY`
+does for the geometric-factor kernels.
 
 Other choices are yours to make in the program: the polynomial degree of quadrature rules, and,
 for distributed meshes, the partitioner and the cell ordering ([Distributed
