@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -245,7 +245,7 @@ fn measure_one(
 
 fn cpu_model() -> String {
     #[cfg(target_os = "macos")]
-    if let Ok(out) = Command::new("sysctl")
+    if let Ok(out) = std::process::Command::new("sysctl")
         .args(["-n", "machdep.cpu.brand_string"])
         .output()
         && out.status.success()

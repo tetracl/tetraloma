@@ -43,7 +43,6 @@ fn read_file(rel: &str) -> String {
 }
 
 #[test]
-#[ignore = "pending M19.T5"]
 fn partition_report_covers_m7_graphs_and_targets() {
     let report = read_file("docs/perf/partition.md");
     let start = report.find(BEGIN_MARKER).expect("missing M19 BEGIN marker");
