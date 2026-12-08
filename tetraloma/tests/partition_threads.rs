@@ -414,7 +414,6 @@ fn m7_multilevel_cache() -> &'static [M7MultilevelEntry; 2] {
 
 /// M19 A1: weighted imbalance <= 5% on M7's two graphs at 4, 8 and 64 parts.
 #[test]
-#[ignore = "pending M19.T4"]
 fn multilevel_imbalance_on_m7_graphs() {
     for entry in m7_multilevel_cache() {
         for (nparts, parts) in M7_NPARTS.into_iter().zip(&entry.seed0_parts) {
@@ -437,7 +436,6 @@ fn multilevel_imbalance_on_m7_graphs() {
 /// M19 A2: edge cut <= 1.25 * Scotch (seed 0) on M7's two graphs at 4, 8 and 64 parts.
 #[cfg(feature = "scotch")]
 #[test]
-#[ignore = "pending M19.T4"]
 fn multilevel_edge_cut_within_1_25_of_scotch() {
     use tetraloma_testing::partition::edge_cut;
 
@@ -466,7 +464,6 @@ fn multilevel_edge_cut_within_1_25_of_scotch() {
 /// M19 A3: random 100,000-vertex `DistGraph` instances with unscaled `i64` weight sum > 2^31 - 1
 /// achieve weighted imbalance <= 5% at 8 parts.
 #[test]
-#[ignore = "pending M19.T4"]
 fn multilevel_large_weight_dist_graphs_within_5_percent() {
     for (label, g) in tetraloma_testing::partition::large_weight_dist_graphs() {
         let parts = tetraloma::Multilevel::default()
@@ -490,7 +487,6 @@ fn multilevel_large_weight_dist_graphs_within_5_percent() {
 /// M19 A4: 64 disconnected 16 x 16 grids at 8 parts achieve imbalance <= 5% via both
 /// `partition_graph` and `Partitioner::partition`.
 #[test]
-#[ignore = "pending M19.T4"]
 fn multilevel_disconnected_grids_within_5_percent() {
     let dist = tetraloma_testing::partition::disconnected_grids_64x16x16();
     let host = tetraloma_partition::Graph {
@@ -523,7 +519,6 @@ fn multilevel_disconnected_grids_within_5_percent() {
 /// M19 A5: `Multilevel` returns bitwise identical partitions across two seed-0 runs with an
 /// intervening seed-1 call, on M7's graphs, A3's large-weight graphs and A4's disconnected grids.
 #[test]
-#[ignore = "pending M19.T4"]
 fn multilevel_seed_reproducibility() {
     let s0 = tetraloma::Multilevel::default().seed(0);
     let s1 = tetraloma::Multilevel::default().seed(1);
@@ -564,11 +559,72 @@ fn multilevel_seed_reproducibility() {
 
 /// M19 A7: rank invariance of `Multilevel` on 1–4 ranks of `ThreadComm`.
 #[test]
-#[ignore = "pending M19.T4"]
 fn multilevel_thread_comm_rank_invariance() {
     for nranks in 1..=4 {
         ThreadComm::run(nranks, |comm| {
             tetraloma_testing::partition::multilevel_rank_invariance_check(&comm);
+        });
+    }
+}
+
+/// M19 T4: `MeshBuilder::build_on` with `Multilevel` on 1–4 ranks of `ThreadComm` reproduces the
+/// serial mesh's global entity counts (cells, vertices, edges, faces) and volume.
+#[test]
+fn multilevel_build_on_matches_serial_entity_counts() {
+    use tetraloma::DeviceGrid;
+
+    fn counts<C: Comm>(mesh: &tetraloma::VolumeMesh<f32, C>) -> [i64; 4] {
+        [
+            mesh.cell_blocks()
+                .iter()
+                .map(|b| b.index_map.size_global())
+                .sum(),
+            mesh.vertex_index_map().size_global(),
+            mesh.entity_blocks(1)
+                .unwrap()
+                .iter()
+                .map(|b| b.index_map.size_global())
+                .sum(),
+            mesh.entity_blocks(2)
+                .unwrap()
+                .iter()
+                .map(|b| b.index_map.size_global())
+                .sum(),
+        ]
+    }
+
+    let h = tetraloma_testing::hex_prism_pyramid_box(3, 1);
+    let serial_client = tetraloma_testing::test_client();
+    let mut serial_mesh = h.build::<f32, D3, D3>(&serial_client).unwrap();
+    serial_mesh.create_entities(1).unwrap();
+    serial_mesh.create_entities(2).unwrap();
+    let serial_counts = counts(&serial_mesh);
+    let serial_measure = serial_mesh.measure(2).unwrap();
+
+    for nranks in 1..=4 {
+        ThreadComm::run(nranks, |comm| {
+            let client = tetraloma_testing::test_client();
+            let chunk = h.chunk(comm.rank(), comm.size());
+            let mut mesh = chunk
+                .builder::<f32, D3, D3>(&client)
+                .unwrap()
+                .partitioner(tetraloma::Multilevel::default().seed(0))
+                .ghosts(tetraloma::GhostMode::SharedFacet)
+                .build_on(comm)
+                .unwrap();
+            mesh.create_entities(1).unwrap();
+            mesh.create_entities(2).unwrap();
+
+            assert_eq!(
+                counts(&mesh),
+                serial_counts,
+                "entity counts on {nranks} ranks"
+            );
+            let measure = mesh.measure(2).unwrap();
+            assert!(
+                (measure - serial_measure).abs() < 1e-5,
+                "measure on {nranks} ranks: {measure} vs {serial_measure}"
+            );
         });
     }
 }

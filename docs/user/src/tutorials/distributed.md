@@ -136,18 +136,25 @@ cells in input order, by rank and then by position, so `Block` keeps the input's
 splits it into even pieces. It ignores the edges: it is fast, and it is good when the input is
 already ordered so that neighbouring cells are close in the order. Graph partitioners balance
 the vertex weights across the ranks (targeting 3% imbalance) while keeping the edge cut small,
-which keeps the ghost layers and the halo exchanges small. Each is behind a Cargo feature (see
-[Cargo features](../features.md#partitioners)):
+which keeps the ghost layers and the halo exchanges small:
 
+- [`Multilevel`](../api/tetraloma/struct.Multilevel.html) is built in and needs no Cargo feature or
+  external library (re-exported as `tetraloma::Multilevel`, not in `prelude`, and never chosen as a
+  default unless you pass it). It gathers the graph on rank 0 and runs sequential multilevel
+  recursive bisection using exact integer arithmetic and a single seeded generator, so the same
+  graph, part count and seed give the same partition on every platform; like the other rank-0
+  partitioners, it suits meshes of up to about $10^7$ cells. Its `partition_graph` method also
+  partitions a standalone [`Graph`](../api/tetraloma_partition/struct.Graph.html) on one process.
 - [`Metis`](../api/tetraloma/struct.Metis.html) (feature `metis`) and
   [`Scotch`](../api/tetraloma/struct.Scotch.html) (feature `scotch`) gather the graph on rank 0
   and partition it there, which suits meshes of up to about $10^7$ cells;
 - [`PtScotch`](../api/tetraloma/struct.PtScotch.html) (feature `ptscotch`) and `ParMetis`
   (feature `parmetis`) partition in parallel on the MPI communicator.
 
-The features `metis` and `parmetis` exclude each other. Each external partitioner takes a seed,
-for example `PtScotch::default().seed(7)`, and gives the same partition for the same input, seed
-and number of ranks.
+See [Cargo features](../features.md#partitioners) for the libraries each feature needs. The
+features `metis` and `parmetis` exclude each other. Every graph partitioner takes a seed, for
+example `Multilevel::default().seed(7)` or `PtScotch::default().seed(7)`, and gives the same
+partition for the same input, seed and number of ranks.
 
 The program builds the square with `Block` and with a partitioner of its own:
 

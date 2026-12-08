@@ -13,6 +13,9 @@
 //!
 //! - [`Block`] is built in and needs no library: it splits the cells into contiguous ranges in
 //!   input order and ignores the edges.
+//! - [`Multilevel`] is built in and needs no library: it gathers the graph on rank 0 and runs
+//!   deterministic multilevel recursive bisection there (or partitions a standalone [`Graph`]
+//!   directly).
 //! - `Metis` (feature `metis`) and `Scotch` (feature `scotch`) gather the graph on rank 0 and
 //!   partition it there.
 //! - `PtScotch` (feature `ptscotch`) and `ParMetis` (feature `parmetis`) partition in parallel
@@ -23,12 +26,12 @@
 //! graph, seed and number of ranks. The features `metis` and `parmetis` exclude each other: the
 //! two METIS libraries they link clash at run time.
 //!
-//! You usually reach [`DistGraph`], [`Partitioner`], [`PartitionError`] and the partitioners
-//! through the crate `tetraloma`, which re-exports them, and pass a partitioner to its mesh
-//! builder or Gmsh reader; [`Graph`] is reached through `tetraloma-partition` directly. The crate
-//! is host-only and returns [`PartitionError`] via [`Result`]. The tutorial [Distributed meshes]
-//! shows the partitioners at work, and [Cargo features] says which system libraries each feature
-//! needs.
+//! You usually reach [`DistGraph`], [`Partitioner`], [`PartitionError`], [`Block`], [`Multilevel`]
+//! and the feature-gated partitioners through the crate `tetraloma`, which re-exports them, and
+//! pass a partitioner to its mesh builder or Gmsh reader; [`Graph`] is reached through
+//! `tetraloma-partition` directly. The crate is host-only and returns [`PartitionError`] via
+//! [`Result`]. The tutorial [Distributed meshes] shows the partitioners at work, and
+//! [Cargo features] says which system libraries each feature needs.
 //!
 //! # Example
 //!
@@ -81,7 +84,6 @@ pub use graph::{DistGraph, Partitioner};
 pub use host_graph::Graph;
 #[cfg(feature = "metis")]
 pub use metis::Metis;
-#[doc(hidden)]
 pub use multilevel::Multilevel;
 #[cfg(feature = "parmetis")]
 pub use parmetis::ParMetis;

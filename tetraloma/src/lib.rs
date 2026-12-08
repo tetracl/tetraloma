@@ -68,8 +68,9 @@
 //! # Distributed meshes
 //!
 //! [`MeshBuilder::build_on`] builds a mesh on any communicator: `Mpi` with the feature `mpi`.
-//! It partitions the cells ([`Partitioner`], by default [`Block`]), adds ghost cells
-//! ([`GhostMode`]) and orders the cells ([`CellOrdering`]) ([Distributed meshes]). Index maps
+//! It partitions the cells ([`Partitioner`], by default [`Block`], or the built-in [`Multilevel`]
+//! graph partitioner), adds ghost cells ([`GhostMode`]) and orders the cells ([`CellOrdering`])
+//! ([Distributed meshes]). Index maps
 //! ([`IndexMap`]) number the owned and ghost entries of each rank, and a [`Scatterer`] exchanges
 //! values between ranks ([Halo exchange]). [`local_gpu_index`] gives each rank of a node its own
 //! GPU ([One GPU per MPI rank]).
@@ -154,8 +155,7 @@ pub use tetraloma_parallel::{
 };
 #[cfg(feature = "metis")]
 pub use tetraloma_partition::Metis;
-// Re-exported at the root (not in prelude); unhidden in M19.T4.
-#[doc(hidden)]
+// Re-exported at the root (not in prelude) per design section 18 and ADR-0086.
 pub use tetraloma_partition::Multilevel;
 #[cfg(feature = "parmetis")]
 pub use tetraloma_partition::ParMetis;

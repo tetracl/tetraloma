@@ -473,7 +473,8 @@ See [Ownership and ghosts](concepts/meshes.md#ownership-and-ghosts).
 
 Partitioner
 : The algorithm that decides which rank owns each cell, a type that implements `Partitioner`:
-`Block`, or `Metis`, `Scotch`, `PtScotch` and `ParMetis` behind Cargo features.
+built-in `Block` and `Multilevel`, or `Metis`, `Scotch`, `PtScotch` and `ParMetis` behind Cargo
+features.
 See [Partitioners](tutorials/distributed.md#partitioners).
 
 Permutation bits
@@ -539,8 +540,8 @@ Rank
 See [One GPU per MPI rank](devices.md#one-gpu-per-mpi-rank).
 
 Rank-0 partitioner
-: A partitioner that gathers the whole dual graph on rank 0 and partitions it there: `Metis` and
-`Scotch`. It suits meshes of up to about $10^7$ cells.
+: A partitioner that gathers the whole dual graph on rank 0 and partitions it there: `Multilevel`,
+`Metis` and `Scotch`. It suits meshes of up to about $10^7$ cells.
 See [Partitioners](features.md#partitioners).
 
 Reference cell
@@ -592,8 +593,9 @@ size (`Scatterer`).
 See [Scatterers](tutorials/halo-exchange.md#scatterers).
 
 Seed
-: The number that an external partitioner takes to make its partition reproducible: the same
-input, seed and number of ranks give the same partition.
+: The number that a graph partitioner (`Multilevel`, `Metis`, `Scotch`, `PtScotch`, `ParMetis`)
+takes to make its partition reproducible: the same input, seed and number of ranks give the same
+partition.
 See [Partitioners](tutorials/distributed.md#partitioners).
 
 `Serial`

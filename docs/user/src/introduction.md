@@ -66,8 +66,8 @@ assert!((mesh.measure(1)? - 1.0).abs() < 1e-12);
 - **Many devices.** The CubeCL CPU runtime, CUDA, HIP, Vulkan, Metal and wgpu, chosen at run
   time, in `f32` and `f64`.
 - **Distributed meshes.** Meshes spread over the ranks of an MPI program, with partitioners
-  (a built-in block partitioner, METIS, Scotch, PT-Scotch and ParMETIS), ghost cells and halo
-  exchange ([Distributed meshes](tutorials/distributed.md)).
+  (built-in `Block` and `Multilevel` partitioners needing no external library, plus METIS, Scotch,
+  PT-Scotch and ParMETIS), ghost cells and halo exchange ([Distributed meshes](tutorials/distributed.md)).
 - **Files.** Gmsh MSH 4.1 reading and writing; VTK output as VTU, PVTU and VTKHDF, with Lagrange
   cells for curved geometry.
 - **Reproducible results.** Every kernel gives bitwise identical results from run to run on the
