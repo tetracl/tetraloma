@@ -18,7 +18,8 @@
 //!
 //! [`check_lagrange_continuity`], [`check_n1curl_continuity`] and [`check_rt_continuity`] are
 //! generic over `Comm`: `tetraloma-function/tests/eval_parallel.rs` runs them on
-//! [`ThreadComm`](crate::ThreadComm) (1–4 ranks) and `tetraloma-mpi-tests` runs them on `Mpi`.
+//! [`ThreadComm`](crate::ThreadComm) (1–4 ranks) and `tetraloma-mpi-tests` will run them on
+//! `Mpi` (M15.T3).
 
 use cubecl::prelude::Client;
 use tetraloma::{
@@ -710,8 +711,14 @@ fn facet_jump(
         ContinuityKind::NormalOrConormal => {
             let tau = edge_unit_tangent(ct0, lf0, j0.unwrap(), gd);
             let t3 = [tau[0], tau[1], tau[2]];
-            let nu0 = cross3(surface_oriented_normal(j0.unwrap(), fl0), t3);
-            let nu1 = cross3(surface_oriented_normal(j1.unwrap(), fl1), t3);
+            let n0 = surface_oriented_normal(j0.unwrap(), fl0);
+            let n1 = surface_oriented_normal(j1.unwrap(), fl1);
+            assert!(
+                dot(&n0, &n1) > 0.0,
+                "inconsistent surface orientation across shared edge: n0={n0:?}, n1={n1:?}"
+            );
+            let nu0 = cross3(n0, t3);
+            let nu1 = cross3(n1, t3);
             let (v0, v1) = (dot(u0, &nu0), dot(u1, &nu1));
             (v0.abs().max(v1.abs()), (v0 - v1).abs())
         }
@@ -787,12 +794,13 @@ fn check_continuity_mesh_with<F, TD, GD, C, Eval>(
         } else {
             gd
         };
-        // Unscaled 1e-12 in f64 (A4–A6) and 1e-5 in f32 for p <= 4; §16 element scaling for f32 p > 4.
+        // Unscaled 1e-12 in f64 (A4–A6); §16 function_tolerance_scale in f32 (1.0 for Lagrange at
+        // p <= 4, element scaling at p > 4, times pinv_scale for Piola families; 2026-12-07).
         let elem_scales: Vec<f64> = (0..cbs.len())
             .map(|b| {
-                if size_of::<F>() == 4 && p > 4 {
+                if size_of::<F>() == 4 {
                     let pts = frule.get(cbs[b].cell).unwrap().points().points();
-                    element_tolerance_scale(&sp.dofmap(b).element, pts, Op::Value)
+                    function_tolerance_scale(&sp, b, pts, Op::Value).unwrap()
                 } else {
                     1.0
                 }
@@ -890,6 +898,37 @@ where
         .collect()
 }
 
+#[cfg(test)]
+fn eval_ref_facets<F, TD, GD, C>(
+    u: &GridFunction<'_, Mesh<F, TD, GD, C>, F>,
+    frule: &FacetQuadRule<F, TD>,
+) -> Vec<Vec<f64>>
+where
+    F: Real + FieldScalar<Real = F>,
+    TD: TopoDim + EmbeddedIn<GD>,
+    GD: Dim,
+    C: Comm,
+{
+    let grid = u.space().grid();
+    (0..grid.cell_blocks().len())
+        .map(|b| {
+            let pts = frule
+                .get(grid.cell_blocks()[b].cell)
+                .unwrap()
+                .points()
+                .points();
+            reference_evaluate(u, b, pts, Op::Value).unwrap()
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+enum EvalMode {
+    Device,
+    #[cfg(test)]
+    Reference,
+}
+
 const LAG_SPEC: ContinuitySpec = (
     Family::Lagrange,
     Variant::Nodal(NodeFamily::Equispaced),
@@ -928,19 +967,13 @@ fn run_continuity_family<C: Comm>(
     d2: &[(&str, HostMesh, &[u32])],
     surf: &[(&str, HostMesh, Option<OrientationRule>, &[u32])],
     d3: &[(&str, HostMesh, &[u32])],
+    mode: EvalMode,
 ) {
     macro_rules! run {
-        ($f:ty) => {
+        ($f:ty, $eval:ident) => {
             for (name, h, degs) in d2 {
                 let m = build_facet_mesh::<$f, D2, D2, C>(comm, client, h);
-                check_continuity_mesh_with(
-                    comm,
-                    &m,
-                    (name, h, false),
-                    spec,
-                    degs,
-                    eval_device_facets,
-                );
+                check_continuity_mesh_with(comm, &m, (name, h, false), spec, degs, $eval);
             }
             for (name, h, orient, degs) in surf {
                 let mut m = build_facet_mesh::<$f, D2, D3, C>(comm, client, h);
@@ -948,38 +981,33 @@ fn run_continuity_family<C: Comm>(
                     m.orient(r).unwrap();
                 }
                 let mixed = orient.is_some();
-                check_continuity_mesh_with(
-                    comm,
-                    &m,
-                    (name, h, mixed),
-                    spec,
-                    degs,
-                    eval_device_facets,
-                );
+                check_continuity_mesh_with(comm, &m, (name, h, mixed), spec, degs, $eval);
             }
             for (name, h, degs) in d3 {
                 let m = build_facet_mesh::<$f, D3, D3, C>(comm, client, h);
-                check_continuity_mesh_with(
-                    comm,
-                    &m,
-                    (name, h, false),
-                    spec,
-                    degs,
-                    eval_device_facets,
-                );
+                check_continuity_mesh_with(comm, &m, (name, h, false), spec, degs, $eval);
             }
         };
     }
-    run!(f32);
-    if supports::<f64>(client) {
-        run!(f64);
+    match mode {
+        EvalMode::Device => {
+            run!(f32, eval_device_facets);
+            if supports::<f64>(client) {
+                run!(f64, eval_device_facets);
+            }
+        }
+        #[cfg(test)]
+        EvalMode::Reference => {
+            if supports::<f64>(client) {
+                run!(f64, eval_ref_facets);
+            } else {
+                run!(f32, eval_ref_facets);
+            }
+        }
     }
 }
 
-/// M15 A4: Lagrange value continuity across interior facets on randomly permuted meshes (`p = 1..=6`,
-/// pyramids and `mixed_box` `p = 1..=3`, including curved degree-2 `mixed_surface` and `sphere`),
-/// generic over `Comm` (1–4 ranks).
-pub fn check_lagrange_continuity<C: Comm>(comm: &C, client: &Client) {
+fn run_lagrange_continuity<C: Comm>(comm: &C, client: &Client, mode: EvalMode) {
     let d2 = [
         ("tri_box", sq(Cell2::Triangle, 101), P6),
         ("quad_box", sq(Cell2::Quadrilateral, 103), P6),
@@ -995,13 +1023,10 @@ pub fn check_lagrange_continuity<C: Comm>(comm: &C, client: &Client) {
         ("pyramid_box", cb(Cell3::Pyramid, 137), P3),
         ("mixed_box", pm(mixed_box(2, 1), 139), P3),
     ];
-    run_continuity_family(comm, client, LAG_SPEC, &d2, &surf, &d3);
+    run_continuity_family(comm, client, LAG_SPEC, &d2, &surf, &d3, mode);
 }
 
-/// M15 A5: N1curl tangential continuity across interior facets on randomly permuted meshes
-/// (`p = 1..=6`; curved degree-2 surfaces; tetrahedra `p = 1..=5` exercising dense triangular-face
-/// transforms at `p = 2..=5`), generic over `Comm` (1–4 ranks).
-pub fn check_n1curl_continuity<C: Comm>(comm: &C, client: &Client) {
+fn run_n1curl_continuity<C: Comm>(comm: &C, client: &Client, mode: EvalMode) {
     let d2 = [
         ("tri_box", sq(Cell2::Triangle, 211), P6),
         ("quad_box", sq(Cell2::Quadrilateral, 223), P6),
@@ -1014,14 +1039,10 @@ pub fn check_n1curl_continuity<C: Comm>(comm: &C, client: &Client) {
         ("tet_box", cb(Cell3::Tetrahedron, 233), P5),
         ("hex_box", cb(Cell3::Hexahedron, 239), P6),
     ];
-    run_continuity_family(comm, client, N1C_SPEC, &d2, &surf, &d3);
+    run_continuity_family(comm, client, N1C_SPEC, &d2, &surf, &d3, mode);
 }
 
-/// M15 A6: Raviart–Thomas normal continuity on 2D/3D meshes and oriented in-plane conormal
-/// continuity on randomly permuted 3D surface meshes (flat lifted mixed surface plus curved
-/// degree-2 `mixed_surface` and `sphere`, closing M12 G14, ADR-0087) for `p = 1..=6`, generic over
-/// `Comm` (1–4 ranks).
-pub fn check_rt_continuity<C: Comm>(comm: &C, client: &Client) {
+fn run_rt_continuity<C: Comm>(comm: &C, client: &Client, mode: EvalMode) {
     let d2 = [
         ("tri_box", sq(Cell2::Triangle, 307), P6),
         ("quad_box", sq(Cell2::Quadrilateral, 311), P6),
@@ -1042,7 +1063,29 @@ pub fn check_rt_continuity<C: Comm>(comm: &C, client: &Client) {
         ("tet_box", cb(Cell3::Tetrahedron, 337), P6),
         ("hex_box", cb(Cell3::Hexahedron, 347), P6),
     ];
-    run_continuity_family(comm, client, RT_SPEC, &d2, &surf, &d3);
+    run_continuity_family(comm, client, RT_SPEC, &d2, &surf, &d3, mode);
+}
+
+/// M15 A4: Lagrange value continuity across interior facets on randomly permuted meshes (`p = 1..=6`,
+/// pyramids and `mixed_box` `p = 1..=3`, including curved degree-2 `mixed_surface` and `sphere`),
+/// generic over `Comm` (1–4 ranks).
+pub fn check_lagrange_continuity<C: Comm>(comm: &C, client: &Client) {
+    run_lagrange_continuity(comm, client, EvalMode::Device);
+}
+
+/// M15 A5: N1curl tangential continuity across interior facets on randomly permuted meshes
+/// (`p = 1..=6`; curved degree-2 surfaces; tetrahedra `p = 1..=5` exercising dense triangular-face
+/// transforms at `p = 2..=5`), generic over `Comm` (1–4 ranks).
+pub fn check_n1curl_continuity<C: Comm>(comm: &C, client: &Client) {
+    run_n1curl_continuity(comm, client, EvalMode::Device);
+}
+
+/// M15 A6: Raviart–Thomas normal continuity on 2D/3D meshes and oriented in-plane conormal
+/// continuity on randomly permuted 3D surface meshes (flat lifted mixed surface plus curved
+/// degree-2 `mixed_surface` and `sphere`, closing M12 G14, ADR-0087) for `p = 1..=6`, generic over
+/// `Comm` (1–4 ranks).
+pub fn check_rt_continuity<C: Comm>(comm: &C, client: &Client) {
+    run_rt_continuity(comm, client, EvalMode::Device);
 }
 
 #[cfg(test)]
@@ -1641,140 +1684,92 @@ mod tests {
         run_both(check_tolerance_scales::<f32>, check_tolerance_scales::<f64>);
     }
 
-    fn eval_ref_facets<F, TD, GD, C>(
-        u: &GridFunction<'_, Mesh<F, TD, GD, C>, F>,
-        frule: &FacetQuadRule<F, TD>,
-    ) -> Vec<Vec<f64>>
-    where
-        F: Real + FieldScalar<Real = F>,
-        TD: TopoDim + EmbeddedIn<GD>,
-        GD: Dim,
-        C: Comm,
-    {
-        let grid = u.space().grid();
-        (0..grid.cell_blocks().len())
-            .map(|b| {
-                let pts = frule
-                    .get(grid.cell_blocks()[b].cell)
-                    .unwrap()
-                    .points()
-                    .points();
-                reference_evaluate(u, b, pts, Op::Value).unwrap()
-            })
-            .collect()
-    }
-
-    /// Exercises `check_continuity_mesh_with` via `reference_evaluate` on 2 `ThreadComm` ranks
-    /// across every A4–A6 cell type (including quad/hex 8-orientation faces, prism/pyramid/mixed
-    /// dual facet blocks, curved degree-2 `mixed_surface` and `sphere`, `p = 6` with `f32` §16
-    /// scaling, tetrahedral `dense_transforms` at `p = 2..=5`, and A6's mixed-flag surface seeds).
+    /// Exercises the full A4, A5 and A6 matrices through `reference_evaluate` on 2 `ThreadComm`
+    /// ranks (every cell type, degree, seed, `dense_transforms` assertion, and oriented surface
+    /// conormal / normal-consistency check), plus `f32` §16 `function_tolerance_scale` and 1, 3
+    /// and 4 rank counts.
     #[test]
     fn multi_rank_facet_continuity_harness_matches_reference() {
-        let tri = pm(square_box(Cell2::Triangle, 2, 1), 101);
-        let quad = pm(square_box(Cell2::Quadrilateral, 2, 1), 103);
-        let tet = pm(cube_box(Cell3::Tetrahedron, 1, 1), 233);
-        let hex = pm(cube_box(Cell3::Hexahedron, 2, 1), 127);
-        let prism = pm(cube_box(Cell3::Prism, 2, 1), 131);
-        let pyr = pm(cube_box(Cell3::Pyramid, 2, 1), 137);
-        let mixed = pm(mixed_box(2, 1), 139);
-        let flat = pm(flat_mixed_surface(), 313);
-        let ms = pm(mixed_surface(1, 2), 317);
-        let sph = pm(sphere(0, 2), 331);
-        let away = OrientationRule::AwayFrom([1.5, 1.0, -2.0]);
         crate::ThreadComm::run(2, |comm| {
             let client = test_client();
-            macro_rules! run_all_cells {
-                ($f:ty) => {
-                    let m_tri = build_facet_mesh::<$f, D2, D2, _>(&comm, &client, &tri);
-                    for s in [LAG_SPEC, N1C_SPEC, RT_SPEC] {
-                        let a = ("tri_box", &tri, false);
-                        check_continuity_mesh_with(&comm, &m_tri, a, s, &[1, 6], eval_ref_facets);
-                    }
-                    let m_quad = build_facet_mesh::<$f, D2, D2, _>(&comm, &client, &quad);
-                    for s in [LAG_SPEC, N1C_SPEC, RT_SPEC] {
-                        let a = ("quad_box", &quad, false);
-                        check_continuity_mesh_with(&comm, &m_quad, a, s, &[2], eval_ref_facets);
-                    }
-                    let m_tet = build_facet_mesh::<$f, D3, D3, _>(&comm, &client, &tet);
-                    let a_tet = ("tet_box", &tet, false);
+            run_lagrange_continuity(&comm, &client, EvalMode::Reference);
+            run_n1curl_continuity(&comm, &client, EvalMode::Reference);
+            run_rt_continuity(&comm, &client, EvalMode::Reference);
+            // Also exercise the `f32` `function_tolerance_scale` branch on CPU where `f64` is
+            // supported (on Metal `EvalMode::Reference` already runs in `f32`).
+            if supports::<f64>(&client) {
+                let tri = sq(Cell2::Triangle, 101);
+                let m_tri = build_facet_mesh::<f32, D2, D2, _>(&comm, &client, &tri);
+                for s in [LAG_SPEC, N1C_SPEC, RT_SPEC] {
                     check_continuity_mesh_with(
                         &comm,
-                        &m_tet,
-                        a_tet,
-                        N1C_SPEC,
-                        &[2, 3, 4, 5],
+                        &m_tri,
+                        ("tri_box", &tri, false),
+                        s,
+                        &[1, 6],
                         eval_ref_facets,
                     );
+                }
+                let tet = pm(cube_box(Cell3::Tetrahedron, 1, 1), 233);
+                let m_tet = build_facet_mesh::<f32, D3, D3, _>(&comm, &client, &tet);
+                check_continuity_mesh_with(
+                    &comm,
+                    &m_tet,
+                    ("tet_box", &tet, false),
+                    N1C_SPEC,
+                    &[2, 5],
+                    eval_ref_facets,
+                );
+                let sph = pm(sphere(0, 2), 331);
+                let mut m_sph = build_facet_mesh::<f32, D2, D3, _>(&comm, &client, &sph);
+                m_sph.orient(OrientationRule::Outward).unwrap();
+                check_continuity_mesh_with(
+                    &comm,
+                    &m_sph,
+                    ("sphere", &sph, true),
+                    RT_SPEC,
+                    &[2, 6],
+                    eval_ref_facets,
+                );
+            }
+        });
+        let tri = sq(Cell2::Triangle, 101);
+        let tet = cb(Cell3::Tetrahedron, 233);
+        let sph = pm(sphere(0, 2), 331);
+        for n in [1, 3, 4] {
+            crate::ThreadComm::run(n, |comm| {
+                let client = test_client();
+                let m_tri = build_facet_mesh::<f32, D2, D2, _>(&comm, &client, &tri);
+                for s in [LAG_SPEC, N1C_SPEC, RT_SPEC] {
                     check_continuity_mesh_with(
                         &comm,
-                        &m_tet,
-                        a_tet,
-                        RT_SPEC,
+                        &m_tri,
+                        ("tri_box", &tri, false),
+                        s,
                         &[2],
                         eval_ref_facets,
                     );
-                    let m_hex = build_facet_mesh::<$f, D3, D3, _>(&comm, &client, &hex);
-                    for s in [LAG_SPEC, N1C_SPEC, RT_SPEC] {
-                        let a = ("hex_box", &hex, false);
-                        check_continuity_mesh_with(&comm, &m_hex, a, s, &[2], eval_ref_facets);
-                    }
-                    for (name, h, degs) in [
-                        ("prism_box", &prism, &[2, 6][..]),
-                        ("pyramid_box", &pyr, &[1, 3][..]),
-                        ("mixed_box", &mixed, &[1, 3][..]),
-                    ] {
-                        let m = build_facet_mesh::<$f, D3, D3, _>(&comm, &client, h);
-                        check_continuity_mesh_with(
-                            &comm,
-                            &m,
-                            (name, h, false),
-                            LAG_SPEC,
-                            degs,
-                            eval_ref_facets,
-                        );
-                    }
-                    for (name, h, orient) in [
-                        ("flat_mixed_surface", &flat, away),
-                        ("mixed_surface", &ms, OrientationRule::Outward),
-                        ("sphere", &sph, OrientationRule::Outward),
-                    ] {
-                        let mut m = build_facet_mesh::<$f, D2, D3, _>(&comm, &client, h);
-                        m.orient(orient).unwrap();
-                        for s in [LAG_SPEC, N1C_SPEC, RT_SPEC] {
-                            check_continuity_mesh_with(
-                                &comm,
-                                &m,
-                                (name, h, true),
-                                s,
-                                &[2],
-                                eval_ref_facets,
-                            );
-                        }
-                    }
-                };
-            }
-            // Exercise `f32` `p > 4` scaling and curved surface on every backend, plus the full cell
-            // matrix in `f64` (or `f32` when `f64` is unsupported).
-            if supports::<f64>(&client) {
-                let m_tri32 = build_facet_mesh::<f32, D2, D2, _>(&comm, &client, &tri);
-                for s in [LAG_SPEC, N1C_SPEC, RT_SPEC] {
-                    let a = ("tri_box", &tri, false);
-                    check_continuity_mesh_with(&comm, &m_tri32, a, s, &[1, 6], eval_ref_facets);
                 }
-                let mut m_sph32 = build_facet_mesh::<f32, D2, D3, _>(&comm, &client, &sph);
-                m_sph32.orient(OrientationRule::Outward).unwrap();
+                let m_tet = build_facet_mesh::<f32, D3, D3, _>(&comm, &client, &tet);
                 check_continuity_mesh_with(
                     &comm,
-                    &m_sph32,
+                    &m_tet,
+                    ("tet_box", &tet, false),
+                    N1C_SPEC,
+                    &[2],
+                    eval_ref_facets,
+                );
+                let mut m_sph = build_facet_mesh::<f32, D2, D3, _>(&comm, &client, &sph);
+                m_sph.orient(OrientationRule::Outward).unwrap();
+                check_continuity_mesh_with(
+                    &comm,
+                    &m_sph,
                     ("sphere", &sph, true),
                     RT_SPEC,
                     &[2],
                     eval_ref_facets,
                 );
-                run_all_cells!(f64);
-            } else {
-                run_all_cells!(f32);
-            }
-        });
+            });
+        }
     }
 }

@@ -388,6 +388,13 @@ mod tests {
         let client = test_client();
         for (h, seed, want_edges) in [(sphere(0, 2), 109, 30), (mixed_surface(1, 2), 107, 56)] {
             let p = with_permuted_vertices(&h, seed);
+            assert!(
+                p.blocks
+                    .iter()
+                    .zip(&h.blocks)
+                    .any(|(a, b)| a.cells != b.cells),
+                "expected at least one permuted cell row"
+            );
             assert_eq!(expected_interior_facets(&h, 2), want_edges);
             assert_eq!(expected_interior_facets(&p, 2), want_edges);
             macro_rules! check_area {
