@@ -232,6 +232,7 @@ pub struct FunctionSpace<'g, G: DeviceGrid> {
     continuity: Continuity,
     block_shape: Vec<usize>,
     block_size: usize,
+    is_geometry: bool,
     dofmaps: Vec<DofMap>,
     transposed: Vec<TransposedBlock>,
     index_map: IndexMap,
@@ -519,6 +520,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
             continuity,
             block_shape: block_shape.to_vec(),
             block_size,
+            is_geometry: false,
             dofmaps,
             transposed,
             index_map,
@@ -653,6 +655,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
             continuity: Continuity::Continuous,
             block_shape: vec![G::GD::N],
             block_size: G::GD::N,
+            is_geometry: true,
             dofmaps,
             transposed,
             index_map,
@@ -935,6 +938,10 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         _op: crate::Op,
     ) -> Result<DeviceBuffer<G::F>> {
         unimplemented!("pending M15.T4")
+    }
+
+    pub(crate) fn is_geometry(&self) -> bool {
+        self.is_geometry
     }
 
     #[cfg(test)]

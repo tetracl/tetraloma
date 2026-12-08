@@ -3,8 +3,9 @@
 //!
 //! This crate pairs the reference finite elements of `tetraloma-element` ([Finite elements]) with
 //! device meshes through [`ElementFamily`], [`Continuity`], [`FunctionSpace`], [`DofMap`] and
-//! [`GridFunction`] ([Function spaces]), and re-exports [`FieldScalar`] ([Coefficient scalars])
-//! for real and complex coefficient vectors.
+//! [`GridFunction`] ([Function spaces]), exposes [`Op`], [`FunctionFields`], [`GridFunctionRef`]
+//! and [`Source`] ([Evaluating grid functions]), and re-exports [`FieldScalar`]
+//! ([Coefficient scalars]) for real and complex coefficient vectors.
 //!
 //! # Example
 //!
@@ -29,6 +30,7 @@
 //!
 //! [Finite elements]: https://tetracl.github.io/tetraloma/fem/elements.html
 //! [Function spaces]: https://tetracl.github.io/tetraloma/fem/function-spaces.html
+//! [Evaluating grid functions]: https://tetracl.github.io/tetraloma/fem/evaluation.html
 //! [Coefficient scalars]: https://tetracl.github.io/tetraloma/concepts/precision.html#coefficient-scalars
 
 #[cfg(feature = "bench")]
@@ -52,10 +54,7 @@ mod util;
 #[doc(hidden)]
 pub use family::validate_family_cells;
 pub use family::{Continuity, ElementFamily};
-#[doc(hidden)]
 pub use fields::{FunctionFields, Op};
-pub use function::GridFunction;
-#[doc(hidden)]
-pub use function::{GridFunctionRef, Source};
+pub use function::{GridFunction, GridFunctionRef, Source};
 pub use space::{DofMap, FunctionSpace};
 pub use tetraloma_device::FieldScalar;

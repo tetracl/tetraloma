@@ -424,10 +424,32 @@ mod private {
 }
 
 // Design: section 29, Listing F2; ADR-0087.
-/// Read-only view of a grid function that borrows its space and coefficients.
-#[doc(hidden)]
+/// Read-only view of a grid function that borrows its [`FunctionSpace`] and device coefficient
+/// buffer without copying, such as a mesh's coordinate geometry ([`GridFunctionRef::geometry`]).
+///
+/// Like [`GridFunction`], `GridFunctionRef` implements [`Source`] so evaluation and generic code
+/// can accept owned and borrowed grid functions uniformly. See [Operators and fields] and
+/// [Geometry spaces].
+///
+/// # Example
+///
+/// ```
+/// use tetraloma::prelude::*;
+///
+/// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+/// # let client = tetraloma_testing::test_client();
+/// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+/// let space = FunctionSpace::geometry(&mesh)?;
+/// let coords = GridFunctionRef::geometry(&space)?;
+/// assert_eq!(coords.coefficients().len(), mesh.nodes().len());
+/// # Ok::<(), GridError>(())
+/// ```
+///
+/// [Operators and fields]: https://tetracl.github.io/tetraloma/fem/evaluation.html#operators-and-fields
+/// [Geometry spaces]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#geometry-spaces
 pub struct GridFunctionRef<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> {
-    _space: PhantomData<&'a FunctionSpace<'a, G>>,
+    space: &'a FunctionSpace<'a, G>,
+    values: &'a DeviceBuffer<G::F>,
     _scalar: PhantomData<T>,
 }
 
@@ -435,24 +457,115 @@ impl<'a, G: DeviceGrid> GridFunctionRef<'a, G, G::F>
 where
     G::F: FieldScalar<Real = G::F>, // ADR-0088
 {
-    /// Borrows the mesh's coordinate geometry as a read-only grid function relative to `origin()`.
-    #[doc(hidden)]
-    pub fn geometry(_space: &'a FunctionSpace<'a, G>) -> Result<Self> {
-        unimplemented!("pending M15.T1a")
+    // Design: section 29, Listing F2; ADR-0087, ADR-0088.
+    /// Borrows the mesh's coordinate buffer (`grid.nodes()`) as a read-only grid function on a
+    /// geometry [`FunctionSpace`].
+    ///
+    /// No device memory is copied. Coordinate values are stored relative to `grid.origin()`,
+    /// matching [`DeviceGrid::nodes`]. See [Operators and fields] and [Geometry spaces].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GridError::SpaceMismatch`] if `space` was not created by
+    /// [`FunctionSpace::geometry`], [`GridError::TooLarge`] if the node-coordinate buffer length
+    /// exceeds `u32::MAX`, or [`GridError::LengthMismatch`] if the grid's node buffer does not
+    /// match `space.index_map().num_local() * space.block_size()`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let geom_space = FunctionSpace::geometry(&mesh)?;
+    /// let geom = GridFunctionRef::geometry(&geom_space)?;
+    /// assert_eq!(geom.coefficients().to_host()?, mesh.nodes().to_host()?);
+    ///
+    /// let p1 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 1,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    ///     map: None,
+    /// };
+    /// let regular = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[2])?;
+    /// assert!(matches!(GridFunctionRef::geometry(&regular), Err(GridError::SpaceMismatch(_))));
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Operators and fields]: https://tetracl.github.io/tetraloma/fem/evaluation.html#operators-and-fields
+    /// [Geometry spaces]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#geometry-spaces
+    pub fn geometry(space: &'a FunctionSpace<'a, G>) -> Result<Self> {
+        if !space.is_geometry() {
+            return Err(GridError::SpaceMismatch(
+                "GridFunctionRef::geometry requires a space created by FunctionSpace::geometry",
+            ));
+        }
+        let expected = expected_len::<G, G::F>(space)?;
+        let values = space.grid().nodes();
+        if values.len() != expected {
+            return Err(GridError::LengthMismatch {
+                expected,
+                found: values.len(),
+            });
+        }
+        Ok(Self {
+            space,
+            values,
+            _scalar: PhantomData,
+        })
     }
 }
 
 impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunctionRef<'a, G, T> {
-    /// Returns the function space this view belongs to.
-    #[doc(hidden)]
+    // Design: section 29, Listing F2; ADR-0087.
+    /// Returns the [`FunctionSpace`] this read-only view belongs to.
+    ///
+    /// See [Operators and fields].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let space = FunctionSpace::geometry(&mesh)?;
+    /// let geom = GridFunctionRef::geometry(&space)?;
+    /// assert_eq!(geom.space().block_shape(), &[2]);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Operators and fields]: https://tetracl.github.io/tetraloma/fem/evaluation.html#operators-and-fields
     pub fn space(&self) -> &FunctionSpace<'a, G> {
-        unimplemented!("pending M15.T1a")
+        self.space
     }
 
-    /// Returns a shared reference to the device coefficient buffer.
-    #[doc(hidden)]
+    // Design: section 29, Listing F2; ADR-0087.
+    /// Returns a shared reference to the borrowed device coefficient buffer in
+    /// `[dof][component][part]` layout.
+    ///
+    /// See [Operators and fields].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let space = FunctionSpace::geometry(&mesh)?;
+    /// let geom = GridFunctionRef::geometry(&space)?;
+    /// assert_eq!(geom.coefficients().len(), 9 * 2);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Operators and fields]: https://tetracl.github.io/tetraloma/fem/evaluation.html#operators-and-fields
     pub fn coefficients(&self) -> &DeviceBuffer<G::F> {
-        unimplemented!("pending M15.T1a")
+        self.values
     }
 
     /// Evaluates this grid-function view at the points of `rule`.
@@ -484,16 +597,84 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunctionRef<'a, G, T> {
 }
 
 // Design: section 29, Listing F2; ADR-0087.
-/// Sealed trait implemented by `GridFunction` and `GridFunctionRef`.
-#[doc(hidden)]
+/// Read-only access to a grid function's [`FunctionSpace`] and device coefficient buffer.
+///
+/// This sealed trait is implemented by [`GridFunction`] and [`GridFunctionRef`] so evaluation and
+/// generic finite-element routines can read owned and borrowed functions uniformly. See
+/// [Operators and fields].
+///
+/// # Example
+///
+/// ```
+/// use tetraloma::prelude::*;
+///
+/// fn coeff_len<G: DeviceGrid, S: Source<G>>(src: &S) -> usize {
+///     src.coefficients().len()
+/// }
+///
+/// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+/// # let client = tetraloma_testing::test_client();
+/// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+/// let geom_space = FunctionSpace::geometry(&mesh)?;
+/// let owned = GridFunction::<_, f32>::zeros(&geom_space)?;
+/// let borrowed = GridFunctionRef::geometry(&geom_space)?;
+/// assert_eq!(coeff_len(&owned), coeff_len(&borrowed));
+/// # Ok::<(), GridError>(())
+/// ```
+///
+/// [Operators and fields]: https://tetracl.github.io/tetraloma/fem/evaluation.html#operators-and-fields
 pub trait Source<G: DeviceGrid>: private::Sealed {
     /// Coefficient scalar type (`f32`, `f64`, `Complex<f32>`, or `Complex<f64>`).
     type Scalar: FieldScalar<Real = G::F>;
 
-    /// Underlying function space.
+    /// Returns the underlying [`FunctionSpace`].
+    ///
+    /// See [Operators and fields].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// fn global_dofs<G: DeviceGrid, S: Source<G>>(src: &S) -> u64 {
+    ///     src.space().num_global_dofs()
+    /// }
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let space = FunctionSpace::geometry(&mesh)?;
+    /// let geom = GridFunctionRef::geometry(&space)?;
+    /// assert_eq!(global_dofs(&geom), 9);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Operators and fields]: https://tetracl.github.io/tetraloma/fem/evaluation.html#operators-and-fields
     fn space(&self) -> &FunctionSpace<'_, G>;
 
-    /// Underlying device coefficient buffer.
+    /// Returns the underlying device coefficient buffer in `[dof][component][part]` layout.
+    ///
+    /// See [Operators and fields].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// fn buffer_len<G: DeviceGrid, S: Source<G>>(src: &S) -> usize {
+    ///     src.coefficients().len()
+    /// }
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let space = FunctionSpace::geometry(&mesh)?;
+    /// let owned = GridFunction::<_, f32>::zeros(&space)?;
+    /// assert_eq!(buffer_len(&owned), 18);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Operators and fields]: https://tetracl.github.io/tetraloma/fem/evaluation.html#operators-and-fields
     fn coefficients(&self) -> &DeviceBuffer<G::F>;
 }
 
@@ -503,11 +684,11 @@ impl<G: DeviceGrid, T: FieldScalar<Real = G::F>> Source<G> for GridFunction<'_, 
     type Scalar = T;
 
     fn space(&self) -> &FunctionSpace<'_, G> {
-        unimplemented!("pending M15.T1a")
+        self.space
     }
 
     fn coefficients(&self) -> &DeviceBuffer<G::F> {
-        unimplemented!("pending M15.T1a")
+        &self.values
     }
 }
 
@@ -517,18 +698,18 @@ impl<G: DeviceGrid, T: FieldScalar<Real = G::F>> Source<G> for GridFunctionRef<'
     type Scalar = T;
 
     fn space(&self) -> &FunctionSpace<'_, G> {
-        unimplemented!("pending M15.T1a")
+        self.space
     }
 
     fn coefficients(&self) -> &DeviceBuffer<G::F> {
-        unimplemented!("pending M15.T1a")
+        self.values
     }
 }
 
 #[cfg(test)]
 mod tests {
     use num_complex::Complex;
-    use tetraloma::{Cell2, D2, GhostMode, MeshBuilder, PlanarMesh};
+    use tetraloma::{Cell2, D2, DeviceGrid, GhostMode, MeshBuilder, PlanarMesh};
     use tetraloma_device::{Client, DeviceBuffer, FieldScalar, Real};
     use tetraloma_element::{Family, Variant};
     use tetraloma_parallel::{CommDyn, CommExt};
@@ -536,7 +717,7 @@ mod tests {
     use tetraloma_testing::{ThreadComm, square_box, supports, test_client};
     use tetraloma_topology::GridError;
 
-    use crate::{Continuity, ElementFamily, FunctionSpace, GridFunction};
+    use crate::{Continuity, ElementFamily, FunctionSpace, GridFunction, GridFunctionRef, Source};
 
     fn p1() -> ElementFamily {
         ElementFamily {
@@ -794,5 +975,68 @@ mod tests {
             ),
             Err(GridError::TooLarge)
         ));
+        let sp_geom_big = FunctionSpace::geometry(&empty_mesh)
+            .unwrap()
+            .with_test_index_map(big_map());
+        assert!(matches!(
+            GridFunctionRef::geometry(&sp_geom_big),
+            Err(GridError::TooLarge)
+        ));
+    }
+
+    fn check_geometry_ref_and_source<F: Real + FieldScalar<Real = F>>(client: &Client)
+    where
+        Complex<F>: FieldScalar<Real = F>,
+    {
+        fn source_summary<G: tetraloma_geometry::DeviceGrid, S: Source<G>>(
+            s: &S,
+        ) -> (u64, usize, usize) {
+            (
+                s.space().num_global_dofs(),
+                s.coefficients().len(),
+                S::Scalar::PARTS,
+            )
+        }
+
+        let mesh = square_box(Cell2::Triangle, 2, 2)
+            .build::<F, D2, D2>(client)
+            .unwrap();
+        let geom_sp = FunctionSpace::geometry(&mesh).unwrap();
+        let geom = GridFunctionRef::geometry(&geom_sp).unwrap();
+        assert_eq!(geom.space().block_shape(), &[2]);
+        assert_eq!(
+            bits(&geom.coefficients().to_host().unwrap()),
+            bits(&mesh.nodes().to_host().unwrap())
+        );
+        let owned = GridFunction::<_, F>::zeros(&geom_sp).unwrap();
+        let owned_cx = GridFunction::<_, Complex<F>>::zeros(&geom_sp).unwrap();
+        assert_eq!(source_summary(&geom), (25, 50, 1));
+        assert_eq!(source_summary(&owned), (25, 50, 1));
+        assert_eq!(source_summary(&owned_cx), (25, 100, 2));
+
+        // FunctionSpace::new with identical family and block_shape [GD] is still rejected.
+        let m1 = square_box(Cell2::Triangle, 2, 1)
+            .build::<F, D2, D2>(client)
+            .unwrap();
+        let non_geom = FunctionSpace::new(&m1, p1(), Continuity::Continuous, &[2]).unwrap();
+        assert!(matches!(
+            GridFunctionRef::geometry(&non_geom),
+            Err(GridError::SpaceMismatch(_))
+        ));
+
+        // Empty mesh geometry view works with 0-length node buffer.
+        let empty: PlanarMesh<F> = MeshBuilder::new(client).build().unwrap();
+        let empty_geom_sp = FunctionSpace::geometry(&empty).unwrap();
+        let empty_geom = GridFunctionRef::geometry(&empty_geom_sp).unwrap();
+        assert_eq!(empty_geom.coefficients().len(), 0);
+    }
+
+    #[test]
+    fn geometry_ref_and_source_trait() {
+        let client = test_client();
+        check_geometry_ref_and_source::<f32>(&client);
+        if supports::<f64>(&client) {
+            check_geometry_ref_and_source::<f64>(&client);
+        }
     }
 }

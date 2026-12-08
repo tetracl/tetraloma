@@ -57,10 +57,11 @@
 //! - [`QuadRule`], [`FacetQuadRule`], [`PointSet`] and [`FacetPointSet`] hold quadrature and
 //!   custom point sets; the geometric data comes back as [`BlockFields`], one field per cell
 //!   block, on the device ([Geometric data]).
-//! - [`Element`], [`ElementFamily`], [`Continuity`], [`FunctionSpace`], [`DofMap`] and
-//!   [`GridFunction`] define reference finite elements, function spaces, device dofmaps and grid
-//!   functions, and [`FieldScalar`] names the real and complex coefficient scalar types
-//!   ([Finite elements], [Function spaces]).
+//! - [`Element`], [`ElementFamily`], [`Continuity`], [`FunctionSpace`], [`DofMap`],
+//!   [`GridFunction`], [`GridFunctionRef`], [`Source`], [`Op`] and [`FunctionFields`] define
+//!   reference finite elements, function spaces, device dofmaps, grid functions and evaluated
+//!   point fields, and [`FieldScalar`] names the real and complex coefficient scalar types
+//!   ([Finite elements], [Function spaces], [Evaluating grid functions]).
 //! - [`TagRegistry`], [`MeshTags`] and [`Codim`] select tagged cells and facets for submeshes
 //!   ([Tags and submeshes]).
 //! - [`DeviceGrid`] is the view of a mesh that kernels of your own read ([Writing kernels]).
@@ -95,6 +96,7 @@
 //! [Geometric data]: https://tetracl.github.io/tetraloma/tutorials/geometric-data.html
 //! [Finite elements]: https://tetracl.github.io/tetraloma/fem/elements.html
 //! [Function spaces]: https://tetracl.github.io/tetraloma/fem/function-spaces.html
+//! [Evaluating grid functions]: https://tetracl.github.io/tetraloma/fem/evaluation.html
 //! [Tags and submeshes]: https://tetracl.github.io/tetraloma/tutorials/tags-submeshes.html
 //! [Writing kernels]: https://tetracl.github.io/tetraloma/tutorials/kernels.html
 //! [Distributed meshes]: https://tetracl.github.io/tetraloma/tutorials/distributed.html
@@ -139,10 +141,9 @@ pub use tetraloma_element::{
     Generator, MapType, TensorFactors, TransformationKind, Variant,
 };
 pub use tetraloma_function::{
-    Continuity, DofMap, ElementFamily, FieldScalar, FunctionSpace, GridFunction,
+    Continuity, DofMap, ElementFamily, FieldScalar, FunctionFields, FunctionSpace, GridFunction,
+    GridFunctionRef, Op, Source,
 };
-#[doc(hidden)]
-pub use tetraloma_function::{FunctionFields, GridFunctionRef, Op, Source};
 pub use tetraloma_geometry::{
     BlockFields, CellPoints, CoordinateElement, DeviceGrid, EVector, FacetPointSet, FacetQuadRule,
     FieldShape, GeomLayout, GeometryBlock, JacShape, NodeFamily, OrientationRule, PinvShape,

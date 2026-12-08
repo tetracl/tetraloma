@@ -130,6 +130,8 @@ OUTLINE = [
      ["Element families and continuity", "Building a function space",
       "Dofmaps and writer bits", "Geometry spaces",
       "Grid functions and halo exchange"]),
+    ("fem/evaluation.md", "Evaluating grid functions",
+     ["Operators and fields"]),
     ("tutorials/build-mesh.md", "Building a mesh",
      ["From arrays", "Several cell types", "Higher-degree geometry", "Errors"]),
     ("tutorials/read-write.md", "Reading and writing files",

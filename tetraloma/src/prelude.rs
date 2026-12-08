@@ -3,8 +3,8 @@
 //!
 //! The prelude brings the mesh types and their builder, the Gmsh and VTK modules, the dimension
 //! markers and cell types, coordinate elements, quadrature rules and point sets, finite elements,
-//! element families, function spaces, dofmaps, grid functions and coefficient scalars,
-//! communicators, index maps and partitioners, and the error type into scope. It also imports the
+//! element families, function spaces, dofmaps, grid functions, operators, point fields,
+//! coefficient scalars, communicators, index maps and partitioners, and the error type into scope. It also imports the
 //! traits whose methods you call on them, such as [`DeviceGrid`] for the arrays of a mesh and
 //! [`CommExt`] for collectives. With the features `mpi`, `metis`, `scotch`, `ptscotch` and
 //! `parmetis` it also brings `Mpi`, `Metis`, `Scotch`, `PtScotch` and `ParMetis`. The program of
@@ -44,12 +44,11 @@ pub use crate::{
     CellPoints, CellType, Codim, Codim0, Codim1, Comm, CommDyn, CommExt, CommScalar, ConnKey,
     Connectivity, Continuity, CoordinateElement, CurveMesh, D0, D1, D2, D3, DType, DeviceBuffer,
     DeviceGrid, Dim, DistGraph, DofMap, Element, ElementFamily, ElementKey, EmbeddedIn,
-    EntityBlock, EntityMap, FacetPointSet, FacetQuadRule, Family, FieldScalar, FunctionSpace,
-    GhostMode, GmshOptions, GridError, GridFunction, IndexMap, MapType, Mesh, MeshBuilder,
-    MeshTags, Neighbourhood, NodeFamily, OrientationRule, Partitioner, PlanarMesh, PointSet,
-    PullBack, PullBackOptions, QuadField, QuadRule, QuadratureType, Real, Result, ReverseOp,
-    ScatterNumeric, Scatterer, Serial, SurfaceMesh, TagRegistry, TopoDim, Transport, Variant,
-    VolumeMesh, VtkWriter, gmsh, local_gpu_index, vtk, with_mesh,
+    EntityBlock, EntityMap, FacetPointSet, FacetQuadRule, Family, FieldScalar, FunctionFields,
+    FunctionSpace, GhostMode, GmshOptions, GridError, GridFunction, GridFunctionRef, IndexMap,
+    MapType, Mesh, MeshBuilder, MeshTags, Neighbourhood, NodeFamily, Op, OrientationRule,
+    Partitioner, PlanarMesh, PointSet, PullBack, PullBackOptions, QuadField, QuadRule,
+    QuadratureType, Real, Result, ReverseOp, ScatterNumeric, Scatterer, Serial, Source,
+    SurfaceMesh, TagRegistry, TopoDim, Transport, Variant, VolumeMesh, VtkWriter, gmsh,
+    local_gpu_index, vtk, with_mesh,
 };
-#[doc(hidden)]
-pub use crate::{FunctionFields, GridFunctionRef, Op, Source};

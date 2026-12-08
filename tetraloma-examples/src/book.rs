@@ -89,6 +89,9 @@ pub mod fem {
 
     #[doc = include_str!("../../docs/user/src/fem/function-spaces.md")]
     pub mod function_spaces {}
+
+    #[doc = include_str!("../../docs/user/src/fem/evaluation.md")]
+    pub mod evaluation {}
 }
 
 /// The chapters in docs/user/src/tutorials/.
