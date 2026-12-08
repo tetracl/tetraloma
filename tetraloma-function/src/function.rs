@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 
 use cubecl::prelude::*;
 use tetraloma_device::{DeviceBuffer, FieldScalar, Real, debug_assert_bindings};
-use tetraloma_geometry::{CellPoints, DeviceGrid, QuadRule};
+use tetraloma_geometry::{CellPoints, DeviceGrid, FacetQuadRule, QuadRule};
 use tetraloma_parallel::{ReverseOp, Scatterer};
 use tetraloma_topology::{GridError, Result};
 
@@ -397,6 +397,17 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
         crate::eval::evaluate_source(self, rule, op)
     }
 
+    // Design: section 29, Listing F2; ADR-0089.
+    /// Evaluates this grid function at the facet points of `rule`.
+    #[doc(hidden)]
+    pub fn evaluate_facets(
+        &self,
+        rule: &FacetQuadRule<G::F, G::TD>,
+        op: Op,
+    ) -> Result<FunctionFields<G::F>> {
+        crate::eval::evaluate_source_facets(self, rule, op)
+    }
+
     /// Evaluates this grid function at per-cell reference points `points`.
     #[doc(hidden)]
     pub fn evaluate_at(
@@ -448,6 +459,17 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunctionRef<'a, G, T> {
     #[doc(hidden)]
     pub fn evaluate(&self, rule: &QuadRule<G::F, G::TD>, op: Op) -> Result<FunctionFields<G::F>> {
         crate::eval::evaluate_source(self, rule, op)
+    }
+
+    // Design: section 29, Listing F2; ADR-0089.
+    /// Evaluates this grid-function view at the facet points of `rule`.
+    #[doc(hidden)]
+    pub fn evaluate_facets(
+        &self,
+        rule: &FacetQuadRule<G::F, G::TD>,
+        op: Op,
+    ) -> Result<FunctionFields<G::F>> {
+        crate::eval::evaluate_source_facets(self, rule, op)
     }
 
     /// Evaluates this grid-function view at per-cell reference points `points`.

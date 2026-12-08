@@ -1,5 +1,6 @@
-//! Independent host `f64` reference evaluator for grid functions and section 16 function
-//! tolerance scaling (docs/plans/M15.md, T0b; docs/design.md, sections 16, 26 and 29; ADR-0087).
+//! Independent host `f64` reference evaluator, section 16 function tolerance scaling, and shared
+//! multi-rank facet-continuity acceptance checks A4–A6 (docs/plans/M15.md, T0b and T0d;
+//! docs/design.md, sections 16, 26 and 29; ADR-0087, ADR-0089).
 //!
 //! Built on the host in `f64` from `tetraloma-element::Element::tabulate`, [`crate::reference`],
 //! `CellBlock::flags` (codimension-1 surface sign `s_c = (-1)^{flags & 1}` for `TD = 2, GD = 3`),
@@ -14,15 +15,27 @@
 //! Results of [`reference_evaluate`] and [`reference_evaluate_coefficients`] are flat
 //! `[cell][point][block_comp][op_comp][part]` in `f64`, matching
 //! `FunctionFields::to_host_cell_major(b)` widened to `f64`.
+//!
+//! [`check_lagrange_continuity`], [`check_n1curl_continuity`] and [`check_rt_continuity`] are
+//! generic over `Comm`: `tetraloma-function/tests/eval_parallel.rs` runs them on
+//! [`ThreadComm`](crate::ThreadComm) (1–4 ranks) and `tetraloma-mpi-tests` will run them on
+//! `Mpi` (M15.T3).
 
+use cubecl::prelude::Client;
 use tetraloma::{
-    BaseTransformation, CellType, Continuity, DeviceBuffer, DeviceGrid, Dim, Element, ElementKey,
-    ElementTabulation, Family, FieldScalar, FunctionSpace, Generator, GridError, GridFunction,
-    MapType, NodeFamily, Op, Real, Result, TransformationKind, Variant,
+    BaseTransformation, Cell2, Cell3, CellType, Comm, CommExt, Continuity, D2, D3, DeviceBuffer,
+    DeviceGrid, Dim, Element, ElementFamily, ElementKey, ElementTabulation, EmbeddedIn,
+    FacetQuadRule, Family, FieldScalar, FunctionSpace, Generator, GhostMode, GridError,
+    GridFunction, MapType, Mesh, NodeFamily, Op, OrientationRule, QuadratureType, Real, Result,
+    TopoDim, TransformationKind, Variant,
 };
-use tetraloma_refcell::{num_sub_entities, sub_entity_types, tdim};
+use tetraloma_refcell::{num_sub_entities, sub_entities, sub_entity_types, tdim, vertices};
 
-use crate::reference;
+use crate::facet_rule::{FacetTopology, expected_interior_facets};
+use crate::{
+    HostBlock, HostMesh, TOL_F32, TOL_F64, cube_box, mixed_box, mixed_surface, reference, sphere,
+    square_box, supports, with_permuted_vertices,
+};
 
 /// Number of physical operator components per block component for `(map_type, op)` on `(td, gd)`.
 ///
@@ -521,6 +534,558 @@ pub fn function_tolerance<G: DeviceGrid>(
     Ok(reference::tolerance::<G::F>(function_tolerance_scale(
         space, b, points, op,
     )?))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContinuityKind {
+    ScalarValue,
+    Tangential,
+    NormalOrConormal,
+}
+
+type ContinuitySpec = (Family, Variant, ContinuityKind);
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn norm(a: &[f64]) -> f64 {
+    dot(a, a).sqrt()
+}
+
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalise(v: &mut [f64]) {
+    let n = norm(v);
+    assert!(n > 1e-12, "degenerate facet tangent or normal: |v| = {n:e}");
+    v.iter_mut().for_each(|x| *x /= n);
+}
+
+/// Flat lifted 3×2 mixed triangle/quadrilateral surface at `z = 0.5` (`gdim = 3`, 6 triangles + 3
+/// quads = 9 cells) for A6 mixed-orientation flat-surface conormal continuity (M12 G14).
+fn flat_mixed_surface() -> HostMesh {
+    let (nx, ny) = (3usize, 2usize);
+    let vid = |i: usize, j: usize| (j * (nx + 1) + i) as u32;
+    let nodes = (0..=ny)
+        .flat_map(|j| (0..=nx).flat_map(move |i| [i as f64, j as f64, 0.5]))
+        .collect();
+    let (mut tris, mut quads) = (Vec::new(), Vec::new());
+    for j in 0..ny {
+        for i in 0..nx {
+            let [v0, v1, v2, v3] = [vid(i, j), vid(i + 1, j), vid(i, j + 1), vid(i + 1, j + 1)];
+            if (i + j) % 2 == 0 {
+                quads.extend([v0, v1, v2, v3]);
+            } else {
+                tris.extend([v0, v1, v3, v0, v3, v2]);
+            }
+        }
+    }
+    let block = |cell, cells| HostBlock {
+        cell,
+        degree: 1,
+        family: NodeFamily::Equispaced,
+        cells,
+        cell_ids: None,
+    };
+    HostMesh {
+        gdim: 3,
+        nodes,
+        node_ids: None,
+        blocks: vec![
+            block(CellType::Triangle, tris),
+            block(CellType::Quadrilateral, quads),
+        ],
+    }
+}
+
+/// Deterministic pseudo-random coefficient in `[-1.0, 1.0]` keyed by global DOF id `g`.
+fn seed_dof_value(g: i64, seed: u64) -> f64 {
+    let mut z = (g as u64).wrapping_add(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    2.0 * (((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))) - 1.0
+}
+
+/// Builds a distributed `Mesh` with `GhostMode::SharedFacet`, clearing unused auto-generated
+/// boundary tags (C26) and creating all `1..TD::N` entities plus `(TD - 1) -> TD` connectivity.
+fn build_facet_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
+    comm: &C,
+    client: &Client,
+    host: &HostMesh,
+) -> Mesh<F, TD, GD, C> {
+    let mut chunk = host.chunk(comm.rank(), comm.size());
+    chunk.tags.clear();
+    chunk.tag_names.clear();
+    let mut mesh = chunk
+        .builder::<F, TD, GD>(client)
+        .unwrap()
+        .ghosts(GhostMode::SharedFacet)
+        .build_on(comm.clone())
+        .unwrap();
+    for d in 1..TD::N {
+        mesh.create_entities(d).unwrap();
+    }
+    mesh.create_connectivity(TD::N - 1, TD::N).unwrap();
+    mesh
+}
+
+/// Populates owned DOFs deterministically from their global DOF numbers, fills ghosts with a
+/// poison sentinel, and runs `update_ghosts()` so cross-rank facets verify halo propagation too.
+fn make_distributed_function<'a, G: DeviceGrid>(
+    space: &'a FunctionSpace<'a, G>,
+    seed: u64,
+) -> GridFunction<'a, G, G::F>
+where
+    G::F: FieldScalar<Real = G::F>,
+{
+    let im = space.index_map();
+    let (owned, local, begin) = (im.num_owned(), im.num_local(), im.owned_range().0);
+    let mut host = vec![G::F::narrow(1.0e6); local];
+    for (i, dst) in host[..owned].iter_mut().enumerate() {
+        *dst = G::F::narrow(seed_dof_value(begin + i as i64, seed));
+    }
+    let buf = DeviceBuffer::from_host(space.grid().client(), &host).unwrap();
+    let mut u = GridFunction::from_coefficients(space, buf).unwrap();
+    u.update_ghosts().unwrap();
+    u
+}
+
+fn edge_unit_tangent(ct: CellType, lf: usize, j: &[f64], gd: usize) -> Vec<f64> {
+    let (ev, v) = (sub_entities(ct, 1)[lf], vertices(ct));
+    let dt = [v[ev[1]][0] - v[ev[0]][0], v[ev[1]][1] - v[ev[0]][1]];
+    let mut t: Vec<f64> = (0..gd).map(|g| j[g] * dt[0] + j[gd + g] * dt[1]).collect();
+    normalise(&mut t);
+    t
+}
+
+fn codim0_facet_normal(j: &[f64], n_ref: &[f64], td: usize) -> Vec<f64> {
+    let k = reference::pinv_of(j, td, td);
+    let mut n: Vec<f64> = (0..td)
+        .map(|g| (0..td).map(|t| k[g * td + t] * n_ref[t]).sum())
+        .collect();
+    normalise(&mut n);
+    n
+}
+
+fn surface_oriented_normal(j: &[f64], flag: u32) -> [f64; 3] {
+    let mut raw = cross3([j[0], j[1], j[2]], [j[3], j[4], j[5]]);
+    let s = if flag & 1 != 0 { -1.0 } else { 1.0 };
+    normalise(&mut raw);
+    raw.map(|x| x * s)
+}
+
+fn facet_jump(
+    kind: ContinuityKind,
+    (td, gd): (usize, usize),
+    (u0, u1): (&[f64], &[f64]),
+    (ct0, lf0, n_ref0): (CellType, usize, &[f64]),
+    (j0, j1): (Option<&[f64]>, Option<&[f64]>),
+    (fl0, fl1): (u32, u32),
+) -> (f64, f64) {
+    match kind {
+        ContinuityKind::ScalarValue => (u0[0].abs().max(u1[0].abs()), (u0[0] - u1[0]).abs()),
+        ContinuityKind::Tangential if td == 2 => {
+            let tau = edge_unit_tangent(ct0, lf0, j0.unwrap(), gd);
+            let (v0, v1) = (dot(u0, &tau), dot(u1, &tau));
+            (v0.abs().max(v1.abs()), (v0 - v1).abs())
+        }
+        ContinuityKind::Tangential => {
+            let n = codim0_facet_normal(j0.unwrap(), n_ref0, td);
+            let (un0, un1) = (dot(u0, &n), dot(u1, &n));
+            let t0 = [0, 1, 2].map(|g| u0[g] - un0 * n[g]);
+            let diff = [0, 1, 2].map(|g| (u0[g] - u1[g]) - (un0 - un1) * n[g]);
+            (norm(&t0), norm(&diff))
+        }
+        ContinuityKind::NormalOrConormal if td == gd => {
+            let n = codim0_facet_normal(j0.unwrap(), n_ref0, td);
+            let (v0, v1) = (dot(u0, &n), dot(u1, &n));
+            (v0.abs().max(v1.abs()), (v0 - v1).abs())
+        }
+        ContinuityKind::NormalOrConormal => {
+            let tau = edge_unit_tangent(ct0, lf0, j0.unwrap(), gd);
+            let t3 = [tau[0], tau[1], tau[2]];
+            let n0 = surface_oriented_normal(j0.unwrap(), fl0);
+            let n1 = surface_oriented_normal(j1.unwrap(), fl1);
+            assert!(
+                dot(&n0, &n1) > 0.0,
+                "inconsistent surface orientation across shared edge: n0={n0:?}, n1={n1:?}"
+            );
+            let nu0 = cross3(n0, t3);
+            let nu1 = cross3(n1, t3);
+            let (v0, v1) = (dot(u0, &nu0), dot(u1, &nu1));
+            (v0.abs().max(v1.abs()), (v0 - v1).abs())
+        }
+    }
+}
+
+fn check_continuity_mesh_with<F, TD, GD, C, Eval>(
+    comm: &C,
+    mesh: &Mesh<F, TD, GD, C>,
+    (name, host, expect_mixed): (&str, &HostMesh, bool),
+    (family, variant, kind): ContinuitySpec,
+    degrees: &[u32],
+    eval: Eval,
+) where
+    F: Real + FieldScalar<Real = F>,
+    TD: TopoDim + EmbeddedIn<GD>,
+    GD: Dim,
+    C: Comm,
+    Eval: Fn(&GridFunction<'_, Mesh<F, TD, GD, C>, F>, &FacetQuadRule<F, TD>) -> Vec<Vec<f64>>,
+{
+    let (client, td, gd) = (mesh.client(), TD::N, GD::N);
+    let base_tol = if size_of::<F>() == 4 {
+        TOL_F32
+    } else {
+        TOL_F64
+    };
+    let topo = FacetTopology::of(mesh);
+    let cbs = mesh.cell_blocks();
+    let flags: Vec<_> = cbs.iter().map(|cb| cb.flags.to_host().unwrap()).collect();
+    let owned_cells: Vec<usize> = cbs.iter().map(|cb| cb.index_map.num_owned()).collect();
+    let cell_types: Vec<TD::Cell> = cbs.iter().map(|cb| cb.cell).collect();
+    let expected_int = expected_interior_facets(host, td);
+    assert!(expected_int > 0, "{name}: mesh has no interior facets");
+    if expect_mixed {
+        let (flip, unflip) = flags
+            .iter()
+            .zip(&owned_cells)
+            .fold((0u64, 0u64), |acc, (fl, &n)| {
+                fl[..n].iter().fold(acc, |(a, b), &w| {
+                    (a + u64::from(w & 1 != 0), b + u64::from(w & 1 == 0))
+                })
+            });
+        assert!(
+            comm.sum(flip) > 0 && comm.sum(unflip) > 0,
+            "{name}: need mixed flags"
+        );
+    }
+
+    for &p in degrees {
+        let ef = ElementFamily {
+            family,
+            degree: p,
+            variant,
+            map: None,
+        };
+        let sp = FunctionSpace::new(mesh, ef, Continuity::Continuous, &[]).unwrap();
+        if matches!(family, Family::N1curl | Family::RaviartThomas) && p >= 2 {
+            let tet_ok = (0..cbs.len())
+                .filter(|&b| Into::<CellType>::into(cbs[b].cell) == CellType::Tetrahedron)
+                .all(|b| sp.dofmap(b).dense_transforms);
+            assert!(
+                tet_ok,
+                "{name} {family:?} p={p}: expected dense_transforms on Tetrahedron"
+            );
+        }
+        let u = make_distributed_function(&sp, u64::from(p) * 31 + td as u64 * 7 + gd as u64);
+        let rdeg = if p <= 2 { 3 } else { 5 };
+        let frule = FacetQuadRule::<F, TD>::new(client, &cell_types, rdeg, QuadratureType::Default)
+            .unwrap();
+        let vals = eval(&u, &frule);
+        let comps = if kind == ContinuityKind::ScalarValue {
+            1
+        } else {
+            gd
+        };
+        // Unscaled 1e-12 in f64 (A4–A6); §16 function_tolerance_scale in f32 (1.0 for Lagrange at
+        // p <= 4, element scaling at p > 4, times pinv_scale for Piola families; 2026-12-07).
+        let elem_scales: Vec<f64> = (0..cbs.len())
+            .map(|b| {
+                if size_of::<F>() == 4 {
+                    let pts = frule.get(cbs[b].cell).unwrap().points().points();
+                    function_tolerance_scale(&sp, b, pts, Op::Value).unwrap()
+                } else {
+                    1.0
+                }
+            })
+            .collect();
+        let jacs: Option<Vec<Vec<f64>>> = (kind != ContinuityKind::ScalarValue).then(|| {
+            (0..cbs.len())
+                .map(|b| {
+                    let pts = frule.get(cbs[b].cell).unwrap().points().points();
+                    reference::jacobians(mesh, b, pts).unwrap()
+                })
+                .collect()
+        });
+
+        let (mut cross_rank, mut mixed_orient, mut max_sig) = (0u64, 0u64, 0.0_f64);
+        let owned_int =
+            topo.for_each_owned_interior(mesh, name, &frule, rdeg, |f_flat, nq, s0, s1| {
+                let (b0, c0, b1, c1) = (s0.block, s0.cell, s1.block, s1.cell);
+                cross_rank += u64::from(c0 >= owned_cells[b0] || c1 >= owned_cells[b1]);
+                mixed_orient += u64::from((flags[b0][c0] & 1) != (flags[b1][c1] & 1));
+                let (n0, n1) = (s0.fps.points().len(), s1.fps.points().len());
+                let tol = base_tol * elem_scales[b0].max(elem_scales[b1]);
+                for q in 0..nq {
+                    let (pt0, pt1) = (
+                        s0.offset + s0.perm[q] as usize,
+                        s1.offset + s1.perm[q] as usize,
+                    );
+                    let (i0, i1) = (c0 * n0 + pt0, c1 * n1 + pt1);
+                    let u0 = &vals[b0][i0 * comps..(i0 + 1) * comps];
+                    let u1 = &vals[b1][i1 * comps..(i1 + 1) * comps];
+                    let j0 = jacs
+                        .as_deref()
+                        .map(|js| &js[b0][i0 * td * gd..(i0 + 1) * td * gd]);
+                    let j1 = jacs
+                        .as_deref()
+                        .map(|js| &js[b1][i1 * td * gd..(i1 + 1) * td * gd]);
+                    let (sig, err) = facet_jump(
+                        kind,
+                        (td, gd),
+                        (u0, u1),
+                        (s0.cell_type, s0.local_facet, s0.fps.reference_normal(pt0)),
+                        (j0, j1),
+                        (flags[b0][c0], flags[b1][c1]),
+                    );
+                    let scale = norm(u0).max(norm(u1)).max(1.0);
+                    max_sig = max_sig.max(sig);
+                    assert!(
+                        err <= tol * scale,
+                        "{name} {family:?} p={p} r={} f={f_flat} q={q}: {err:.3e} > {:.3e}",
+                        comm.rank(),
+                        tol * scale
+                    );
+                }
+            });
+        assert_eq!(
+            comm.sum(owned_int),
+            expected_int,
+            "{name} {family:?} p={p}: interior facets"
+        );
+        assert!(
+            comm.size() == 1 || comm.sum(cross_rank) > 0,
+            "{name} {family:?} p={p}: cross-rank"
+        );
+        assert!(
+            !expect_mixed || comm.sum(mixed_orient) > 0,
+            "{name} {family:?} p={p}: mixed flags"
+        );
+        assert!(
+            comm.max(max_sig) > 1e-3,
+            "{name} {family:?} p={p}: near-zero signal {max_sig:.3e}"
+        );
+    }
+}
+
+fn eval_device_facets<F, TD, GD, C>(
+    u: &GridFunction<'_, Mesh<F, TD, GD, C>, F>,
+    frule: &FacetQuadRule<F, TD>,
+) -> Vec<Vec<f64>>
+where
+    F: Real + FieldScalar<Real = F>,
+    TD: TopoDim + EmbeddedIn<GD>,
+    GD: Dim,
+    C: Comm,
+{
+    let fields = u.evaluate_facets(frule, Op::Value).unwrap();
+    (0..fields.num_blocks())
+        .map(|b| {
+            fields
+                .to_host_cell_major(b)
+                .unwrap()
+                .into_iter()
+                .map(Real::widen)
+                .collect()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+fn eval_ref_facets<F, TD, GD, C>(
+    u: &GridFunction<'_, Mesh<F, TD, GD, C>, F>,
+    frule: &FacetQuadRule<F, TD>,
+) -> Vec<Vec<f64>>
+where
+    F: Real + FieldScalar<Real = F>,
+    TD: TopoDim + EmbeddedIn<GD>,
+    GD: Dim,
+    C: Comm,
+{
+    let grid = u.space().grid();
+    (0..grid.cell_blocks().len())
+        .map(|b| {
+            let pts = frule
+                .get(grid.cell_blocks()[b].cell)
+                .unwrap()
+                .points()
+                .points();
+            reference_evaluate(u, b, pts, Op::Value).unwrap()
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+enum EvalMode {
+    Device,
+    #[cfg(test)]
+    Reference,
+}
+
+const LAG_SPEC: ContinuitySpec = (
+    Family::Lagrange,
+    Variant::Nodal(NodeFamily::Equispaced),
+    ContinuityKind::ScalarValue,
+);
+const N1C_SPEC: ContinuitySpec = (
+    Family::N1curl,
+    Variant::Legendre,
+    ContinuityKind::Tangential,
+);
+const RT_SPEC: ContinuitySpec = (
+    Family::RaviartThomas,
+    Variant::Legendre,
+    ContinuityKind::NormalOrConormal,
+);
+const P3: &[u32] = &[1, 2, 3];
+const P5: &[u32] = &[1, 2, 3, 4, 5];
+const P6: &[u32] = &[1, 2, 3, 4, 5, 6];
+
+fn sq(c: Cell2, seed: u64) -> HostMesh {
+    with_permuted_vertices(&square_box(c, 3, 1), seed)
+}
+
+fn cb(c: Cell3, seed: u64) -> HostMesh {
+    with_permuted_vertices(&cube_box(c, 2, 1), seed)
+}
+
+fn pm(h: HostMesh, seed: u64) -> HostMesh {
+    with_permuted_vertices(&h, seed)
+}
+
+fn run_continuity_family<C: Comm>(
+    comm: &C,
+    client: &Client,
+    spec: ContinuitySpec,
+    d2: &[(&str, HostMesh, &[u32])],
+    surf: &[(&str, HostMesh, Option<OrientationRule>, &[u32])],
+    d3: &[(&str, HostMesh, &[u32])],
+    mode: EvalMode,
+) {
+    macro_rules! run {
+        ($f:ty, $eval:ident) => {
+            for (name, h, degs) in d2 {
+                let m = build_facet_mesh::<$f, D2, D2, C>(comm, client, h);
+                check_continuity_mesh_with(comm, &m, (name, h, false), spec, degs, $eval);
+            }
+            for (name, h, orient, degs) in surf {
+                let mut m = build_facet_mesh::<$f, D2, D3, C>(comm, client, h);
+                if let Some(r) = *orient {
+                    m.orient(r).unwrap();
+                }
+                let mixed = orient.is_some();
+                check_continuity_mesh_with(comm, &m, (name, h, mixed), spec, degs, $eval);
+            }
+            for (name, h, degs) in d3 {
+                let m = build_facet_mesh::<$f, D3, D3, C>(comm, client, h);
+                check_continuity_mesh_with(comm, &m, (name, h, false), spec, degs, $eval);
+            }
+        };
+    }
+    match mode {
+        EvalMode::Device => {
+            run!(f32, eval_device_facets);
+            if supports::<f64>(client) {
+                run!(f64, eval_device_facets);
+            }
+        }
+        #[cfg(test)]
+        EvalMode::Reference => {
+            if supports::<f64>(client) {
+                run!(f64, eval_ref_facets);
+            } else {
+                run!(f32, eval_ref_facets);
+            }
+        }
+    }
+}
+
+fn run_lagrange_continuity<C: Comm>(comm: &C, client: &Client, mode: EvalMode) {
+    let d2 = [
+        ("tri_box", sq(Cell2::Triangle, 101), P6),
+        ("quad_box", sq(Cell2::Quadrilateral, 103), P6),
+    ];
+    let surf = [
+        ("mixed_surface", pm(mixed_surface(1, 2), 107), None, P6),
+        ("sphere", pm(sphere(0, 2), 109), None, P6),
+    ];
+    let d3 = [
+        ("tet_box", cb(Cell3::Tetrahedron, 113), P6),
+        ("hex_box", cb(Cell3::Hexahedron, 127), P6),
+        ("prism_box", cb(Cell3::Prism, 131), P6),
+        ("pyramid_box", cb(Cell3::Pyramid, 137), P3),
+        ("mixed_box", pm(mixed_box(2, 1), 139), P3),
+    ];
+    run_continuity_family(comm, client, LAG_SPEC, &d2, &surf, &d3, mode);
+}
+
+fn run_n1curl_continuity<C: Comm>(comm: &C, client: &Client, mode: EvalMode) {
+    let d2 = [
+        ("tri_box", sq(Cell2::Triangle, 211), P6),
+        ("quad_box", sq(Cell2::Quadrilateral, 223), P6),
+    ];
+    let surf = [
+        ("mixed_surface", pm(mixed_surface(1, 2), 227), None, P6),
+        ("sphere", pm(sphere(0, 2), 229), None, P6),
+    ];
+    let d3 = [
+        ("tet_box", cb(Cell3::Tetrahedron, 233), P5),
+        ("hex_box", cb(Cell3::Hexahedron, 239), P6),
+    ];
+    run_continuity_family(comm, client, N1C_SPEC, &d2, &surf, &d3, mode);
+}
+
+fn run_rt_continuity<C: Comm>(comm: &C, client: &Client, mode: EvalMode) {
+    let d2 = [
+        ("tri_box", sq(Cell2::Triangle, 307), P6),
+        ("quad_box", sq(Cell2::Quadrilateral, 311), P6),
+    ];
+    let away = Some(OrientationRule::AwayFrom([1.5, 1.0, -2.0]));
+    let out = Some(OrientationRule::Outward);
+    let surf = [
+        (
+            "flat_mixed_surface",
+            pm(flat_mixed_surface(), 313),
+            away,
+            P6,
+        ),
+        ("mixed_surface", pm(mixed_surface(1, 2), 317), out, P6),
+        ("sphere", pm(sphere(0, 2), 331), out, P6),
+    ];
+    let d3 = [
+        ("tet_box", cb(Cell3::Tetrahedron, 337), P6),
+        ("hex_box", cb(Cell3::Hexahedron, 347), P6),
+    ];
+    run_continuity_family(comm, client, RT_SPEC, &d2, &surf, &d3, mode);
+}
+
+/// M15 A4: Lagrange value continuity across interior facets on randomly permuted meshes (`p = 1..=6`,
+/// pyramids and `mixed_box` `p = 1..=3`, including curved degree-2 `mixed_surface` and `sphere`),
+/// generic over `Comm` (1–4 ranks).
+pub fn check_lagrange_continuity<C: Comm>(comm: &C, client: &Client) {
+    run_lagrange_continuity(comm, client, EvalMode::Device);
+}
+
+/// M15 A5: N1curl tangential continuity across interior facets on randomly permuted meshes
+/// (`p = 1..=6`; curved degree-2 surfaces; tetrahedra `p = 1..=5` exercising dense triangular-face
+/// transforms at `p = 2..=5`), generic over `Comm` (1–4 ranks).
+pub fn check_n1curl_continuity<C: Comm>(comm: &C, client: &Client) {
+    run_n1curl_continuity(comm, client, EvalMode::Device);
+}
+
+/// M15 A6: Raviart–Thomas normal continuity on 2D/3D meshes and oriented in-plane conormal
+/// continuity on randomly permuted 3D surface meshes (flat lifted mixed surface plus curved
+/// degree-2 `mixed_surface` and `sphere`, closing M12 G14, ADR-0087) for `p = 1..=6`, generic over
+/// `Comm` (1–4 ranks).
+pub fn check_rt_continuity<C: Comm>(comm: &C, client: &Client) {
+    run_rt_continuity(comm, client, EvalMode::Device);
 }
 
 #[cfg(test)]
@@ -1117,5 +1682,94 @@ mod tests {
     #[test]
     fn section16_tolerance_scales() {
         run_both(check_tolerance_scales::<f32>, check_tolerance_scales::<f64>);
+    }
+
+    /// Exercises the full A4, A5 and A6 matrices through `reference_evaluate` on 2 `ThreadComm`
+    /// ranks (every cell type, degree, seed, `dense_transforms` assertion, and oriented surface
+    /// conormal / normal-consistency check), plus `f32` §16 `function_tolerance_scale` and 1, 3
+    /// and 4 rank counts.
+    #[test]
+    fn multi_rank_facet_continuity_harness_matches_reference() {
+        crate::ThreadComm::run(2, |comm| {
+            let client = test_client();
+            run_lagrange_continuity(&comm, &client, EvalMode::Reference);
+            run_n1curl_continuity(&comm, &client, EvalMode::Reference);
+            run_rt_continuity(&comm, &client, EvalMode::Reference);
+            // Also exercise the `f32` `function_tolerance_scale` branch on CPU where `f64` is
+            // supported (on Metal `EvalMode::Reference` already runs in `f32`).
+            if supports::<f64>(&client) {
+                let tri = sq(Cell2::Triangle, 101);
+                let m_tri = build_facet_mesh::<f32, D2, D2, _>(&comm, &client, &tri);
+                for s in [LAG_SPEC, N1C_SPEC, RT_SPEC] {
+                    check_continuity_mesh_with(
+                        &comm,
+                        &m_tri,
+                        ("tri_box", &tri, false),
+                        s,
+                        &[1, 6],
+                        eval_ref_facets,
+                    );
+                }
+                let tet = pm(cube_box(Cell3::Tetrahedron, 1, 1), 233);
+                let m_tet = build_facet_mesh::<f32, D3, D3, _>(&comm, &client, &tet);
+                check_continuity_mesh_with(
+                    &comm,
+                    &m_tet,
+                    ("tet_box", &tet, false),
+                    N1C_SPEC,
+                    &[2, 5],
+                    eval_ref_facets,
+                );
+                let sph = pm(sphere(0, 2), 331);
+                let mut m_sph = build_facet_mesh::<f32, D2, D3, _>(&comm, &client, &sph);
+                m_sph.orient(OrientationRule::Outward).unwrap();
+                check_continuity_mesh_with(
+                    &comm,
+                    &m_sph,
+                    ("sphere", &sph, true),
+                    RT_SPEC,
+                    &[2, 6],
+                    eval_ref_facets,
+                );
+            }
+        });
+        let tri = sq(Cell2::Triangle, 101);
+        let tet = cb(Cell3::Tetrahedron, 233);
+        let sph = pm(sphere(0, 2), 331);
+        for n in [1, 3, 4] {
+            crate::ThreadComm::run(n, |comm| {
+                let client = test_client();
+                let m_tri = build_facet_mesh::<f32, D2, D2, _>(&comm, &client, &tri);
+                for s in [LAG_SPEC, N1C_SPEC, RT_SPEC] {
+                    check_continuity_mesh_with(
+                        &comm,
+                        &m_tri,
+                        ("tri_box", &tri, false),
+                        s,
+                        &[2],
+                        eval_ref_facets,
+                    );
+                }
+                let m_tet = build_facet_mesh::<f32, D3, D3, _>(&comm, &client, &tet);
+                check_continuity_mesh_with(
+                    &comm,
+                    &m_tet,
+                    ("tet_box", &tet, false),
+                    N1C_SPEC,
+                    &[2],
+                    eval_ref_facets,
+                );
+                let mut m_sph = build_facet_mesh::<f32, D2, D3, _>(&comm, &client, &sph);
+                m_sph.orient(OrientationRule::Outward).unwrap();
+                check_continuity_mesh_with(
+                    &comm,
+                    &m_sph,
+                    ("sphere", &sph, true),
+                    RT_SPEC,
+                    &[2],
+                    eval_ref_facets,
+                );
+            });
+        }
     }
 }
