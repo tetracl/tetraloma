@@ -21,9 +21,13 @@ use tetraloma_topology::{GridError, Result};
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// let ops = [Op::Value, Op::Grad, Op::Curl, Op::Div];
-/// assert_eq!(ops.len(), 4);
-/// assert_ne!(Op::Value, Op::Grad);
+/// fn needs_derivatives(op: Op) -> bool {
+///     !matches!(op, Op::Value)
+/// }
+/// assert!(!needs_derivatives(Op::Value));
+/// assert!(needs_derivatives(Op::Grad));
+/// assert!(needs_derivatives(Op::Curl));
+/// assert!(needs_derivatives(Op::Div));
 /// ```
 ///
 /// [Operators and fields]: https://tetracl.github.io/tetraloma/fem/evaluation.html#operators-and-fields
@@ -434,6 +438,12 @@ impl<F: Real> FunctionFields<F> {
         let mut out = Vec::with_capacity(total);
         let mut seen_cells = 0usize;
         for chunk in &blk.chunks {
+            if chunk.first_cell != seen_cells {
+                return Err(GridError::LengthMismatch {
+                    expected: seen_cells,
+                    found: chunk.first_cell,
+                });
+            }
             let padded = chunk
                 .num_cells
                 .checked_next_multiple_of(tile)
@@ -483,28 +493,68 @@ mod tests {
 
     #[test]
     fn validate_op_and_value_size_cover_all_maps_ops_and_dims() {
-        let maps = [
-            MapType::Identity,
-            MapType::CovariantPiola,
-            MapType::ContravariantPiola,
-            MapType::L2Piola,
+        use MapType::{
+            ContravariantPiola as Contra, CovariantPiola as Cov, Identity as Id, L2Piola,
+        };
+        use Op::{Curl, Div, Grad, Value};
+
+        // Explicit independent table of every valid (MapType, Op, TD, GD) -> op_value_size.
+        let allowed: &[(MapType, Op, usize, usize, usize)] = &[
+            // Identity Value: scalar across all (TD, GD).
+            (Id, Value, 1, 1, 1),
+            (Id, Value, 1, 2, 1),
+            (Id, Value, 1, 3, 1),
+            (Id, Value, 2, 2, 1),
+            (Id, Value, 2, 3, 1),
+            (Id, Value, 3, 3, 1),
+            // Identity Grad: GD components across all (TD, GD).
+            (Id, Grad, 1, 1, 1),
+            (Id, Grad, 1, 2, 2),
+            (Id, Grad, 1, 3, 3),
+            (Id, Grad, 2, 2, 2),
+            (Id, Grad, 2, 3, 3),
+            (Id, Grad, 3, 3, 3),
+            // CovariantPiola Value: GD components; Curl: 1 for TD = 2 (rot), 3 for TD = 3.
+            (Cov, Value, 1, 1, 1),
+            (Cov, Value, 1, 2, 2),
+            (Cov, Value, 1, 3, 3),
+            (Cov, Value, 2, 2, 2),
+            (Cov, Value, 2, 3, 3),
+            (Cov, Value, 3, 3, 3),
+            (Cov, Curl, 2, 2, 1),
+            (Cov, Curl, 2, 3, 1),
+            (Cov, Curl, 3, 3, 3),
+            // ContravariantPiola Value: GD components; Div: 1 across all (TD, GD).
+            (Contra, Value, 1, 1, 1),
+            (Contra, Value, 1, 2, 2),
+            (Contra, Value, 1, 3, 3),
+            (Contra, Value, 2, 2, 2),
+            (Contra, Value, 2, 3, 3),
+            (Contra, Value, 3, 3, 3),
+            (Contra, Div, 1, 1, 1),
+            (Contra, Div, 1, 2, 1),
+            (Contra, Div, 1, 3, 1),
+            (Contra, Div, 2, 2, 1),
+            (Contra, Div, 2, 3, 1),
+            (Contra, Div, 3, 3, 1),
+            // L2Piola Value: scalar across all (TD, GD).
+            (L2Piola, Value, 1, 1, 1),
+            (L2Piola, Value, 1, 2, 1),
+            (L2Piola, Value, 1, 3, 1),
+            (L2Piola, Value, 2, 2, 1),
+            (L2Piola, Value, 2, 3, 1),
+            (L2Piola, Value, 3, 3, 1),
         ];
-        let ops = [Op::Value, Op::Grad, Op::Curl, Op::Div];
+        let maps = [Id, Cov, Contra, L2Piola];
+        let ops = [Value, Grad, Curl, Div];
         let dims = [(1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (3, 3)];
         for map in maps {
             for op in ops {
                 for (td, gd) in dims {
-                    let expected = match (map, op) {
-                        (MapType::Identity | MapType::L2Piola, Op::Value)
-                        | (MapType::ContravariantPiola, Op::Div) => Some(1),
-                        (MapType::Identity, Op::Grad)
-                        | (MapType::CovariantPiola | MapType::ContravariantPiola, Op::Value) => {
-                            Some(gd)
-                        }
-                        (MapType::CovariantPiola, Op::Curl) if td == 2 => Some(1),
-                        (MapType::CovariantPiola, Op::Curl) if td == 3 => Some(3),
-                        _ => None,
-                    };
+                    let expected = allowed
+                        .iter()
+                        .find(|&&(m, o, t, g, _)| (m, o, t, g) == (map, op, td, gd))
+                        .map(|&(_, _, _, _, sz)| sz);
                     match expected {
                         Some(sz) => {
                             assert_eq!(
@@ -533,7 +583,7 @@ mod tests {
         }
         for bad in [(0, 1), (2, 1), (3, 4), (4, 4)] {
             assert!(matches!(
-                op_value_size(MapType::Identity, Op::Value, bad.0, bad.1),
+                op_value_size(Id, Value, bad.0, bad.1),
                 Err(GridError::SpaceMismatch(_))
             ));
         }
@@ -645,7 +695,8 @@ mod tests {
             Err(GridError::CellNotInRule(_))
         ));
 
-        // Mutating chunk buffer length or cell count via block_mut returns LengthMismatch.
+        // Mutating chunk buffer length, cell count, or chunk ordering (`first_cell`) via
+        // `block_mut` returns `LengthMismatch`.
         let mut bad = FunctionFields::uninit(&sq, &sq_rule, 1).unwrap();
         bad.block_mut(0)[0].data = DeviceBuffer::<F>::zeros(client, 1).unwrap();
         assert!(matches!(
@@ -658,6 +709,21 @@ mod tests {
         assert!(matches!(
             bad2.to_host_cell_major(0),
             Err(GridError::LengthMismatch { .. })
+        ));
+        let mut props_swap = client.properties().clone();
+        props_swap.memory.max_page_size = (16 * size_of::<F>()) as u64;
+        let mut swapped = with_quad_tile(4, || {
+            with_properties(props_swap, || FunctionFields::uninit(&sq, &sq_rule, 4))
+        })
+        .unwrap();
+        assert_eq!(swapped.block(0).len(), 2);
+        swapped.block_mut(0).swap(0, 1);
+        assert!(matches!(
+            swapped.to_host_cell_major(0),
+            Err(GridError::LengthMismatch {
+                expected: 0,
+                found: 4
+            })
         ));
     }
 

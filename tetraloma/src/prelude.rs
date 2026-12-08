@@ -3,7 +3,7 @@
 //!
 //! The prelude brings the mesh types and their builder, the Gmsh and VTK modules, the dimension
 //! markers and cell types, coordinate elements, quadrature rules and point sets, finite elements,
-//! element families, function spaces, dofmaps, grid functions, operators, point fields and
+//! element families, function spaces, dofmaps, grid functions, operators, point fields,
 //! coefficient scalars, communicators, index maps and partitioners, and the error type into scope. It also imports the
 //! traits whose methods you call on them, such as [`DeviceGrid`] for the arrays of a mesh and
 //! [`CommExt`] for collectives. With the features `mpi`, `metis`, `scotch`, `ptscotch` and

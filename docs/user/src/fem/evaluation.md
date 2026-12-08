@@ -26,6 +26,12 @@ $(t, g)$ (topological dimension $t$, geometric dimension $g$); unsupported combi
 | `ContravariantPiola` | `Op::Div` | $1$ | Physical divergence $\nabla \cdot u = \hat{\nabla}\cdot\hat{u} / \det J$ |
 | `L2Piola` | `Op::Value` | $1$ | Scaled discontinuous value $u = \hat{u} / \det J$ |
 
+On oriented surfaces embedded in 3D ($t = 2$, $g = 3$), `ContravariantPiola` (`Op::Value` and
+`Op::Div`), `CovariantPiola` (`Op::Curl`, scalar $\operatorname{rot}$) and `L2Piola` (`Op::Value`)
+divide by the signed surface determinant $\det_s J = s\,\sqrt{\det(J^\top J)}$, where $s = -1$ on
+cells with bit $0$ of `CellBlock::flags` set and $s = +1$ otherwise, while integration measures
+always use the positive area element $|\det J| = \sqrt{\det(J^\top J)}$.
+
 [`FunctionFields`](../api/tetraloma/struct.FunctionFields.html) stores values for every cell
 block of a mesh in the same cell-tiled, chunked layout as
 [`QuadField`](../api/tetraloma/struct.QuadField.html), generalised to a runtime component count.
@@ -90,6 +96,7 @@ let geom_view = GridFunctionRef::geometry(&geom_space)?;
 let owned = GridFunction::<_, f64>::zeros(&geom_space)?;
 assert_eq!(coeff_count(&geom_view), mesh.nodes().len());
 assert_eq!(coeff_count(&owned), coeff_count(&geom_view));
-assert_eq!(Op::Value, Op::Value);
+let op = Op::Grad;
+assert!(matches!(op, Op::Grad));
 # Ok(()) }
 ```

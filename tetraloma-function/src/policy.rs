@@ -160,6 +160,8 @@ fn applies(
                     | FunctionStrategyFamily::FunctionEval
                     | FunctionStrategyFamily::FunctionEvalComplex => true,
                     FunctionStrategyFamily::DofTransform => cell == CellType::Tetrahedron,
+                    // `FunctionAccumulate` walks a CSR transposed dofmap; `Interpolate` stays
+                    // loops-only until M16 benchmarks it.
                     FunctionStrategyFamily::FunctionAccumulate
                     | FunctionStrategyFamily::Interpolate => false,
                 }
@@ -184,6 +186,9 @@ fn applies(
 /// Chooses the evaluation strategy for a launch of `family` on `(cell, degree, elem_bytes)`:
 /// scoped test hook, then `TETRALOMA_FUNCTION_STRATEGY`, then `degree-policy.toml`; falls back to
 /// `Strategy::Loops` when a strategy does not apply or does not fit shared memory.
+///
+/// Under `StrategyOverride::Policy`, `degree == 0` (discontinuous Lagrange `p = 0`) resolves to
+/// the first policy range starting at `1` (`degree.max(1)`).
 ///
 /// `table` returns the staged element count for `Strategy::Shared` (`None` when the launch has no
 /// shared table) and is evaluated only when `Strategy::Shared` is requested and applicable.
@@ -346,12 +351,31 @@ mod tests {
         }
     }
 
+    /// Builds a complete synthetic degree policy independent of the committed `degree-policy.toml`.
+    fn uniform_policy(strategy: &str) -> String {
+        let mut out = String::new();
+        for class in ["Cpu", "Gpu"] {
+            for family in FunctionStrategyFamily::ALL {
+                out.push_str(&format!("[{class}.{}]\n", family.name()));
+                for cell in family.cells() {
+                    out.push_str(&format!(
+                        "{cell:?} = {{ 4 = [[1, \"{strategy}\"]], 8 = [[1, \"{strategy}\"]] }}\n"
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     #[test]
     fn degree_ranges_and_dg0_resolve_correctly() {
-        let text = POLICY_TOML.replace(
-            "[Gpu.FunctionEval]\nInterval = { 4 = [[1, \"loops\"]],",
+        let base = uniform_policy("loops");
+        let needle = "[Gpu.FunctionEval]\nInterval = { 4 = [[1, \"loops\"]],";
+        let text = base.replace(
+            needle,
             "[Gpu.FunctionEval]\nInterval = { 4 = [[1, \"direct\"], [5, \"shared\"], [8, \"cooperative\"]],",
         );
+        assert_ne!(text, base, "synthetic policy replacement must match");
         let policy = DegreePolicy::parse(&text).unwrap();
         let at = |p| {
             policy
@@ -416,7 +440,7 @@ mod tests {
         ] {
             let err = parse_env(bad).unwrap_err();
             assert!(
-                err.starts_with(&format!("{STRATEGY_VAR}={bad}: expected")),
+                err.starts_with(&format!("TETRALOMA_FUNCTION_STRATEGY={bad}: expected")),
                 "{err}"
             );
         }
@@ -428,6 +452,7 @@ mod tests {
         use crate::testing::{record_strategies, with_strategy};
 
         let client = test_client();
+        let class = DeviceClass::for_client(&client);
         let eval = FunctionStrategyFamily::FunctionEval;
         let eval_cx = FunctionStrategyFamily::FunctionEvalComplex;
         let gather = FunctionStrategyFamily::FunctionGather;
@@ -435,15 +460,44 @@ mod tests {
         let acc = FunctionStrategyFamily::FunctionAccumulate;
         let interp = FunctionStrategyFamily::Interpolate;
 
-        // Default policy resolves to Loops and is recorded.
+        // Expected strategy under `StrategyOverride::Policy`, independent of the committed policy
+        // entries so future benchmark updates never break this hook test.
+        let policy_expected = |family: FunctionStrategyFamily,
+                               cell: CellType,
+                               degree: u32,
+                               elem_bytes: usize,
+                               table_len: Option<usize>| {
+            let wanted = DegreePolicy::get()
+                .strategy(family, cell, class, elem_bytes, degree)
+                .unwrap();
+            let ok = applies(wanted, family, cell, degree)
+                && (wanted != Strategy::Shared
+                    || table_len.is_some_and(|len| {
+                        tetraloma_geometry::shared_mem::fits(&client, len, elem_bytes)
+                    }))
+                && (wanted != Strategy::Cooperative
+                    || tetraloma_geometry::coop::fits(&client, elem_bytes));
+            if ok { wanted } else { Strategy::Loops }
+        };
+
+        // Default policy resolves according to `degree-policy.toml` (with DG0 mapped to range 1)
+        // and is recorded.
+        let want_p0 = policy_expected(eval, CellType::Triangle, 0, 4, Some(8));
         let (s, ran) = record_strategies(|| {
             choose(&client, eval, CellType::Triangle, 0, 4, || Ok(Some(8))).unwrap()
         });
-        assert_eq!(s, Strategy::Loops);
-        assert_eq!(ran, vec![(eval, Strategy::Loops)]);
+        assert_eq!(s, want_p0);
+        assert_eq!(ran, vec![(eval, want_p0)]);
 
-        // Direct applies up to p = 4 on FunctionGather/DofTransform/FunctionEval*, falls back at p = 5,
-        // and falls back on FunctionAccumulate/Interpolate and non-Tet DofTransform.
+        // Direct applies up to p = 4 on FunctionGather/DofTransform/FunctionEval*, falls back at
+        // p = 5, and falls back on FunctionAccumulate/Interpolate and non-Tet DofTransform.
+        // Pick an outer override distinct from Policy at p = 2 so nested `Policy` proves switching.
+        let want_p2 = policy_expected(eval, CellType::Triangle, 2, 4, None);
+        let alt = if want_p2 == Strategy::Direct {
+            Strategy::Loops
+        } else {
+            Strategy::Direct
+        };
         let (_, ran) = record_strategies(|| {
             let fixed = StrategyOverride::Fixed(Strategy::Direct);
             with_strategy(eval, fixed, || {
@@ -455,16 +509,22 @@ mod tests {
                     choose(&client, eval, CellType::Triangle, 5, 4, || Ok(None)).unwrap(),
                     Strategy::Loops
                 );
+            });
+            with_strategy(eval, StrategyOverride::Fixed(alt), || {
+                assert_eq!(
+                    choose(&client, eval, CellType::Triangle, 2, 4, || Ok(None)).unwrap(),
+                    alt
+                );
                 // Nested override replaces outer and restores it on exit.
                 with_strategy(eval, StrategyOverride::Policy, || {
                     assert_eq!(
                         choose(&client, eval, CellType::Triangle, 2, 4, || Ok(None)).unwrap(),
-                        Strategy::Loops
+                        want_p2
                     );
                 });
                 assert_eq!(
                     choose(&client, eval, CellType::Triangle, 2, 4, || Ok(None)).unwrap(),
-                    Strategy::Direct
+                    alt
                 );
             });
             with_strategy(gather, fixed, || {
@@ -501,8 +561,9 @@ mod tests {
             vec![
                 (eval, Strategy::Direct),
                 (eval, Strategy::Loops),
-                (eval, Strategy::Loops),
-                (eval, Strategy::Direct),
+                (eval, alt),
+                (eval, want_p2),
+                (eval, alt),
                 (gather, Strategy::Direct),
                 (gather, Strategy::Loops),
                 (dof, Strategy::Direct),
@@ -517,7 +578,7 @@ mod tests {
         // SumFactorised falls back to Loops.
         let mut tiny = client.properties().clone();
         tiny.hardware.max_shared_memory_size = 0;
-        let want_tiny_coop = if DeviceClass::for_client(&client) == DeviceClass::Gpu {
+        let want_tiny_coop = if class == DeviceClass::Gpu {
             Strategy::Loops
         } else {
             Strategy::Cooperative
@@ -576,10 +637,16 @@ mod tests {
         );
 
         // Panic unwinds both with_strategy and nested record_strategies cleanly.
+        let want_p1 = policy_expected(eval, CellType::Triangle, 1, 4, None);
+        let panic_override = if want_p1 == Strategy::Direct {
+            Strategy::Loops
+        } else {
+            Strategy::Direct
+        };
         let (_, outer) = record_strategies(|| {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _ = record_strategies(|| {
-                    with_strategy(eval, StrategyOverride::Fixed(Strategy::Direct), || {
+                    with_strategy(eval, StrategyOverride::Fixed(panic_override), || {
                         let _ = choose(&client, eval, CellType::Triangle, 1, 4, || Ok(None));
                         panic!("unwind");
                     });
@@ -589,12 +656,9 @@ mod tests {
             // Outer hook stack was restored after panic.
             assert_eq!(
                 choose(&client, eval, CellType::Triangle, 1, 4, || Ok(None)).unwrap(),
-                Strategy::Loops
+                want_p1
             );
         });
-        assert_eq!(
-            outer,
-            vec![(eval, Strategy::Direct), (eval, Strategy::Loops)]
-        );
+        assert_eq!(outer, vec![(eval, panic_override), (eval, want_p1)]);
     }
 }
