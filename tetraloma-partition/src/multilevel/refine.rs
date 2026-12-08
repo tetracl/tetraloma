@@ -43,7 +43,7 @@ impl BalanceBounds {
         let (denom, factor) = (k_u128 * d_100, d_100 + 3);
         let bound_0 = (w * k0 * factor).div_ceil(denom) as u64;
         let bound_1 = (w * k1 * factor).div_ceil(denom) as u64;
-        let target_0 = (w * k0 / k_u128) as u64;
+        let target_0 = (w * k0).div_ceil(k_u128) as u64;
         debug_assert!(u128::from(bound_0) + u128::from(bound_1) >= w);
         Self {
             max_weight: [bound_0, bound_1],
@@ -487,16 +487,34 @@ mod tests {
         assert!(b2.is_admissible([50, 50], [52, 48]) && !b2.is_admissible([50, 50], [53, 47]));
         assert!(b2.is_admissible([60, 40], [55, 45]) && !b2.is_admissible([60, 40], [60, 40]));
 
-        // Asymmetric k = 3 (2:1), W_s = 100, d = 2 => [68, 34]; overshooting to smaller excess ok.
+        // Asymmetric k = 3 (2:1), W_s = 100, d = 2 => [68, 34], exact target ceil(200/3) = 67.
         let b3 = BalanceBounds::new(100, 3, 2);
-        assert_eq!((b3.max_weight, b3.target_0), ([68, 34], 66));
+        assert_eq!((b3.max_weight, b3.target_0), ([68, 34], 67));
         assert!(b3.is_admissible([50, 50], [75, 25]) && !b3.is_admissible([50, 50], [85, 15]));
         assert_eq!(BalanceBounds::new(0, 2, 1).max_weight, [0, 0]);
-        assert_eq!(BalanceBounds::new(1, 2, 1).max_weight, [1, 1]);
+        assert_eq!(
+            (
+                BalanceBounds::new(1, 2, 1).max_weight,
+                BalanceBounds::new(1, 2, 1).target_0
+            ),
+            ([1, 1], 1)
+        );
 
-        // Large u64 W_s and large k (near i32::MAX) must not overflow u128.
-        let (big_w, big_k) = (u64::MAX / 2, i32::MAX as usize);
-        let b_big = BalanceBounds::new(big_w, big_k, BalanceBounds::depth_for_nparts(big_k));
+        // Large u64 W_s and k whose numerators overflow u64: pin exact u128 div_ceil values.
+        let max_k = i32::MAX as usize;
+        let b_max = BalanceBounds::new(max_k as u64, max_k, BalanceBounds::depth_for_nparts(max_k));
+        assert_eq!(b_max.max_weight, [1_074_780_929, 1_074_780_928]);
+        assert_eq!(b_max.target_0, 1_073_741_824);
+
+        let b_e18 = BalanceBounds::new(1_000_000_000_000_000_001, 3, 2);
+        assert_eq!(
+            b_e18.max_weight,
+            [676_666_666_666_666_668, 338_333_333_333_333_334]
+        );
+        assert_eq!(b_e18.target_0, 666_666_666_666_666_668);
+
+        let big_w = u64::MAX / 2;
+        let b_big = BalanceBounds::new(big_w, max_k, BalanceBounds::depth_for_nparts(max_k));
         assert!(
             u128::from(b_big.max_weight[0]) + u128::from(b_big.max_weight[1]) >= u128::from(big_w)
         );
@@ -531,13 +549,21 @@ mod tests {
         assert_eq!(p_stats.score, BisectionScore { excess: 0, cut: 1 });
         assert_eq!(p_side, [0, 0, 0, 1, 1, 1]);
 
-        // Strictly boundary: disconnected vertices with ed == 0 never move even when unbalanced.
-        let isolated = make_graph(&[0, 0, 0, 0, 0], &[], None, None);
-        let mut iso_side = vec![0, 0, 0, 0];
-        let iso_stats = refine_bisection(&isolated, &mut iso_side, BalanceBounds::new(4, 2, 1));
+        // Strictly boundary (non-empty edges): triangle {0,1,2} (w=10 each, interior ed==0 on
+        // side 0) + bridge {3,4} (w=100, 30 across sides 0/1), bounds=[83,83], weights=[130,30]
+        // (excess 47). Only boundary vertex on side 0 is 3 (w=100 > allowed max 99); strict
+        // boundary FM must leave interior vertices {0,1,2} untouched and keep excess 47.
+        let strict = make_graph(
+            &[0, 2, 4, 6, 7, 8],
+            &[1, 2, 0, 2, 0, 1, 4, 3],
+            Some(&[10, 10, 10, 100, 30]),
+            None,
+        );
+        let mut s_side = vec![0, 0, 0, 0, 1];
+        let s_stats = refine_bisection(&strict, &mut s_side, BalanceBounds::new(160, 2, 1));
         assert_eq!(
-            (iso_side, iso_stats.passes, iso_stats.score.excess),
-            (vec![0; 4], 0, 1)
+            (s_side, s_stats.passes, s_stats.score.excess),
+            (vec![0, 0, 0, 0, 1], 0, 47)
         );
     }
 
@@ -556,6 +582,23 @@ mod tests {
         let stats = refine_bisection(&g, &mut side, bounds);
         assert_eq!(stats.score, exact_score(&g, &side, bounds).0);
         assert!(stats.score < before && side[1] == 1 && bounds.is_balanced(stats.weights));
+
+        // Same-pass re-admission of a deferred heavy vertex: vwgt [5,2,95,98], bounds [103,103],
+        // initial [0,1,0,1] (weights [100,100], slack [3,3], cut 20). Move 1 defers 0 (w=5>3) and
+        // moves 1 (w=2<=3) to side 0 (slack becomes [1,5]); flush_deferred re-admits 0 in the same
+        // pass (no edge 0-1), reaching [1,0,0,1] with cut 2 in a single pass (passes == 1).
+        let flush_g = make_graph(
+            &[0, 2, 4, 6, 8],
+            &[2, 3, 2, 3, 0, 1, 0, 1],
+            Some(&[5, 2, 95, 98]),
+            Some(&[1, 10, 10, 1, 1, 10, 10, 1]),
+        );
+        let mut f_side = vec![0, 1, 0, 1];
+        let f_stats = refine_bisection(&flush_g, &mut f_side, BalanceBounds::new(200, 2, 1));
+        assert_eq!(
+            (f_side, f_stats.passes, f_stats.score.cut),
+            (vec![1, 0, 0, 1], 1, 2)
+        );
 
         // Zero-weight vertex 0 on overweight side waits until vertex 2 restores balance, then moves.
         let z = make_graph(

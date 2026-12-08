@@ -233,7 +233,9 @@ mod tests {
         assert_eq!(c64, GGG_TRIALS);
         let mut sorted = s64;
         sorted.sort_unstable();
-        assert!(sorted.windows(2).all(|w| w[0] < w[1]) && sorted[7] < 64);
+        assert!(sorted.windows(2).all(|w| w[0] < w[1]));
+        // Golden start order for seed 0 pins Floyd sampling across platforms.
+        assert_eq!(s64, [16, 32, 14, 4, 7, 24, 50, 60]);
 
         // Star around 0 (neighbours 1, 2, 3 equal gain +1): picks 0, then lowest-index 1, then 2.
         let star = Graph {
@@ -382,13 +384,10 @@ mod tests {
             prop_assert_eq!((&a, &rng_a), (&b, &rng_b));
             prop_assert!(a.len() == n && a.iter().all(|&s| s <= 1));
 
-            let parts: Vec<u32> = a.iter().map(|&s| u32::from(s)).collect();
-            let pw = g.part_weights(&parts, 2).unwrap();
-            let total_w = total_vertex_weight(&g);
-            prop_assert_eq!(pw[0] + pw[1], total_w);
-
             if connected && !weighted_v && n >= 2 {
-                let bounds = BalanceBounds::new(total_w, k, depth);
+                let parts: Vec<u32> = a.iter().map(|&s| u32::from(s)).collect();
+                let pw = g.part_weights(&parts, 2).unwrap();
+                let bounds = BalanceBounds::new(total_vertex_weight(&g), k, depth);
                 prop_assert!(bounds.is_balanced([pw[0], pw[1]]));
             }
         }
