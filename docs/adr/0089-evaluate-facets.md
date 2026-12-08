@@ -1,6 +1,6 @@
 # ADR-0089: Evaluating grid functions on `FacetQuadRule` (Listing F2)
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-08
 Decision issue: #271
 Raised by: M15.T0d (#251)
@@ -56,4 +56,6 @@ For Option 2 (if Option 1 is chosen instead, no `docs/design.md` edit is needed;
 
 ## Decision
 
-> (awaiting maintainer decision)
+> option 2, 2026-12-08, said to the agent in a session.
+
+Option 2 (the recommendation) applies as written. The design, ADR index and M15 plan edits are applied in this pull request.

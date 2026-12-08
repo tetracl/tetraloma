@@ -2976,6 +2976,7 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     /// Ghosts → owner, Add, then zero the ghosts (reverse scatter).
     pub fn accumulate_ghosts(&mut self) -> Result<()>;
     pub fn evaluate(&self, rule: &QuadRule<G::F, G::TD>, op: Op) -> Result<FunctionFields<G::F>>;
+    pub fn evaluate_facets(&self, rule: &FacetQuadRule<G::F, G::TD>, op: Op) -> Result<FunctionFields<G::F>>; // ADR-0089
     pub fn evaluate_at(&self, points: &CellPoints<G::F, G::TD>, op: Op) -> Result<FunctionFields<G::F>>;
 }
 
@@ -2992,6 +2993,7 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunctionRef<'a, G, T> {
     pub fn space(&self) -> &FunctionSpace<'a, G>;
     pub fn coefficients(&self) -> &DeviceBuffer<G::F>;
     pub fn evaluate(&self, rule: &QuadRule<G::F, G::TD>, op: Op) -> Result<FunctionFields<G::F>>;
+    pub fn evaluate_facets(&self, rule: &FacetQuadRule<G::F, G::TD>, op: Op) -> Result<FunctionFields<G::F>>; // ADR-0089
     pub fn evaluate_at(&self, points: &CellPoints<G::F, G::TD>, op: Op) -> Result<FunctionFields<G::F>>;
 }
 
@@ -3018,7 +3020,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
 
 - **L-vector:** interleaved [dof][component][part]. The `Scatterer` block size is the block size × `PARTS`, so the halo exchange and reverse addition of section 11 apply unchanged. Reverse addition dispatches `Scatterer::reverse` over sealed `Real` (`f32`/`f64`) via `Any::downcast_mut` inside `tetraloma-function`, keeping `tetraloma-device` independent of `tetraloma-parallel` and leaving `DeviceGrid::F: Real` unchanged (ADR-0087).
 - **E-vector:** [k][component][part][cell], cells fastest, tiled and padded like the geometry E-vector (section 8, "Padding and tiles").
-- **`FunctionFields`:** the `QuadField` layout of Listing B4b with a runtime component count in flat `[block_comp][op_comp][part]` order (`part` innermost, matching L-vector and `Complex<F>` interleaving; `op_val_size` is `1` for scalar `Value`/`Div`/2D+surface `Curl`, `GD` for `Grad` and Piola `Value`, and `3` for 3D `Curl`). `evaluate_at(points, op)` returns `grid.cell_blocks().len()` blocks where block `points.block()` holds `M = points.len()` single-point tiled items (`num_cells = M`, `num_points = 1`, `to_host_cell_major` returning `[i][component]`) and every other block is empty; out-of-range `points.block()` returns `SpaceMismatch` (ADR-0087).
+- **`FunctionFields`:** the `QuadField` layout of Listing B4b with a runtime component count in flat `[block_comp][op_comp][part]` order (`part` innermost, matching L-vector and `Complex<F>` interleaving; `op_val_size` is `1` for scalar `Value`/`Div`/2D+surface `Curl`, `GD` for `Grad` and Piola `Value`, and `3` for 3D `Curl`). `evaluate_facets(rule, op)` returns `FunctionFields` with `num_points(b) = rule.get(cell)?.points().len()` (`Σ_f n_f` points per cell in facet-major order, matching `FacetPointSet::facet_offsets()` and `Mesh::facet_normals`; ADR-0089). `evaluate_at(points, op)` returns `grid.cell_blocks().len()` blocks where block `points.block()` holds `M = points.len()` single-point tiled items (`num_cells = M`, `num_points = 1`, `to_host_cell_major` returning `[i][component]`) and every other block is empty; out-of-range `points.block()` returns `SpaceMismatch` (ADR-0087).
 
 **Complex values.** Complex arithmetic is written out in real operations in a fixed order; `FunctionGather` and `FunctionAccumulate` take runtime `width = block_size * parts` while `FunctionEval`/`FunctionEvalComplex` may use a comptime `parts` flag (ADR-0087). CubeCL's native complex types are not used: in 0.11.0 only the CUDA runtime registers `ComplexUsage`.
 
