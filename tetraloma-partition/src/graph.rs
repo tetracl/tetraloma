@@ -199,8 +199,8 @@ pub(crate) const fn signed_max(bits: u32) -> i64 {
     i64::MAX >> (64 - bits)
 }
 
-/// A graph that passed [`validate`]; the same on every rank except the vertex range.
-#[allow(dead_code)] // Until the external partitioners (M7 T3–T9) use it.
+/// A graph that passed [`validate`] or [`validate_unscaled_weights`]; the same on every rank
+/// except the vertex range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Checked {
     /// This rank's global vertex range `begin..end`.
@@ -217,13 +217,33 @@ pub(crate) struct Checked {
 
 /// This rank's vertex weights: `vwgt`, or unit weights when `weighted` but `vwgt` is `None`;
 /// `None` when the graph is unweighted on every rank.
-#[allow(dead_code)] // Until the external partitioners (M7 T3–T9) use it.
 pub(crate) fn local_weights(g: &DistGraph, weighted: bool) -> Option<Cow<'_, [i64]>> {
     match &g.vwgt {
         Some(w) => Some(Cow::Borrowed(w)),
         None if weighted => Some(Cow::Owned(vec![1; g.xadj.len().saturating_sub(1)])),
         None => None,
     }
+}
+
+/// Weight-cap and symmetry validation policy.
+#[derive(Clone, Copy, Debug)]
+enum ValidationMode {
+    /// External partitioners: unscaled vertex-weight sum capped at `max`, set-membership reverse
+    /// edge check.
+    #[cfg_attr(
+        not(any(
+            feature = "metis",
+            feature = "scotch",
+            feature = "ptscotch",
+            feature = "parmetis"
+        )),
+        allow(dead_code)
+    )]
+    External { max: i64 },
+    /// Native partitioners (`gather_graph`, `Multilevel`): `i32::MAX` vertex/edge/part limits,
+    /// uncapped non-negative `i64` vertex-weight sum (scaled after gather), and exact multiset
+    /// reverse-edge symmetry.
+    Native,
 }
 
 /// The validation every external partitioner runs before any library call (ADR-0029, item 9),
@@ -248,7 +268,15 @@ pub(crate) fn local_weights(g: &DistGraph, weighted: bool) -> Option<Cow<'_, [i6
 /// enters it); the errors of
 /// `CommExt::all_to_all_v`. Ranks without a local error return `RemoteFailure { rank }` with
 /// the lowest failing rank.
-#[allow(dead_code)] // Until the external partitioners (M7 T3–T9) use it.
+#[cfg_attr(
+    not(any(
+        feature = "metis",
+        feature = "scotch",
+        feature = "ptscotch",
+        feature = "parmetis"
+    )),
+    allow(dead_code)
+)]
 pub(crate) fn validate(
     comm: &dyn CommDyn,
     g: &DistGraph,
@@ -256,8 +284,32 @@ pub(crate) fn validate(
     name: &'static str,
     max: i64,
 ) -> Result<Checked> {
+    validate_with_mode(comm, g, nparts, name, ValidationMode::External { max })
+}
+
+/// Native validation for `gather_graph` and `Multilevel` (docs/design.md, section 33): same
+/// checks as [`validate`] with `i32::MAX` vertex/edge/part limits, but allows unscaled
+/// non-negative `i64` vertex weights whose sum exceeds `i32::MAX` (scaled after gather) and
+/// confirms exact parallel-edge multiplicity symmetry. Collective; the result is agreed.
+pub(crate) fn validate_unscaled_weights(
+    comm: &dyn CommDyn,
+    g: &DistGraph,
+    nparts: usize,
+    name: &'static str,
+) -> Result<Checked> {
+    validate_with_mode(comm, g, nparts, name, ValidationMode::Native)
+}
+
+/// Shared implementation of [`validate`] and [`validate_unscaled_weights`].
+fn validate_with_mode(
+    comm: &dyn CommDyn,
+    g: &DistGraph,
+    nparts: usize,
+    name: &'static str,
+    mode: ValidationMode,
+) -> Result<Checked> {
     let (begin, end) = agree(comm, check_shape(comm, g, nparts))?;
-    let checked = agree(comm, check_totals(comm, g, nparts, max, begin, end))?;
+    let checked = agree(comm, check_totals(comm, g, nparts, mode, begin, end))?;
     let local = check_entries(g, &checked, name);
     // Every rank takes part in the exchange; a rank with a local error asks nothing.
     let (queries, counts) = match local {
@@ -271,8 +323,80 @@ pub(crate) fn validate(
     let local = comm
         .all_to_all_v(&queries, &counts)
         .map_err(PartitionError::from)
-        .and_then(|(pairs, _)| confirm_reverse(g, begin, &pairs, name));
+        .and_then(|(pairs, _)| match mode {
+            ValidationMode::External { .. } => confirm_reverse(g, begin, &pairs, name),
+            ValidationMode::Native => confirm_reverse_multiset(g, begin, &pairs, name),
+        });
     agree(comm, local.map(|()| checked))
+}
+
+/// Greatest common divisor of two non-negative integers (`gcd(0, b) == b`, `gcd(0, 0) == 0`).
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// Finds the smallest power-of-two shift `s >= 1` such that `sum_v ceil(w_v / 2^s) <= i32::MAX`
+/// and returns the shifted weights as `u32`.
+fn shift_weights<I: Iterator<Item = u64> + Clone>(values: I, len: usize, total: u128) -> Vec<u32> {
+    const MAX_TOTAL: u128 = i32::MAX as u128;
+    // Any valid shift satisfies 2^s >= ceil(total / MAX_TOTAL) >= 2.
+    let q = total.div_ceil(MAX_TOTAL);
+    let mut s = (q - 1).ilog2() + 1;
+    loop {
+        debug_assert!((1..=63).contains(&s));
+        let mask = (1_u64 << s) - 1;
+        let sum: u128 = values
+            .clone()
+            .map(|w| u128::from((w >> s) + u64::from((w & mask) != 0)))
+            .sum();
+        if sum <= MAX_TOTAL {
+            let mut out = Vec::with_capacity(len);
+            out.extend(values.map(|w| ((w >> s) + u64::from((w & mask) != 0)) as u32));
+            return out;
+        }
+        s += 1;
+    }
+}
+
+/// Scales validated non-negative `i64` vertex weights into `u32` whose sum is at most `i32::MAX`
+/// (docs/design.md, section 33): divides by their GCD, then if the `u128` total still exceeds
+/// `i32::MAX`, divides by the smallest power of two `2^s` (`s >= 1`), rounding up, such that
+/// `sum_v ceil((w_v / gcd) / 2^s) <= i32::MAX`.
+pub(crate) fn scale_weights(weights: &[i64]) -> Vec<u32> {
+    const MAX_TOTAL: u128 = i32::MAX as u128;
+    debug_assert!(weights.len() <= i32::MAX as usize);
+    debug_assert!(weights.iter().all(|&w| w >= 0));
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    let mut gcd = 0_u64;
+    for &w in weights {
+        gcd = gcd_u64(gcd, w as u64);
+        if gcd == 1 {
+            break;
+        }
+    }
+    if gcd == 0 {
+        return vec![0_u32; weights.len()];
+    }
+    if gcd == 1 {
+        let total: u128 = weights.iter().map(|&w| w as u128).sum();
+        if total <= MAX_TOTAL {
+            return weights.iter().map(|&w| w as u32).collect();
+        }
+        return shift_weights(weights.iter().map(|&w| w as u64), weights.len(), total);
+    }
+    let total: u128 = weights.iter().map(|&w| u128::from((w as u64) / gcd)).sum();
+    if total <= MAX_TOTAL {
+        return weights.iter().map(|&w| ((w as u64) / gcd) as u32).collect();
+    }
+    let reduced: Vec<u64> = weights.iter().map(|&w| (w as u64) / gcd).collect();
+    shift_weights(reduced.iter().copied(), weights.len(), total)
 }
 
 /// `MessageTooLarge` if `count` elements exceed an MPI count (`i32::MAX`).
@@ -305,21 +429,24 @@ fn totals_fit(sent: &[u64], received: &[u64]) -> Result<()> {
     fits_message(total(received))
 }
 
-/// Step 2 of [`validate`]: `vtxdist` against the vertex counts of the ranks, and the global
-/// totals. Collective (one `all_to_all_v`), not agreed.
+/// Step 2 of [`validate`] / [`validate_unscaled_weights`]: `vtxdist` against the vertex counts of
+/// the ranks, and the global totals. Collective (one `all_to_all_v`), not agreed.
 fn check_totals(
     comm: &dyn CommDyn,
     g: &DistGraph,
     nparts: usize,
-    max: i64,
+    mode: ValidationMode,
     begin: i64,
     end: i64,
 ) -> Result<Checked> {
     let p = comm.size();
-    let weight_sum = match &g.vwgt {
-        // Negative weights are reported by `check_entries`.
-        Some(w) => w.iter().map(|&x| x.max(0) as u128).sum::<u128>(),
-        None => (end - begin) as u128,
+    let weight_sum = match mode {
+        ValidationMode::External { .. } => match &g.vwgt {
+            // Negative weights are reported by `check_entries`.
+            Some(w) => w.iter().map(|&x| x.max(0) as u128).sum::<u128>(),
+            None => (end - begin) as u128,
+        },
+        ValidationMode::Native => 0,
     };
     let mine = [
         (end - begin) as u64,
@@ -342,9 +469,15 @@ fn check_totals(
     }
     let total = |k: usize| counts.iter().map(|c| u128::from(c[k])).sum::<u128>();
     let num_vertices = g.vtxdist[p];
-    let limit = u128::try_from(max).map_err(|_| PartitionError::TooLarge)?;
+    let (limit, check_weight_sum) = match mode {
+        ValidationMode::External { max } => (
+            u128::try_from(max).map_err(|_| PartitionError::TooLarge)?,
+            true,
+        ),
+        ValidationMode::Native => (i32::MAX as u128, false),
+    };
     let num_edges = total(1);
-    if num_vertices as u128 > limit || num_edges > limit || total(2) > limit {
+    if num_vertices as u128 > limit || num_edges > limit || (check_weight_sum && total(2) > limit) {
         return Err(PartitionError::TooLarge);
     }
     if nparts as u128 > limit {
@@ -359,8 +492,8 @@ fn check_totals(
     })
 }
 
-/// Step 3 of [`validate`], the local part: `adjncy` in `[0, N)`, no self-loops, non-negative
-/// weights.
+/// Step 3 of [`validate`] and [`validate_unscaled_weights`], the local part: `adjncy` in
+/// `[0, N)`, no self-loops, non-negative weights.
 fn check_entries(g: &DistGraph, checked: &Checked, name: &'static str) -> Result<()> {
     let n = checked.num_vertices;
     for (i, row) in g.xadj.windows(2).enumerate() {
@@ -440,6 +573,66 @@ fn confirm_reverse(g: &DistGraph, begin: i64, pairs: &[i64], name: &'static str)
     Ok(())
 }
 
+/// `PartitionerFailed { name, code: -3 }` unless, for every local vertex, the multiset of
+/// received `(far, near)` queries equals its `adjncy` row (exact parallel-edge multiplicity
+/// symmetry, matching [`Graph::validate`](crate::Graph::validate)).
+fn confirm_reverse_multiset(
+    g: &DistGraph,
+    begin: i64,
+    pairs: &[i64],
+    name: &'static str,
+) -> Result<()> {
+    let asymmetric = PartitionError::PartitionerFailed { name, code: -3 };
+    let (chunks, rest) = pairs.as_chunks::<2>();
+    if !rest.is_empty() || chunks.len() != g.adjncy.len() {
+        return Err(asymmetric);
+    }
+    let n = g.xadj.len() - 1;
+    let mut counts = vec![0_usize; n];
+    for &[far, _] in chunks {
+        let Some(i) = far
+            .checked_sub(begin)
+            .and_then(|d| usize::try_from(d).ok())
+            .filter(|&i| i < n)
+        else {
+            return Err(asymmetric);
+        };
+        counts[i] += 1;
+    }
+    for (i, row) in g.xadj.windows(2).enumerate() {
+        if counts[i] != (row[1] - row[0]) as usize {
+            return Err(asymmetric);
+        }
+    }
+    let mut next: Vec<usize> = g.xadj[..n].iter().map(|&x| x as usize).collect();
+    let mut recv = vec![0_i64; g.adjncy.len()];
+    for &[far, near] in chunks {
+        let i = (far - begin) as usize;
+        recv[next[i]] = near;
+        next[i] += 1;
+    }
+    let mut row_buf = Vec::new();
+    for row in g.xadj.windows(2) {
+        let (start, end) = (row[0] as usize, row[1] as usize);
+        let got = &mut recv[start..end];
+        let expected = &g.adjncy[start..end];
+        if got.len() <= 1 {
+            if got != expected {
+                return Err(asymmetric);
+            }
+            continue;
+        }
+        got.sort_unstable();
+        row_buf.clear();
+        row_buf.extend_from_slice(expected);
+        row_buf.sort_unstable();
+        if got != row_buf.as_slice() {
+            return Err(asymmetric);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -459,7 +652,7 @@ pub(crate) mod tests {
         from_rows(&rows, vwgt)
     }
 
-    fn from_rows(rows: &[Vec<i64>], vwgt: Option<Vec<i64>>) -> DistGraph {
+    pub(crate) fn from_rows(rows: &[Vec<i64>], vwgt: Option<Vec<i64>>) -> DistGraph {
         let mut xadj = vec![0_i64];
         for r in rows {
             xadj.push(xadj.last().unwrap() + r.len() as i64);
@@ -477,7 +670,7 @@ pub(crate) mod tests {
     }
 
     /// The rows of a graph on one rank.
-    fn rows_of(g: &DistGraph) -> Vec<Vec<i64>> {
+    pub(crate) fn rows_of(g: &DistGraph) -> Vec<Vec<i64>> {
         g.xadj
             .windows(2)
             .map(|w| g.adjncy[w[0] as usize..w[1] as usize].to_vec())
@@ -660,7 +853,7 @@ pub(crate) mod tests {
     }
 
     /// The rank-local graphs of `g` (on one rank) split by `vtxdist`.
-    fn split(g: &DistGraph, vtxdist: &[i64]) -> Vec<DistGraph> {
+    pub(crate) fn split(g: &DistGraph, vtxdist: &[i64]) -> Vec<DistGraph> {
         let rows = rows_of(g);
         vtxdist
             .windows(2)
@@ -831,6 +1024,151 @@ pub(crate) mod tests {
             rows[u].push(free.unwrap());
             let e = symmetric_on_ranks(&split(&from_rows(&rows, None), &vtxdist)).unwrap_err();
             prop_assert_eq!(code(e), Some(-3));
+        }
+    }
+
+    #[test]
+    fn scale_weights_handles_zero_unit_gcd_and_power_of_two_boundaries() {
+        assert_eq!(scale_weights(&[]), Vec::<u32>::new());
+        assert_eq!(scale_weights(&[0, 0, 0]), [0, 0, 0]);
+        assert_eq!(scale_weights(&[1, 1, 1]), [1, 1, 1]);
+        assert_eq!(scale_weights(&[0, 100_000, 300_000, 0]), [0, 1, 3, 0]);
+        // Exact GCD reduction brings a > i32::MAX sum below i32::MAX with no shift.
+        assert_eq!(
+            scale_weights(&[100_000_000_000, 200_000_000_000, 0]),
+            [1, 2, 0]
+        );
+        assert_eq!(scale_weights(&[i64::MAX, i64::MAX]), [1, 1]);
+        // Exact i32::MAX total needs no shift; i32::MAX + 1 shifts by 1 (rounding up).
+        let max = i64::from(i32::MAX);
+        assert_eq!(scale_weights(&[max - 1, 1]), [i32::MAX as u32 - 1, 1]);
+        assert_eq!(scale_weights(&[max, 1]), [(1_u32 << 30), 1]);
+        // Rounding-up boundary: total == 2 * i32::MAX, so s0 = 1, but ceil(/2) sums to
+        // i32::MAX + 2 > i32::MAX, requiring s = 2 (both with gcd = 1 and with gcd > 1).
+        let boundary = [max - 2, max, 1, 1];
+        assert_eq!(scale_weights(&boundary), [1 << 29, 1 << 29, 1, 1]);
+        let scaled_gcd: Vec<i64> = boundary.iter().map(|&w| w * 3).collect();
+        assert_eq!(scale_weights(&scaled_gcd), [1 << 29, 1 << 29, 1, 1]);
+        // Near-i64::MAX weights whose u128 sum exceeds i64::MAX and hits a rounding boundary:
+        // total = 2^64 - 2^33 - 3 < 2^33 * i32::MAX so s0 = 33, but ceil(/2^33) = 2^30 each
+        // (sum = 2^31 > i32::MAX), so minimal shift is s = 34.
+        let near = i64::MAX - (1_i64 << 32);
+        assert_eq!(scale_weights(&[near, near - 1]), [1 << 29, 1 << 29]);
+        // Near-i64::MAX coprime triple (sum > i64::MAX).
+        let huge = scale_weights(&[i64::MAX, i64::MAX - 1, i64::MAX - 2]);
+        assert!(huge.iter().map(|&w| u128::from(w)).sum::<u128>() <= i32::MAX as u128);
+        assert!(huge.iter().all(|&w| w > 0));
+    }
+
+    #[test]
+    fn validate_unscaled_weights_accepts_large_weights_and_checks_multiset_symmetry() {
+        let large = symmetric(3, &[(0, 1), (1, 2)], Some(vec![i64::MAX, i64::MAX - 1, 0]));
+        let c = validate_unscaled_weights(&Serial, &large, 2, NAME).unwrap();
+        assert_eq!((c.num_vertices, c.num_edges, c.weighted), (3, 4, true));
+        assert!(matches!(
+            validate_unscaled_weights(&Serial, &large, 0, NAME),
+            Err(PartitionError::LengthMismatch {
+                expected: 1,
+                found: 0
+            })
+        ));
+        assert!(matches!(
+            validate_unscaled_weights(&Serial, &large, 1 << 31, NAME),
+            Err(PartitionError::TooLarge)
+        ));
+        let neg = DistGraph {
+            vwgt: Some(vec![i64::MAX, -1, i64::MAX]),
+            ..large
+        };
+        assert!(matches!(
+            validate_unscaled_weights(&Serial, &neg, 2, NAME),
+            Err(PartitionError::TooLarge)
+        ));
+        assert_eq!(
+            code(
+                validate_unscaled_weights(&Serial, &from_rows(&[vec![0]], None), 2, NAME)
+                    .unwrap_err()
+            ),
+            Some(-2)
+        );
+        assert!(matches!(
+            validate_unscaled_weights(&Serial, &from_rows(&[vec![2], vec![]], None), 2, NAME),
+            Err(PartitionError::IndexOutOfRange { index: 2, len: 2 })
+        ));
+        // Symmetric parallel edges pass; asymmetric multiplicity fails even when degrees match.
+        let sym_multi = from_rows(&[vec![1, 1], vec![0, 0]], None);
+        assert!(validate_unscaled_weights(&Serial, &sym_multi, 2, NAME).is_ok());
+        for bad in [
+            from_rows(&[vec![1, 1], vec![0]], None),
+            from_rows(&[vec![1, 1, 2], vec![0, 2, 2], vec![1, 0, 0]], None),
+        ] {
+            assert_eq!(
+                code(validate_unscaled_weights(&Serial, &bad, 2, NAME).unwrap_err()),
+                Some(-3)
+            );
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn scale_weights_is_minimal_and_bounded(
+            weights in proptest::collection::vec(
+                prop_oneof![
+                    3 => 0_i64..=1_000,
+                    3 => 0_i64..=i64::from(i32::MAX),
+                    3 => 0_i64..=i64::MAX,
+                    1 => Just(0_i64),
+                ],
+                0..64,
+            ),
+            factor in prop_oneof![3 => Just(1_i64), 1 => 2_i64..=1_000_000],
+        ) {
+            // Multiply by a common factor without overflowing i64 so GCD > 1 is exercised too.
+            let weights: Vec<i64> = weights
+                .into_iter()
+                .map(|w| (w / factor) * factor)
+                .collect();
+            let got = scale_weights(&weights);
+            prop_assert_eq!(got.len(), weights.len());
+            let sum: u128 = got.iter().map(|&w| u128::from(w)).sum();
+            prop_assert!(sum <= i32::MAX as u128);
+            for (&orig, &scaled) in weights.iter().zip(&got) {
+                prop_assert_eq!(orig == 0, scaled == 0);
+            }
+            // Independent reference: GCD in u128, then linear search for minimal shift s >= 0.
+            let mut g = 0_u128;
+            for &w in &weights {
+                let (mut a, mut b) = (g, w as u128);
+                while b != 0 {
+                    let r = a % b;
+                    a = b;
+                    b = r;
+                }
+                g = a;
+            }
+            if g == 0 {
+                prop_assert!(got.iter().all(|&w| w == 0));
+                return Ok(());
+            }
+            let reduced: Vec<u128> = weights.iter().map(|&w| (w as u128) / g).collect();
+            let mut s = 0_u32;
+            loop {
+                let d = 1_u128 << s;
+                let s_sum: u128 = reduced.iter().map(|&w| w.div_ceil(d)).sum();
+                if s_sum <= i32::MAX as u128 {
+                    let want: Vec<u32> = reduced.iter().map(|&w| w.div_ceil(d) as u32).collect();
+                    prop_assert_eq!(got, want);
+                    if s > 0 {
+                        let prev = 1_u128 << (s - 1);
+                        let prev_sum: u128 = reduced.iter().map(|&w| w.div_ceil(prev)).sum();
+                        prop_assert!(prev_sum > i32::MAX as u128);
+                    }
+                    break;
+                }
+                s += 1;
+            }
         }
     }
 }
