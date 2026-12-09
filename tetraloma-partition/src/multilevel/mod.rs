@@ -8,6 +8,8 @@ mod rng;
 
 use tetraloma_comm::CommDyn;
 
+#[cfg(any(doc, test))]
+use crate::PartitionError;
 use crate::graph::{check_nparts, validate_unscaled_weights};
 use crate::rank0::{gather_checked, scatter_parts};
 use crate::{DistGraph, Graph, Partitioner, Result};
@@ -372,7 +374,6 @@ fn random_test_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PartitionError;
 
     #[test]
     fn recursive_bisection_handles_odd_nparts_more_parts_than_vertices_and_empty() {
