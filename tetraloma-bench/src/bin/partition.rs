@@ -133,6 +133,16 @@ fn time_partition<T: PartialEq>(
     Ok((reference.expect("RUNS >= 1"), times))
 }
 
+fn parts_hash(parts: &[i32]) -> String {
+    let hash = parts
+        .iter()
+        .flat_map(|p| p.to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("{hash:016x}")
+}
+
 fn build_record(
     graph: &str,
     dist: &DistGraph,
@@ -148,9 +158,10 @@ fn build_record(
         (max_w * nparts as u128).saturating_sub(total_w) as f64 / total_w as f64
     };
     let (med, iqr, min, max) = summarize_times(&times_s);
+    let hash = parts_hash(parts);
     eprintln!(
         "partition: {graph:<22} nparts={nparts:<2} {partitioner:<16} \
-         median={med:.4}s iqr={iqr:.4}s cut={cut} imb={:.2}%",
+         median={med:.4}s iqr={iqr:.4}s cut={cut} imb={:.2}% hash={hash}",
         imb * 100.0
     );
     (
@@ -160,7 +171,7 @@ fn build_record(
             "partitioner": partitioner, "seed": seed, "times_s": times_s,
             "median_s": med, "iqr_s": iqr, "min_s": min, "max_s": max,
             "edge_cut": cut, "cut_ratio_to_scotch": Value::Null,
-            "weighted_imbalance": imb,
+            "weighted_imbalance": imb, "parts_hash": hash,
         }),
     )
 }
@@ -384,8 +395,23 @@ fn str_f<'a>(v: &'a Value, k: &str, file: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("{file}: missing '{k}'"))
 }
 
+fn optional_parts_hash<'a>(v: &'a Value, file: &str) -> Result<Option<&'a str>, String> {
+    let Some(raw) = v.get("parts_hash").filter(|x| !x.is_null()) else {
+        return Ok(None);
+    };
+    let s = raw
+        .as_str()
+        .ok_or_else(|| format!("{file}: invalid 'parts_hash' (expected 16-hex string)"))?;
+    if s.len() != 16 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(format!("{file}: invalid 'parts_hash' '{s}'"));
+    }
+    Ok(Some(s))
+}
+
 fn render_report(data_dir: &Path) -> Result<String, String> {
     let mut out = String::new();
+    let mut ml_hashes: BTreeMap<(&'static str, u64, &'static str), (&'static str, String)> =
+        BTreeMap::new();
     for (idx, &(target, file)) in TARGETS.iter().enumerate() {
         if idx > 0 {
             out.push('\n');
@@ -410,6 +436,7 @@ fn render_report(data_dir: &Path) -> Result<String, String> {
             .as_array()
             .ok_or_else(|| format!("{file}: missing 'records'"))?
         {
+            optional_parts_hash(r, file)?;
             let key = (
                 str_f(r, "graph", file)?,
                 u(r, "nparts")?,
@@ -459,6 +486,30 @@ fn render_report(data_dir: &Path) -> Result<String, String> {
         for g in GRAPHS {
             for np in NPARTS.map(|n| n as u64) {
                 let (r, ml) = (row(g, np, "multilevel_graph")?, row(g, np, "multilevel")?);
+                let (h_graph, h_dist) = (
+                    optional_parts_hash(r, file)?,
+                    optional_parts_hash(ml, file)?,
+                );
+                if let (Some(a), Some(b)) = (h_dist, h_graph)
+                    && a != b
+                {
+                    return Err(format!(
+                        "{file}: parts_hash mismatch between multilevel ({a}) and multilevel_graph ({b}) for ({g}, {np})"
+                    ));
+                }
+                for (p, h) in [("multilevel", h_dist), ("multilevel_graph", h_graph)] {
+                    if let Some(h) = h {
+                        if let Some((prev_t, prev_h)) = ml_hashes.get(&(g, np, p)) {
+                            if prev_h != h {
+                                return Err(format!(
+                                    "cross-target parts_hash mismatch for ({g}, {np}, {p}): {prev_t}={prev_h}, {target}={h}"
+                                ));
+                            }
+                        } else {
+                            ml_hashes.insert((g, np, p), (target, h.to_owned()));
+                        }
+                    }
+                }
                 let med = f(r, "median_s")?;
                 writeln!(
                     out,
@@ -549,5 +600,238 @@ mod tests {
             &root.join("docs/perf/partition.md"),
         )
         .unwrap();
+    }
+
+    fn weighted_grid_8x8x4() -> DistGraph {
+        let (nx, ny, nz) = (8_usize, 8_usize, 4_usize);
+        let id = |x, y, z| ((z * ny + y) * nx + x) as i64;
+        let n = nx * ny * nz;
+        let (mut xadj, mut adjncy) = (Vec::with_capacity(n + 1), Vec::new());
+        xadj.push(0);
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    if x > 0 {
+                        adjncy.push(id(x - 1, y, z));
+                    }
+                    if x + 1 < nx {
+                        adjncy.push(id(x + 1, y, z));
+                    }
+                    if y > 0 {
+                        adjncy.push(id(x, y - 1, z));
+                    }
+                    if y + 1 < ny {
+                        adjncy.push(id(x, y + 1, z));
+                    }
+                    if z > 0 {
+                        adjncy.push(id(x, y, z - 1));
+                    }
+                    if z + 1 < nz {
+                        adjncy.push(id(x, y, z + 1));
+                    }
+                    xadj.push(adjncy.len() as i64);
+                }
+            }
+        }
+        // Even weights with odd quotient at v = 0 -> gcd = 2 and reduced sum > i32::MAX,
+        // exercising both the GCD step and the power-of-two shift step of section 33.
+        let vwgt = (0..n)
+            .map(|v| 2 * ((v as i64 % 5 + 1) * 1_000_000_000_000 + i64::from(v == 0)))
+            .collect();
+        DistGraph {
+            vtxdist: vec![0, n as i64],
+            xadj,
+            adjncy,
+            vwgt: Some(vwgt),
+        }
+    }
+
+    #[test]
+    fn parts_hash_is_deterministic_fnv1a_and_recorded_in_json() {
+        let empty = DistGraph {
+            vtxdist: vec![0, 0],
+            xadj: vec![0],
+            adjncy: vec![],
+            vwgt: None,
+        };
+        let (_, empty_rec) = build_record("empty", &empty, 1, "multilevel", 0, (&[], vec![1.0], 0));
+        assert_eq!(empty_rec["parts_hash"].as_str(), Some("cbf29ce484222325"));
+
+        // Published FNV-1a-64 reference vector for 4-byte "foo\0" (0xdd1270790c25b935).
+        assert_eq!(
+            parts_hash(&[i32::from_le_bytes(*b"foo\0")]),
+            "dd1270790c25b935"
+        );
+        assert_eq!(parts_hash(&[0, 1, 2, 3]), "30d77e22c5da0365");
+
+        let path4 = DistGraph {
+            vtxdist: vec![0, 4],
+            xadj: vec![0, 1, 3, 5, 6],
+            adjncy: vec![1, 0, 2, 1, 3, 2],
+            vwgt: None,
+        };
+        let (_, fixed_rec) = build_record(
+            "path4",
+            &path4,
+            4,
+            "multilevel",
+            0,
+            (&[0, 1, 2, 3], vec![1.0], 3),
+        );
+        assert_eq!(fixed_rec["parts_hash"].as_str(), Some("30d77e22c5da0365"));
+
+        // Order and value sensitivity.
+        let (_, r01) = build_record(
+            "p",
+            &path4,
+            2,
+            "multilevel",
+            0,
+            (&[0, 1, 0, 0], vec![1.0], 1),
+        );
+        let (_, r10) = build_record(
+            "p",
+            &path4,
+            2,
+            "multilevel",
+            0,
+            (&[1, 0, 0, 0], vec![1.0], 1),
+        );
+        let (_, r02) = build_record(
+            "p",
+            &path4,
+            3,
+            "multilevel",
+            0,
+            (&[0, 2, 0, 0], vec![1.0], 1),
+        );
+        assert_ne!(r01["parts_hash"], r10["parts_hash"]);
+        assert_ne!(r01["parts_hash"], r02["parts_hash"]);
+
+        // 256-vertex (> 64, coarsens) DistGraph with large weights exercising both GCD division
+        // and power-of-two shift scaling; pinned hash verifies bitwise equality across arm64 and
+        // x86-64 on every test run.
+        let dist = weighted_grid_8x8x4();
+        let ml = Multilevel::default().seed(0);
+        let dist_parts = ml.partition(&Serial, &dist, 4).unwrap();
+        let host = gather_graph(&Serial, &dist, 4, "multilevel")
+            .unwrap()
+            .unwrap();
+        let host_parts: Vec<i32> = ml
+            .partition_graph(&host, 4)
+            .unwrap()
+            .into_iter()
+            .map(|p| p as i32)
+            .collect();
+        let cut = u64::try_from(edge_cut(&Serial, &dist, &dist_parts).unwrap()).unwrap();
+        let (_, rec_dist) = build_record(
+            "grid8x8x4",
+            &dist,
+            4,
+            "multilevel",
+            0,
+            (&dist_parts, vec![1.0], cut),
+        );
+        let (_, rec_graph) = build_record(
+            "grid8x8x4",
+            &dist,
+            4,
+            "multilevel_graph",
+            0,
+            (&host_parts, vec![1.0], cut),
+        );
+        assert!(rec_dist["weighted_imbalance"].as_f64().unwrap() <= 0.05);
+        assert_eq!(rec_dist["parts_hash"], rec_graph["parts_hash"]);
+        assert_eq!(rec_dist["parts_hash"].as_str(), Some("d9fef0c52799acf5"));
+    }
+
+    #[test]
+    fn render_report_validates_and_compares_parts_hash_across_targets() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let src_dir = root.join("docs/perf/data");
+        let tmp = std::env::temp_dir().join(format!(
+            "tetraloma-partition-report-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let write_pair = |mutator: &dyn Fn(&str, &mut Value)| {
+            for (target, file) in TARGETS {
+                let text = std::fs::read_to_string(src_dir.join(file)).unwrap();
+                let mut doc: Value = serde_json::from_str(&text).unwrap();
+                for r in doc["records"].as_array_mut().unwrap() {
+                    let p = r["partitioner"].as_str().unwrap();
+                    let hash = match p {
+                        "multilevel" | "multilevel_graph" => "0123456789abcdef",
+                        "metis" if target == "macmini" => "aaaaaaaaaaaaaaaa",
+                        "metis" => "bbbbbbbbbbbbbbbb",
+                        _ if target == "macmini" => "cccccccccccccccc",
+                        _ => "dddddddddddddddd",
+                    };
+                    r["parts_hash"] = json!(hash);
+                }
+                mutator(target, &mut doc);
+                std::fs::write(tmp.join(file), serde_json::to_string(&doc).unwrap()).unwrap();
+            }
+        };
+
+        // Matching multilevel/multilevel_graph hashes pass even when metis/scotch differ.
+        write_pair(&|_, _| {});
+        assert!(render_report(&tmp).is_ok());
+
+        // Cross-target mismatch on multilevel (internally consistent on kathleen) fails.
+        write_pair(&|target, doc| {
+            if target == "kathleen" {
+                for r in doc["records"].as_array_mut().unwrap() {
+                    if r["graph"] == GRAPHS[0]
+                        && r["nparts"] == NPARTS[0]
+                        && matches!(
+                            r["partitioner"].as_str(),
+                            Some("multilevel" | "multilevel_graph")
+                        )
+                    {
+                        r["parts_hash"] = json!("fedcba9876543210");
+                    }
+                }
+            }
+        });
+        let err = render_report(&tmp).unwrap_err();
+        assert!(
+            err.contains("cross-target parts_hash mismatch"),
+            "unexpected error: {err}"
+        );
+
+        // Intra-target mismatch between multilevel and multilevel_graph fails.
+        write_pair(&|target, doc| {
+            if target == "macmini" {
+                let r = doc["records"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|r| r["partitioner"] == "multilevel_graph")
+                    .unwrap();
+                r["parts_hash"] = json!("fedcba9876543210");
+            }
+        });
+        let err = render_report(&tmp).unwrap_err();
+        assert!(
+            err.contains("parts_hash mismatch between multilevel"),
+            "unexpected error: {err}"
+        );
+
+        // Malformed parts_hash fails.
+        write_pair(&|target, doc| {
+            if target == "macmini" {
+                doc["records"][0]["parts_hash"] = json!("not-16-hex");
+            }
+        });
+        let err = render_report(&tmp).unwrap_err();
+        assert!(
+            err.contains("invalid 'parts_hash'"),
+            "unexpected error: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
