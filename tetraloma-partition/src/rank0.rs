@@ -30,6 +30,7 @@ use crate::{Graph, PartitionError, Result};
 pub(crate) static RANDOM_STATE: Mutex<()> = Mutex::new(());
 
 /// The whole graph in CSR form, on rank 0.
+#[cfg_attr(not(any(feature = "metis", feature = "scotch")), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Csr {
     /// Row offsets; N + 1 entries.
@@ -47,9 +48,8 @@ fn to_root(comm: &dyn CommDyn, len: usize) -> Vec<usize> {
     counts
 }
 
-/// The graph `g`, which passed [`validate`](crate::graph::validate) or
-/// [`validate_unscaled_weights`](crate::graph::validate_unscaled_weights) as `checked`, gathered
-/// on rank 0: `Some` there, `None` on the other ranks. Collective; the result is agreed.
+/// The graph `g`, which passed [`validate`](crate::graph::validate) as `checked`, gathered on
+/// rank 0: `Some` there, `None` on the other ranks. Collective; the result is agreed.
 ///
 /// # Errors
 ///
@@ -57,6 +57,7 @@ fn to_root(comm: &dyn CommDyn, len: usize) -> Vec<usize> {
 /// receive more than one MPI message holds; every rank knows the totals, so no rank enters the
 /// exchange); the errors of `CommExt::all_to_all_v`. Ranks without a local error return
 /// `RemoteFailure`.
+#[cfg_attr(not(any(feature = "metis", feature = "scotch")), allow(dead_code))]
 pub(crate) fn gather_to_root(
     comm: &dyn CommDyn,
     g: &DistGraph,
@@ -143,29 +144,76 @@ pub(crate) fn narrow<T: TryFrom<i64>>(values: &[i64]) -> Result<Vec<T>> {
 }
 
 /// Gathers the already-validated graph `g` (`checked` from [`validate_unscaled_weights`]) on
-/// rank 0, scales its vertex weights with [`scale_weights`], narrows `xadj` and `adjncy` to
-/// `u32`, and returns `Some(Graph)` on rank 0 and `None` elsewhere. Collective; the result is
-/// agreed.
+/// rank 0 by narrowing local degrees and `adjncy` to `u32` before `all_to_all_v` (keeping `vwgt`
+/// as `i64` for global [`scale_weights`]), and returns `Some(Graph)` on rank 0 and `None`
+/// elsewhere. Collective; the result is agreed.
+///
+/// # Errors
+///
+/// `MessageTooLarge` on every rank if N or the edge count exceeds `i32::MAX` (every rank knows
+/// the totals, so no rank enters the exchange); `TooLarge` if a local degree or `adjncy` entry
+/// does not fit in `u32` or the gathered offsets overflow `u32`; the errors of
+/// `CommExt::all_to_all_v`. Ranks without a local error return `RemoteFailure`.
 pub(crate) fn gather_checked(
     comm: &dyn CommDyn,
     g: &DistGraph,
     checked: &Checked,
 ) -> Result<Option<Graph>> {
-    let csr = gather_to_root(comm, g, checked)?;
-    let local = match csr {
-        Some(csr) => (|| -> Result<_> {
-            let xadj: Vec<u32> = narrow(&csr.xadj)?;
-            let adjncy: Vec<u32> = narrow(&csr.adjncy)?;
-            let vwgt = csr.vwgt.as_deref().map(scale_weights);
-            Ok(Some(Graph {
-                xadj,
-                adjncy,
-                vwgt,
-                adjwgt: None,
-            }))
-        })(),
-        None => Ok(None),
+    fits_message(checked.num_vertices)?;
+    fits_message(checked.num_edges)?;
+    // Every exchange runs on every rank; a rank with a local narrowing error sends nothing, and
+    // the errors are combined afterwards. Each narrowed send buffer is dropped before the next
+    // allocation so rank 0 does not hold send buffers alongside later received buffers.
+    let (degrees, degrees_ok) = {
+        let send: Result<Vec<u32>> = g
+            .xadj
+            .windows(2)
+            .map(|w| {
+                w[1].checked_sub(w[0])
+                    .and_then(|d| u32::try_from(d).ok())
+                    .ok_or(PartitionError::TooLarge)
+            })
+            .collect();
+        let slice = send.as_deref().unwrap_or(&[]);
+        (
+            comm.all_to_all_v(slice, &to_root(comm, slice.len())),
+            send.map(|_| ()),
+        )
     };
+    let (adjncy, adjncy_ok) = {
+        let send: Result<Vec<u32>> = narrow(&g.adjncy);
+        let slice = send.as_deref().unwrap_or(&[]);
+        (
+            comm.all_to_all_v(slice, &to_root(comm, slice.len())),
+            send.map(|_| ()),
+        )
+    };
+    let vwgt =
+        local_weights(g, checked.weighted).map(|w| comm.all_to_all_v(&w, &to_root(comm, w.len())));
+    let local = (|| {
+        degrees_ok?;
+        adjncy_ok?;
+        let (degrees, _) = degrees?;
+        let (adjncy, _) = adjncy?;
+        let vwgt = vwgt.transpose()?.map(|(w, _)| w);
+        if comm.rank() != 0 {
+            return Ok(None);
+        }
+        let mut xadj = Vec::with_capacity(degrees.len() + 1);
+        xadj.push(0_u32);
+        let mut acc = 0_u32;
+        for d in degrees {
+            acc = acc.checked_add(d).ok_or(PartitionError::TooLarge)?;
+            xadj.push(acc);
+        }
+        let vwgt = vwgt.as_deref().map(scale_weights);
+        Ok(Some(Graph {
+            xadj,
+            adjncy,
+            vwgt,
+            adjwgt: None,
+        }))
+    })();
     agree(comm, local)
 }
 
@@ -214,8 +262,86 @@ mod tests {
     use crate::graph::tests::{from_rows, random_graph, rows_of, size, split};
     use crate::graph::{owner, scale_weights, validate};
     use proptest::prelude::*;
-    use tetraloma_comm::Serial;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use tetraloma_comm::{DType, Neighbourhood, ReduceOp, Serial};
     use tetraloma_comm_testing::ThreadComm;
+
+    struct RecordingComm {
+        inner: Rc<dyn CommDyn>,
+        exchanges: RefCell<Vec<(&'static str, usize, usize)>>,
+    }
+
+    impl RecordingComm {
+        fn new(comm: &dyn CommDyn) -> Self {
+            Self {
+                inner: comm.duplicate(),
+                exchanges: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn exchanges(&self) -> Vec<(&'static str, usize, usize)> {
+            self.exchanges.borrow().clone()
+        }
+    }
+
+    fn dtype_tag(dtype: DType) -> &'static str {
+        match dtype {
+            DType::I32 => "i32",
+            DType::I64 => "i64",
+            DType::U32 => "u32",
+            DType::U64 => "u64",
+            DType::F32 => "f32",
+            DType::F64 => "f64",
+        }
+    }
+
+    impl CommDyn for RecordingComm {
+        fn rank(&self) -> usize {
+            self.inner.rank()
+        }
+        fn size(&self) -> usize {
+            self.inner.size()
+        }
+        fn barrier(&self) {
+            self.inner.barrier();
+        }
+        fn all_reduce_bytes(&self, buf: &mut [u8], dtype: DType, op: ReduceOp) {
+            self.inner.all_reduce_bytes(buf, dtype, op);
+        }
+        fn exscan_bytes(&self, buf: &mut [u8], dtype: DType, op: ReduceOp) {
+            self.inner.exscan_bytes(buf, dtype, op);
+        }
+        fn all_to_all_v_bytes(
+            &self,
+            send: &[u8],
+            send_counts: &[usize],
+            recv: &mut [u8],
+            recv_counts: &[usize],
+            dtype: DType,
+        ) -> tetraloma_comm::Result<()> {
+            self.exchanges
+                .borrow_mut()
+                .push((dtype_tag(dtype), send.len(), recv.len()));
+            self.inner
+                .all_to_all_v_bytes(send, send_counts, recv, recv_counts, dtype)
+        }
+        fn neighbour_all_to_all_v_bytes(
+            &self,
+            nb: &Neighbourhood,
+            send: &[u8],
+            send_counts: &[usize],
+            recv: &mut [u8],
+            recv_counts: &[usize],
+            dtype: DType,
+        ) -> tetraloma_comm::Result<()> {
+            self.inner
+                .neighbour_all_to_all_v_bytes(nb, send, send_counts, recv, recv_counts, dtype)
+        }
+        fn duplicate(&self) -> Rc<dyn CommDyn> {
+            self.inner.duplicate()
+        }
+    }
 
     fn round_trip(g: &DistGraph) -> Vec<i32> {
         let checked = validate(&Serial, g, 2, "test", i64::from(i32::MAX)).unwrap();
@@ -643,5 +769,157 @@ mod tests {
                 )
             },
         );
+    }
+
+    #[test]
+    fn gather_checked_exchanges_degrees_and_adjncy_as_u32_and_vwgt_as_i64() {
+        let mut g = random_graph(10, 3, true, 42);
+        g.vwgt = Some(vec![i64::MAX, i64::MAX - 1, 0, 10, 20, 30, 40, 50, 60, 70]);
+        let vtxdist = [0_i64, 0, 4, 10];
+        let locals = split(&g, &vtxdist);
+        let total_n = g.xadj.len() - 1;
+        let total_m = g.adjncy.len();
+
+        // Weighted multi-rank gather: degrees (u32), adjncy (u32), vwgt (i64).
+        ThreadComm::run(3, |comm| {
+            let local = &locals[comm.rank()];
+            let checked = validate_unscaled_weights(&comm, local, 4, "multilevel").unwrap();
+            let rec = RecordingComm::new(&comm);
+            let got = gather_checked(&rec, local, &checked).unwrap();
+            let local_n = local.xadj.len() - 1;
+            let local_m = local.adjncy.len();
+            let (recv_n, recv_m) = if comm.rank() == 0 {
+                (total_n, total_m)
+            } else {
+                (0, 0)
+            };
+            assert_eq!(
+                rec.exchanges(),
+                vec![
+                    ("u64", 3 * 8, 3 * 8),
+                    ("u32", local_n * 4, recv_n * 4),
+                    ("u64", 3 * 8, 3 * 8),
+                    ("u32", local_m * 4, recv_m * 4),
+                    ("u64", 3 * 8, 3 * 8),
+                    ("i64", local_n * 8, recv_n * 8),
+                ]
+            );
+            if comm.rank() == 0 {
+                let host = got.expect("rank 0 receives Some(Graph)");
+                host.validate().unwrap();
+                assert_eq!(
+                    host.xadj,
+                    g.xadj.iter().map(|&x| x as u32).collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    host.adjncy,
+                    g.adjncy.iter().map(|&x| x as u32).collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    host.vwgt.as_deref(),
+                    Some(scale_weights(g.vwgt.as_deref().unwrap()).as_slice())
+                );
+            } else {
+                assert!(got.is_none());
+            }
+        });
+
+        // Unweighted multi-rank gather: only degrees (u32) and adjncy (u32), no vwgt exchange.
+        let unw = DistGraph { vwgt: None, ..g };
+        let unw_locals = split(&unw, &vtxdist);
+        ThreadComm::run(3, |comm| {
+            let local = &unw_locals[comm.rank()];
+            let checked = validate_unscaled_weights(&comm, local, 2, "multilevel").unwrap();
+            let rec = RecordingComm::new(&comm);
+            let got = gather_checked(&rec, local, &checked).unwrap();
+            let local_n = local.xadj.len() - 1;
+            let local_m = local.adjncy.len();
+            let (recv_n, recv_m) = if comm.rank() == 0 {
+                (total_n, total_m)
+            } else {
+                (0, 0)
+            };
+            assert_eq!(
+                rec.exchanges(),
+                vec![
+                    ("u64", 3 * 8, 3 * 8),
+                    ("u32", local_n * 4, recv_n * 4),
+                    ("u64", 3 * 8, 3 * 8),
+                    ("u32", local_m * 4, recv_m * 4),
+                ]
+            );
+            assert_eq!(got.map(|h| h.vwgt), (comm.rank() == 0).then_some(None));
+        });
+    }
+
+    #[test]
+    fn gather_checked_rejects_oversized_counts_and_narrowing_overflows() {
+        let g = random_graph(4, 2, false, 7);
+        let valid = validate_unscaled_weights(&Serial, &g, 2, "multilevel").unwrap();
+
+        // MessageTooLarge before any exchange when num_vertices or num_edges exceeds i32::MAX.
+        for bad_checked in [
+            Checked {
+                num_vertices: 1 << 31,
+                ..valid
+            },
+            Checked {
+                num_edges: 1 << 31,
+                ..valid
+            },
+        ] {
+            let rec = RecordingComm::new(&Serial);
+            assert!(matches!(
+                gather_checked(&rec, &g, &bad_checked).unwrap_err(),
+                PartitionError::MessageTooLarge { count } if count == 1 << 31
+            ));
+            assert!(rec.exchanges().is_empty());
+        }
+
+        // Local narrowing failure on a non-zero rank agrees without deadlocking.
+        let mut bad_adj = split(&g, &[0, 2, 4]);
+        bad_adj[1].adjncy.push(i64::from(u32::MAX) + 1);
+        ThreadComm::run(2, |comm| {
+            let err = gather_checked(&comm, &bad_adj[comm.rank()], &valid).unwrap_err();
+            assert!(if comm.rank() == 1 {
+                matches!(err, PartitionError::TooLarge)
+            } else {
+                matches!(err, PartitionError::RemoteFailure { rank: 1 })
+            });
+        });
+
+        let mut bad_deg = split(&g, &[0, 2, 4]);
+        bad_deg[1].xadj = vec![0, 5, 2]; // negative degree
+        ThreadComm::run(2, |comm| {
+            let err = gather_checked(&comm, &bad_deg[comm.rank()], &valid).unwrap_err();
+            assert!(if comm.rank() == 1 {
+                matches!(err, PartitionError::TooLarge)
+            } else {
+                matches!(err, PartitionError::RemoteFailure { rank: 1 })
+            });
+        });
+
+        // Rank-0 prefix-sum overflow agrees as TooLarge on rank 0 and RemoteFailure on rank 1.
+        let huge_deg = DistGraph {
+            vtxdist: vec![0, 1, 2],
+            xadj: vec![0, 1_i64 << 31],
+            adjncy: vec![],
+            vwgt: None,
+        };
+        let fake = Checked {
+            begin: 0,
+            end: 1,
+            num_vertices: 2,
+            num_edges: 0,
+            weighted: false,
+        };
+        ThreadComm::run(2, |comm| {
+            let err = gather_checked(&comm, &huge_deg, &fake).unwrap_err();
+            assert!(if comm.rank() == 0 {
+                matches!(err, PartitionError::TooLarge)
+            } else {
+                matches!(err, PartitionError::RemoteFailure { rank: 0 })
+            });
+        });
     }
 }
