@@ -150,3 +150,18 @@ required-features = ["mpi"]
 name = "multilevel_ranks"
 harness = false
 required-features = ["mpi"]
+
+[[test]]
+name = "function_eval_lagrange"
+harness = false
+required-features = ["mpi"]
+
+[[test]]
+name = "function_eval_n1curl"
+harness = false
+required-features = ["mpi"]
+
+[[test]]
+name = "function_eval_rt"
+harness = false
+required-features = ["mpi"]
