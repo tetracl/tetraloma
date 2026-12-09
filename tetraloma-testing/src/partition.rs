@@ -451,12 +451,26 @@ pub fn unscaled_weighted_imbalance_u128(
 }
 
 /// Rank `rank`'s distributed slice of the single-rank graph `g` under vertex counts `counts`.
-fn split_dist_graph(g: &DistGraph, counts: &[usize], rank: usize) -> DistGraph {
+///
+/// # Panics
+///
+/// If `rank >= counts.len()` or `counts` does not sum to `g.xadj.len() - 1`.
+pub fn split_dist_graph(g: &DistGraph, counts: &[usize], rank: usize) -> DistGraph {
+    assert!(
+        rank < counts.len(),
+        "rank {rank} out of range 0..{}",
+        counts.len()
+    );
     let mut vtxdist = Vec::with_capacity(counts.len() + 1);
     vtxdist.push(0_i64);
     for &c in counts {
         vtxdist.push(*vtxdist.last().unwrap() + c as i64);
     }
+    assert_eq!(
+        *vtxdist.last().unwrap() as usize,
+        g.xadj.len() - 1,
+        "counts sum must match vertex count"
+    );
     let (begin, end) = (vtxdist[rank] as usize, vtxdist[rank + 1] as usize);
     let (lo, hi) = (g.xadj[begin], g.xadj[end]);
     DistGraph {
@@ -465,6 +479,26 @@ fn split_dist_graph(g: &DistGraph, counts: &[usize], rank: usize) -> DistGraph {
         adjncy: g.adjncy[lo as usize..hi as usize].to_vec(),
         vwgt: g.vwgt.as_ref().map(|w| w[begin..end].to_vec()),
     }
+}
+
+/// Three per-rank vertex count layouts summing to `n` across `size` ranks: `"even"`, `"uneven"`
+/// (proportional to `3 * r + 1` with remainder on rank 0), and `"all-on-last"`.
+///
+/// # Panics
+///
+/// If `size == 0`.
+pub fn rank_layouts(n: usize, size: usize) -> [(&'static str, Vec<usize>); 3] {
+    assert!(size >= 1, "size must be at least 1");
+    let even: Vec<usize> = (0..size)
+        .map(|r| (r + 1) * n / size - r * n / size)
+        .collect();
+    let weight_sum: usize = (0..size).map(|r| 3 * r + 1).sum();
+    let mut uneven: Vec<usize> = (0..size).map(|r| (3 * r + 1) * n / weight_sum).collect();
+    uneven[0] += n - uneven.iter().sum::<usize>();
+    let last: Vec<usize> = (0..size)
+        .map(|r| if r + 1 == size { n } else { 0 })
+        .collect();
+    [("even", even), ("uneven", uneven), ("all-on-last", last)]
 }
 
 /// Verifies that `Multilevel` assigns every global vertex of a deterministic 10,000-vertex random
@@ -491,17 +525,8 @@ pub fn multilevel_rank_invariance_check(comm: &dyn CommDyn) {
 
     let size = comm.size();
     let rank = comm.rank();
-    let even: Vec<usize> = (0..size)
-        .map(|r| (r + 1) * N / size - r * N / size)
-        .collect();
-    let weight_sum: usize = (0..size).map(|r| 3 * r + 1).sum();
-    let mut uneven: Vec<usize> = (0..size).map(|r| (3 * r + 1) * N / weight_sum).collect();
-    uneven[0] += N - uneven.iter().sum::<usize>();
-    let last: Vec<usize> = (0..size)
-        .map(|r| if r + 1 == size { N } else { 0 })
-        .collect();
 
-    for (label, counts) in [("even", even), ("uneven", uneven), ("all-on-last", last)] {
+    for (label, counts) in rank_layouts(N, size) {
         let local = split_dist_graph(&g, &counts, rank);
         let parts = Multilevel::default()
             .seed(0)
@@ -684,16 +709,12 @@ mod tests {
             random_symmetric_dist_graph(200, 6, 42, Some((1..=200).collect())),
             "random determinism"
         );
-        // Verify split_dist_graph reconstructs the full graph across 1..=4 ranks.
+        // Verify split_dist_graph reconstructs the full graph across 1..=4 ranks for all layouts.
         for size in 1..=4 {
             let n = 200;
-            let even: Vec<usize> = (0..size)
-                .map(|r| (r + 1) * n / size - r * n / size)
-                .collect();
-            let last: Vec<usize> = (0..size)
-                .map(|r| if r + 1 == size { n } else { 0 })
-                .collect();
-            for counts in [even, last] {
+            for (label, counts) in rank_layouts(n, size) {
+                assert_eq!(counts.len(), size, "{label}: len");
+                assert_eq!(counts.iter().sum::<usize>(), n, "{label}: sum");
                 let mut xadj = vec![0_i64];
                 let mut adjncy = Vec::new();
                 let mut vwgt = Vec::new();
@@ -707,9 +728,9 @@ mod tests {
                     }
                     vwgt.extend_from_slice(s.vwgt.as_ref().unwrap());
                 }
-                assert_eq!(xadj, small.xadj);
-                assert_eq!(adjncy, small.adjncy);
-                assert_eq!(Some(vwgt), small.vwgt);
+                assert_eq!(xadj, small.xadj, "{label}: xadj");
+                assert_eq!(adjncy, small.adjncy, "{label}: adjncy");
+                assert_eq!(Some(vwgt), small.vwgt, "{label}: vwgt");
             }
         }
 
@@ -732,5 +753,66 @@ mod tests {
                 assert!(total_w > i64::MAX as u128, "{label}: total <= i64::MAX");
             }
         }
+    }
+
+    #[test]
+    fn rank_layouts_cover_even_uneven_and_all_on_last() {
+        for size in 1..=5 {
+            for n in [0, 1, 7, 100] {
+                let layouts = rank_layouts(n, size);
+                assert_eq!(
+                    layouts.iter().map(|(label, _)| *label).collect::<Vec<_>>(),
+                    ["even", "uneven", "all-on-last"]
+                );
+                for (label, counts) in &layouts {
+                    assert_eq!(counts.len(), size, "n={n}, size={size}, {label}");
+                    assert_eq!(
+                        counts.iter().sum::<usize>(),
+                        n,
+                        "n={n}, size={size}, {label}"
+                    );
+                }
+                let (_, even) = &layouts[0];
+                assert!(
+                    even.iter().max().unwrap() - even.iter().min().unwrap() <= 1,
+                    "even layout imbalanced: {even:?}"
+                );
+                let (_, last) = &layouts[2];
+                assert!(last[..size - 1].iter().all(|&c| c == 0));
+                assert_eq!(last[size - 1], n);
+            }
+        }
+        // Spot-check exact uneven weights proportional to 3 * r + 1 with remainder on rank 0.
+        let layouts = rank_layouts(100, 4);
+        assert_eq!(layouts[0].1, [25, 25, 25, 25]);
+        assert_eq!(layouts[1].1, [6, 18, 31, 45]);
+        assert_eq!(layouts[2].1, [0, 0, 0, 100]);
+
+        // Unweighted graph split preserves vwgt == None.
+        let unw = random_symmetric_dist_graph(12, 4, 9, None);
+        let slice = split_dist_graph(&unw, &[5, 7], 1);
+        assert_eq!(slice.vtxdist, [0, 5, 12]);
+        assert_eq!(slice.xadj.len(), 8);
+        assert!(slice.vwgt.is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn split_dist_graph_panics_on_out_of_range_rank() {
+        let g = random_symmetric_dist_graph(6, 2, 1, None);
+        let _ = split_dist_graph(&g, &[3, 3], 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "counts sum must match vertex count")]
+    fn split_dist_graph_panics_on_counts_sum_mismatch() {
+        let g = random_symmetric_dist_graph(6, 2, 1, None);
+        let _ = split_dist_graph(&g, &[2, 2], 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "size must be at least 1")]
+    fn rank_layouts_panics_on_zero_size() {
+        let _ = rank_layouts(10, 0);
     }
 }

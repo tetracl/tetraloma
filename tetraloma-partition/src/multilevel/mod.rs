@@ -8,17 +8,17 @@ mod rng;
 
 use tetraloma_comm::CommDyn;
 
-use crate::graph::validate_unscaled_weights;
+use crate::graph::{check_nparts, validate_unscaled_weights};
 use crate::rank0::{gather_checked, scatter_parts};
-use crate::{DistGraph, Graph, PartitionError, Partitioner, Result};
+use crate::{DistGraph, Graph, Partitioner, Result};
 
 #[inline]
-pub(super) fn vertex_weight(g: &Graph, u: usize) -> u32 {
+fn vertex_weight(g: &Graph, u: usize) -> u32 {
     g.vwgt.as_ref().map_or(1, |vw| vw[u])
 }
 
 #[inline]
-pub(super) fn edge_weight(g: &Graph, idx: usize) -> u32 {
+fn edge_weight(g: &Graph, idx: usize) -> u32 {
     g.adjwgt.as_ref().map_or(1, |ew| ew[idx])
 }
 
@@ -42,19 +42,22 @@ pub(super) fn edge_weight(g: &Graph, idx: usize) -> u32 {
 ///
 /// [`Partitioner::partition`] checks the distributed graph on every rank before gathering:
 ///
-/// - [`PartitionError::LengthMismatch`] for `nparts == 0` (`expected: 1, found: 0`), for
-///   inconsistent arrays, or for a `vtxdist` that disagrees with the ranks' vertex counts;
-/// - [`PartitionError::IndexOutOfRange`] for a neighbour outside `0..num_vertices`;
-/// - [`PartitionError::PartitionerFailed`] (`name: "multilevel"`) with `code: -2` for a
-///   self-loop, and `code: -3` for a missing reverse edge or mismatched parallel-edge
-///   multiplicity;
-/// - [`PartitionError::TooLarge`] for a negative `i64` vertex weight, or for `nparts`, vertex
-///   count, or edge count exceeding `i32::MAX`;
-/// - [`PartitionError::MessageTooLarge`] if the reverse-edge check or the rank-0 gather would
-///   send a rank more than `i32::MAX` values.
+/// - [`PartitionError::LengthMismatch`](crate::PartitionError::LengthMismatch) for `nparts == 0`
+///   (`expected: 1, found: 0`), for inconsistent arrays, or for a `vtxdist` that disagrees with
+///   the ranks' vertex counts;
+/// - [`PartitionError::IndexOutOfRange`](crate::PartitionError::IndexOutOfRange) for a neighbour
+///   outside `0..num_vertices`;
+/// - [`PartitionError::PartitionerFailed`](crate::PartitionError::PartitionerFailed)
+///   (`name: "multilevel"`) with `code: -2` for a self-loop, and `code: -3` for a missing reverse
+///   edge or mismatched parallel-edge multiplicity;
+/// - [`PartitionError::TooLarge`](crate::PartitionError::TooLarge) for a negative `i64` vertex
+///   weight, or for `nparts`, vertex count, or edge count exceeding `i32::MAX`;
+/// - [`PartitionError::MessageTooLarge`](crate::PartitionError::MessageTooLarge) if the
+///   reverse-edge check or the rank-0 gather would send a rank more than `i32::MAX` values.
 ///
 /// Errors are agreed over the ranks: ranks without a local error return
-/// [`PartitionError::RemoteFailure`] with the lowest failing rank.
+/// [`PartitionError::RemoteFailure`](crate::PartitionError::RemoteFailure) with the lowest failing
+/// rank.
 ///
 /// # Example
 ///
@@ -120,15 +123,17 @@ impl Multilevel {
     ///
     /// # Errors
     ///
-    /// - [`PartitionError::LengthMismatch`] if `nparts == 0` (`expected: 1, found: 0`), or if `g`
-    ///   has empty `xadj`, non-zero `xadj[0]`, decreasing `xadj`, `xadj[n] != adjncy.len()`, or
-    ///   mismatched `vwgt` / `adjwgt` length.
-    /// - [`PartitionError::TooLarge`] if `nparts`, vertex count, `adjncy.len()`, total vertex
-    ///   weight or total edge weight exceeds `i32::MAX`, or any `adjwgt` entry is `0`.
-    /// - [`PartitionError::IndexOutOfRange`] if any neighbour is `>= g.num_vertices()`.
-    /// - [`PartitionError::PartitionerFailed`] (`name: "multilevel"`) with `code: -2` for a
-    ///   self-loop, or `code: -3` for a missing reverse edge, mismatched parallel-edge
-    ///   multiplicity or unequal reverse edge weight.
+    /// - [`PartitionError::LengthMismatch`](crate::PartitionError::LengthMismatch) if
+    ///   `nparts == 0` (`expected: 1, found: 0`), or if `g` has empty `xadj`, non-zero `xadj[0]`,
+    ///   decreasing `xadj`, `xadj[n] != adjncy.len()`, or mismatched `vwgt` / `adjwgt` length.
+    /// - [`PartitionError::TooLarge`](crate::PartitionError::TooLarge) if `nparts`, vertex count,
+    ///   `adjncy.len()`, total vertex weight or total edge weight exceeds `i32::MAX`, or any
+    ///   `adjwgt` entry is `0`.
+    /// - [`PartitionError::IndexOutOfRange`](crate::PartitionError::IndexOutOfRange) if any
+    ///   neighbour is `>= g.num_vertices()`.
+    /// - [`PartitionError::PartitionerFailed`](crate::PartitionError::PartitionerFailed)
+    ///   (`name: "multilevel"`) with `code: -2` for a self-loop, or `code: -3` for a missing
+    ///   reverse edge, mismatched parallel-edge multiplicity or unequal reverse edge weight.
     ///
     /// # Example
     ///
@@ -150,15 +155,7 @@ impl Multilevel {
     ///
     /// [Distributed meshes]: https://tetracl.github.io/tetraloma/tutorials/distributed.html#partitioners
     pub fn partition_graph(&self, g: &Graph, nparts: usize) -> Result<Vec<u32>> {
-        if nparts == 0 {
-            return Err(PartitionError::LengthMismatch {
-                expected: 1,
-                found: 0,
-            });
-        }
-        if i32::try_from(nparts).is_err() {
-            return Err(PartitionError::TooLarge);
-        }
+        check_nparts(nparts)?;
         g.validate_with_name("multilevel")?;
         Ok(self.partition_valid(g, nparts))
     }
@@ -325,7 +322,7 @@ impl Partitioner for Multilevel {
 }
 
 #[cfg(test)]
-pub(super) fn random_test_graph(
+fn random_test_graph(
     n: usize,
     degree: usize,
     weighted_v: bool,
@@ -380,6 +377,7 @@ pub(super) fn random_test_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PartitionError;
 
     #[test]
     fn recursive_bisection_handles_odd_nparts_more_parts_than_vertices_and_empty() {

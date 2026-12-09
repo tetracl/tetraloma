@@ -2,6 +2,7 @@
 //! Heavy-edge matching coarsening and `O(n + m)` parallel-edge contraction.
 
 use super::rng::SplitMix64;
+use super::{edge_weight, vertex_weight};
 use crate::Graph;
 
 /// Coarsening stops once the graph has at most this many vertices.
@@ -24,16 +25,6 @@ struct Matching {
     fine_to_coarse: Vec<u32>,
     pairs: Vec<(u32, u32)>,
     coarse_vwgt: Vec<u32>,
-}
-
-#[inline]
-fn vertex_weight(g: &Graph, u: usize) -> u32 {
-    g.vwgt.as_ref().map_or(1, |vw| vw[u])
-}
-
-#[inline]
-fn edge_weight(g: &Graph, idx: usize) -> u32 {
-    g.adjwgt.as_ref().map_or(1, |ew| ew[idx])
 }
 
 /// Total vertex weight of `g` (`n` when `vwgt` is `None`).
@@ -219,6 +210,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::multilevel::random_test_graph;
 
     fn graph(xadj: &[u32], adjncy: &[u32], vwgt: Option<&[u32]>, adjwgt: Option<&[u32]>) -> Graph {
         Graph {
@@ -237,49 +229,6 @@ mod tests {
                 order[0] == first
             })
             .expect("seed starting with target vertex")
-    }
-
-    fn random_graph(
-        n: usize,
-        degree: usize,
-        weighted_v: bool,
-        weighted_e: bool,
-        rng: &mut SplitMix64,
-    ) -> Graph {
-        let mut rows: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n];
-        if n >= 2 {
-            for _ in 0..degree * n / 2 {
-                let u = rng.below(n) as u32;
-                let raw_v = rng.below(n - 1) as u32;
-                let v = if raw_v >= u { raw_v + 1 } else { raw_v };
-                let w = if weighted_e {
-                    rng.below(17) as u32 + 1
-                } else {
-                    1
-                };
-                rows[u as usize].push((v, w));
-                rows[v as usize].push((u, w));
-            }
-        }
-        let (mut xadj, mut adjncy) = (vec![0], Vec::new());
-        let mut adjwgt = weighted_e.then(Vec::new);
-        for mut row in rows {
-            rng.shuffle(&mut row);
-            for (v, w) in row {
-                adjncy.push(v);
-                if let Some(ew) = &mut adjwgt {
-                    ew.push(w);
-                }
-            }
-            xadj.push(adjncy.len() as u32);
-        }
-        let vwgt = weighted_v.then(|| (0..n).map(|_| rng.below(100) as u32).collect());
-        Graph {
-            xadj,
-            adjncy,
-            vwgt,
-            adjwgt,
-        }
     }
 
     fn path_graph(n: usize) -> Graph {
@@ -491,7 +440,7 @@ mod tests {
             coarsen_seed in any::<u32>(),
         ) {
             let mut gen_rng = SplitMix64::new(graph_seed);
-            let g = random_graph(n, degree, weighted_v, weighted_e, &mut gen_rng);
+            let g = random_test_graph(n, degree, weighted_v, weighted_e, false, &mut gen_rng);
             prop_assert!(g.validate().is_ok());
             let total_w = total_vertex_weight(&g);
 
