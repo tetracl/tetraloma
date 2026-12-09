@@ -7,8 +7,9 @@ use cubecl::prelude::Client;
 use num_complex::Complex;
 use tetraloma::{
     Cell2, Cell3, CellPoints, Continuity, D1, D2, D3, DeviceBuffer, DeviceGrid, Dim, EmbeddedIn,
-    Family, FieldScalar, FunctionFields, FunctionSpace, GridError, GridFunctionRef, MapType, Mesh,
-    NodeFamily, Op, OrientationRule, QuadRule, Real, TopoDim, Variant,
+    FacetQuadRule, Family, FieldScalar, FunctionFields, FunctionSpace, GridError, GridFunctionRef,
+    MapType, Mesh, NodeFamily, Op, OrientationRule, QuadRule, QuadratureType, Real, TopoDim,
+    Variant,
 };
 use tetraloma_device::VectorSizeOverride;
 use tetraloma_device::testing::with_vector_size;
@@ -196,7 +197,6 @@ fn check_codim0_suite<F: Real + FieldScalar<Real = F>>(client: &Client, deriv: b
 /// M15 A1: `evaluate` with `Op::Value` matches the host `f64` reference across all families,
 /// cells, variants and maps (`p <= 6`, pyramids `p <= 3`) on affine and curved (`g = 2, 3`) meshes.
 #[test]
-#[ignore = "pending M15.T2"]
 fn evaluate_value_matches_host_reference() {
     fn run<F: Real + FieldScalar<Real = F>>(c: &Client) {
         check_codim0_suite::<F>(c, false);
@@ -207,7 +207,6 @@ fn evaluate_value_matches_host_reference() {
 /// M15 A2: `evaluate` with each family's derivative (`Grad`, `Curl`, `Div`) matches the host `f64`
 /// reference under the same conditions as A1.
 #[test]
-#[ignore = "pending M15.T2"]
 fn evaluate_derivative_matches_host_reference() {
     fn run<F: Real + FieldScalar<Real = F>>(c: &Client) {
         check_codim0_suite::<F>(c, true);
@@ -218,7 +217,6 @@ fn evaluate_derivative_matches_host_reference() {
 /// M15 A3: `evaluate` (`Value` and derivative) matches the host `f64` reference on embedded 3D
 /// surfaces (oriented with flipped cells exercising `det_s J`) and 2D/3D curves for `p <= 6`.
 #[test]
-#[ignore = "pending M15.T2"]
 fn evaluate_embedded_manifolds_matches_host_reference() {
     fn run<F: Real + FieldScalar<Real = F>>(client: &Client) {
         for (host, orient) in [
@@ -294,7 +292,6 @@ where
 /// M15 A7: `GridFunctionRef::geometry` evaluated at a rule matches `physical_points - origin()`
 /// for geometry degrees `1..=4`, and rejects non-geometry spaces with `SpaceMismatch`.
 #[test]
-#[ignore = "pending M15.T2"]
 fn geometry_view_matches_physical_points_minus_origin() {
     fn run<F: Real + FieldScalar<Real = F>>(client: &Client) {
         let shift = [10.0, -5.0, 2.5];
@@ -648,7 +645,6 @@ fn check_complex_case<F, TD, GD>(
 /// M15 A11: a complex function evaluates to its real and imaginary parts evaluated separately,
 /// bitwise on the CPU runtime, forcing identical strategies on real and complex evaluation.
 #[test]
-#[ignore = "pending M15.T2"]
 fn complex_evaluate_matches_real_and_imag_bitwise() {
     fn run<F: Real + FieldScalar<Real = F>>(client: &Client)
     where
@@ -702,6 +698,159 @@ fn complex_evaluate_matches_real_and_imag_bitwise() {
                 );
             }
         }
+    }
+    run_real!(run);
+}
+
+/// M15.T2 (ADR-0089): `GridFunction::evaluate_facets` and `GridFunctionRef::evaluate_facets`
+/// match the host `f64` reference across 2D blocked Lagrange, 3D tetrahedral `N1curl` (dense
+/// transforms, real + complex bitwise on CPU), and oriented 3D surfaces (`RT` with flipped cells),
+/// and reject facet rules missing a cell type with `CellNotInRule`.
+#[test]
+fn evaluate_facets_matches_host_reference_and_rejects_missing_cell() {
+    fn run<F: Real + FieldScalar<Real = F>>(client: &Client)
+    where
+        Complex<F>: FieldScalar<Real = F>,
+    {
+        let m2 = build_with_entities::<F, D2, D2>(
+            square_box(Cell2::Triangle, 2, 2).perturbed(0.03),
+            client,
+        );
+        let frule2 =
+            FacetQuadRule::new(client, &[Cell2::Triangle], 2, QuadratureType::Default).unwrap();
+        let sp2 = FunctionSpace::new(
+            &m2,
+            ef(Family::Lagrange, 2, Variant::Nodal(NodeFamily::Gll), None),
+            Continuity::Continuous,
+            &[2],
+        )
+        .unwrap();
+        let u2 = make_gf::<_, F>(&sp2, 11);
+        let pts2 = frule2.get(Cell2::Triangle).unwrap().points().points();
+        for op in [Op::Value, Op::Grad] {
+            let fields = u2.evaluate_facets(&frule2, op).unwrap();
+            assert_eq!(
+                fields.num_points(0),
+                frule2.get(Cell2::Triangle).unwrap().points().len()
+            );
+            let got = widen(&fields.to_host_cell_major(0).unwrap());
+            let want = function_eval::reference_evaluate(&u2, 0, pts2, op).unwrap();
+            let tol = function_eval::function_tolerance(&sp2, 0, pts2, op).unwrap();
+            assert_close(&format!("facets 2D {op:?}"), &got, &want, tol);
+        }
+
+        let gsp = FunctionSpace::geometry(&m2).unwrap();
+        let gview = GridFunctionRef::geometry(&gsp).unwrap();
+        let ggot = widen(
+            &gview
+                .evaluate_facets(&frule2, Op::Value)
+                .unwrap()
+                .to_host_cell_major(0)
+                .unwrap(),
+        );
+        let gwant = function_eval::reference_evaluate_coefficients(
+            &gsp,
+            gview.coefficients(),
+            1,
+            0,
+            pts2,
+            Op::Value,
+        )
+        .unwrap();
+        assert_close(
+            "facets geom view",
+            &ggot,
+            &gwant,
+            reference::tolerance::<F>(1.0),
+        );
+
+        // 3D tetrahedral N1curl p = 2 (dense transforms + complex bitwise on CPU).
+        let tet = build_with_entities::<F, D3, D3>(cube_box(Cell3::Tetrahedron, 1, 1), client);
+        let frule3 =
+            FacetQuadRule::new(client, &[Cell3::Tetrahedron], 2, QuadratureType::Default).unwrap();
+        let sp3 = FunctionSpace::new(
+            &tet,
+            ef(Family::N1curl, 2, Variant::Legendre, None),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        let (uc, ur, ui) = make_complex_and_parts(&sp3, 21);
+        let pts3 = frule3.get(Cell3::Tetrahedron).unwrap().points().points();
+        let bw = bitwise_device();
+        for op in [Op::Value, Op::Curl] {
+            let fr = ur
+                .evaluate_facets(&frule3, op)
+                .unwrap()
+                .to_host_cell_major(0)
+                .unwrap();
+            let fi = ui
+                .evaluate_facets(&frule3, op)
+                .unwrap()
+                .to_host_cell_major(0)
+                .unwrap();
+            let fc = uc
+                .evaluate_facets(&frule3, op)
+                .unwrap()
+                .to_host_cell_major(0)
+                .unwrap();
+            let want = function_eval::reference_evaluate(&ur, 0, pts3, op).unwrap();
+            let tol = function_eval::function_tolerance(&sp3, 0, pts3, op).unwrap();
+            assert_close(
+                &format!("facets tet N1curl {op:?}"),
+                &widen(&fr),
+                &want,
+                tol,
+            );
+            let joined: Vec<F> = fr.iter().zip(&fi).flat_map(|(&r, &i)| [r, i]).collect();
+            if bw {
+                assert_eq!(bits(&fc), bits(&joined), "facets tet complex {op:?}");
+            } else {
+                assert_close(
+                    &format!("facets tet complex {op:?}"),
+                    &widen(&fc),
+                    &widen(&joined),
+                    tol,
+                );
+            }
+        }
+
+        // 3D oriented surface RT p = 2 (flipped cells exercising signed det_s J).
+        let mut surf =
+            build_with_entities::<F, D2, D3>(sphere(0, 2).with_flipped_cells(7, 0.5), client);
+        surf.orient(OrientationRule::Outward).unwrap();
+        let sp_rt = FunctionSpace::new(
+            &surf,
+            ef(Family::RaviartThomas, 2, Variant::Legendre, None),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        let u_rt = make_gf::<_, F>(&sp_rt, 37);
+        for op in [Op::Value, Op::Div] {
+            let got = widen(
+                &u_rt
+                    .evaluate_facets(&frule2, op)
+                    .unwrap()
+                    .to_host_cell_major(0)
+                    .unwrap(),
+            );
+            let want = function_eval::reference_evaluate(&u_rt, 0, pts2, op).unwrap();
+            let tol = function_eval::function_tolerance(&sp_rt, 0, pts2, op).unwrap();
+            assert_close(&format!("facets surface RT {op:?}"), &got, &want, tol);
+        }
+
+        let quad_frule = FacetQuadRule::<F, D2>::new(
+            client,
+            &[Cell2::Quadrilateral],
+            1,
+            QuadratureType::Default,
+        )
+        .unwrap();
+        assert!(matches!(
+            u2.evaluate_facets(&quad_frule, Op::Value),
+            Err(GridError::CellNotInRule(_))
+        ));
     }
     run_real!(run);
 }

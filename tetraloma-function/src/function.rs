@@ -391,15 +391,105 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
         Ok(())
     }
 
-    /// Evaluates this grid function at the points of `rule`.
-    #[doc(hidden)]
+    // Design: section 29, Listing F2; ADR-0087.
+    /// Evaluates `op` applied to this grid function at the quadrature points of `rule` for every
+    /// cell block of the mesh.
+    ///
+    /// Applies the space's finite-element push-forward (identity, covariant Piola, contravariant
+    /// Piola or L² Piola, including dense face transformations on tetrahedral spaces and the
+    /// signed surface determinant detₛ J on oriented 3D surfaces) and returns a tiled
+    /// [`FunctionFields`] with `block_size() * op_val_size * T::PARTS` flat components per
+    /// `(cell, point)` in `[block_comp][op_comp][part]` order. See
+    /// [Evaluating at quadrature points] and [Geometry views and complex functions].
+    ///
+    /// # Errors
+    ///
+    /// - [`GridError::SpaceMismatch`] if `op` is not supported for the space's map type and mesh
+    ///   dimensions, or if `T::PARTS` is not `1` or `2`.
+    /// - [`GridError::CellNotInRule`] if `rule` omits a cell type present in the mesh.
+    /// - [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
+    ///   [`coefficients_mut`](Self::coefficients_mut).
+    /// - Allocation, overflow (`TooLarge`) or device errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 1,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    ///     map: None,
+    /// };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// let u = GridFunction::<_, f32>::from_coefficients(
+    ///     &space,
+    ///     DeviceBuffer::from_host(mesh.client(), &vec![3.0f32; space.index_map().num_local()])?,
+    /// )?;
+    /// let rule = QuadRule::for_grid(&mesh, 2)?;
+    /// let vals = u.evaluate(&rule, Op::Value)?;
+    /// assert!(vals.to_host_cell_major(0)?.iter().all(|&v| (v - 3.0).abs() < 1e-5));
+    /// let grad = u.evaluate(&rule, Op::Grad)?;
+    /// assert_eq!(grad.components(), 2);
+    /// assert!(grad.to_host_cell_major(0)?.iter().all(|&v| v.abs() < 1e-5));
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Evaluating at quadrature points]: https://tetracl.github.io/tetraloma/fem/evaluation.html#evaluating-at-quadrature-points
+    /// [Geometry views and complex functions]: https://tetracl.github.io/tetraloma/fem/evaluation.html#geometry-views-and-complex-functions
     pub fn evaluate(&self, rule: &QuadRule<G::F, G::TD>, op: Op) -> Result<FunctionFields<G::F>> {
         crate::eval::evaluate_source(self, rule, op)
     }
 
     // Design: section 29, Listing F2; ADR-0089.
-    /// Evaluates this grid function at the facet points of `rule`.
-    #[doc(hidden)]
+    /// Evaluates `op` applied to this grid function at every facet quadrature point of `rule` for
+    /// every cell block of the mesh.
+    ///
+    /// Block `b` of the returned [`FunctionFields`] holds `rule.get(cell)?.points().len()` points
+    /// per cell in facet-major order, matching
+    /// [`FacetPointSet::facet_offsets`](tetraloma_geometry::FacetPointSet::facet_offsets). See
+    /// [Evaluating at quadrature points].
+    ///
+    /// # Errors
+    ///
+    /// - [`GridError::SpaceMismatch`] if `op` is not supported for the space's map type and mesh
+    ///   dimensions, or if `T::PARTS` is not `1` or `2`.
+    /// - [`GridError::CellNotInRule`] if `rule` omits a cell type present in the mesh.
+    /// - [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
+    ///   [`coefficients_mut`](Self::coefficients_mut).
+    /// - Allocation, overflow (`TooLarge`) or device errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 1,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    ///     map: None,
+    /// };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// let u = GridFunction::<_, f32>::from_coefficients(
+    ///     &space,
+    ///     DeviceBuffer::from_host(mesh.client(), &vec![2.0f32; space.index_map().num_local()])?,
+    /// )?;
+    /// let frule = FacetQuadRule::for_grid(&mesh, 2)?;
+    /// let vals = u.evaluate_facets(&frule, Op::Value)?;
+    /// assert_eq!(vals.num_points(0), frule.get(Cell2::Triangle)?.points().len());
+    /// assert!(vals.to_host_cell_major(0)?.iter().all(|&v| (v - 2.0).abs() < 1e-5));
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Evaluating at quadrature points]: https://tetracl.github.io/tetraloma/fem/evaluation.html#evaluating-at-quadrature-points
     pub fn evaluate_facets(
         &self,
         rule: &FacetQuadRule<G::F, G::TD>,
@@ -568,15 +658,85 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunctionRef<'a, G, T> {
         self.values
     }
 
-    /// Evaluates this grid-function view at the points of `rule`.
-    #[doc(hidden)]
+    // Design: section 29, Listing F2; ADR-0087.
+    /// Evaluates `op` applied to this read-only grid-function view at the quadrature points of
+    /// `rule` for every cell block of the mesh.
+    ///
+    /// For a geometry view created by [`GridFunctionRef::geometry`], `Op::Value` returns physical
+    /// point coordinates relative to `grid.origin()`. See [Evaluating at quadrature points] and
+    /// [Geometry views and complex functions].
+    ///
+    /// # Errors
+    ///
+    /// - [`GridError::SpaceMismatch`] if `op` is not supported for the space's map type and mesh
+    ///   dimensions, or if `T::PARTS` is not `1` or `2`.
+    /// - [`GridError::CellNotInRule`] if `rule` omits a cell type present in the mesh.
+    /// - [`GridError::LengthMismatch`] if the borrowed buffer length does not match the space.
+    /// - Allocation, overflow (`TooLarge`) or device errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let geom_space = FunctionSpace::geometry(&mesh)?;
+    /// let geom = GridFunctionRef::geometry(&geom_space)?;
+    /// let rule = QuadRule::for_grid(&mesh, 2)?;
+    /// let rel = geom.evaluate(&rule, Op::Value)?.to_host_cell_major(0)?;
+    /// let phys = mesh.physical_points(&rule)?.blocks[0].to_host_cell_major()?;
+    /// let origin = mesh.origin();
+    /// for (q, &[x, y]) in phys.iter().enumerate() {
+    ///     assert!((rel[2 * q] as f64 - (x as f64 - origin[0])).abs() < 1e-5);
+    ///     assert!((rel[2 * q + 1] as f64 - (y as f64 - origin[1])).abs() < 1e-5);
+    /// }
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Evaluating at quadrature points]: https://tetracl.github.io/tetraloma/fem/evaluation.html#evaluating-at-quadrature-points
+    /// [Geometry views and complex functions]: https://tetracl.github.io/tetraloma/fem/evaluation.html#geometry-views-and-complex-functions
     pub fn evaluate(&self, rule: &QuadRule<G::F, G::TD>, op: Op) -> Result<FunctionFields<G::F>> {
         crate::eval::evaluate_source(self, rule, op)
     }
 
     // Design: section 29, Listing F2; ADR-0089.
-    /// Evaluates this grid-function view at the facet points of `rule`.
-    #[doc(hidden)]
+    /// Evaluates `op` applied to this read-only grid-function view at every facet quadrature point
+    /// of `rule` for every cell block of the mesh.
+    ///
+    /// Block `b` of the returned [`FunctionFields`] holds `rule.get(cell)?.points().len()` points
+    /// per cell in facet-major order, matching
+    /// [`FacetPointSet::facet_offsets`](tetraloma_geometry::FacetPointSet::facet_offsets). See
+    /// [Evaluating at quadrature points] and [Geometry views and complex functions].
+    ///
+    /// # Errors
+    ///
+    /// - [`GridError::SpaceMismatch`] if `op` is not supported for the space's map type and mesh
+    ///   dimensions, or if `T::PARTS` is not `1` or `2`.
+    /// - [`GridError::CellNotInRule`] if `rule` omits a cell type present in the mesh.
+    /// - [`GridError::LengthMismatch`] if the borrowed buffer length does not match the space.
+    /// - Allocation, overflow (`TooLarge`) or device errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let geom_space = FunctionSpace::geometry(&mesh)?;
+    /// let geom = GridFunctionRef::geometry(&geom_space)?;
+    /// let frule = FacetQuadRule::for_grid(&mesh, 2)?;
+    /// let vals = geom.evaluate_facets(&frule, Op::Value)?;
+    /// assert_eq!(vals.num_points(0), frule.get(Cell2::Triangle)?.points().len());
+    /// assert_eq!(vals.components(), 2);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Evaluating at quadrature points]: https://tetracl.github.io/tetraloma/fem/evaluation.html#evaluating-at-quadrature-points
+    /// [Geometry views and complex functions]: https://tetracl.github.io/tetraloma/fem/evaluation.html#geometry-views-and-complex-functions
     pub fn evaluate_facets(
         &self,
         rule: &FacetQuadRule<G::F, G::TD>,
