@@ -1,6 +1,6 @@
 # ADR-0090: M20, rules the design leaves open and M19 gate follow-ups
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-09
 Decision issue: #287
 Raised by: the plan of M20 (`docs/plans/M20.md`) and M19 gate findings G1, G3, G8, G9, G10 and G14 (`docs/reviews/M19.md`)
@@ -96,4 +96,6 @@ No edits to `docs/roadmap.md`, `AGENTS.md`, or any protected path of section 23.
 
 ## Decision
 
-(Pending maintainer acceptance of ADR-0090.)
+> accept adr 90
+
+2026-12-09, said to the agent in a session. Accepted Option 2 (matching session answers Q1–Q4).
