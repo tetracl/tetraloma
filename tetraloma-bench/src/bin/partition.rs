@@ -133,6 +133,16 @@ fn time_partition<T: PartialEq>(
     Ok((reference.expect("RUNS >= 1"), times))
 }
 
+fn parts_hash(parts: &[i32]) -> String {
+    let hash = parts
+        .iter()
+        .flat_map(|p| p.to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("{hash:016x}")
+}
+
 fn build_record(
     graph: &str,
     dist: &DistGraph,
@@ -148,9 +158,10 @@ fn build_record(
         (max_w * nparts as u128).saturating_sub(total_w) as f64 / total_w as f64
     };
     let (med, iqr, min, max) = summarize_times(&times_s);
+    let hash = parts_hash(parts);
     eprintln!(
         "partition: {graph:<22} nparts={nparts:<2} {partitioner:<16} \
-         median={med:.4}s iqr={iqr:.4}s cut={cut} imb={:.2}%",
+         median={med:.4}s iqr={iqr:.4}s cut={cut} imb={:.2}% hash={hash}",
         imb * 100.0
     );
     (
@@ -160,7 +171,7 @@ fn build_record(
             "partitioner": partitioner, "seed": seed, "times_s": times_s,
             "median_s": med, "iqr_s": iqr, "min_s": min, "max_s": max,
             "edge_cut": cut, "cut_ratio_to_scotch": Value::Null,
-            "weighted_imbalance": imb,
+            "weighted_imbalance": imb, "parts_hash": hash,
         }),
     )
 }
@@ -549,5 +560,104 @@ mod tests {
             &root.join("docs/perf/partition.md"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn parts_hash_is_deterministic_fnv1a_and_recorded_in_json() {
+        let empty = DistGraph {
+            vtxdist: vec![0, 0],
+            xadj: vec![0],
+            adjncy: vec![],
+            vwgt: None,
+        };
+        let (_, empty_rec) = build_record("empty", &empty, 1, "multilevel", 0, (&[], vec![1.0], 0));
+        assert_eq!(empty_rec["parts_hash"].as_str(), Some("cbf29ce484222325"));
+
+        // 4-vertex path 0 - 1 - 2 - 3 with large weights requiring GCD/shift scaling.
+        let dist = DistGraph {
+            vtxdist: vec![0, 4],
+            xadj: vec![0, 1, 3, 5, 6],
+            adjncy: vec![1, 0, 2, 1, 3, 2],
+            vwgt: Some(vec![
+                1_000_000_000_001,
+                1_000_000_000_000,
+                1_000_000_000_000,
+                3_000_000_000_000,
+            ]),
+        };
+        let (_, fixed_rec) = build_record(
+            "path4",
+            &dist,
+            4,
+            "multilevel",
+            0,
+            (&[0, 1, 2, 3], vec![1.0], 3),
+        );
+        assert_eq!(fixed_rec["parts_hash"].as_str(), Some("30d77e22c5da0365"));
+
+        // Order and value sensitivity.
+        let (_, r01) = build_record(
+            "p",
+            &dist,
+            2,
+            "multilevel",
+            0,
+            (&[0, 1, 0, 0], vec![1.0], 1),
+        );
+        let (_, r10) = build_record(
+            "p",
+            &dist,
+            2,
+            "multilevel",
+            0,
+            (&[1, 0, 0, 0], vec![1.0], 1),
+        );
+        let (_, r02) = build_record(
+            "p",
+            &dist,
+            3,
+            "multilevel",
+            0,
+            (&[0, 2, 0, 0], vec![1.0], 1),
+        );
+        assert_ne!(r01["parts_hash"], r10["parts_hash"]);
+        assert_ne!(r01["parts_hash"], r02["parts_hash"]);
+
+        // DistGraph + weight-scaling path matches gather_graph + partition_graph bitwise hash.
+        let ml = Multilevel::default().seed(0);
+        let dist_parts = ml.partition(&Serial, &dist, 2).unwrap();
+        let host = gather_graph(&Serial, &dist, 2, "multilevel")
+            .unwrap()
+            .unwrap();
+        let host_parts: Vec<i32> = ml
+            .partition_graph(&host, 2)
+            .unwrap()
+            .into_iter()
+            .map(|p| p as i32)
+            .collect();
+        let (_, rec_dist) = build_record(
+            "path4",
+            &dist,
+            2,
+            "multilevel",
+            0,
+            (&dist_parts, vec![1.0], 1),
+        );
+        let (_, rec_graph) = build_record(
+            "path4",
+            &dist,
+            2,
+            "multilevel_graph",
+            0,
+            (&host_parts, vec![1.0], 1),
+        );
+        let h_dist = rec_dist["parts_hash"].as_str().expect("parts_hash string");
+        assert_eq!(h_dist.len(), 16);
+        assert!(
+            h_dist
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        );
+        assert_eq!(rec_dist["parts_hash"], rec_graph["parts_hash"]);
     }
 }
