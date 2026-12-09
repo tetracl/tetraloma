@@ -795,4 +795,24 @@ mod tests {
         assert_eq!(slice.xadj.len(), 8);
         assert!(slice.vwgt.is_none());
     }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn split_dist_graph_panics_on_out_of_range_rank() {
+        let g = random_symmetric_dist_graph(6, 2, 1, None);
+        let _ = split_dist_graph(&g, &[3, 3], 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "counts sum must match vertex count")]
+    fn split_dist_graph_panics_on_counts_sum_mismatch() {
+        let g = random_symmetric_dist_graph(6, 2, 1, None);
+        let _ = split_dist_graph(&g, &[2, 2], 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "size must be at least 1")]
+    fn rank_layouts_panics_on_zero_size() {
+        let _ = rank_layouts(10, 0);
+    }
 }

@@ -1,8 +1,8 @@
-//! `DistGraph` and `Partitioner` (Listing S3), and the crate-private distributed graph checks and
-//! weight scaling: `check_nparts`, `Block`'s shape checks (`check_shape`), full validation for
-//! external partitioners (`validate`, ADR-0029, item 9), and native validation and vertex-weight
-//! scaling for `Multilevel` and `gather_graph` (`validate_unscaled_weights`, `scale_weights`,
-//! ADR-0086).
+// Design: "Partitioning", Listing S3; ADR-0029, item 9; ADR-0086.
+//! `DistGraph` and `Partitioner`, and the crate-private distributed graph checks and weight
+//! scaling: `check_nparts`, `Block`'s shape checks (`check_shape`), full validation for external
+//! partitioners (`validate`), and native validation and vertex-weight scaling for `Multilevel`
+//! and `gather_graph` (`validate_unscaled_weights`, `scale_weights`).
 
 use std::borrow::Cow;
 
