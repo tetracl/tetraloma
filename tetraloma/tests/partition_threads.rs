@@ -5,6 +5,11 @@
 //! rank-0 partitioners `Metis` and `Scotch` on 1–4 ranks (features `metis`, `scotch`), and the
 //! distributed partitioners' error without an MPI communicator (features `ptscotch`,
 //! `parmetis`).
+//!
+//! M19 (docs/plans/M19.md): `Multilevel` acceptance tests for weighted imbalance (`A1`), edge cut
+//! within 1.25× of `Scotch` (`A2`, feature `scotch`), large-weight `DistGraph` scaling (`A3`),
+//! disconnected grids (`A4`), seed reproducibility (`A5`), rank invariance on 1–4 `ThreadComm`
+//! ranks (`A7`), and end-to-end `MeshBuilder::build_on` integration (`T4`).
 
 use tetraloma::{
     Block, Comm, CommDyn, CommExt, D1, D2, D3, DistGraph, PartitionError, Partitioner,
@@ -205,28 +210,6 @@ fn chunk_vtxdist(n: usize, size: usize) -> Vec<i64> {
     (0..=size).map(|r| (r * n / size) as i64).collect()
 }
 
-/// Rank `rank`'s share of the one-rank graph `g` when rank r holds `counts[r]` vertices.
-#[cfg(any(
-    feature = "metis",
-    feature = "scotch",
-    feature = "ptscotch",
-    feature = "parmetis"
-))]
-fn split(g: &DistGraph, counts: &[usize], rank: usize) -> DistGraph {
-    let mut vtxdist = vec![0_i64];
-    for &c in counts {
-        vtxdist.push(vtxdist.last().unwrap() + c as i64);
-    }
-    let (begin, end) = (vtxdist[rank] as usize, vtxdist[rank + 1] as usize);
-    let (lo, hi) = (g.xadj[begin], g.xadj[end]);
-    DistGraph {
-        vtxdist,
-        xadj: g.xadj[begin..=end].iter().map(|x| x - lo).collect(),
-        adjncy: g.adjncy[lo as usize..hi as usize].to_vec(),
-        vwgt: g.vwgt.as_ref().map(|w| w[begin..end].to_vec()),
-    }
-}
-
 /// The rank-0 partitioners on ThreadComm: destinations in range, weighted imbalance ≤ 5%, the
 /// cut within twice the slab bound (ADR-0029, item 11; ADR-0030), and the same seed giving the
 /// same parts with another seed's call in between, for even, uneven and empty-rank layouts on
@@ -235,22 +218,9 @@ fn split(g: &DistGraph, counts: &[usize], rank: usize) -> DistGraph {
 mod rank0 {
     use super::*;
     use tetraloma_testing::partition::{
-        BoxKind, PartitionMesh, edge_cut, slab_cut_bound, weighted_imbalance,
+        BoxKind, PartitionMesh, edge_cut, rank_layouts, slab_cut_bound, split_dist_graph,
+        weighted_imbalance,
     };
-
-    /// The vertex counts per rank: even, uneven, and everything on the last rank.
-    fn layouts(n: usize, size: usize) -> Vec<Vec<usize>> {
-        let even = (0..size)
-            .map(|r| (r + 1) * n / size - r * n / size)
-            .collect();
-        let total: usize = (1..=size).map(|r| 3 * r - 2).sum();
-        let mut uneven: Vec<usize> = (0..size).map(|r| (3 * r + 1) * n / total).collect();
-        uneven[0] += n - uneven.iter().sum::<usize>();
-        let last = (0..size)
-            .map(|r| if r + 1 == size { n } else { 0 })
-            .collect();
-        vec![even, uneven, last]
-    }
 
     pub(super) fn check<P: Partitioner + Sync>(
         name: &str,
@@ -262,14 +232,14 @@ mod rank0 {
         let g = host_dual_graph(&h);
         let n = h.num_cells();
         for size in 1..=4 {
-            for counts in layouts(n, size) {
+            for (label, counts) in rank_layouts(n, size) {
                 let at = format!(
-                    "{name} on {} p={p}, {size} ranks, counts {counts:?}",
+                    "{name} on {} p={p}, {size} ranks, {label} counts {counts:?}",
                     mesh.name
                 );
                 ThreadComm::run(size, |comm| {
                     let r = comm.rank();
-                    let local = split(&g, &counts, r);
+                    let local = split_dist_graph(&g, &counts, r);
                     let dest = make(7).partition(&comm, &local, size).expect(&at);
                     assert_eq!(dest.len(), counts[r], "{at}");
                     assert!(dest.iter().all(|&d| (0..size as i32).contains(&d)), "{at}");
@@ -361,7 +331,11 @@ fn distributed_partitioners_need_mpi() {
     let g = host_dual_graph(&h);
     for (name, partitioner) in &partitioners {
         let out = ThreadComm::run(2, |comm| {
-            partitioner.partition(&comm, &split(&g, &[4, 4], comm.rank()), 2)
+            partitioner.partition(
+                &comm,
+                &tetraloma_testing::partition::split_dist_graph(&g, &[4, 4], comm.rank()),
+                2,
+            )
         });
         for r in out {
             assert!(
