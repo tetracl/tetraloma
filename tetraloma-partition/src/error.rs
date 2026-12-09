@@ -58,10 +58,11 @@ pub enum PartitionError {
     // ADR-0029, item 6; ADR-0086.
     /// A partitioner library returned the status `code`; tetraloma's own conditions use negative
     /// codes: −1 for ParMETIS with an empty rank, −2 for a self-loop, −3 for an asymmetric
-    /// graph (a missing reverse edge; on [`Graph`](crate::Graph), also mismatched parallel-edge
-    /// multiplicity or an unequal reverse edge weight). With `name` `"metis"`, a code after
-    /// validation is METIS's own status (`rstatus_et`: −2 input error, −3 out of memory, −4 other
-    /// error).
+    /// graph (a missing reverse edge; on [`Graph`](crate::Graph) and in
+    /// [`Multilevel`](crate::Multilevel)/`gather_graph`, also mismatched parallel-edge
+    /// multiplicity; on [`Graph`](crate::Graph), also an unequal reverse edge weight). With `name`
+    /// `"metis"`, a code after validation is METIS's own status (`rstatus_et`: −2 input error, −3
+    /// out of memory, −4 other error).
     PartitionerFailed {
         /// The partitioner's name, as `"metis"`.
         name: &'static str,

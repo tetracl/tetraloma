@@ -1,5 +1,8 @@
-//! `DistGraph` and `Partitioner` (Listing S3), and the crate-private graph checks: `Block`'s
-//! shape checks and the full validation of every external partitioner (ADR-0029, item 9).
+//! `DistGraph` and `Partitioner` (Listing S3), and the crate-private distributed graph checks and
+//! weight scaling: `check_nparts`, `Block`'s shape checks (`check_shape`), full validation for
+//! external partitioners (`validate`, ADR-0029, item 9), and native validation and vertex-weight
+//! scaling for `Multilevel` and `gather_graph` (`validate_unscaled_weights`, `scale_weights`,
+//! ADR-0086).
 
 use std::borrow::Cow;
 
@@ -129,6 +132,25 @@ pub trait Partitioner {
     fn partition(&self, comm: &dyn CommDyn, g: &DistGraph, nparts: usize) -> Result<Vec<i32>>;
 }
 
+/// Checks that `1 <= nparts <= i32::MAX`.
+///
+/// # Errors
+///
+/// `LengthMismatch { expected: 1, found: 0 }` if `nparts == 0`; `TooLarge` if `nparts` exceeds
+/// `i32::MAX`.
+pub(crate) fn check_nparts(nparts: usize) -> Result<()> {
+    if nparts == 0 {
+        return Err(PartitionError::LengthMismatch {
+            expected: 1,
+            found: 0,
+        });
+    }
+    if i32::try_from(nparts).is_err() {
+        return Err(PartitionError::TooLarge);
+    }
+    Ok(())
+}
+
 /// `Block`'s local checks (ADR-0026): `nparts` in `1..=i32::MAX`, the lengths and monotonicity
 /// of `vtxdist` and `xadj`, and the length of `vwgt`. Returns this rank's global vertex range.
 /// Not collective.
@@ -140,15 +162,7 @@ pub trait Partitioner {
 /// this rank's vertices, starting at 0, not decreasing and ending at `adjncy.len()`, or if
 /// `vwgt` does not have one entry per vertex; `TooLarge` if `nparts` exceeds `i32::MAX`.
 pub(crate) fn check_shape(comm: &dyn CommDyn, g: &DistGraph, nparts: usize) -> Result<(i64, i64)> {
-    if nparts == 0 {
-        return Err(PartitionError::LengthMismatch {
-            expected: 1,
-            found: 0,
-        });
-    }
-    if i32::try_from(nparts).is_err() {
-        return Err(PartitionError::TooLarge);
-    }
+    check_nparts(nparts)?;
     let p = comm.size();
     if g.vtxdist.len() != p + 1 {
         return Err(PartitionError::LengthMismatch {
@@ -719,6 +733,27 @@ pub(crate) mod tests {
         assert!(matches!(
             check(&multi, 3, 4).unwrap_err(),
             PartitionError::TooLarge
+        ));
+    }
+
+    #[test]
+    fn check_nparts_validates_bounds() {
+        assert!(matches!(
+            check_nparts(0),
+            Err(PartitionError::LengthMismatch {
+                expected: 1,
+                found: 0
+            })
+        ));
+        assert!(check_nparts(1).is_ok());
+        assert!(check_nparts(i32::MAX as usize).is_ok());
+        assert!(matches!(
+            check_nparts(i32::MAX as usize + 1),
+            Err(PartitionError::TooLarge)
+        ));
+        assert!(matches!(
+            check_nparts(usize::MAX),
+            Err(PartitionError::TooLarge)
         ));
     }
 

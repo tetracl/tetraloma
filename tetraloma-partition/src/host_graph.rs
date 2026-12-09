@@ -1,6 +1,7 @@
 // Design: "Multilevel partitioning on the host", Listing G1; ADR-0086.
 //! Single-process compressed sparse row graph (`Graph`) and its validation and metric methods.
 
+use crate::graph::check_nparts;
 use crate::{PartitionError, Result};
 
 // Design: "Multilevel partitioning on the host", Listing G1; ADR-0086.
@@ -260,10 +261,7 @@ impl Graph {
         if parts.len() != n {
             return mismatch(n, parts.len());
         }
-        if nparts == 0 {
-            return mismatch(1, 0);
-        }
-        check_count_limit(nparts)?;
+        check_nparts(nparts)?;
         let mut weights = vec![0_u64; nparts];
         for (i, &p) in parts.iter().enumerate() {
             let idx = p as usize;
@@ -338,7 +336,7 @@ impl Graph {
     }
 }
 
-/// Checks that a vertex, edge or part count fits `i32`.
+/// Checks that a vertex or edge count fits `i32`.
 fn check_count_limit(count: usize) -> Result<()> {
     i32::try_from(count)
         .map(|_| ())

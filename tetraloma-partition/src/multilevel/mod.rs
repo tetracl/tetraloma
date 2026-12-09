@@ -8,17 +8,17 @@ mod rng;
 
 use tetraloma_comm::CommDyn;
 
-use crate::graph::validate_unscaled_weights;
+use crate::graph::{check_nparts, validate_unscaled_weights};
 use crate::rank0::{gather_checked, scatter_parts};
-use crate::{DistGraph, Graph, PartitionError, Partitioner, Result};
+use crate::{DistGraph, Graph, Partitioner, Result};
 
 #[inline]
-pub(super) fn vertex_weight(g: &Graph, u: usize) -> u32 {
+fn vertex_weight(g: &Graph, u: usize) -> u32 {
     g.vwgt.as_ref().map_or(1, |vw| vw[u])
 }
 
 #[inline]
-pub(super) fn edge_weight(g: &Graph, idx: usize) -> u32 {
+fn edge_weight(g: &Graph, idx: usize) -> u32 {
     g.adjwgt.as_ref().map_or(1, |ew| ew[idx])
 }
 
@@ -150,15 +150,7 @@ impl Multilevel {
     ///
     /// [Distributed meshes]: https://tetracl.github.io/tetraloma/tutorials/distributed.html#partitioners
     pub fn partition_graph(&self, g: &Graph, nparts: usize) -> Result<Vec<u32>> {
-        if nparts == 0 {
-            return Err(PartitionError::LengthMismatch {
-                expected: 1,
-                found: 0,
-            });
-        }
-        if i32::try_from(nparts).is_err() {
-            return Err(PartitionError::TooLarge);
-        }
+        check_nparts(nparts)?;
         g.validate_with_name("multilevel")?;
         Ok(self.partition_valid(g, nparts))
     }
@@ -325,7 +317,7 @@ impl Partitioner for Multilevel {
 }
 
 #[cfg(test)]
-pub(super) fn random_test_graph(
+fn random_test_graph(
     n: usize,
     degree: usize,
     weighted_v: bool,
@@ -380,6 +372,7 @@ pub(super) fn random_test_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PartitionError;
 
     #[test]
     fn recursive_bisection_handles_odd_nparts_more_parts_than_vertices_and_empty() {
