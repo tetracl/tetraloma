@@ -100,3 +100,159 @@ let op = Op::Grad;
 assert!(matches!(op, Op::Grad));
 # Ok(()) }
 ```
+
+## Evaluating at quadrature points
+
+Calling `evaluate(&rule, op)` on a [`GridFunction`](../api/tetraloma/struct.GridFunction.html) or
+[`GridFunctionRef`](../api/tetraloma/struct.GridFunctionRef.html) evaluates the chosen
+[`Op`](../api/tetraloma/enum.Op.html) at every quadrature point of a
+[`QuadRule`](../api/tetraloma/struct.QuadRule.html) across every cell block of the mesh. On the
+device, evaluation runs in three stages:
+
+1. **Gather:** global coefficients are gathered per cell into a padded element vector, applying
+   the signed-permutation sub-entity transformations folded into the dofmap.
+2. **Dense face transformations:** on continuous tetrahedral `N1curl` and `RaviartThomas` spaces
+   of degree $p \ge 2$, a separate pass applies each cell's composed face transformation matrix
+   $M_c$ in place so dense transforms stay decoupled from evaluation kernels.
+3. **Contraction and push-forward:** each cell contracts its local coefficients against the cached
+   reference-element tabulation and computes only the geometric factors that the space's map type
+   and operator need — none for `Identity` values, $K$ for `Identity` gradients and
+   `CovariantPiola` values, $J$ and $\det J$ for `ContravariantPiola` values and 3D
+   `CovariantPiola` curls, and $\det J$ alone for `L2Piola` values, 2D/surface curls and
+   divergences. On oriented surfaces embedded in 3D ($t = 2$, $g = 3$), the signed surface
+   determinant $\det_s J = s\,\sqrt{\det(J^\top J)}$ is taken from bit $0$ of `CellBlock::flags`.
+
+To evaluate at facet quadrature points — for example to inspect trace continuity or assemble jump
+terms across interior facets — call `evaluate_facets(&facet_rule, op)` with a
+[`FacetQuadRule`](../api/tetraloma/struct.FacetQuadRule.html). Each cell block of the returned
+[`FunctionFields`](../api/tetraloma/struct.FunctionFields.html) holds $\sum_f n_f$ points per cell
+in facet-major order, matching the offsets reported by
+[`FacetPointSet`](../api/tetraloma/struct.FacetPointSet.html).
+
+```rust
+use tetraloma::prelude::*;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let client = cubecl::Device::cpu()?.client();
+
+// A 1×1 unit square split into two linear triangles.
+let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+let tri = CoordinateElement::<D2> {
+    cell: Cell2::Triangle,
+    degree: 1,
+    family: NodeFamily::Equispaced,
+};
+let mut mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
+    .nodes(&coords, None)
+    .cell_block(tri, &[0, 1, 2, 3, 2, 1], None)
+    .build()?;
+
+// Scalar linear function u(x, y) = 2x + 3y + 1 in continuous P1 Lagrange.
+let p1 = ElementFamily {
+    family: Family::Lagrange,
+    degree: 1,
+    variant: Variant::Nodal(NodeFamily::Equispaced),
+    map: None,
+};
+let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+let coeffs = [1.0, 3.0, 4.0, 6.0];
+let u = GridFunction::<_, f64>::from_coefficients(
+    &space,
+    DeviceBuffer::from_host(&client, &coeffs)?,
+)?;
+
+let rule = QuadRule::for_grid(&mesh, 2)?;
+let grad = u.evaluate(&rule, Op::Grad)?.to_host_cell_major(0)?;
+for g in grad.chunks_exact(2) {
+    assert!((g[0] - 2.0).abs() < 1e-12 && (g[1] - 3.0).abs() < 1e-12);
+}
+
+// Evaluate on every edge of every triangle with a facet rule; traces agree on the shared edge.
+let frule = FacetQuadRule::for_grid(&mesh, 2)?;
+let fvals = u.evaluate_facets(&frule, Op::Value)?;
+assert_eq!(fvals.num_points(0), frule.get(Cell2::Triangle)?.points().len());
+
+// Covariant Piola space (N1curl) needs edges created first; its curl in 2D is scalar rot.
+let n1 = ElementFamily {
+    family: Family::N1curl,
+    degree: 1,
+    variant: Variant::Legendre,
+    map: None,
+};
+mesh.create_entities_for(&n1, Continuity::Continuous)?;
+let curl_space = FunctionSpace::new(&mesh, n1, Continuity::Continuous, &[])?;
+let w = GridFunction::<_, f64>::zeros(&curl_space)?;
+let rot = w.evaluate(&rule, Op::Curl)?;
+assert_eq!(rot.components(), 1);
+# Ok(()) }
+```
+
+## Geometry views and complex functions
+
+A geometry view constructed by `GridFunctionRef::geometry(&geom_space)` borrows the mesh's
+coordinate buffer (`mesh.nodes()`, shifted by `mesh.origin()`) without copying. Evaluating it
+with `Op::Value` at a [`QuadRule`](../api/tetraloma/struct.QuadRule.html) therefore equals the
+mesh's physical quadrature points minus `mesh.origin()`, and evaluating it with `Op::Grad`
+returns the identity on codimension-$0$ meshes or the tangent projector on embedded curves and
+surfaces.
+
+Complex grid functions use `num_complex::Complex<F>` as their
+[`FieldScalar`](../api/tetraloma/trait.FieldScalar.html) parameter (`PARTS = 2`). Both coefficient
+vectors and evaluated [`FunctionFields`](../api/tetraloma/struct.FunctionFields.html) interleave
+real and imaginary parts innermost (`[block_comp][op_comp][part]`), so evaluating a complex
+function applies the same real arithmetic to each part in a fixed order and agrees with
+evaluating its real and imaginary parts separately (bitwise on the CPU runtime when both run the
+same strategy).
+
+```rust
+use num_complex::Complex;
+use tetraloma::prelude::*;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let client = cubecl::Device::cpu()?.client();
+
+// A shifted unit square: mesh.nodes() stores coordinates relative to mesh.origin().
+let coords = [10.0, 20.0, 11.0, 20.0, 10.0, 21.0, 11.0, 21.0];
+let tri = CoordinateElement::<D2> {
+    cell: Cell2::Triangle,
+    degree: 1,
+    family: NodeFamily::Equispaced,
+};
+let mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
+    .nodes(&coords, None)
+    .cell_block(tri, &[0, 1, 2, 3, 2, 1], None)
+    .build()?;
+
+let rule = QuadRule::for_grid(&mesh, 2)?;
+let geom_space = FunctionSpace::geometry(&mesh)?;
+let geom_view = GridFunctionRef::geometry(&geom_space)?;
+let rel = geom_view.evaluate(&rule, Op::Value)?.to_host_cell_major(0)?;
+let phys = mesh.physical_points(&rule)?.blocks[0].to_host_cell_major()?;
+let origin = mesh.origin();
+for (q, &[x, y]) in phys.iter().enumerate() {
+    assert!((rel[2 * q] - (x - origin[0])).abs() < 1e-12);
+    assert!((rel[2 * q + 1] - (y - origin[1])).abs() < 1e-12);
+}
+
+// Complex function evaluated alongside its real and imaginary parts.
+let p1 = ElementFamily {
+    family: Family::Lagrange,
+    degree: 1,
+    variant: Variant::Nodal(NodeFamily::Equispaced),
+    map: None,
+};
+let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+let re = [1.0, 2.0, 3.0, 4.0];
+let im = [-0.5, 0.25, 1.5, -2.0];
+let cx: Vec<f64> = re.iter().zip(&im).flat_map(|(&r, &i)| [r, i]).collect();
+let u_re = GridFunction::<_, f64>::from_coefficients(&space, DeviceBuffer::from_host(&client, &re)?)?;
+let u_im = GridFunction::<_, f64>::from_coefficients(&space, DeviceBuffer::from_host(&client, &im)?)?;
+let u_cx = GridFunction::<_, Complex<f64>>::from_coefficients(&space, DeviceBuffer::from_host(&client, &cx)?)?;
+
+let val_re = u_re.evaluate(&rule, Op::Value)?.to_host_cell_major(0)?;
+let val_im = u_im.evaluate(&rule, Op::Value)?.to_host_cell_major(0)?;
+let val_cx = u_cx.evaluate(&rule, Op::Value)?.to_host_cell_major(0)?;
+for (q, (&r, &i)) in val_re.iter().zip(&val_im).enumerate() {
+    assert_eq!(val_cx[2 * q].to_bits(), r.to_bits());
+    assert_eq!(val_cx[2 * q + 1].to_bits(), i.to_bits());
+}
+# Ok(()) }
+```
