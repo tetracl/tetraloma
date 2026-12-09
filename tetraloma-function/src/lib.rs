@@ -36,6 +36,7 @@
 #[cfg(feature = "bench")]
 #[doc(hidden)]
 pub mod bench;
+mod dof_transform;
 mod dofmap;
 mod eval;
 mod family;

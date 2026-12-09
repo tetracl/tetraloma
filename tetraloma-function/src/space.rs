@@ -235,6 +235,7 @@ pub struct FunctionSpace<'g, G: DeviceGrid> {
     is_geometry: bool,
     dofmaps: Vec<DofMap>,
     transposed: Vec<TransposedBlock>,
+    dense_transforms: Vec<OnceCell<crate::dof_transform::DenseTransformCache<G::F>>>,
     index_map: IndexMap,
     real_scatterer: OnceCell<Scatterer>,
     complex_scatterer: OnceCell<Scatterer>,
@@ -514,6 +515,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         };
 
         let block_size = block_shape.iter().copied().product();
+        let dense_transforms = (0..dofmaps.len()).map(|_| OnceCell::new()).collect();
         Ok(FunctionSpace {
             grid,
             family,
@@ -523,6 +525,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
             is_geometry: false,
             dofmaps,
             transposed,
+            dense_transforms,
             index_map,
             real_scatterer: OnceCell::new(),
             complex_scatterer: OnceCell::new(),
@@ -649,6 +652,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         };
         let (dofmaps, transposed) = agree(comm, build_blocks)?;
 
+        let dense_transforms = (0..dofmaps.len()).map(|_| OnceCell::new()).collect();
         Ok(FunctionSpace {
             grid,
             family,
@@ -658,6 +662,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
             is_geometry: true,
             dofmaps,
             transposed,
+            dense_transforms,
             index_map,
             real_scatterer: OnceCell::new(),
             complex_scatterer: OnceCell::new(),
@@ -942,6 +947,14 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
 
     pub(crate) fn is_geometry(&self) -> bool {
         self.is_geometry
+    }
+
+    #[allow(dead_code)] // used by DofTransform (M15.T1b+)
+    pub(crate) fn dense_transform_cache(
+        &self,
+        b: usize,
+    ) -> &OnceCell<crate::dof_transform::DenseTransformCache<G::F>> {
+        &self.dense_transforms[b]
     }
 
     #[cfg(test)]
