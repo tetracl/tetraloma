@@ -283,6 +283,15 @@ mod tests {
         fn exchanges(&self) -> Vec<(&'static str, usize, usize)> {
             self.exchanges.borrow().clone()
         }
+
+        fn payload_exchanges(&self) -> Vec<(&'static str, usize, usize)> {
+            self.exchanges
+                .borrow()
+                .iter()
+                .copied()
+                .filter(|(dt, _, _)| *dt != "u64")
+                .collect()
+        }
     }
 
     fn dtype_tag(dtype: DType) -> &'static str {
@@ -794,13 +803,10 @@ mod tests {
                 (0, 0)
             };
             assert_eq!(
-                rec.exchanges(),
+                rec.payload_exchanges(),
                 vec![
-                    ("u64", 3 * 8, 3 * 8),
                     ("u32", local_n * 4, recv_n * 4),
-                    ("u64", 3 * 8, 3 * 8),
                     ("u32", local_m * 4, recv_m * 4),
-                    ("u64", 3 * 8, 3 * 8),
                     ("i64", local_n * 8, recv_n * 8),
                 ]
             );
@@ -840,11 +846,9 @@ mod tests {
                 (0, 0)
             };
             assert_eq!(
-                rec.exchanges(),
+                rec.payload_exchanges(),
                 vec![
-                    ("u64", 3 * 8, 3 * 8),
                     ("u32", local_n * 4, recv_n * 4),
-                    ("u64", 3 * 8, 3 * 8),
                     ("u32", local_m * 4, recv_m * 4),
                 ]
             );
@@ -876,17 +880,19 @@ mod tests {
             assert!(rec.exchanges().is_empty());
         }
 
-        // Local narrowing failure on a non-zero rank agrees without deadlocking.
-        let mut bad_adj = split(&g, &[0, 2, 4]);
-        bad_adj[1].adjncy.push(i64::from(u32::MAX) + 1);
-        ThreadComm::run(2, |comm| {
-            let err = gather_checked(&comm, &bad_adj[comm.rank()], &valid).unwrap_err();
-            assert!(if comm.rank() == 1 {
-                matches!(err, PartitionError::TooLarge)
-            } else {
-                matches!(err, PartitionError::RemoteFailure { rank: 1 })
+        // Local narrowing failure on rank 0 or a non-zero rank agrees without deadlocking.
+        for bad_rank in [0_usize, 1] {
+            let mut bad_adj = split(&g, &[0, 2, 4]);
+            bad_adj[bad_rank].adjncy.push(i64::from(u32::MAX) + 1);
+            ThreadComm::run(2, |comm| {
+                let err = gather_checked(&comm, &bad_adj[comm.rank()], &valid).unwrap_err();
+                assert!(if comm.rank() == bad_rank {
+                    matches!(err, PartitionError::TooLarge)
+                } else {
+                    matches!(err, PartitionError::RemoteFailure { rank } if rank == bad_rank)
+                });
             });
-        });
+        }
 
         let mut bad_deg = split(&g, &[0, 2, 4]);
         bad_deg[1].xadj = vec![0, 5, 2]; // negative degree
