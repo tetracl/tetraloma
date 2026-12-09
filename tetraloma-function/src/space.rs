@@ -235,7 +235,7 @@ pub struct FunctionSpace<'g, G: DeviceGrid> {
     is_geometry: bool,
     dofmaps: Vec<DofMap>,
     transposed: Vec<TransposedBlock>,
-    dense_transforms: Vec<OnceCell<crate::dof_transform::DenseTransformCache<G::F>>>,
+    dense_transform_caches: Vec<OnceCell<crate::dof_transform::DenseTransformCache<G::F>>>,
     index_map: IndexMap,
     real_scatterer: OnceCell<Scatterer>,
     complex_scatterer: OnceCell<Scatterer>,
@@ -515,7 +515,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         };
 
         let block_size = block_shape.iter().copied().product();
-        let dense_transforms = (0..dofmaps.len()).map(|_| OnceCell::new()).collect();
+        let dense_transform_caches = (0..dofmaps.len()).map(|_| OnceCell::new()).collect();
         Ok(FunctionSpace {
             grid,
             family,
@@ -525,7 +525,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
             is_geometry: false,
             dofmaps,
             transposed,
-            dense_transforms,
+            dense_transform_caches,
             index_map,
             real_scatterer: OnceCell::new(),
             complex_scatterer: OnceCell::new(),
@@ -652,7 +652,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         };
         let (dofmaps, transposed) = agree(comm, build_blocks)?;
 
-        let dense_transforms = (0..dofmaps.len()).map(|_| OnceCell::new()).collect();
+        let dense_transform_caches = (0..dofmaps.len()).map(|_| OnceCell::new()).collect();
         Ok(FunctionSpace {
             grid,
             family,
@@ -662,7 +662,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
             is_geometry: true,
             dofmaps,
             transposed,
-            dense_transforms,
+            dense_transform_caches,
             index_map,
             real_scatterer: OnceCell::new(),
             complex_scatterer: OnceCell::new(),
@@ -954,7 +954,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         &self,
         b: usize,
     ) -> &OnceCell<crate::dof_transform::DenseTransformCache<G::F>> {
-        &self.dense_transforms[b]
+        &self.dense_transform_caches[b]
     }
 
     #[cfg(test)]

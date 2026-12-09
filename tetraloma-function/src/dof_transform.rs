@@ -560,27 +560,10 @@ pub(crate) fn apply_block_dof_transform<G: DeviceGrid>(
         .ok_or(GridError::SpaceMismatch(
             "missing permutation_info for dense DOF transformation",
         ))?;
-    if perm_info.len() < num_block_cells {
-        return Err(GridError::SpaceMismatch(
-            "permutation_info length smaller than cell block size",
-        ));
-    }
-    if !validate_chunks(chunks, num_block_cells, dm.element.dim(), width)? {
-        return Ok(());
-    }
-    let client = space.grid().client();
-    let cache_cell = space.dense_transform_cache(b);
-    let cache = match cache_cell.get() {
-        Some(c) => c,
-        None => {
-            let fresh = DenseTransformCache::new(client, &dm.element)?;
-            cache_cell.get_or_init(|| fresh)
-        }
-    };
     apply_dof_transform_chunks(
-        client,
+        space.grid().client(),
         &dm.element,
-        cache,
+        space.dense_transform_cache(b),
         perm_info,
         chunks,
         num_block_cells,
@@ -593,7 +576,7 @@ pub(crate) fn apply_block_dof_transform<G: DeviceGrid>(
 fn apply_dof_transform_chunks<F: Real>(
     client: &Client,
     el: &Element,
-    cache: &DenseTransformCache<F>,
+    cache_cell: &OnceCell<DenseTransformCache<F>>,
     perm_info: &DeviceBuffer<u32>,
     chunks: &mut [QuadChunk<F>],
     num_block_cells: usize,
@@ -611,6 +594,13 @@ fn apply_dof_transform_chunks<F: Real>(
     if !validate_chunks(chunks, num_block_cells, el.dim(), width)? {
         return Ok(());
     }
+    let cache = match cache_cell.get() {
+        Some(c) => c,
+        None => {
+            let fresh = DenseTransformCache::new(client, el)?;
+            cache_cell.get_or_init(|| fresh)
+        }
+    };
     let width_u32 = fit_u32(width)?;
     let k_face = cache.k_face;
     let k_face_u32 = fit_u32(k_face)?;
@@ -667,7 +657,9 @@ fn apply_dof_transform_chunks<F: Real>(
         };
         let n = plan.vector_size;
         let stride_vectors = fit_u32(padded / n)?;
-        debug_assert_eq!(plan.num_vectors, stride_vectors);
+        if plan.num_vectors != stride_vectors {
+            return Err(GridError::TooLarge);
+        }
         debug_assert_bindings(client, 4);
 
         match strategy {
@@ -931,11 +923,12 @@ mod tests {
             .map(|v| v.abs())
             .fold(0.0_f64, f64::max)
             .max(1.0);
-        let max_err = got
-            .iter()
-            .zip(want)
-            .map(|(g, &w)| (g.widen() - w).abs())
-            .fold(0.0_f64, f64::max);
+        let mut max_err = 0.0_f64;
+        for (i, (g, &w)) in got.iter().zip(want).enumerate() {
+            let gv = g.widen();
+            assert!(gv.is_finite(), "{what} [{i}]: non-finite value {gv}");
+            max_err = max_err.max((gv - w).abs());
+        }
         assert!(
             max_err <= tol * scale,
             "{what}: {max_err:.3e} > {:.3e}",
@@ -1047,8 +1040,9 @@ mod tests {
                             TransformDirection::Transpose,
                         );
 
+                        // Run `Loops` first so both `Direct` and `Shared` are compared against it.
                         let strategies: &[Strategy] = if degree <= 4 {
-                            &[Strategy::Direct, Strategy::Loops, Strategy::Shared]
+                            &[Strategy::Loops, Strategy::Direct, Strategy::Shared]
                         } else {
                             &[Strategy::Loops, Strategy::Shared]
                         };
@@ -1189,6 +1183,62 @@ mod tests {
                             "{family:?} p={degree} adjoint err {:.3e} > {:.3e}",
                             (lhs - rhs).abs(),
                             tol * scale
+                        );
+                    }
+                    // Verify S_3 group relations on the cached forward face matrices:
+                    // R^3 = I (slot 1 * slot 2), S^2 = I (slot 4^2), (R S)^2 = I (slot 5^2),
+                    // and unused slots 3 and 7 equal I.
+                    let cache = sp.dense_transform_cache(0).get().expect("populated cache");
+                    let fwd_host: Vec<f64> = cache
+                        .matrices(client, el, TransformDirection::Forward)
+                        .unwrap()
+                        .to_host()
+                        .unwrap()
+                        .into_iter()
+                        .map(Real::widen)
+                        .collect();
+                    let k2 = k_face * k_face;
+                    let slot_mat = |s: usize| &fwd_host[s * k2..(s + 1) * k2];
+                    let mul_mm = |a: &[f64], b: &[f64]| -> Vec<f64> {
+                        (0..k2)
+                            .map(|idx| {
+                                let (r, c) = (idx / k_face, idx % k_face);
+                                (0..k_face)
+                                    .map(|l| a[r * k_face + l] * b[l * k_face + c])
+                                    .sum()
+                            })
+                            .collect()
+                    };
+                    let eye: Vec<f64> = (0..k2)
+                        .map(|idx| {
+                            if idx / k_face == idx % k_face {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        })
+                        .collect();
+                    let tol = if size_of::<F>() == 4 {
+                        TOL_F32
+                    } else {
+                        TOL_F64
+                    };
+                    for (name, got_m) in [
+                        ("slot0=I", slot_mat(0).to_vec()),
+                        ("slot3=I", slot_mat(3).to_vec()),
+                        ("slot7=I", slot_mat(7).to_vec()),
+                        ("R^3=I", mul_mm(slot_mat(1), slot_mat(2))),
+                        ("S^2=I", mul_mm(slot_mat(4), slot_mat(4))),
+                        ("(RS)^2=I", mul_mm(slot_mat(5), slot_mat(5))),
+                    ] {
+                        let mut err = 0.0_f64;
+                        for (a, b) in got_m.iter().zip(&eye) {
+                            assert!(a.is_finite(), "{family:?} p={degree} {name}: non-finite");
+                            err = err.max((a - b).abs());
+                        }
+                        assert!(
+                            err <= tol,
+                            "{family:?} p={degree} {name}: err {err:.3e} > {tol:.3e}"
                         );
                     }
                 }
@@ -1414,7 +1464,7 @@ mod tests {
     fn check_chunks_invariance<F: Real>(
         client: &Client,
         el: &Element,
-        cache: &DenseTransformCache<F>,
+        cache_cell: &std::cell::OnceCell<DenseTransformCache<F>>,
         perm_info: &DeviceBuffer<u32>,
         src_chunks: &[QuadChunk<F>],
         num_cells: usize,
@@ -1435,8 +1485,8 @@ mod tests {
                             || {
                                 run_at_size(n, expect_launch, || {
                                     apply_dof_transform_chunks(
-                                        client, el, cache, perm_info, &mut work, num_cells, width,
-                                        dir,
+                                        client, el, cache_cell, perm_info, &mut work, num_cells,
+                                        width, dir,
                                     )
                                 })
                             },
@@ -1476,17 +1526,46 @@ mod tests {
             .unwrap();
             let src_ev = gather_to_evector(&sp, &u, 1).unwrap();
             let el = &sp.dofmap(0).element;
-            let cache = DenseTransformCache::<F>::new(client, el).unwrap();
             check_chunks_invariance(
                 client,
                 el,
-                &cache,
+                sp.dense_transform_cache(0),
                 mesh.permutation_info(0).unwrap(),
                 &src_ev.blocks[0],
                 len,
                 1,
                 &sizes,
                 &format!("p2 len={len}"),
+            );
+        }
+
+        // Cover the remaining distinct `direct` kernel sizes (`RT` p = 2 k_face = 3, p = 4
+        // k_face = 10) at 17 cells across every offered vector size.
+        for degree in [2u32, 4] {
+            let mesh = build_tet_mesh::<F>(client, 2, 0x15c0 + degree as u64, Some(17));
+            let sp = FunctionSpace::new(
+                &mesh,
+                ef(Family::RaviartThomas, degree, Variant::Legendre),
+                Continuity::Continuous,
+                &[],
+            )
+            .unwrap();
+            let u = DeviceBuffer::from_host(
+                client,
+                &random_vec::<F>(sp.index_map().num_local(), &mut seed),
+            )
+            .unwrap();
+            let src_ev = gather_to_evector(&sp, &u, 1).unwrap();
+            check_chunks_invariance(
+                client,
+                &sp.dofmap(0).element,
+                sp.dense_transform_cache(0),
+                mesh.permutation_info(0).unwrap(),
+                &src_ev.blocks[0],
+                17,
+                1,
+                &sizes,
+                &format!("rt p={degree} len=17"),
             );
         }
 
@@ -1508,7 +1587,7 @@ mod tests {
         {
             let count = 1_000_003usize;
             let el = n1_p2.element(CellType::Tetrahedron).unwrap();
-            let cache = DenseTransformCache::<F>::new(client, &el).unwrap();
+            let cache_cell = std::cell::OnceCell::new();
             let perm = make_perm(count);
             let per_chunk = chunk_cells::<F>(client, el.dim(), VECTOR_PAD).unwrap();
             let mut src_chunks =
@@ -1522,7 +1601,7 @@ mod tests {
             check_chunks_invariance(
                 client,
                 &el,
-                &cache,
+                &cache_cell,
                 &perm,
                 &src_chunks,
                 count,
@@ -1532,13 +1611,15 @@ mod tests {
             );
         }
 
-        // p = 3 at 16k + 3 cells with lowered `max_page_size` so E-vector spans >= 3 chunks.
-        {
+        // p = 3 (`k_face = 6`, `x_cap = 8`) and p = 4 (`k_face = 12`, `x_cap = 16`, largest
+        // `direct` kernel) at 16k + 3 cells with lowered `max_page_size` so E-vector spans >= 3
+        // chunks.
+        for degree in [3u32, 4] {
             let count = 16 * 1024 + 3;
-            let el = ef(Family::N1curl, 3, Variant::Legendre)
+            let el = ef(Family::N1curl, degree, Variant::Legendre)
                 .element(CellType::Tetrahedron)
                 .unwrap();
-            let cache = DenseTransformCache::<F>::new(client, &el).unwrap();
+            let cache_cell = std::cell::OnceCell::new();
             let perm = make_perm(count);
             let mut props = client.properties().clone();
             props.memory.max_page_size = (5120 * el.dim() * size_of::<F>()) as u64;
@@ -1560,13 +1641,13 @@ mod tests {
             check_chunks_invariance(
                 client,
                 &el,
-                &cache,
+                &cache_cell,
                 &perm,
                 &src_chunks,
                 count,
                 1,
                 &sizes,
-                "p3 len=16387 multi-chunk",
+                &format!("p{degree} len=16387 multi-chunk"),
             );
         }
     }
