@@ -10,13 +10,13 @@ use tetraloma_dims::{CellType, Dim, TopoDim};
 use tetraloma_element::{Family, MapType};
 use tetraloma_geometry::{
     CellPoints, DeviceGrid, FacetQuadRule, PointSet, QuadChunk, QuadRule, chunk_pairs_raw,
-    detj_block, jacobians_block, pseudo_inverse_block,
+    detj_block, jacobians_block, policy::Strategy, pseudo_inverse_block,
 };
 use tetraloma_topology::{GridError, Result};
 
 use crate::dof_transform::{TransformDirection, apply_dof_transform};
 use crate::kernels::gather_to_evector;
-use crate::policy::{FunctionStrategyFamily, choose};
+use crate::policy::{FunctionStrategyFamily, choose_supported};
 use crate::util::{check_parts, fit_u32};
 use crate::{FunctionFields, FunctionSpace, Op, Source};
 
@@ -192,6 +192,12 @@ fn load_mat<F: Float, N: Size>(
     m
 }
 
+/// Bounds-clamped uniform load from `tab` (C27 predicated loop-exit safety).
+#[cube]
+fn tab_at<F: Float>(tab: &[F], idx: usize, last_tab: u32) -> F {
+    tab[min(idx as u32, last_tab) as usize]
+}
+
 /// Scalar contraction `Σ_{k=0..dim} e_k * tab[q_base + k]`, initialised from `k = 0` (C16-safe).
 #[cube]
 fn contract_scalar<F: Float, N: Size>(
@@ -201,10 +207,12 @@ fn contract_scalar<F: Float, N: Size>(
     e_k_step: usize,
     q_base: usize,
     dim_u: usize,
+    last_tab: u32,
 ) -> Vector<F, N> {
-    let mut acc = e_chunk[e_col] * Vector::<F, N>::broadcast(tab[q_base]);
+    let mut acc = e_chunk[e_col] * Vector::<F, N>::broadcast(tab_at::<F>(tab, q_base, last_tab));
     for k in 1..dim_u {
-        acc += e_chunk[k * e_k_step + e_col] * Vector::<F, N>::broadcast(tab[q_base + k]);
+        acc += e_chunk[k * e_k_step + e_col]
+            * Vector::<F, N>::broadcast(tab_at::<F>(tab, q_base + k, last_tab));
     }
     acc
 }
@@ -220,19 +228,26 @@ fn contract_ref_grad<F: Float, N: Size>(
     q_base: usize,
     d_stride: usize,
     dim_u: usize,
+    last_tab: u32,
     #[comptime] td: usize,
 ) -> Array<Vector<F, N>> {
     let mut g_ref = Array::<Vector<F, N>>::new(td);
     let e0 = e_chunk[e_col];
     #[unroll]
     for t in 0..td {
-        g_ref[t] = e0 * Vector::<F, N>::broadcast(tab[(1 + t) * d_stride + q_base]);
+        g_ref[t] =
+            e0 * Vector::<F, N>::broadcast(tab_at::<F>(tab, (1 + t) * d_stride + q_base, last_tab));
     }
     for k in 1..dim_u {
         let ek = e_chunk[k * e_k_step + e_col];
         #[unroll]
         for t in 0..td {
-            g_ref[t] += ek * Vector::<F, N>::broadcast(tab[(1 + t) * d_stride + q_base + k]);
+            g_ref[t] += ek
+                * Vector::<F, N>::broadcast(tab_at::<F>(
+                    tab,
+                    (1 + t) * d_stride + q_base + k,
+                    last_tab,
+                ));
         }
     }
     g_ref
@@ -248,26 +263,28 @@ fn contract_vec_val<F: Float, N: Size>(
     e_k_step: usize,
     q_base: usize,
     dim_u: usize,
+    last_tab: u32,
     #[comptime] td: usize,
 ) -> Array<Vector<F, N>> {
     let mut u_ref = Array::<Vector<F, N>>::new(td);
     let e0 = e_chunk[e_col];
     #[unroll]
     for t in 0..td {
-        u_ref[t] = e0 * Vector::<F, N>::broadcast(tab[q_base + t]);
+        u_ref[t] = e0 * Vector::<F, N>::broadcast(tab_at::<F>(tab, q_base + t, last_tab));
     }
     for k in 1..dim_u {
         let ek = e_chunk[k * e_k_step + e_col];
         let tk = q_base + k * td;
         #[unroll]
         for t in 0..td {
-            u_ref[t] += ek * Vector::<F, N>::broadcast(tab[tk + t]);
+            u_ref[t] += ek * Vector::<F, N>::broadcast(tab_at::<F>(tab, tk + t, last_tab));
         }
     }
     u_ref
 }
 
-/// Applies `Kᵀ v` (`K` column-major `TD × GD`, entry `(t, g)` at `g * td + t`) and stores.
+/// Applies `Kᵀ v` (`K` column-major `TD × GD`, entry `(t, g)` at `g * td + t`) and stores when
+/// `active` is true (C27-safe guarded store).
 #[cube]
 #[allow(clippy::too_many_arguments)]
 fn apply_kt_store<F: Float, N: Size>(
@@ -277,6 +294,7 @@ fn apply_kt_store<F: Float, N: Size>(
     o_bc_part: usize,
     vpt: usize,
     lane: usize,
+    active: bool,
     #[comptime] td: usize,
     #[comptime] gd: usize,
     #[comptime] parts: usize,
@@ -288,11 +306,14 @@ fn apply_kt_store<F: Float, N: Size>(
         for t in 1..td {
             s += m[g * td + t] * v_ref[t];
         }
-        out[(o_bc_part + g * parts) * vpt + lane] = s;
+        if active {
+            out[(o_bc_part + g * parts) * vpt + lane] = s;
+        }
     }
 }
 
-/// Applies `(J v) / det_s` (`J` column-major `GD × TD`, entry `(g, t)` at `t * gd + g`) and stores.
+/// Applies `(J v) / det_s` (`J` column-major `GD × TD`, entry `(g, t)` at `t * gd + g`) and stores
+/// when `active` is true (C27-safe guarded store).
 #[cube]
 #[allow(clippy::too_many_arguments)]
 fn apply_j_div_det_store<F: Float, N: Size>(
@@ -303,6 +324,7 @@ fn apply_j_div_det_store<F: Float, N: Size>(
     o_bc_part: usize,
     vpt: usize,
     lane: usize,
+    active: bool,
     #[comptime] td: usize,
     #[comptime] gd: usize,
     #[comptime] parts: usize,
@@ -314,7 +336,9 @@ fn apply_j_div_det_store<F: Float, N: Size>(
         for t in 1..td {
             s += m[t * gd + g] * v_ref[t];
         }
-        out[(o_bc_part + g * parts) * vpt + lane] = s / det_s;
+        if active {
+            out[(o_bc_part + g * parts) * vpt + lane] = s / det_s;
+        }
     }
 }
 
@@ -322,6 +346,8 @@ fn apply_j_div_det_store<F: Float, N: Size>(
 /// At most 6 buffers: `e_chunk`, `tab`, `mat` (`J` or `K`), `detj`, `flags`, `out`.
 /// C16-safe: every contraction and matrix-vector sum initialises from index `0` without float
 /// literal constants `0` or `1`.
+/// C27-safe: inactive lanes clamp `v` to `0`, all inner loops (`q`, `bc`, `k`) stay in uniform
+/// control flow, `tab` reads clamp to `last_tab`, and only stores are guarded by `if active`.
 #[cube]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn function_eval_loops_body<F: Float, N: Size>(
@@ -338,6 +364,7 @@ pub(crate) fn function_eval_loops_body<F: Float, N: Size>(
     out_first_tile: u32,
     first_cell: u32,
     last_cell: u32,
+    last_tab: u32,
     dim: u32,
     num_points: u32,
     block_size: u32,
@@ -366,244 +393,269 @@ pub(crate) fn function_eval_loops_body<F: Float, N: Size>(
 
     let first = ABSOLUTE_POS * items_per_unit as usize;
     for it in 0..items_per_unit as usize {
-        let v = first + it;
-        if v < num_vectors as usize {
-            // `v - (v / vpt) * vpt` avoids CubeCL's `x % 1` folding bug (C3).
-            let local_tile = v / vpt;
-            let lane = v - local_tile * vpt;
-            let out_tile = out_first_tile as usize + local_tile;
-            let mat_tile = mat_first_tile as usize + local_tile;
-            let detj_tile = detj_first_tile as usize + local_tile;
-            let flip_bit = if comptime!(surface_signed) {
-                load_flip_bit::<N>(flags, first_cell, last_cell, v)
-            } else {
-                Vector::<u32, N>::broadcast(0u32)
-            };
+        let v_raw = first + it;
+        let active = v_raw < num_vectors as usize;
+        let v = select(active, v_raw as u32, 0u32) as usize;
+        // `v - (v / vpt) * vpt` avoids CubeCL's `x % 1` folding bug (C3).
+        let local_tile = v / vpt;
+        let lane = v - local_tile * vpt;
+        let out_tile = out_first_tile as usize + local_tile;
+        let mat_tile = mat_first_tile as usize + local_tile;
+        let detj_tile = detj_first_tile as usize + local_tile;
+        let flip_bit = if comptime!(surface_signed) {
+            load_flip_bit::<N>(flags, first_cell, last_cell, v)
+        } else {
+            Vector::<u32, N>::broadcast(0u32)
+        };
 
-            for q in 0..nq {
-                let out_base = (out_tile * nq + q) * out_comps;
-                match comptime!(l.mode) {
-                    EvalMode::IdentityValue => {
-                        let q_base = q * dim_u;
-                        for bc in 0..bs_u {
-                            #[unroll]
-                            for part in 0..parts {
-                                let w = bc * parts + part;
-                                let e_col = w * e_str + e_off + v;
-                                let o_bc_part = out_base + bc * parts + part;
-                                out[o_bc_part * vpt + lane] = contract_scalar::<F, N>(
-                                    e_chunk, tab, e_col, e_k_step, q_base, dim_u,
-                                );
+        for q in 0..nq {
+            let out_base = (out_tile * nq + q) * out_comps;
+            match comptime!(l.mode) {
+                EvalMode::IdentityValue => {
+                    let q_base = q * dim_u;
+                    for bc in 0..bs_u {
+                        #[unroll]
+                        for part in 0..parts {
+                            let w = bc * parts + part;
+                            let e_col = w * e_str + e_off + v;
+                            let o_bc_part = out_base + bc * parts + part;
+                            let val = contract_scalar::<F, N>(
+                                e_chunk, tab, e_col, e_k_step, q_base, dim_u, last_tab,
+                            );
+                            if active {
+                                out[o_bc_part * vpt + lane] = val;
                             }
                         }
                     }
-                    EvalMode::L2PiolaValue => {
-                        let det_s = load_det_s::<F, N>(
-                            detj,
-                            flip_bit,
-                            detj_tile,
-                            nq,
-                            q,
-                            vpt,
-                            lane,
-                            surface_signed,
-                        );
-                        let q_base = q * dim_u;
-                        for bc in 0..bs_u {
-                            #[unroll]
-                            for part in 0..parts {
-                                let w = bc * parts + part;
-                                let e_col = w * e_str + e_off + v;
-                                let o_bc_part = out_base + bc * parts + part;
-                                let acc = contract_scalar::<F, N>(
-                                    e_chunk, tab, e_col, e_k_step, q_base, dim_u,
-                                );
+                }
+                EvalMode::L2PiolaValue => {
+                    let det_s = load_det_s::<F, N>(
+                        detj,
+                        flip_bit,
+                        detj_tile,
+                        nq,
+                        q,
+                        vpt,
+                        lane,
+                        surface_signed,
+                    );
+                    let q_base = q * dim_u;
+                    for bc in 0..bs_u {
+                        #[unroll]
+                        for part in 0..parts {
+                            let w = bc * parts + part;
+                            let e_col = w * e_str + e_off + v;
+                            let o_bc_part = out_base + bc * parts + part;
+                            let acc = contract_scalar::<F, N>(
+                                e_chunk, tab, e_col, e_k_step, q_base, dim_u, last_tab,
+                            );
+                            if active {
                                 out[o_bc_part * vpt + lane] = acc / det_s;
                             }
                         }
                     }
-                    EvalMode::IdentityGrad => {
-                        let m = load_mat::<F, N>(mat, mat_tile, nq, q, vpt, lane, mat_len);
-                        let q_base = q * dim_u;
-                        for bc in 0..bs_u {
-                            #[unroll]
-                            for part in 0..parts {
-                                let w = bc * parts + part;
-                                let e_col = w * e_str + e_off + v;
-                                let o_bc_part = out_base + bc * gd * parts + part;
-                                let g_ref = contract_ref_grad::<F, N>(
-                                    e_chunk, tab, e_col, e_k_step, q_base, d_stride, dim_u, td,
-                                );
-                                apply_kt_store::<F, N>(
-                                    &m, &g_ref, out, o_bc_part, vpt, lane, td, gd, parts,
-                                );
-                            }
+                }
+                EvalMode::IdentityGrad => {
+                    let m = load_mat::<F, N>(mat, mat_tile, nq, q, vpt, lane, mat_len);
+                    let q_base = q * dim_u;
+                    for bc in 0..bs_u {
+                        #[unroll]
+                        for part in 0..parts {
+                            let w = bc * parts + part;
+                            let e_col = w * e_str + e_off + v;
+                            let o_bc_part = out_base + bc * gd * parts + part;
+                            let g_ref = contract_ref_grad::<F, N>(
+                                e_chunk, tab, e_col, e_k_step, q_base, d_stride, dim_u, last_tab,
+                                td,
+                            );
+                            apply_kt_store::<F, N>(
+                                &m, &g_ref, out, o_bc_part, vpt, lane, active, td, gd, parts,
+                            );
                         }
                     }
-                    EvalMode::CovariantValue => {
-                        let m = load_mat::<F, N>(mat, mat_tile, nq, q, vpt, lane, mat_len);
-                        let q_base = q * dim_u * td;
-                        for bc in 0..bs_u {
-                            #[unroll]
-                            for part in 0..parts {
-                                let w = bc * parts + part;
-                                let e_col = w * e_str + e_off + v;
-                                let o_bc_part = out_base + bc * gd * parts + part;
-                                let u_ref = contract_vec_val::<F, N>(
-                                    e_chunk, tab, e_col, e_k_step, q_base, dim_u, td,
-                                );
-                                apply_kt_store::<F, N>(
-                                    &m, &u_ref, out, o_bc_part, vpt, lane, td, gd, parts,
-                                );
-                            }
+                }
+                EvalMode::CovariantValue => {
+                    let m = load_mat::<F, N>(mat, mat_tile, nq, q, vpt, lane, mat_len);
+                    let q_base = q * dim_u * td;
+                    for bc in 0..bs_u {
+                        #[unroll]
+                        for part in 0..parts {
+                            let w = bc * parts + part;
+                            let e_col = w * e_str + e_off + v;
+                            let o_bc_part = out_base + bc * gd * parts + part;
+                            let u_ref = contract_vec_val::<F, N>(
+                                e_chunk, tab, e_col, e_k_step, q_base, dim_u, last_tab, td,
+                            );
+                            apply_kt_store::<F, N>(
+                                &m, &u_ref, out, o_bc_part, vpt, lane, active, td, gd, parts,
+                            );
                         }
                     }
-                    EvalMode::CovariantCurl2d => {
-                        let det_s = load_det_s::<F, N>(
-                            detj,
-                            flip_bit,
-                            detj_tile,
-                            nq,
-                            q,
-                            vpt,
-                            lane,
-                            surface_signed,
-                        );
-                        let q_off = q * dim_u * 2usize;
-                        let d1 = d_stride + q_off;
-                        let d2 = 2usize * d_stride + q_off;
-                        for bc in 0..bs_u {
-                            #[unroll]
-                            for part in 0..parts {
-                                let w = bc * parts + part;
-                                let e_col = w * e_str + e_off + v;
-                                let o_bc_part = out_base + bc * parts + part;
-                                let mut acc = e_chunk[e_col]
-                                    * Vector::<F, N>::broadcast(tab[d1 + 1usize] - tab[d2]);
-                                for k in 1..dim_u {
-                                    let k2 = k * 2usize;
-                                    let wk = tab[d1 + k2 + 1usize] - tab[d2 + k2];
-                                    acc += e_chunk[k * e_k_step + e_col]
-                                        * Vector::<F, N>::broadcast(wk);
-                                }
+                }
+                EvalMode::CovariantCurl2d => {
+                    let det_s = load_det_s::<F, N>(
+                        detj,
+                        flip_bit,
+                        detj_tile,
+                        nq,
+                        q,
+                        vpt,
+                        lane,
+                        surface_signed,
+                    );
+                    let q_off = q * dim_u * 2usize;
+                    let d1 = d_stride + q_off;
+                    let d2 = 2usize * d_stride + q_off;
+                    for bc in 0..bs_u {
+                        #[unroll]
+                        for part in 0..parts {
+                            let w = bc * parts + part;
+                            let e_col = w * e_str + e_off + v;
+                            let o_bc_part = out_base + bc * parts + part;
+                            let w0 = tab_at::<F>(tab, d1 + 1usize, last_tab)
+                                - tab_at::<F>(tab, d2, last_tab);
+                            let mut acc = e_chunk[e_col] * Vector::<F, N>::broadcast(w0);
+                            for k in 1..dim_u {
+                                let k2 = k * 2usize;
+                                let wk = tab_at::<F>(tab, d1 + k2 + 1usize, last_tab)
+                                    - tab_at::<F>(tab, d2 + k2, last_tab);
+                                acc +=
+                                    e_chunk[k * e_k_step + e_col] * Vector::<F, N>::broadcast(wk);
+                            }
+                            if active {
                                 out[o_bc_part * vpt + lane] = acc / det_s;
                             }
                         }
                     }
-                    EvalMode::CovariantCurl3d => {
-                        let m = load_mat::<F, N>(mat, mat_tile, nq, q, vpt, lane, mat_len);
-                        let det_s = load_det_s::<F, N>(
-                            detj,
-                            flip_bit,
-                            detj_tile,
-                            nq,
-                            q,
-                            vpt,
-                            lane,
-                            surface_signed,
-                        );
-                        let q_off = q * dim_u * 3usize;
-                        let d1 = d_stride + q_off;
-                        let d2 = 2usize * d_stride + q_off;
-                        let d3 = 3usize * d_stride + q_off;
-                        for bc in 0..bs_u {
-                            #[unroll]
-                            for part in 0..parts {
-                                let w = bc * parts + part;
-                                let e_col = w * e_str + e_off + v;
-                                let o_bc_part = out_base + bc * 3usize * parts + part;
-                                let mut r = Array::<Vector<F, N>>::new(3usize);
-                                let e0 = e_chunk[e_col];
-                                r[0] = e0
+                }
+                EvalMode::CovariantCurl3d => {
+                    let m = load_mat::<F, N>(mat, mat_tile, nq, q, vpt, lane, mat_len);
+                    let det_s = load_det_s::<F, N>(
+                        detj,
+                        flip_bit,
+                        detj_tile,
+                        nq,
+                        q,
+                        vpt,
+                        lane,
+                        surface_signed,
+                    );
+                    let q_off = q * dim_u * 3usize;
+                    let d1 = d_stride + q_off;
+                    let d2 = 2usize * d_stride + q_off;
+                    let d3 = 3usize * d_stride + q_off;
+                    for bc in 0..bs_u {
+                        #[unroll]
+                        for part in 0..parts {
+                            let w = bc * parts + part;
+                            let e_col = w * e_str + e_off + v;
+                            let o_bc_part = out_base + bc * 3usize * parts + part;
+                            let mut r = Array::<Vector<F, N>>::new(3usize);
+                            let e0 = e_chunk[e_col];
+                            r[0] = e0
+                                * Vector::<F, N>::broadcast(
+                                    tab_at::<F>(tab, d2 + 2usize, last_tab)
+                                        - tab_at::<F>(tab, d3 + 1usize, last_tab),
+                                );
+                            r[1] = e0
+                                * Vector::<F, N>::broadcast(
+                                    tab_at::<F>(tab, d3, last_tab)
+                                        - tab_at::<F>(tab, d1 + 2usize, last_tab),
+                                );
+                            r[2] = e0
+                                * Vector::<F, N>::broadcast(
+                                    tab_at::<F>(tab, d1 + 1usize, last_tab)
+                                        - tab_at::<F>(tab, d2, last_tab),
+                                );
+                            for k in 1..dim_u {
+                                let ek = e_chunk[k * e_k_step + e_col];
+                                let k3 = k * 3usize;
+                                r[0] += ek
                                     * Vector::<F, N>::broadcast(
-                                        tab[d2 + 2usize] - tab[d3 + 1usize],
+                                        tab_at::<F>(tab, d2 + k3 + 2usize, last_tab)
+                                            - tab_at::<F>(tab, d3 + k3 + 1usize, last_tab),
                                     );
-                                r[1] = e0 * Vector::<F, N>::broadcast(tab[d3] - tab[d1 + 2usize]);
-                                r[2] = e0 * Vector::<F, N>::broadcast(tab[d1 + 1usize] - tab[d2]);
-                                for k in 1..dim_u {
-                                    let ek = e_chunk[k * e_k_step + e_col];
-                                    let k3 = k * 3usize;
-                                    r[0] += ek
-                                        * Vector::<F, N>::broadcast(
-                                            tab[d2 + k3 + 2usize] - tab[d3 + k3 + 1usize],
-                                        );
-                                    r[1] += ek
-                                        * Vector::<F, N>::broadcast(
-                                            tab[d3 + k3] - tab[d1 + k3 + 2usize],
-                                        );
-                                    r[2] += ek
-                                        * Vector::<F, N>::broadcast(
-                                            tab[d1 + k3 + 1usize] - tab[d2 + k3],
-                                        );
-                                }
-                                apply_j_div_det_store::<F, N>(
-                                    &m, &r, det_s, out, o_bc_part, vpt, lane, 3usize, 3usize, parts,
-                                );
+                                r[1] += ek
+                                    * Vector::<F, N>::broadcast(
+                                        tab_at::<F>(tab, d3 + k3, last_tab)
+                                            - tab_at::<F>(tab, d1 + k3 + 2usize, last_tab),
+                                    );
+                                r[2] += ek
+                                    * Vector::<F, N>::broadcast(
+                                        tab_at::<F>(tab, d1 + k3 + 1usize, last_tab)
+                                            - tab_at::<F>(tab, d2 + k3, last_tab),
+                                    );
                             }
+                            apply_j_div_det_store::<F, N>(
+                                &m, &r, det_s, out, o_bc_part, vpt, lane, active, 3usize, 3usize,
+                                parts,
+                            );
                         }
                     }
-                    EvalMode::ContravariantValue => {
-                        let m = load_mat::<F, N>(mat, mat_tile, nq, q, vpt, lane, mat_len);
-                        let det_s = load_det_s::<F, N>(
-                            detj,
-                            flip_bit,
-                            detj_tile,
-                            nq,
-                            q,
-                            vpt,
-                            lane,
-                            surface_signed,
-                        );
-                        let q_base = q * dim_u * td;
-                        for bc in 0..bs_u {
-                            #[unroll]
-                            for part in 0..parts {
-                                let w = bc * parts + part;
-                                let e_col = w * e_str + e_off + v;
-                                let o_bc_part = out_base + bc * gd * parts + part;
-                                let u_ref = contract_vec_val::<F, N>(
-                                    e_chunk, tab, e_col, e_k_step, q_base, dim_u, td,
-                                );
-                                apply_j_div_det_store::<F, N>(
-                                    &m, &u_ref, det_s, out, o_bc_part, vpt, lane, td, gd, parts,
-                                );
-                            }
+                }
+                EvalMode::ContravariantValue => {
+                    let m = load_mat::<F, N>(mat, mat_tile, nq, q, vpt, lane, mat_len);
+                    let det_s = load_det_s::<F, N>(
+                        detj,
+                        flip_bit,
+                        detj_tile,
+                        nq,
+                        q,
+                        vpt,
+                        lane,
+                        surface_signed,
+                    );
+                    let q_base = q * dim_u * td;
+                    for bc in 0..bs_u {
+                        #[unroll]
+                        for part in 0..parts {
+                            let w = bc * parts + part;
+                            let e_col = w * e_str + e_off + v;
+                            let o_bc_part = out_base + bc * gd * parts + part;
+                            let u_ref = contract_vec_val::<F, N>(
+                                e_chunk, tab, e_col, e_k_step, q_base, dim_u, last_tab, td,
+                            );
+                            apply_j_div_det_store::<F, N>(
+                                &m, &u_ref, det_s, out, o_bc_part, vpt, lane, active, td, gd, parts,
+                            );
                         }
                     }
-                    EvalMode::ContravariantDiv => {
-                        let det_s = load_det_s::<F, N>(
-                            detj,
-                            flip_bit,
-                            detj_tile,
-                            nq,
-                            q,
-                            vpt,
-                            lane,
-                            surface_signed,
-                        );
-                        let q_base = q * dim_u * td;
-                        for bc in 0..bs_u {
+                }
+                EvalMode::ContravariantDiv => {
+                    let det_s = load_det_s::<F, N>(
+                        detj,
+                        flip_bit,
+                        detj_tile,
+                        nq,
+                        q,
+                        vpt,
+                        lane,
+                        surface_signed,
+                    );
+                    let q_base = q * dim_u * td;
+                    for bc in 0..bs_u {
+                        #[unroll]
+                        for part in 0..parts {
+                            let w = bc * parts + part;
+                            let e_col = w * e_str + e_off + v;
+                            let o_bc_part = out_base + bc * parts + part;
+                            let mut w0 = tab_at::<F>(tab, d_stride + q_base, last_tab);
                             #[unroll]
-                            for part in 0..parts {
-                                let w = bc * parts + part;
-                                let e_col = w * e_str + e_off + v;
-                                let o_bc_part = out_base + bc * parts + part;
-                                let mut w0 = tab[d_stride + q_base];
+                            for t in 1..td {
+                                w0 += tab_at::<F>(tab, (1 + t) * d_stride + q_base + t, last_tab);
+                            }
+                            let mut acc = e_chunk[e_col] * Vector::<F, N>::broadcast(w0);
+                            for k in 1..dim_u {
+                                let tk = q_base + k * td;
+                                let mut wk = tab_at::<F>(tab, d_stride + tk, last_tab);
                                 #[unroll]
                                 for t in 1..td {
-                                    w0 += tab[(1 + t) * d_stride + q_base + t];
+                                    wk += tab_at::<F>(tab, (1 + t) * d_stride + tk + t, last_tab);
                                 }
-                                let mut acc = e_chunk[e_col] * Vector::<F, N>::broadcast(w0);
-                                for k in 1..dim_u {
-                                    let tk = q_base + k * td;
-                                    let mut wk = tab[d_stride + tk];
-                                    #[unroll]
-                                    for t in 1..td {
-                                        wk += tab[(1 + t) * d_stride + tk + t];
-                                    }
-                                    acc += e_chunk[k * e_k_step + e_col]
-                                        * Vector::<F, N>::broadcast(wk);
-                                }
+                                acc +=
+                                    e_chunk[k * e_k_step + e_col] * Vector::<F, N>::broadcast(wk);
+                            }
+                            if active {
                                 out[o_bc_part * vpt + lane] = acc / det_s;
                             }
                         }
@@ -631,6 +683,7 @@ fn function_eval_loops_kernel<F: Float, N: Size>(
     out_first_tile: u32,
     first_cell: u32,
     last_cell: u32,
+    last_tab: u32,
     dim: u32,
     num_points: u32,
     block_size: u32,
@@ -652,6 +705,7 @@ fn function_eval_loops_kernel<F: Float, N: Size>(
         out_first_tile,
         first_cell,
         last_cell,
+        last_tab,
         dim,
         num_points,
         block_size,
@@ -676,6 +730,52 @@ fn effective_map_type<G: DeviceGrid>(space: &FunctionSpace<'_, G>) -> MapType {
     }
 }
 
+/// Validates that `chunks` contiguously partition `0..num_cells` with `align`-aligned boundaries
+/// and exact padded buffer lengths before `chunk_pairs_raw` and `launch_unchecked` (enforced in
+/// release builds as well as debug builds).
+fn validate_eval_chunks<F: Real>(
+    chunks: &[QuadChunk<F>],
+    num_cells: usize,
+    per_cell: usize,
+    align: usize,
+    tile: usize,
+    msg: &'static str,
+) -> Result<()> {
+    if align == 0 || tile == 0 || !align.is_multiple_of(tile) {
+        return Err(GridError::SpaceMismatch(msg));
+    }
+    let mut seen = 0usize;
+    for (ci, ch) in chunks.iter().enumerate() {
+        if ch.first_cell != seen || !ch.first_cell.is_multiple_of(tile) {
+            return Err(GridError::SpaceMismatch(msg));
+        }
+        let is_last = ci + 1 == chunks.len();
+        if !is_last && (ch.num_cells == 0 || !ch.num_cells.is_multiple_of(tile)) {
+            return Err(GridError::SpaceMismatch(msg));
+        }
+        let padded = ch
+            .num_cells
+            .checked_next_multiple_of(align)
+            .ok_or(GridError::TooLarge)?;
+        let expected = padded.checked_mul(per_cell).ok_or(GridError::TooLarge)?;
+        if ch.data.len() != expected {
+            return Err(GridError::LengthMismatch {
+                expected,
+                found: ch.data.len(),
+            });
+        }
+        fit_u32(expected)?;
+        seen = seen.checked_add(ch.num_cells).ok_or(GridError::TooLarge)?;
+    }
+    if seen != num_cells {
+        return Err(GridError::LengthMismatch {
+            expected: num_cells,
+            found: seen,
+        });
+    }
+    Ok(())
+}
+
 /// Launches `FunctionEval` / `FunctionEvalComplex` (`loops` strategy in T2) over one cell block.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_block_loops<F: Real>(
@@ -698,7 +798,15 @@ pub(crate) fn eval_block_loops<F: Real>(
         return Ok(());
     }
     check_parts(layout.parts)?;
-    let n_deriv_blocks = 1usize + layout.mode.nderivs() as usize;
+    if layout.tile == 0 || !layout.tile.is_power_of_two() || !VECTOR_PAD.is_multiple_of(layout.tile)
+    {
+        return Err(GridError::SpaceMismatch("invalid evaluation tile width"));
+    }
+    let n_deriv_blocks = if layout.mode.nderivs() == 0 {
+        1
+    } else {
+        1usize + layout.tdim
+    };
     let want_tab = n_deriv_blocks
         .checked_mul(num_points)
         .and_then(|v| v.checked_mul(dim))
@@ -712,6 +820,77 @@ pub(crate) fn eval_block_loops<F: Real>(
     }
     fit_u32(tab.len())?;
 
+    let tile = layout.tile;
+    let width = block_size
+        .checked_mul(layout.parts)
+        .ok_or(GridError::TooLarge)?;
+    let e_per_cell = dim.checked_mul(width).ok_or(GridError::TooLarge)?;
+    let out_comps = block_size
+        .checked_mul(layout.mode.op_val_size(layout.gdim))
+        .and_then(|v| v.checked_mul(layout.parts))
+        .ok_or(GridError::TooLarge)?;
+    let out_per_cell = num_points
+        .checked_mul(out_comps)
+        .ok_or(GridError::TooLarge)?;
+    validate_eval_chunks(
+        e_chunks,
+        num_cells,
+        e_per_cell,
+        VECTOR_PAD,
+        tile,
+        "invalid E-vector chunks for evaluation",
+    )?;
+    validate_eval_chunks(
+        out_chunks,
+        num_cells,
+        out_per_cell,
+        tile,
+        tile,
+        "invalid output chunks for evaluation",
+    )?;
+
+    let needs_mat = layout.mode.needs_jac() || layout.mode.needs_pinv();
+    let needs_detj = layout.mode.needs_detj();
+    if needs_mat {
+        let mc = mat_chunks.ok_or(GridError::SpaceMismatch(
+            "missing Jacobian/pseudo-inverse chunks for evaluation mode",
+        ))?;
+        let mat_per_cell = num_points
+            .checked_mul(layout.tdim * layout.gdim)
+            .ok_or(GridError::TooLarge)?;
+        validate_eval_chunks(
+            mc,
+            num_cells,
+            mat_per_cell,
+            tile,
+            tile,
+            "invalid Jacobian/pseudo-inverse chunks for evaluation",
+        )?;
+    }
+    if needs_detj {
+        let dc = detj_chunks.ok_or(GridError::SpaceMismatch(
+            "missing det J chunks for evaluation mode",
+        ))?;
+        validate_eval_chunks(
+            dc,
+            num_cells,
+            num_points,
+            tile,
+            tile,
+            "invalid det J chunks for evaluation",
+        )?;
+    }
+    if layout.surface_signed() {
+        match flags {
+            Some(fl) if fl.len() >= num_cells => {}
+            _ => {
+                return Err(GridError::SpaceMismatch(
+                    "missing or short cell flags for codimension-1 surface evaluation",
+                ));
+            }
+        }
+    }
+
     let (family, kernel_kind) = if layout.parts == 1 {
         (
             FunctionStrategyFamily::FunctionEval,
@@ -723,32 +902,19 @@ pub(crate) fn eval_block_loops<F: Real>(
             KernelKind::FunctionEvalComplex,
         )
     };
-    // T6a/T6b add `Direct`, `Shared` and `Cooperative` arms; T2 executes `loops`.
-    let _strategy = choose(client, family, cell, degree, size_of::<F>(), || {
-        Ok(Some(tab.len()))
-    })?;
-
-    let needs_mat = layout.mode.needs_jac() || layout.mode.needs_pinv();
-    let needs_detj = layout.mode.needs_detj();
-    if needs_mat && mat_chunks.is_none() {
-        return Err(GridError::SpaceMismatch(
-            "missing Jacobian/pseudo-inverse chunks for evaluation mode",
-        ));
-    }
-    if needs_detj && detj_chunks.is_none() {
-        return Err(GridError::SpaceMismatch(
-            "missing det J chunks for evaluation mode",
-        ));
-    }
-    if layout.surface_signed() {
-        match flags {
-            Some(fl) if fl.len() >= num_cells => {}
-            _ => {
-                return Err(GridError::SpaceMismatch(
-                    "missing or short cell flags for codimension-1 surface evaluation",
-                ));
-            }
-        }
+    // T6a/T6b add `Direct`, `Shared` and `Cooperative`; until then restrict supported strategies
+    // to `Loops` so `choose_supported` falls back to and records `Loops` truthfully.
+    let strategy = choose_supported(
+        client,
+        family,
+        cell,
+        degree,
+        size_of::<F>(),
+        || Ok(Some(tab.len())),
+        |s| matches!(s, Strategy::Loops),
+    )?;
+    if strategy != Strategy::Loops {
+        unreachable!("choose_supported restricted FunctionEval* to Loops, got {strategy:?}");
     }
 
     let dummy_f = if !needs_mat || !needs_detj {
@@ -762,18 +928,17 @@ pub(crate) fn eval_block_loops<F: Real>(
         None
     };
 
-    let tile = layout.tile;
     let mut slices: Vec<&[QuadChunk<F>]> = Vec::with_capacity(4);
     slices.push(e_chunks);
     slices.push(&*out_chunks);
-    let mat_idx = if let Some(mc) = mat_chunks {
+    let mat_idx = if let Some(mc) = mat_chunks.filter(|_| needs_mat) {
         let i = slices.len();
         slices.push(mc);
         Some(i)
     } else {
         None
     };
-    let detj_idx = if let Some(dc) = detj_chunks {
+    let detj_idx = if let Some(dc) = detj_chunks.filter(|_| needs_detj) {
         let i = slices.len();
         slices.push(dc);
         Some(i)
@@ -786,6 +951,7 @@ pub(crate) fn eval_block_loops<F: Real>(
     let nq_u32 = fit_u32(num_points)?;
     let bs_u32 = fit_u32(block_size)?;
     let last_cell = fit_u32(num_cells - 1)?;
+    let last_tab = fit_u32(tab.len() - 1)?;
     let live = layout.mode.live_vectors(layout.tdim, layout.gdim);
     let flags_buf = if layout.surface_signed() {
         flags.unwrap()
@@ -800,13 +966,10 @@ pub(crate) fn eval_block_loops<F: Real>(
             .num_cells
             .checked_next_multiple_of(VECTOR_PAD)
             .ok_or(GridError::TooLarge)?;
-        fit_u32(e_ch.data.len())?;
-        fit_u32(out_ch.data.len())?;
 
         let (mat_buf, mat_first_tile) = match (mat_chunks, mat_idx) {
             (Some(mc), Some(idx)) => {
                 let ch = &mc[r.chunks[idx]];
-                fit_u32(ch.data.len())?;
                 (&ch.data, fit_u32((r.first_cell - ch.first_cell) / tile)?)
             }
             _ => (dummy_f.as_ref().unwrap(), 0u32),
@@ -814,7 +977,6 @@ pub(crate) fn eval_block_loops<F: Real>(
         let (detj_buf, detj_first_tile) = match (detj_chunks, detj_idx) {
             (Some(dc), Some(idx)) => {
                 let ch = &dc[r.chunks[idx]];
-                fit_u32(ch.data.len())?;
                 (&ch.data, fit_u32((r.first_cell - ch.first_cell) / tile)?)
             }
             _ => (dummy_f.as_ref().unwrap(), 0u32),
@@ -836,11 +998,15 @@ pub(crate) fn eval_block_loops<F: Real>(
         let num_vectors = fit_u32(r.padded_cells / n)?;
 
         debug_assert_bindings(client, 6);
-        // SAFETY: `n` divides `tile`, which divides `VECTOR_PAD`, `r.padded_cells`, and every
-        // chunk start offset (`chunk_pairs_raw` invariant). For every vector `v < num_vectors`:
+        // SAFETY: `validate_eval_chunks` enforced every chunk's contiguous tile-aligned layout and
+        // exact padded buffer length in release builds, and `n` divides `tile`, which divides
+        // `VECTOR_PAD` and `r.padded_cells`. Inside the kernel, inactive lanes clamp `v` to `0`
+        // (guaranteed in bounds since `num_vectors >= 1`), all `tab` reads clamp to `last_tab`,
+        // and only stores to `out` are guarded by `active` (C27-safe):
         // - `e_chunk` holds `dim * block_size * parts * e_stride` vectors, and `e_offset + v <
         //   e_stride`;
-        // - `tab` holds at least `(1 + nderivs) * num_points * dim * ref_vs` scalars;
+        // - `tab` holds at least `n_deriv_blocks * num_points * dim * ref_vs` scalars, where
+        //   `n_deriv_blocks` is `1` when `nderivs == 0` and `1 + tdim` when `nderivs == 1`;
         // - `mat` and `detj` (when read by `layout.mode`) hold all tiles covering
         //   `first_tile..first_tile + r.padded_cells / tile` with `num_points` points per tile,
         //   and dummy buffers have `padded >= VECTOR_PAD >= n` when unread;
@@ -866,6 +1032,7 @@ pub(crate) fn eval_block_loops<F: Real>(
                 out_first_tile,
                 first_cell,
                 last_cell,
+                last_tab,
                 dim_u32,
                 nq_u32,
                 bs_u32,
@@ -970,14 +1137,13 @@ fn evaluate_source_points<'p, G: DeviceGrid, S: Source<G>>(
             .then(|| detj_block(grid, b, ps))
             .transpose()?;
 
-        if let Some(f) = &jac {
-            debug_assert_eq!(f.tile(), layout.tile);
-        }
-        if let Some(f) = &pinv {
-            debug_assert_eq!(f.tile(), layout.tile);
-        }
-        if let Some(f) = &detj {
-            debug_assert_eq!(f.tile(), layout.tile);
+        if jac.as_ref().is_some_and(|f| f.tile() != layout.tile)
+            || pinv.as_ref().is_some_and(|f| f.tile() != layout.tile)
+            || detj.as_ref().is_some_and(|f| f.tile() != layout.tile)
+        {
+            return Err(GridError::SpaceMismatch(
+                "geometric factor tile width does not match evaluation output tile width",
+            ));
         }
 
         let mat_chunks = jac
@@ -1330,6 +1496,104 @@ mod tests {
             Err(GridError::LengthMismatch { .. })
         ));
 
+        // Release-mode `eval_block_loops` checks: derivative tabulations need `1 + td` blocks
+        // (3 in 2D, 4 in 3D), and short E-vector / output chunks fail before `launch_unchecked`.
+        {
+            let short_tab = DeviceBuffer::<F>::zeros(client, 2 * 3 * 3).unwrap(); // only 2 blocks in 2D
+            let e_ok = alloc_chunks::<F>(client, 4, 3, VECTOR_PAD, VECTOR_PAD).unwrap();
+            let mut out_ok = alloc_chunks::<F>(client, 4, 3 * 2, 4, 4).unwrap();
+            let mat_ok = alloc_chunks::<F>(client, 4, 3 * 4, 4, 4).unwrap();
+            assert!(matches!(
+                eval_block_loops(
+                    client,
+                    CellType::Triangle,
+                    1,
+                    3,
+                    EvalLayout {
+                        tdim: 2,
+                        gdim: 2,
+                        tile: 4,
+                        parts: 1,
+                        mode: EvalMode::IdentityGrad,
+                    },
+                    1,
+                    4,
+                    3,
+                    &e_ok,
+                    &short_tab,
+                    Some(&mat_ok),
+                    None,
+                    None,
+                    &mut out_ok,
+                ),
+                Err(GridError::LengthMismatch {
+                    expected: 27,
+                    found: 18
+                })
+            ));
+            let full_tab = DeviceBuffer::<F>::zeros(client, 3 * 3 * 3).unwrap();
+            let mut out_short = vec![QuadChunk {
+                first_cell: 0,
+                num_cells: 4,
+                data: DeviceBuffer::<F>::zeros(client, 1).unwrap(),
+            }];
+            assert!(matches!(
+                eval_block_loops(
+                    client,
+                    CellType::Triangle,
+                    1,
+                    3,
+                    EvalLayout {
+                        tdim: 2,
+                        gdim: 2,
+                        tile: 4,
+                        parts: 1,
+                        mode: EvalMode::IdentityGrad,
+                    },
+                    1,
+                    4,
+                    3,
+                    &e_ok,
+                    &full_tab,
+                    Some(&mat_ok),
+                    None,
+                    None,
+                    &mut out_short,
+                ),
+                Err(GridError::LengthMismatch { .. })
+            ));
+        }
+
+        // Unimplemented strategies (`Direct`, `Shared`, `Cooperative`) fall back to and record
+        // `Strategy::Loops` truthfully in T2.
+        #[cfg(feature = "testing")]
+        {
+            use crate::policy::{FunctionStrategyFamily, hook};
+            use tetraloma_geometry::policy::{Strategy, StrategyOverride};
+
+            let u_ok = GridFunction::<_, F>::zeros(&sp_m2).unwrap();
+            let u_cx = GridFunction::<_, Complex<F>>::zeros(&sp_m2).unwrap();
+            for s in [Strategy::Direct, Strategy::Shared, Strategy::Cooperative] {
+                let ov = StrategyOverride::Fixed(s);
+                let (_, ran) = hook::recording(|| {
+                    hook::with(FunctionStrategyFamily::FunctionEval, ov, || {
+                        hook::with(FunctionStrategyFamily::FunctionEvalComplex, ov, || {
+                            let _ = u_ok.evaluate(&r2, Op::Value).unwrap();
+                            let _ = u_cx.evaluate(&r2, Op::Value).unwrap();
+                        });
+                    });
+                });
+                assert_eq!(
+                    ran,
+                    vec![
+                        (FunctionStrategyFamily::FunctionEval, Strategy::Loops),
+                        (FunctionStrategyFamily::FunctionEvalComplex, Strategy::Loops),
+                    ],
+                    "forced {s:?} must fall back to and record Loops"
+                );
+            }
+        }
+
         // Multi-chunk stress test: force differing chunk boundaries across E-vector, J, det J and
         // output on a flipped curved 3D surface (RT Value, complex).
         let mut surf = build_mesh_with_entities::<F, D2, D3>(
@@ -1555,6 +1819,86 @@ mod tests {
                         &t1,
                         ref_r.as_ref().unwrap(),
                     );
+                }
+            }
+            // Cover remaining EvalMode comptime arms (CovariantValue, CovariantCurl2d,
+            // L2PiolaValue, and unsigned codim-0 ContravariantValue/ContravariantDiv) at len = 17.
+            if len == 17 {
+                let extra_cases = [
+                    (
+                        ef(Family::N1curl, 2, Variant::Legendre, None),
+                        Continuity::Continuous,
+                        Op::Value,
+                        "2D N1curl Value",
+                    ),
+                    (
+                        ef(Family::N1curl, 2, Variant::Legendre, None),
+                        Continuity::Continuous,
+                        Op::Curl,
+                        "2D N1curl Curl",
+                    ),
+                    (
+                        ef(
+                            Family::Lagrange,
+                            2,
+                            Variant::Legendre,
+                            Some(MapType::L2Piola),
+                        ),
+                        Continuity::Discontinuous,
+                        Op::Value,
+                        "2D L2Piola Value",
+                    ),
+                    (
+                        ef(Family::RaviartThomas, 2, Variant::Legendre, None),
+                        Continuity::Continuous,
+                        Op::Value,
+                        "2D RT Value",
+                    ),
+                    (
+                        ef(Family::RaviartThomas, 2, Variant::Legendre, None),
+                        Continuity::Continuous,
+                        Op::Div,
+                        "2D RT Div",
+                    ),
+                ];
+                for (idx, (fam, cont, op, tag)) in extra_cases.into_iter().enumerate() {
+                    let sp = FunctionSpace::new(&m2, fam, cont, &[]).unwrap();
+                    let nd = sp.index_map().num_local();
+                    let ur = GridFunction::<_, F>::from_coefficients(
+                        &sp,
+                        DeviceBuffer::from_host(client, &det_vec(nd, 400 + idx as u64)).unwrap(),
+                    )
+                    .unwrap();
+                    let uc = GridFunction::<_, Complex<F>>::from_coefficients(
+                        &sp,
+                        DeviceBuffer::from_host(client, &det_vec(nd * 2, 500 + idx as u64))
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    let mut rr: Option<Vec<F>> = None;
+                    let mut rc: Option<Vec<F>> = None;
+                    for &n in &sizes {
+                        let hr = with_quad_tile(tile, || {
+                            run_eval_at_size(KernelKind::FunctionEval, n, true, || {
+                                ur.evaluate(&r2, op).unwrap().to_host_cell_major(0).unwrap()
+                            })
+                        });
+                        let hc = with_quad_tile(tile, || {
+                            run_eval_at_size(KernelKind::FunctionEvalComplex, n, true, || {
+                                uc.evaluate(&r2, op).unwrap().to_host_cell_major(0).unwrap()
+                            })
+                        });
+                        if let Some(ref w) = rr {
+                            assert_slices_match(&format!("{tag} real N={n}"), &hr, w);
+                        } else {
+                            rr = Some(hr);
+                        }
+                        if let Some(ref w) = rc {
+                            assert_slices_match(&format!("{tag} cx N={n}"), &hc, w);
+                        } else {
+                            rc = Some(hc);
+                        }
+                    }
                 }
             }
         }
