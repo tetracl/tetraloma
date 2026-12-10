@@ -1,0 +1,34 @@
+[package]
+name = "tetraloma-graph"
+description = "Device-resident graphs and multilevel k-way partitioning for tetraloma"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+# Test support, not a library feature: enables `tetraloma_graph::testing` for single-level and
+# hierarchy coarsening hooks (docs/design.md, "Cargo features"; ADR-0086, ADR-0090).
+testing = []
+
+[dependencies]
+cubecl.workspace = true
+tetraloma-device = { path = "../tetraloma-device" }
+tetraloma-parallel = { path = "../tetraloma-parallel" }
+tetraloma-partition = { path = "../tetraloma-partition" }
+
+[dev-dependencies]
+proptest.workspace = true
+tetraloma-graph = { path = ".", features = ["testing"] }
+tetraloma-testing-base = { path = "../tetraloma-testing-base" }
+
+# The test files are modules of one test executable (tests/main.rs): one link of the
+# dependencies instead of one per file (disk space and link time).
+[[test]]
+name = "integration"
+path = "tests/main.rs"

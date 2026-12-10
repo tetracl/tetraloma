@@ -151,6 +151,10 @@ pub use tetraloma_geometry::{
     ScalarShape, VecShape, detj_block, facet_normals_block, jacobians_block, measure_block,
     normals_block, physical_points_block, pseudo_inverse_block, pull_back_block,
 };
+// Re-exported at the root (not in prelude) per design section 18 and ADR-0086, ADR-0090.
+// Kept hidden until M20.T1b documents `GraphError`.
+#[doc(hidden)]
+pub use tetraloma_graph::GraphError;
 pub use tetraloma_parallel::{
     IndexMap, ParallelError, ReverseOp, ScatterNumeric, Scatterer, Transport,
 };

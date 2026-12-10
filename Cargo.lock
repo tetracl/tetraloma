@@ -4412,6 +4412,7 @@ dependencies = [
  "tetraloma-element",
  "tetraloma-function",
  "tetraloma-geometry",
+ "tetraloma-graph",
  "tetraloma-io",
  "tetraloma-parallel",
  "tetraloma-partition",
@@ -4548,6 +4549,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tetraloma-graph"
+version = "0.1.0"
+dependencies = [
+ "cubecl",
+ "proptest",
+ "tetraloma-device",
+ "tetraloma-graph",
+ "tetraloma-parallel",
+ "tetraloma-partition",
+ "tetraloma-testing-base",
+]
+
+[[package]]
 name = "tetraloma-io"
 version = "0.1.0"
 dependencies = [
@@ -4625,6 +4639,7 @@ dependencies = [
  "tetraloma-dims",
  "tetraloma-function",
  "tetraloma-geometry",
+ "tetraloma-graph",
  "tetraloma-refcell",
  "tetraloma-testing-base",
 ]

@@ -9,6 +9,7 @@ mod determinism;
 mod facet_rule_permutation;
 mod factor_invariance;
 mod gmsh;
+mod graph_coarsen;
 mod high_order;
 mod high_order_invariance;
 mod index_map_threads;
