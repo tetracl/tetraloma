@@ -100,7 +100,9 @@ partitioners are built in and need no feature or external library:
 [`Block`](api/tetraloma/struct.Block.html) splits the cells into contiguous ranges in input order,
 and [`Multilevel`](api/tetraloma/struct.Multilevel.html) (re-exported at the root of `tetraloma`,
 not in `prelude`) is a deterministic rank-0 multilevel graph partitioner that reads the edges and
-produces the same partition across platforms for a given graph, part count and seed. The features
+produces the same partition across platforms for a given graph, part count and seed. Device-resident
+graphs in [`tetraloma-graph`](api/tetraloma_graph/index.html) likewise need no Cargo feature or
+external library and report errors as [`GraphError`](api/tetraloma/enum.GraphError.html). The features
 below add external graph partitioners, which also cut fewer cell faces between ranks. Each graph
 partitioner implements [`Partitioner`](api/tetraloma/trait.Partitioner.html) and takes a `seed`;
 for a fixed seed and number of ranks, the partition is reproducible.

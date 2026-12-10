@@ -128,7 +128,13 @@ from its type and degree. On one rank, `build_on` calls no partitioner. For work
 standalone graph on a single process, `tetraloma-partition` also provides
 [`Graph`](../api/tetraloma_partition/struct.Graph.html), a symmetric compressed sparse row graph
 with optional vertex and edge weights and methods to validate the graph and compute a partition's
-edge cut and part weights.
+edge cut and part weights. For graphs that live in device memory,
+[`tetraloma-graph`](../api/tetraloma_graph/index.html) provides
+[`DeviceGraph`](../api/tetraloma_graph/struct.DeviceGraph.html) (uploaded from a host `Graph` via
+`DeviceGraph::from_graph`, which validates the input and merges parallel edges) and
+[`Quality`](../api/tetraloma_graph/struct.Quality.html) for partition edge cut and part weights,
+reporting errors as [`GraphError`](../api/tetraloma/enum.GraphError.html) (re-exported at the root
+of `tetraloma`, not in `prelude`).
 
 The built-in [`Block`](../api/tetraloma/struct.Block.html) partitioner is the default. It sends
 graph vertex $i$ of $N$ to rank $\lfloor i p / N \rfloor$ on $p$ ranks. The graph numbers the
