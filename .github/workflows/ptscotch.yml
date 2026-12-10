@@ -1,6 +1,6 @@
 # Partitioner tests (docs/design.md, "CI matrix"; M7), on Ubuntu's Scotch, PT-Scotch, ParMETIS and
 # Open MPI, in the two feature sets of ADR-0033. Nightly, on changes to tetraloma-partition/,
-# ptscotch-sys/, parmetis-sys/, the pipeline's dual graph, the Gmsh reader, the M7 and M8 MPI
+# tetraloma-graph/, ptscotch-sys/, parmetis-sys/, the pipeline's dual graph, the Gmsh reader, the M7 and M8 MPI
 # targets or their test infrastructure, and scripts/check-docs.sh, and by hand.
 name: ptscotch
 
@@ -10,6 +10,7 @@ on:
   push:
     paths:
       - "tetraloma-partition/**"
+      - "tetraloma-graph/**"
       - "ptscotch-sys/**"
       - "parmetis-sys/**"
       - "tetraloma/src/pipeline/dual_graph.rs"

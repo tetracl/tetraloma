@@ -14,7 +14,7 @@
 #
 # Usage: scripts/check-foundation-names.sh [--crates C,...] [--api DIR] [--self-test]
 #   --crates C,...  comma-separated crate names (default:
-#                   tetraloma-comm,tetraloma-device,tetraloma-parallel,tetraloma-partition).
+#                   tetraloma-comm,tetraloma-device,tetraloma-parallel,tetraloma-partition,tetraloma-graph).
 #                   E.g. `--crates tetraloma-topology` must fail.
 #   --api DIR       check already-built rustdoc HTML pages under DIR without running `cargo doc`
 #                   (relative paths are resolved against the caller's working directory).
@@ -28,7 +28,7 @@ caller_pwd=$PWD
 script_path="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$script_path")/.."
 
-DEFAULT_CRATES="tetraloma-comm,tetraloma-device,tetraloma-parallel,tetraloma-partition"
+DEFAULT_CRATES="tetraloma-comm,tetraloma-device,tetraloma-parallel,tetraloma-partition,tetraloma-graph"
 PYTHON=${TETRALOMA_PYTHON:-python3}
 die() { echo "check-foundation-names: $*" >&2; exit 2; }
 
