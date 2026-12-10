@@ -2,18 +2,70 @@
 //! graphs.
 
 use std::fmt::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use tetraloma::DistGraph;
 use tetraloma_device::{DeviceBuffer, gather};
 use tetraloma_graph::DeviceGraph;
 use tetraloma_graph::testing::{HostGraph, coarsen_hierarchy, pair_weight_cap, to_host_graph};
 use tetraloma_partition::Graph;
-use tetraloma_testing::partition::{
-    dist_to_host_graph, grid_5pt_graph, grid_7pt_graph, m7_dual_graphs,
-    random_symmetric_dist_graph, sha256_hex,
-};
+use tetraloma_testing::partition::{m7_dual_graphs, random_symmetric_dist_graph, sha256_hex};
 use tetraloma_testing::test_client;
+
+fn dist_to_host_graph(g: &DistGraph) -> Graph {
+    assert_eq!(g.vtxdist.len(), 2, "dist_to_host_graph requires 1 rank");
+    assert_eq!(g.vtxdist[0], 0, "vtxdist[0] must be 0");
+    assert_eq!(g.vtxdist[1] as usize + 1, g.xadj.len(), "vtxdist mismatch");
+    let to_u32 = |s: &[i64]| -> Vec<u32> { s.iter().map(|&v| u32::try_from(v).unwrap()).collect() };
+    Graph {
+        xadj: to_u32(&g.xadj),
+        adjncy: to_u32(&g.adjncy),
+        vwgt: g.vwgt.as_deref().map(to_u32),
+        adjwgt: None,
+    }
+}
+
+fn grid_5pt_graph(nx: usize, ny: usize, vwgt: Option<Vec<u32>>) -> Graph {
+    grid_7pt_graph(nx, ny, 1, vwgt)
+}
+
+fn grid_7pt_graph(nx: usize, ny: usize, nz: usize, vwgt: Option<Vec<u32>>) -> Graph {
+    let plane = nx.checked_mul(ny).expect("grid plane overflow");
+    let n = plane.checked_mul(nz).expect("grid vertex count overflow");
+    if let Some(w) = &vwgt {
+        assert_eq!(w.len(), n, "vwgt length must match nx * ny * nz");
+    }
+    let mut xadj = Vec::with_capacity(n + 1);
+    let mut adjncy = Vec::with_capacity(n * if nz == 1 { 4 } else { 6 });
+    xadj.push(0_u32);
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let u = z * plane + y * nx + x;
+                let nbrs = [
+                    (z > 0).then(|| u - plane),
+                    (y > 0).then(|| u - nx),
+                    (x > 0).then(|| u - 1),
+                    (x + 1 < nx).then(|| u + 1),
+                    (y + 1 < ny).then(|| u + nx),
+                    (z + 1 < nz).then(|| u + plane),
+                ];
+                for v in nbrs.into_iter().flatten() {
+                    adjncy.push(u32::try_from(v).expect("grid vertex id fits u32"));
+                }
+                xadj.push(u32::try_from(adjncy.len()).expect("grid edge count fits u32"));
+            }
+        }
+    }
+    Graph {
+        xadj,
+        adjncy,
+        vwgt,
+        adjwgt: None,
+    }
+}
 
 fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -36,7 +88,7 @@ struct LevelAudit {
     max_allowed_vwgt: u32,
     validate_err: Option<String>,
     has_duplicate_edges: bool,
-    cut_mismatches: Vec<(usize, u64, u64)>,
+    cut_mismatches: Vec<(usize, u64, u64, u64)>,
 }
 
 struct GraphAudit {
@@ -194,74 +246,116 @@ fn build_spec(idx: usize) -> (&'static str, bool, Graph) {
 }
 
 fn audit_suite() -> &'static AuditSuite {
-    static SUITE: OnceLock<AuditSuite> = OnceLock::new();
-    SUITE.get_or_init(|| {
-        let client = test_client();
-        let mut graphs = Vec::with_capacity(10);
-        let mut mixed_l1_fixture = String::new();
+    static SUITE: OnceLock<Result<AuditSuite, String>> = OnceLock::new();
+    let res = SUITE.get_or_init(|| {
+        catch_unwind(AssertUnwindSafe(build_audit_suite)).map_err(|payload| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "audit_suite panicked".to_owned())
+        })
+    });
+    match res {
+        Ok(suite) => suite,
+        Err(msg) => panic!("{msg}"),
+    }
+}
 
-        for graph_idx in 0..10 {
-            let (name, check_a7, g0) = build_spec(graph_idx);
-            let (level0_total_vwgt, mut prev_max_vwgt) = weight_stats(&g0);
-            let mut level_vertices = vec![g0.num_vertices()];
-            let dg0 = DeviceGraph::from_graph(&client, &g0).unwrap();
-            drop(g0);
-            let coarse_levels = coarsen_hierarchy(&dg0, 8, 0).unwrap();
-            let mut prev_graph: &DeviceGraph = &dg0;
-            let mut levels = Vec::with_capacity(coarse_levels.len());
-            let mut rng = 0x4d32_3000_u64 ^ ((graph_idx as u64 + 1) * 0x9e37_79b9);
+fn build_audit_suite() -> AuditSuite {
+    let client = test_client();
+    let mut graphs = Vec::with_capacity(10);
+    let mut mixed_l1_fixture = String::new();
 
-            for (idx, coarse) in coarse_levels.iter().enumerate() {
-                let level = idx + 1;
-                let host = to_host_graph(&coarse.graph).unwrap();
-                let coarse_n = host.graph.num_vertices();
-                level_vertices.push(coarse_n);
-                let (total_vwgt, max_vwgt) = weight_stats(&host.graph);
-                let max_allowed_vwgt = pair_weight_cap(level0_total_vwgt, 8).max(prev_max_vwgt);
-                if name == "m7_mixed_weighted" && level == 1 {
-                    mixed_l1_fixture = format_a10_fixture(&host);
-                }
-                let mut cut_mismatches = Vec::new();
-                for trial in 0..16 {
-                    let k = 2 + (trial % 15);
-                    let cp_host: Vec<u32> = (0..coarse_n)
-                        .map(|_| (splitmix64(&mut rng) % k as u64) as u32)
-                        .collect();
-                    let cp = DeviceBuffer::from_host(&client, &cp_host).unwrap();
-                    let proj = gather(&cp, &coarse.fine_to_coarse).unwrap();
-                    let (cq, fq) = (
-                        coarse.graph.quality(&cp, k).unwrap(),
-                        prev_graph.quality(&proj, k).unwrap(),
-                    );
-                    if cq.edge_cut != fq.edge_cut {
-                        cut_mismatches.push((trial, cq.edge_cut, fq.edge_cut));
-                    }
-                }
-                levels.push(LevelAudit {
-                    level,
-                    total_vwgt,
-                    max_vwgt,
-                    max_allowed_vwgt,
-                    validate_err: host.graph.validate().err().map(|e| e.to_string()),
-                    has_duplicate_edges: has_duplicate_neighbours(&host.graph),
-                    cut_mismatches,
-                });
-                prev_graph = &coarse.graph;
-                prev_max_vwgt = max_vwgt;
+    for graph_idx in 0..10 {
+        let (name, check_a7, g0) = build_spec(graph_idx);
+        let (level0_total_vwgt, mut prev_max_vwgt) = weight_stats(&g0);
+        let mut level_vertices = vec![g0.num_vertices()];
+        let dg0 = DeviceGraph::from_graph(&client, &g0).unwrap();
+        drop(g0);
+        let coarse_levels = coarsen_hierarchy(&dg0, 8, 0).unwrap();
+        let mut prev_graph: &DeviceGraph = &dg0;
+        let mut levels = Vec::with_capacity(coarse_levels.len());
+        let mut rng = 0x4d32_3000_u64 ^ ((graph_idx as u64 + 1) * 0x9e37_79b9);
+
+        for (idx, coarse) in coarse_levels.iter().enumerate() {
+            let level = idx + 1;
+            let host = to_host_graph(&coarse.graph).unwrap();
+            let coarse_n = host.graph.num_vertices();
+            level_vertices.push(coarse_n);
+            let (total_vwgt, max_vwgt) = weight_stats(&host.graph);
+            // For nparts = 8, n_c = max(64 * 8, 1024) = 1024.
+            let expected_wc = (3 * level0_total_vwgt).div_ceil(2 * 1024) as u32;
+            let hook_wc = pair_weight_cap(level0_total_vwgt, 8);
+            assert_eq!(hook_wc, expected_wc, "pair_weight_cap disagrees with §34");
+            let max_allowed_vwgt = expected_wc.max(prev_max_vwgt);
+            if name == "m7_mixed_weighted" && level == 1 {
+                mixed_l1_fixture = format_a10_fixture(&host);
             }
-            graphs.push(GraphAudit {
-                name,
-                check_a7,
-                level0_total_vwgt,
-                level_vertices,
-                levels,
+            let mut cut_mismatches = Vec::new();
+            for trial in 0..16 {
+                let k = 2 + (trial % 15);
+                let cp_host: Vec<u32> = (0..coarse_n)
+                    .map(|_| (splitmix64(&mut rng) % k as u64) as u32)
+                    .collect();
+                let cp = DeviceBuffer::from_host(&client, &cp_host).unwrap();
+                let proj = gather(&cp, &coarse.fine_to_coarse).unwrap();
+                let (cq, fq) = (
+                    coarse.graph.quality(&cp, k).unwrap(),
+                    prev_graph.quality(&proj, k).unwrap(),
+                );
+                let host_cut = host.graph.edge_cut(&cp_host).unwrap();
+                if cq.edge_cut != fq.edge_cut || cq.edge_cut != host_cut {
+                    cut_mismatches.push((trial, cq.edge_cut, fq.edge_cut, host_cut));
+                }
+            }
+            levels.push(LevelAudit {
+                level,
+                total_vwgt,
+                max_vwgt,
+                max_allowed_vwgt,
+                validate_err: host.graph.validate().err().map(|e| e.to_string()),
+                has_duplicate_edges: has_duplicate_neighbours(&host.graph),
+                cut_mismatches,
             });
+            prev_graph = &coarse.graph;
+            prev_max_vwgt = max_vwgt;
         }
-        AuditSuite {
-            graphs,
-            mixed_l1_fixture,
-        }
-    })
+        graphs.push(GraphAudit {
+            name,
+            check_a7,
+            level0_total_vwgt,
+            level_vertices,
+            levels,
+        });
+    }
+    AuditSuite {
+        graphs,
+        mixed_l1_fixture,
+    }
+}
+
+#[test]
+fn host_grid_builders_and_dist_conversion() {
+    let g2 = grid_5pt_graph(4, 3, Some((1..=12).collect()));
+    g2.validate().unwrap();
+    assert_eq!(
+        (g2.num_vertices(), g2.adjncy.len()),
+        (12, 2 * (3 * 3 + 4 * 2))
+    );
+    let g3 = grid_7pt_graph(3, 4, 2, None);
+    g3.validate().unwrap();
+    assert_eq!(
+        (g3.num_vertices(), g3.adjncy.len()),
+        (24, 2 * (2 * 4 * 2 + 3 * 3 * 2 + 3 * 4))
+    );
+    let dist = random_symmetric_dist_graph(16, 4, 123, Some((1..=16).collect()));
+    let host = dist_to_host_graph(&dist);
+    host.validate().unwrap();
+    assert_eq!(
+        (host.num_vertices(), host.vwgt),
+        (16, Some((1..=16).collect()))
+    );
 }
 
 /// M20 A3: every coarsening level conserves total vertex weight.

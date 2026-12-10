@@ -4640,7 +4640,6 @@ dependencies = [
  "tetraloma-function",
  "tetraloma-geometry",
  "tetraloma-graph",
- "tetraloma-partition",
  "tetraloma-refcell",
  "tetraloma-testing-base",
 ]

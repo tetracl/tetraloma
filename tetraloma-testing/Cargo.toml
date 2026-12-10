@@ -36,7 +36,6 @@ tetraloma-dims = { path = "../tetraloma-dims" }
 tetraloma-function = { path = "../tetraloma-function", features = ["testing"] }
 tetraloma-geometry = { path = "../tetraloma-geometry", features = ["testing"] }
 tetraloma-graph = { path = "../tetraloma-graph", features = ["testing"] }
-tetraloma-partition = { path = "../tetraloma-partition" }
 tetraloma-refcell = { path = "../tetraloma-refcell" }
 # Exact float parsing: the oracles print f32 values that must compare bitwise.
 serde_json = { workspace = true, features = ["float_roundtrip"] }

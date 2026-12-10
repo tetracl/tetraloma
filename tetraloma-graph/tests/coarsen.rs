@@ -72,18 +72,25 @@ fn star_100k_level1_reduction() {
 fn recorded_launch_plans_are_scalar_or_primitives() {
     let client = test_client();
     let grid = grid_2d(64, 64);
-    let star = star_graph(256);
+    // 2048 leaves -> W = 2049, n_c = 1024, W_c = ceil(3 * 2049 / 2048) = 4 >= 2 so two-hop pairs.
+    let star = star_graph(2048);
     let parts_host: Vec<u32> = (0..grid.num_vertices() as u32).map(|v| v % 4).collect();
     let parts = DeviceBuffer::from_host(&client, &parts_host).unwrap();
 
-    let (_, plans) = record_plans(|| {
+    let (star_reduced, plans) = record_plans(|| {
         let dg_grid = DeviceGraph::from_graph(&client, &grid).unwrap();
         let _ = dg_grid.quality(&parts, 4).unwrap();
         let _ = coarsen_level(&dg_grid, 8, 0, 0).unwrap();
         let _ = coarsen_hierarchy(&dg_grid, 2, 0).unwrap();
         let dg_star = DeviceGraph::from_graph(&client, &star).unwrap();
-        let _ = coarsen_level(&dg_star, 8, 0, 0).unwrap();
+        let star_l1 = coarsen_level(&dg_star, 8, 0, 0).unwrap();
+        star_l1.graph.index_map().num_owned() < dg_star.index_map().num_owned()
     });
+
+    assert!(
+        star_reduced,
+        "two-hop matching on star did not pair vertices"
+    );
 
     assert!(plans.iter().any(|(k, _)| *k == KernelKind::Scalar));
     for (kind, _) in &plans {

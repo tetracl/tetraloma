@@ -1,7 +1,8 @@
-//! Partition quality and test-graph helpers for the M7 and M19 acceptance tests:
+//! Partition quality and test-graph helpers for the M7, M19 and M20 acceptance tests:
 //! the edge cut and weighted imbalance of a distributed graph partition, the slab cut bound,
-//! M7's two acceptance meshes, a partition hash, a serial facet dual graph, plus M19's
-//! deterministic graph generators, exact `u128` unscaled weight totals, and rank-invariance check.
+//! M7's two acceptance meshes and cached dual graphs (`m7_dual_graphs`), a partition hash, a
+//! serial facet dual graph, M19's deterministic graph generators, exact `u128` unscaled weight
+//! totals, the rank-invariance check, and pure-Rust `sha256_hex`.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -9,7 +10,6 @@ use std::sync::OnceLock;
 
 use tetraloma::{CommDyn, CommExt, DistGraph, Multilevel, Partitioner, Result, Serial};
 use tetraloma_dims::{Cell3, CellType};
-use tetraloma_partition::Graph;
 use tetraloma_refcell::{sub_entities, tdim, vertices};
 
 use crate::HostMesh;
@@ -557,72 +557,6 @@ pub fn m7_dual_graphs() -> &'static [(&'static str, DistGraph); 2] {
         .get_or_init(|| acceptance_meshes().map(|mesh| (mesh.name, host_dual_graph(&mesh.host(1)))))
 }
 
-/// Converts a single-rank [`DistGraph`] with `u32`-sized entries into a host [`Graph`].
-///
-/// # Panics
-///
-/// If `g` is not a single-rank graph or any entry falls outside `0..=u32::MAX`.
-pub fn dist_to_host_graph(g: &DistGraph) -> Graph {
-    assert_eq!(g.vtxdist.len(), 2, "dist_to_host_graph requires 1 rank");
-    assert_eq!(g.vtxdist[0], 0, "vtxdist[0] must be 0");
-    assert_eq!(g.vtxdist[1] as usize + 1, g.xadj.len(), "vtxdist mismatch");
-    let to_u32 = |s: &[i64]| -> Vec<u32> { s.iter().map(|&v| u32::try_from(v).unwrap()).collect() };
-    Graph {
-        xadj: to_u32(&g.xadj),
-        adjncy: to_u32(&g.adjncy),
-        vwgt: g.vwgt.as_deref().map(to_u32),
-        adjwgt: None,
-    }
-}
-
-/// Builds a 2D `nx × ny` 5-point stencil grid [`Graph`] (vertex `y * nx + x`).
-///
-/// # Panics
-///
-/// If `vwgt` is `Some` and its length differs from `nx * ny`.
-pub fn grid_5pt_graph(nx: usize, ny: usize, vwgt: Option<Vec<u32>>) -> Graph {
-    grid_7pt_graph(nx, ny, 1, vwgt)
-}
-
-/// Builds a 3D `nx × ny × nz` 7-point stencil grid [`Graph`] (vertex `(z * ny + y) * nx + x`).
-///
-/// # Panics
-///
-/// If `vwgt` is `Some` and its length differs from `nx * ny * nz`.
-pub fn grid_7pt_graph(nx: usize, ny: usize, nz: usize, vwgt: Option<Vec<u32>>) -> Graph {
-    let plane = nx.checked_mul(ny).expect("grid plane overflow");
-    let n = plane.checked_mul(nz).expect("grid vertex count overflow");
-    if let Some(w) = &vwgt {
-        assert_eq!(w.len(), n, "vwgt length must match nx * ny * nz");
-    }
-    let mut xadj = Vec::with_capacity(n + 1);
-    let mut adjncy = Vec::with_capacity(n * if nz == 1 { 4 } else { 6 });
-    xadj.push(0_u32);
-    for z in 0..nz {
-        for y in 0..ny {
-            for x in 0..nx {
-                let u = z * plane + y * nx + x;
-                let nbrs = [
-                    (z > 0).then(|| u - plane),
-                    (y > 0).then(|| u - nx),
-                    (x > 0).then(|| u - 1),
-                    (x + 1 < nx).then(|| u + 1),
-                    (y + 1 < ny).then(|| u + nx),
-                    (z + 1 < nz).then(|| u + plane),
-                ];
-                adjncy.extend(nbrs.into_iter().flatten().map(|v| v as u32));
-                xadj.push(adjncy.len() as u32);
-            }
-        }
-    }
-    Graph {
-        xadj,
-        adjncy,
-        vwgt,
-        adjwgt: None,
-    }
-}
-
 /// Pure-Rust FIPS 180-4 SHA-256 digest of `data` as a 64-character lowercase hex string.
 pub fn sha256_hex(data: &[u8]) -> String {
     #[rustfmt::skip]
@@ -964,27 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn host_grid_builders_dist_conversion_and_sha256_vectors() {
-        let g2 = grid_5pt_graph(4, 3, Some((1..=12).collect()));
-        g2.validate().unwrap();
-        assert_eq!(
-            (g2.num_vertices(), g2.adjncy.len()),
-            (12, 2 * (3 * 3 + 4 * 2))
-        );
-
-        let g3 = grid_7pt_graph(3, 4, 2, None);
-        g3.validate().unwrap();
-        assert_eq!(
-            (g3.num_vertices(), g3.adjncy.len()),
-            (24, 2 * (2 * 4 * 2 + 3 * 3 * 2 + 3 * 4))
-        );
-
-        let dist = random_symmetric_dist_graph(16, 4, 123, Some((1..=16).collect()));
-        let host = dist_to_host_graph(&dist);
-        host.validate().unwrap();
-        assert_eq!(host.num_vertices(), 16);
-        assert_eq!(host.vwgt, Some((1..=16).collect()));
-
+    fn sha256_matches_nist_vectors() {
         // FIPS 180-4 / NIST SHA-256 vectors (0, 3, 56 and 64 bytes covering 1- and 2-block tails).
         assert_eq!(
             sha256_hex(b""),
