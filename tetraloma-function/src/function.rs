@@ -435,8 +435,8 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     /// single-point items (`num_cells(b0) == points.len()`, `num_points(b0) == 1`, so
     /// `to_host_cell_major(b0)` returns flat `[i][component]` order), and every other block is
     /// empty. Every index `cells[i]` in `points` must lie in `0..cell_blocks[b0].index_map.num_local()`;
-    /// cell indices are not downloaded to the host, so out-of-range indices are clamped to the
-    /// block's last cell on the device. See [Evaluating at per-cell points].
+    /// cell indices are not downloaded to the host, so out-of-range indices yield unspecified
+    /// (but memory-safe) values. See [Evaluating at per-cell points].
     ///
     /// # Errors
     ///
@@ -731,8 +731,8 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunctionRef<'a, G, T> {
     /// [`FunctionFields`] has `grid.cell_blocks().len()` blocks, with `points.len()` single-point
     /// items in block `points.block()` and empty other blocks. Every index `cells[i]` in `points`
     /// must lie in `0..cell_blocks[points.block()].index_map.num_local()`; out-of-range indices
-    /// are clamped to the block's last cell on the device without downloading `points`. See
-    /// [Evaluating at per-cell points].
+    /// yield unspecified (but memory-safe) values because `points` is never downloaded to the
+    /// host. See [Evaluating at per-cell points].
     ///
     /// # Errors
     ///

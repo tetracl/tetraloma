@@ -13,6 +13,7 @@ use tetraloma_element::Element;
 use tetraloma_geometry::basis::{expansion_loops, loops_capacity, normalisation};
 use tetraloma_geometry::{
     CellPoints, DeviceGrid, QuadChunk, cell_points_factors, chunk_cells, chunk_pairs_raw,
+    gather_cell_a_to_points,
 };
 use tetraloma_topology::{GridError, Result};
 
@@ -22,7 +23,7 @@ use crate::eval::{
     validate_eval_chunks,
 };
 use crate::kernels::gather_block_to_evector;
-use crate::util::{check_parts, fit_u32, scalar_plan};
+use crate::util::{check_parts, fit_u32};
 use crate::{FunctionFields, Op, Source};
 
 /// Builds (or fetches from `cache`) the per-element device coefficient buffer `C'` scaled by
@@ -121,49 +122,6 @@ fn element_polyset_coeffs_kernel<F: Float, N: Size>(
                         func_a[(a_w + m * ref_vs + r) * a_str + v] = acc;
                     }
                 }
-            }
-        }
-    }
-}
-
-/// Gathers cell-indexed `func_a` (`[col][local_cell]`, stride `ch_padded`) for cells in
-/// `[ch_first, ch_end)` into point-indexed `a_pts` (`[col][local_point]`, stride `sub_padded`).
-///
-/// Pure copy (zero float arithmetic, bitwise invariant across vector sizes); C27-safe (uniform
-/// column loop, clamped reads, guarded store only). Three buffers.
-#[cube(launch_unchecked)]
-#[allow(clippy::too_many_arguments)]
-fn gather_func_a_to_points_kernel<F: Float>(
-    a_cell: &[F],
-    cells: &[u32],
-    a_pts: &mut [F],
-    sub_first: u32,
-    sub_last: u32,
-    sub_padded: u32,
-    ch_first: u32,
-    ch_end: u32,
-    ch_padded: u32,
-    last_cell: u32,
-    num_cols: u32,
-    items_per_unit: u32,
-) {
-    let sub_pad_u = sub_padded as usize;
-    let ch_pad_u = ch_padded as usize;
-    let cols_u = num_cols as usize;
-    let first = ABSOLUTE_POS * items_per_unit as usize;
-    for it in 0..items_per_unit as usize {
-        let lp_raw = first + it;
-        let active = lp_raw < sub_pad_u;
-        let lp_safe = select(active, lp_raw as u32, 0u32);
-        let p_global = min(sub_first + lp_safe, sub_last) as usize;
-        let c = min(cells[p_global], last_cell);
-        let in_chunk = active && (c >= ch_first) && (c < ch_end);
-        let c_local = select(in_chunk, c - ch_first, 0u32) as usize;
-        let lp_u = lp_safe as usize;
-        for col in 0..cols_u {
-            let val = a_cell[col * ch_pad_u + c_local];
-            if in_chunk {
-                a_pts[col * sub_pad_u + lp_u] = val;
             }
         }
     }
@@ -503,8 +461,9 @@ fn eval_at_block<F: Real>(
         )?;
     }
 
-    // `evaluate_at` always uses the runtime-degree `expansion_loops` device evaluator and plans
-    // under `FunctionEval` / `FunctionEvalComplex` (design §29).
+    // `evaluate_at` always runs the runtime-degree `expansion_loops` device evaluator (without
+    // consulting the quadrature degree-policy table) and plans its vector-generic kernels under
+    // `FunctionEval` / `FunctionEvalComplex`.
     let kernel_kind = if layout.parts == 1 {
         KernelKind::FunctionEval
     } else {
@@ -513,8 +472,6 @@ fn eval_at_block<F: Real>(
     let dim_u32 = fit_u32(dim)?;
     let poly_u32 = fit_u32(poly_dim)?;
     let width_u32 = fit_u32(width)?;
-    let num_cols_u32 = fit_u32(a_per_cell)?;
-    let last_cell = fit_u32(num_cells - 1)?;
     let bs_u32 = fit_u32(block_size)?;
 
     // Step 2a: compute cell-indexed polyset expansion coefficients `func_a` per tile-aligned
@@ -630,37 +587,19 @@ fn eval_at_block<F: Real>(
                 .ok_or(GridError::TooLarge)?;
             let sub_first_u32 = fit_u32(sub_first)?;
             let sub_last_u32 = fit_u32(sub_first + sub_num - 1)?;
-            let sub_padded_u32 = fit_u32(sub_padded)?;
 
-            // Gather cell polyset coefficients into point-aligned `a_pts` (3 buffers).
-            let gather_plan = scalar_plan(client, sub_padded, size_of::<F>())?;
-            for (ch_first, ch_num, ch_padded, func_a_ch) in &func_a_chunks {
-                debug_assert_bindings(client, 3);
-                // SAFETY: `gather_plan` is a scalar launch covering `sub_padded` items.
-                // `func_a_ch` holds `a_per_cell * ch_padded` scalars (`c_local < ch_num <=
-                // ch_padded`), `cells` holds `num_points` indices (`p_global <= sub_last <
-                // num_points`), and `a_pts` holds at least `a_per_cell * sub_padded` scalars
-                // (`lp_u < sub_padded`). Stores are guarded by `in_chunk`.
-                unsafe {
-                    gather_func_a_to_points_kernel::launch_unchecked::<F>(
-                        client,
-                        gather_plan.cube_count.clone(),
-                        gather_plan.cube_dim,
-                        func_a_ch.arg(),
-                        cells.arg(),
-                        a_pts.arg(),
-                        sub_first_u32,
-                        sub_last_u32,
-                        sub_padded_u32,
-                        fit_u32(*ch_first)?,
-                        fit_u32(ch_first + ch_num)?,
-                        fit_u32(*ch_padded)?,
-                        last_cell,
-                        num_cols_u32,
-                        gather_plan.items_per_unit,
-                    );
-                }
-            }
+            // Gather cell polyset coefficients into point-aligned `a_pts` (3 buffers, Scalar).
+            gather_cell_a_to_points(
+                client,
+                &func_a_chunks,
+                cells,
+                &a_pts,
+                sub_first,
+                sub_num,
+                sub_padded,
+                num_cells,
+                a_per_cell,
+            )?;
 
             let (mat_buf, mat_first_tile) = match mat_ch {
                 Some(ch) => (&ch.data, fit_u32((sub_first - ch.first_cell) / tile)?),
@@ -1332,6 +1271,8 @@ mod tests {
         mat_chunks: Option<&[QuadChunk<F>]>,
         det_chunks: Option<&[QuadChunk<F>]>,
         sizes: &[usize],
+        min_out_chunks: usize,
+        min_eval_launches: usize,
         label: &str,
     ) {
         let op_vs = layout.mode.op_val_size(layout.gdim);
@@ -1346,13 +1287,32 @@ mod tests {
             let per_chunk = chunk_cells::<F>(client, out_comps, layout.tile).unwrap();
             let mut out =
                 alloc_chunks::<F>(client, num_points, out_comps, layout.tile, per_chunk).unwrap();
-            run_at_vector_size(kind, n, num_points > 0, || {
-                eval_at_block(
-                    client, cell, superdeg, dim, layout, block_size, num_cells, num_points,
-                    e_chunks, elem_c, cells, points, mat_chunks, det_chunks, &mut out,
-                )
-                .unwrap();
+            if num_points > 0 {
+                assert!(
+                    out.len() >= min_out_chunks,
+                    "{label}: expected >= {min_out_chunks} output chunks, got {}",
+                    out.len()
+                );
+            }
+            let ((), plans) = record_plans(|| {
+                with_vector_size(VectorSizeOverride::Fixed(n), || {
+                    eval_at_block(
+                        client, cell, superdeg, dim, layout, block_size, num_cells, num_points,
+                        e_chunks, elem_c, cells, points, mat_chunks, det_chunks, &mut out,
+                    )
+                    .unwrap();
+                })
             });
+            if num_points > 0 {
+                let eval_launches = plans
+                    .iter()
+                    .filter(|(k, p)| *k == kind && p.vector_size == n)
+                    .count();
+                assert!(
+                    eval_launches >= min_eval_launches,
+                    "{label}: expected >= {min_eval_launches} {kind:?} launches at N={n}, got {eval_launches}"
+                );
+            }
             let got = unpack_single_point_chunks(&out, num_points, out_comps, layout.tile);
             if let Some(ref want) = reference {
                 assert_slices_match(
@@ -1372,7 +1332,8 @@ mod tests {
         Complex<F>: FieldScalar<Real = F>,
     {
         let sizes = offered_vector_sizes::<F>(client);
-        let tile = *sizes.last().unwrap();
+        let widest = *sizes.last().unwrap();
+        let tile = 16usize;
 
         // 1) Section 16 small lengths `0, 1, 15, 16, 17` points across all 8 EvalModes, real & complex.
         let m2 = build_mesh_with_entities::<F, D2, D2>(
@@ -1580,7 +1541,91 @@ mod tests {
                         ref_r = Some(hr);
                     }
                 }
+                // Tile width 1 vs 16 at length 17 on the oriented 3D surface (section 16).
+                let h_t1 = with_quad_tile(1, || {
+                    with_vector_size(VectorSizeOverride::Scalar, || {
+                        usr.evaluate_at(&cps, op)
+                            .unwrap()
+                            .to_host_cell_major(0)
+                            .unwrap()
+                    })
+                });
+                let h_t16 = with_quad_tile(16, || {
+                    with_vector_size(VectorSizeOverride::Fixed(widest), || {
+                        usr.evaluate_at(&cps, op)
+                            .unwrap()
+                            .to_host_cell_major(0)
+                            .unwrap()
+                    })
+                });
+                assert_slices_match(&format!("surf RT {op:?} tile 1 vs 16"), &h_t1, &h_t16, tols);
             }
+
+            // Tile width 1 vs 16 at length 17 for real and complex Grad on curved quad p = 2.
+            let cp17 = make_cell_points_of_len::<F, D2>(client, 0, nc2, 17, 421);
+            let sp_q = FunctionSpace::new(
+                &m2,
+                ef(Family::Lagrange, 2, Variant::Nodal(NodeFamily::Gll), None),
+                Continuity::Continuous,
+                &[],
+            )
+            .unwrap();
+            let tol_q = eval_tol(
+                &m2,
+                &sp_q,
+                0,
+                QuadRule::for_grid(&m2, 2)
+                    .unwrap()
+                    .get(Cell2::Quadrilateral)
+                    .unwrap()
+                    .points(),
+                Op::Grad,
+            );
+            let nq = sp_q.index_map().num_local();
+            let uqr = GridFunction::<_, F>::from_coefficients(
+                &sp_q,
+                DeviceBuffer::from_host(client, &det_vec(nq, 423)).unwrap(),
+            )
+            .unwrap();
+            let uqc = GridFunction::<_, Complex<F>>::from_coefficients(
+                &sp_q,
+                DeviceBuffer::from_host(client, &det_vec(nq * 2, 425)).unwrap(),
+            )
+            .unwrap();
+            let qr1 = with_quad_tile(1, || {
+                with_vector_size(VectorSizeOverride::Scalar, || {
+                    uqr.evaluate_at(&cp17, Op::Grad)
+                        .unwrap()
+                        .to_host_cell_major(0)
+                        .unwrap()
+                })
+            });
+            let qr16 = with_quad_tile(16, || {
+                with_vector_size(VectorSizeOverride::Fixed(widest), || {
+                    uqr.evaluate_at(&cp17, Op::Grad)
+                        .unwrap()
+                        .to_host_cell_major(0)
+                        .unwrap()
+                })
+            });
+            assert_slices_match("quad p2 real Grad tile 1 vs 16", &qr1, &qr16, tol_q);
+            let qc1 = with_quad_tile(1, || {
+                with_vector_size(VectorSizeOverride::Scalar, || {
+                    uqc.evaluate_at(&cp17, Op::Grad)
+                        .unwrap()
+                        .to_host_cell_major(0)
+                        .unwrap()
+                })
+            });
+            let qc16 = with_quad_tile(16, || {
+                with_vector_size(VectorSizeOverride::Fixed(widest), || {
+                    uqc.evaluate_at(&cp17, Op::Grad)
+                        .unwrap()
+                        .to_host_cell_major(0)
+                        .unwrap()
+                })
+            });
+            assert_slices_match("quad p2 complex Grad tile 1 vs 16", &qc1, &qc16, tol_q);
         }
 
         // Helper for synthetic chunked inputs at section 16 large lengths.
@@ -1660,6 +1705,8 @@ mod tests {
                     None,
                     None,
                     &sizes,
+                    1,
+                    1,
                     &format!("p1 Value 1e6+3 parts={parts}"),
                 );
 
@@ -1686,15 +1733,18 @@ mod tests {
                     Some(&pinv_chunks),
                     None,
                     &sizes,
+                    1,
+                    1,
                     &format!("p2 Grad 1e6+3 parts={parts}"),
                 );
             }
         }
 
         // 3) Section 16 p = 3 length: 16k + 3 points (`Tetrahedron` N1curl p = 3, Op::Curl)
-        //    with lowered `max_page_size` so `a_pts` and chunks split into >= 3 ranges, real & complex.
+        //    with lowered `max_page_size` so E-vector (`e3`), geometric factors (`jac3`), outputs,
+        //    and `a_pts` sub-ranges all split into >= 3 chunks/launches, real & complex.
         {
-            let num_cells = 96usize;
+            let num_cells = 1600usize;
             let count = 16 * 1024 + 3;
             let cells_host: Vec<u32> = (0..count)
                 .map(|i| ((i * 19 + 7) % num_cells) as u32)
@@ -1714,17 +1764,29 @@ mod tests {
                 .unwrap();
             let cache3 = OnceCell::new();
             let c3 = element_polyset_coeffs_buffer(client, &el3, &cache3).unwrap();
-            let poly3 =
-                tetraloma_refcell::polyset::dim(CellType::Tetrahedron, el3.embedded_superdegree());
 
             for parts in [1usize, 2] {
                 let mut props = client.properties().clone();
-                // Ensure `a_pts` splits `16k + 3` into >= 3 sub-ranges while `cells_buf` & `pts_buf` fit.
-                props.memory.max_page_size = (5120 * poly3 * 3 * parts * size_of::<F>()) as u64;
+                // 24k * parts scalars splits:
+                // - `e3` (1600 * 45 * parts = 72k * parts) into >= 3 chunks,
+                // - `jac3` (16,387 * 9 = 147,483) into >= 3 chunks,
+                // - `out` (16,387 * 3 * parts = 49,161 * parts) into >= 3 chunks, and
+                // - `a_pts` (60 * parts scalars/point) into >= 3 sub-ranges.
+                props.memory.max_page_size = (24_000 * parts * size_of::<F>()) as u64;
                 with_properties(props, || {
                     let e3 =
                         make_synth_chunks(num_cells, el3.dim() * parts, VECTOR_PAD, 0x300 + parts);
                     let jac3 = make_synth_chunks(count, 9, tile, 0x310);
+                    assert!(
+                        e3.len() >= 3,
+                        "p3 16k+3 parts={parts}: expected >= 3 E-vector chunks, got {}",
+                        e3.len()
+                    );
+                    assert!(
+                        jac3.len() >= 3,
+                        "p3 16k+3 parts={parts}: expected >= 3 Jacobian chunks, got {}",
+                        jac3.len()
+                    );
                     let per_chunk = chunk_cells::<F>(client, 1, tile).unwrap();
                     let mut det3 = alloc_chunks::<F>(client, count, 1, tile, per_chunk).unwrap();
                     for ch in &mut det3 {
@@ -1755,6 +1817,8 @@ mod tests {
                         Some(&jac3),
                         Some(&det3),
                         &sizes,
+                        3,
+                        3,
                         &format!("p3 Curl 16k+3 parts={parts}"),
                     );
                 });

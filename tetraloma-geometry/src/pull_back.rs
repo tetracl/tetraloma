@@ -3,7 +3,8 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::{
-    DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, VectorPolicy, debug_assert_bindings,
+    Client, DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, VectorPolicy,
+    debug_assert_bindings,
 };
 use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
 use tetraloma_topology::{GridError, Result};
@@ -1089,6 +1090,97 @@ fn gather_cell_a_to_points_kernel<F: Float>(
     }
 }
 
+/// Gathers cell-indexed column-major polyset coefficients (`[col][cell_in_chunk]`, chunk stride
+/// `ch_padded`) across `a_chunks` into point-indexed `a_pts` (`[col][local_point]`, stride
+/// `sub_padded`) for point sub-range `sub_first..sub_first + sub_num`.
+///
+/// Plans under [`KernelKind::Scalar`] and binds three buffers (`a_cell`, `cells`, `a_pts`).
+/// Shared with `tetraloma-function`'s `evaluate_at` as part of the `cell_points_factors` hidden
+/// helper group.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn gather_cell_a_to_points<F: Real>(
+    client: &Client,
+    a_chunks: &[(usize, usize, usize, DeviceBuffer<F>)],
+    cells: &DeviceBuffer<u32>,
+    a_pts: &DeviceBuffer<F>,
+    sub_first: usize,
+    sub_num: usize,
+    sub_padded: usize,
+    num_cells: usize,
+    num_cols: usize,
+) -> Result<()> {
+    if sub_num == 0 || num_cells == 0 || num_cols == 0 {
+        return Ok(());
+    }
+    let sub_end = sub_first.checked_add(sub_num).ok_or(GridError::TooLarge)?;
+    if sub_end > cells.len() {
+        return Err(GridError::LengthMismatch {
+            expected: sub_end,
+            found: cells.len(),
+        });
+    }
+    let min_a_pts = num_cols
+        .checked_mul(sub_padded)
+        .ok_or(GridError::TooLarge)?;
+    if a_pts.len() < min_a_pts {
+        return Err(GridError::LengthMismatch {
+            expected: min_a_pts,
+            found: a_pts.len(),
+        });
+    }
+    let sub_first_u32 = fit(sub_first)?;
+    let sub_last_u32 = fit(sub_end - 1)?;
+    let sub_padded_u32 = fit(sub_padded)?;
+    let last_cell = fit(num_cells - 1)?;
+    let num_cols_u32 = fit(num_cols)?;
+
+    // Scalar copy kernel: plans under `KernelKind::Scalar` (design §8).
+    let gather_plan =
+        LaunchPlan::elementwise(client, KernelKind::Scalar, sub_padded, size_of::<F>(), 1, 2)?;
+    for (ch_first, ch_num, ch_padded, a_ch) in a_chunks {
+        if *ch_num == 0 {
+            continue;
+        }
+        let min_a_ch = num_cols
+            .checked_mul(*ch_padded)
+            .ok_or(GridError::TooLarge)?;
+        if *ch_num > *ch_padded || a_ch.len() < min_a_ch {
+            return Err(GridError::LengthMismatch {
+                expected: min_a_ch,
+                found: a_ch.len(),
+            });
+        }
+        let ch_end = ch_first.checked_add(*ch_num).ok_or(GridError::TooLarge)?;
+        debug_assert_bindings(client, 3);
+        // SAFETY: `gather_plan` is a scalar launch covering `sub_padded` items. `a_ch` holds at
+        // least `num_cols * ch_padded` scalars (`c_local < ch_num <= ch_padded`), `cells` holds at
+        // least `sub_first + sub_num` indices (`p_global <= sub_last < cells.len()`), and `a_pts`
+        // holds at least `num_cols * sub_padded` scalars (`lp_u < sub_padded`). Stores are guarded
+        // by `in_chunk`.
+        unsafe {
+            gather_cell_a_to_points_kernel::launch_unchecked::<F>(
+                client,
+                gather_plan.cube_count.clone(),
+                gather_plan.cube_dim,
+                a_ch.arg(),
+                cells.arg(),
+                a_pts.arg(),
+                sub_first_u32,
+                sub_last_u32,
+                sub_padded_u32,
+                fit(*ch_first)?,
+                fit(ch_end)?,
+                fit(*ch_padded)?,
+                last_cell,
+                num_cols_u32,
+                gather_plan.items_per_unit,
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Evaluates `J`, `K`, or signed `det_s J` at per-cell reference points using
 /// [`expansion_loops`] over `N` consecutive points.
 ///
@@ -1283,7 +1375,6 @@ where
     let nb = tetraloma_refcell::num_lagrange_nodes(cell, degree);
     let nb_u32 = fit(nb)?;
     let per_cell_a = nb.checked_mul(gd).ok_or(GridError::TooLarge)?;
-    let num_cols_u32 = fit(per_cell_a)?;
 
     let xe = g.evector(b)?;
     let coefficients = xe.coefficients(cell, degree, family, origin.as_ref())?;
@@ -1416,45 +1507,19 @@ where
                 .ok_or(GridError::TooLarge)?;
             let sub_first_u32 = fit(sub_first)?;
             let sub_last_u32 = fit(sub_first + sub_num - 1)?;
-            let sub_padded_u32 = fit(sub_padded)?;
 
             // Gather cell expansion coefficients into point-aligned `a_pts` (3 buffers).
-            // Scalar copy kernel: plans under `KernelKind::Scalar` (design §8).
-            let gather_plan = LaunchPlan::elementwise(
+            gather_cell_a_to_points(
                 client,
-                KernelKind::Scalar,
+                &geom_a_chunks,
+                points.cells(),
+                &a_pts,
+                sub_first,
+                sub_num,
                 sub_padded,
-                size_of::<F>(),
-                1,
-                2,
+                num_cells,
+                per_cell_a,
             )?;
-            for (ch_first, ch_num, ch_padded, geom_a_ch) in &geom_a_chunks {
-                debug_assert_bindings(client, 3);
-                // SAFETY: `gather_plan` is a scalar launch covering `sub_padded` items.
-                // `geom_a_ch` holds `per_cell_a * ch_padded` scalars (`c_local < ch_num <=
-                // ch_padded`), `points.cells()` holds `num_points` indices (`p_global <=
-                // sub_last < num_points`), and `a_pts` holds at least `per_cell_a * sub_padded`
-                // scalars (`lp_u < sub_padded`). Stores are guarded by `in_chunk`.
-                unsafe {
-                    gather_cell_a_to_points_kernel::launch_unchecked::<F>(
-                        client,
-                        gather_plan.cube_count.clone(),
-                        gather_plan.cube_dim,
-                        geom_a_ch.arg(),
-                        points.cells().arg(),
-                        a_pts.arg(),
-                        sub_first_u32,
-                        sub_last_u32,
-                        sub_padded_u32,
-                        fit(*ch_first)?,
-                        fit(ch_first + ch_num)?,
-                        fit(*ch_padded)?,
-                        last_cell,
-                        num_cols_u32,
-                        gather_plan.items_per_unit,
-                    );
-                }
-            }
 
             // Plans under `KernelKind::PullBack` because this kernel shares the pull-back's
             // `pull_back_setup_body` + `expansion_loops` device basis evaluator over points.
@@ -1985,11 +2050,14 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_factors_invariance_case<F, TD, GD>(
         grid: &MeshAdapter<'_, F, TD, GD>,
         cp: &CellPoints<F, TD>,
         sizes: &[usize],
         tile: usize,
+        min_out_chunks: usize,
+        min_pullback_launches: usize,
         tol_j: f64,
         tol_k: f64,
         label: &str,
@@ -2016,11 +2084,20 @@ mod tests {
                     plans.iter().any(|(k, _)| *k == KernelKind::Scalar),
                     "{label}: expected gather kernel under KernelKind::Scalar"
                 );
+                let pb_launches = plans
+                    .iter()
+                    .filter(|(k, p)| *k == KernelKind::PullBack && p.vector_size == n)
+                    .count();
                 assert!(
-                    plans
-                        .iter()
-                        .any(|(k, p)| *k == KernelKind::PullBack && p.vector_size == n),
-                    "{label}: expected PullBack launch at vector size {n}, got {plans:?}"
+                    pb_launches >= min_pullback_launches,
+                    "{label}: expected >= {min_pullback_launches} PullBack launches at N={n}, got {pb_launches}"
+                );
+                assert!(
+                    f.jac.as_ref().unwrap().len() >= min_out_chunks
+                        && f.pinv.as_ref().unwrap().len() >= min_out_chunks,
+                    "{label}: expected >= {min_out_chunks} output factor chunks, got jac={} pinv={}",
+                    f.jac.as_ref().unwrap().len(),
+                    f.pinv.as_ref().unwrap().len()
                 );
             }
             let j = unpack_chunks(f.jac.as_ref().unwrap(), cp.len(), mat_comps, f.tile);
@@ -2044,6 +2121,70 @@ mod tests {
             } else {
                 ref_out = Some((j, k, d));
             }
+        }
+    }
+
+    fn check_factors_tile_1_vs_16<F, TD, GD>(
+        grid: &MeshAdapter<'_, F, TD, GD>,
+        cp: &CellPoints<F, TD>,
+        widest: usize,
+        tol_j: f64,
+        tol_k: f64,
+        label: &str,
+    ) where
+        F: Real,
+        TD: TopoDim + EmbeddedIn<GD>,
+        GD: Dim,
+    {
+        let bw = bitwise_device();
+        let mat_comps = TD::N * GD::N;
+        let widen = |xs: &[F]| -> Vec<f64> { xs.iter().map(|&v| v.widen()).collect() };
+        let f_t1 = with_quad_tile(1, || {
+            with_vector_size(VectorSizeOverride::Scalar, || {
+                cell_points_factors(grid, cp, true, true, true).unwrap()
+            })
+        });
+        let f_t16 = with_quad_tile(16, || {
+            with_vector_size(VectorSizeOverride::Fixed(widest), || {
+                cell_points_factors(grid, cp, true, true, true).unwrap()
+            })
+        });
+        assert_eq!((f_t1.tile, f_t16.tile), (1, 16));
+        let (j1, j16) = (
+            unpack_chunks(f_t1.jac.as_ref().unwrap(), cp.len(), mat_comps, 1),
+            unpack_chunks(f_t16.jac.as_ref().unwrap(), cp.len(), mat_comps, 16),
+        );
+        let (k1, k16) = (
+            unpack_chunks(f_t1.pinv.as_ref().unwrap(), cp.len(), mat_comps, 1),
+            unpack_chunks(f_t16.pinv.as_ref().unwrap(), cp.len(), mat_comps, 16),
+        );
+        let (d1, d16) = (
+            unpack_chunks(f_t1.det_s.as_ref().unwrap(), cp.len(), 1, 1),
+            unpack_chunks(f_t16.det_s.as_ref().unwrap(), cp.len(), 1, 16),
+        );
+        if bw {
+            assert_eq!(bits(&j1), bits(&j16), "{label} tile 1 vs 16 J");
+            assert_eq!(bits(&k1), bits(&k16), "{label} tile 1 vs 16 K");
+            assert_eq!(bits(&d1), bits(&d16), "{label} tile 1 vs 16 det_s");
+        } else {
+            assert_close(
+                &format!("{label} tile 1 vs 16 J"),
+                &widen(&j1),
+                &widen(&j16),
+                tol_j,
+            );
+            assert_close(
+                &format!("{label} tile 1 vs 16 K"),
+                &widen(&k1),
+                &widen(&k16),
+                tol_k,
+            );
+            assert_close(
+                &format!("{label} tile 1 vs 16 det_s"),
+                &widen(&d1),
+                &widen(&d16),
+                tol_j,
+            );
         }
     }
 
@@ -2073,12 +2214,11 @@ mod tests {
 
     fn run_factors_vector_size_and_tile_invariance<F: Real>(client: &Client) {
         let sizes = offered_vector_sizes::<F>(client);
-        let tile = *sizes.last().unwrap();
-        let bw = bitwise_device();
-        let widen = |xs: &[F]| -> Vec<f64> { xs.iter().map(|&v| v.widen()).collect() };
+        let widest = *sizes.last().unwrap();
+        let tile = 16usize;
 
-        // 1) Lengths 0, 1, 15, 16, 17 on curved quad p = 2 and flipped 3D surface, across all
-        //    offered sizes up to 16, plus tile width 1 vs 16 comparison (section 16).
+        // 1) Lengths 0, 1, 15, 16, 17 on curved quad p = 2 and flipped oriented 3D sphere, across
+        //    all offered sizes up to 16 at tile width 16, plus tile width 1 vs 16 (section 16).
         let q2 = square_box(Cell2::Quadrilateral, 2, 2)
             .perturbed(0.03)
             .build::<F, D2, D2>(client)
@@ -2096,46 +2236,45 @@ mod tests {
                 &cp,
                 &sizes,
                 tile,
+                1,
+                1,
                 tol_j2,
                 tol_k2,
                 &format!("quad p2 len={len}"),
             );
         }
+        let cp17_q2 = make_cp::<F, D2>(client, nc_q2, 17);
+        check_factors_tile_1_vs_16(&gq2, &cp17_q2, widest, tol_j2, tol_k2, "quad p2");
 
-        // Tile widths 1 vs 16 on curved quad p = 2 and oriented 3D surface (section 16).
-        let cp17 = make_cp::<F, D2>(client, nc_q2, 17);
-        let f_t1 = with_quad_tile(1, || {
-            with_vector_size(VectorSizeOverride::Scalar, || {
-                cell_points_factors(&gq2, &cp17, true, true, true).unwrap()
-            })
-        });
-        let f_t16 = with_quad_tile(16, || {
-            with_vector_size(VectorSizeOverride::Fixed(tile), || {
-                cell_points_factors(&gq2, &cp17, true, true, true).unwrap()
-            })
-        });
-        assert_eq!((f_t1.tile, f_t16.tile), (1, 16));
-        let (j1, j16) = (
-            unpack_chunks(f_t1.jac.as_ref().unwrap(), 17, 4, 1),
-            unpack_chunks(f_t16.jac.as_ref().unwrap(), 17, 4, 16),
-        );
-        let (k1, k16) = (
-            unpack_chunks(f_t1.pinv.as_ref().unwrap(), 17, 4, 1),
-            unpack_chunks(f_t16.pinv.as_ref().unwrap(), 17, 4, 16),
-        );
-        let (d1, d16) = (
-            unpack_chunks(f_t1.det_s.as_ref().unwrap(), 17, 1, 1),
-            unpack_chunks(f_t16.det_s.as_ref().unwrap(), 17, 1, 16),
-        );
-        if bw {
-            assert_eq!(bits(&j1), bits(&j16), "tile 1 vs 16 J");
-            assert_eq!(bits(&k1), bits(&k16), "tile 1 vs 16 K");
-            assert_eq!(bits(&d1), bits(&d16), "tile 1 vs 16 det_s");
-        } else {
-            assert_close("tile 1 vs 16 J", &widen(&j1), &widen(&j16), tol_j2);
-            assert_close("tile 1 vs 16 K", &widen(&k1), &widen(&k16), tol_k2);
-            assert_close("tile 1 vs 16 det_s", &widen(&d1), &widen(&d16), tol_j2);
+        // Oriented 3D surface with flipped cells (exercises the signed `det_s` flag branch).
+        let mut sph = sphere(1, 2)
+            .with_flipped_cells(5, 0.5)
+            .build::<F, D2, D3>(client)
+            .unwrap();
+        sph.create_entities(1).unwrap();
+        sph.orient(tetraloma::OrientationRule::Outward).unwrap();
+        let gsph = MeshAdapter::new(&sph);
+        let rule_s = QuadRule::for_grid(&gsph, 2).unwrap();
+        let pts_s = rule_s.get(Cell2::Triangle).unwrap().points();
+        let tol_js = reference::tolerance::<F>(reference::jacobian_scale(&sph, 0, pts_s).unwrap());
+        let tol_ks = reference::tolerance::<F>(reference::pinv_scale(&sph, 0, pts_s).unwrap());
+        let nc_sph = gsph.cell_blocks()[0].index_map.num_local();
+        for &len in &[0usize, 1, 15, 16, 17] {
+            let cp = make_cp::<F, D2>(client, nc_sph, len);
+            check_factors_invariance_case(
+                &gsph,
+                &cp,
+                &sizes,
+                tile,
+                1,
+                1,
+                tol_js,
+                tol_ks,
+                &format!("sphere p2 len={len}"),
+            );
         }
+        let cp17_sph = make_cp::<F, D2>(client, nc_sph, 17);
+        check_factors_tile_1_vs_16(&gsph, &cp17_sph, widest, tol_js, tol_ks, "sphere p2");
 
         // 2) Section 16 large length: 10^6 + 3 points on p = 1 triangles across all offered sizes.
         let tri1 = square_box(Cell2::Triangle, 4, 1)
@@ -2148,10 +2287,22 @@ mod tests {
             1_000_003,
         );
         let tol_1 = reference::tolerance::<F>(1.0);
-        check_factors_invariance_case(&gtri1, &cp_1m, &sizes, tile, tol_1, tol_1, "tri p1 1e6+3");
+        check_factors_invariance_case(
+            &gtri1,
+            &cp_1m,
+            &sizes,
+            tile,
+            1,
+            1,
+            tol_1,
+            tol_1,
+            "tri p1 1e6+3",
+        );
 
         // 3) Section 16 p = 3 length: 16k + 3 points on curved p = 3 tetrahedra with lowered
-        //    max_page_size forcing multi-chunk output factors, across all offered sizes.
+        //    max_page_size forcing >= 3 output factor chunks (J and K) and >= 3 `PullBack`
+        //    launches across all offered sizes (multi-chunk geometry E-vectors are separately
+        //    covered in `cell_points_factors_match_quad_rule`).
         let tet3 = cube_box(Cell3::Tetrahedron, 1, 3)
             .perturbed(0.02)
             .build::<F, D3, D3>(client)
@@ -2167,15 +2318,17 @@ mod tests {
             16 * 1024 + 3,
         );
         let mut props = client.properties().clone();
-        // 20 nodes * 3 dims = 60 scalars/point => 5120 * 60 splits 16k + 3 into >= 3 sub-ranges,
-        // and 16k * 9 = 147k scalars for J/K fits comfortably in <= 1 chunk or multi-chunk.
-        props.memory.max_page_size = (5120 * 60 * size_of::<F>()) as u64;
+        // `16k + 3` points * 9 scalars = 147,483 scalars for J/K; a 50k-scalar page splits J and K
+        // into 3 chunks (5552 + 5552 + 5283) and `a_pts` (60 scalars/point) into 20 sub-ranges.
+        props.memory.max_page_size = (50_000 * size_of::<F>()) as u64;
         with_properties(props, || {
             check_factors_invariance_case(
                 &gtet3,
                 &cp_16k,
                 &sizes,
                 tile,
+                3,
+                3,
                 tol_j3,
                 tol_k3,
                 "tet p3 16k+3",

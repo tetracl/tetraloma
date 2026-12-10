@@ -376,8 +376,7 @@ holds `points.len()` single-point tiled items (`num_cells(b0) == points.len()`,
 every other block is empty. Passing an out-of-range block index or a non-empty `CellPoints` for
 an empty cell block returns `GridError::SpaceMismatch`. Every local cell index `cells[i]` must lie
 in `0..mesh.cell_blocks()[points.block()].index_map.num_local()`; because `CellPoints` is never
-downloaded to the host, any out-of-range cell index is clamped to the block's last cell on the
-device.
+downloaded to the host, an out-of-range cell index yields unspecified (but memory-safe) values.
 
 ```rust
 use tetraloma::prelude::*;
