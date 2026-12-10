@@ -132,7 +132,7 @@ OUTLINE = [
       "Grid functions and halo exchange"]),
     ("fem/evaluation.md", "Evaluating grid functions",
      ["Operators and fields", "Evaluating at quadrature points",
-      "Geometry views and complex functions"]),
+      "Geometry views and complex functions", "Integrating against the basis"]),
     ("tutorials/build-mesh.md", "Building a mesh",
      ["From arrays", "Several cell types", "Higher-degree geometry", "Errors"]),
     ("tutorials/read-write.md", "Reading and writing files",

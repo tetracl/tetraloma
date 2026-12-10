@@ -95,7 +95,7 @@ impl EvalMode {
         )
     }
 
-    const fn live_vectors(self, td: usize, gd: usize) -> usize {
+    pub(crate) const fn live_vectors(self, td: usize, gd: usize) -> usize {
         match self {
             Self::IdentityValue => 3,
             Self::L2PiolaValue | Self::CovariantCurl2d | Self::ContravariantDiv => 4,
@@ -133,7 +133,7 @@ impl EvalLayout {
 }
 
 #[cube]
-fn load_flip_bit<N: Size>(
+pub(crate) fn load_flip_bit<N: Size>(
     flags: &[u32],
     first_cell: u32,
     last_cell: u32,
@@ -174,7 +174,7 @@ fn load_det_s<F: Float, N: Size>(
 
 #[cube]
 #[allow(clippy::too_many_arguments)]
-fn load_mat<F: Float, N: Size>(
+pub(crate) fn load_mat<F: Float, N: Size>(
     mat: &[Vector<F, N>],
     mat_tile: usize,
     nq: usize,
@@ -194,7 +194,7 @@ fn load_mat<F: Float, N: Size>(
 
 /// Bounds-clamped uniform load from `tab` (C27 predicated loop-exit safety).
 #[cube]
-fn tab_at<F: Float>(tab: &[F], idx: usize, last_tab: u32) -> F {
+pub(crate) fn tab_at<F: Float>(tab: &[F], idx: usize, last_tab: u32) -> F {
     tab[min(idx as u32, last_tab) as usize]
 }
 
@@ -715,7 +715,7 @@ fn function_eval_loops_kernel<F: Float, N: Size>(
     );
 }
 
-fn effective_map_type<G: DeviceGrid>(space: &FunctionSpace<'_, G>) -> MapType {
+pub(crate) fn effective_map_type<G: DeviceGrid>(space: &FunctionSpace<'_, G>) -> MapType {
     if let Some(m) = space.family().map {
         return m;
     }
@@ -733,7 +733,7 @@ fn effective_map_type<G: DeviceGrid>(space: &FunctionSpace<'_, G>) -> MapType {
 /// Validates that `chunks` contiguously partition `0..num_cells` with `align`-aligned boundaries
 /// and exact padded buffer lengths before `chunk_pairs_raw` and `launch_unchecked` (enforced in
 /// release builds as well as debug builds).
-fn validate_eval_chunks<F: Real>(
+pub(crate) fn validate_eval_chunks<F: Real>(
     chunks: &[QuadChunk<F>],
     num_cells: usize,
     per_cell: usize,

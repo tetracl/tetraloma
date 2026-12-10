@@ -934,15 +934,72 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         self.index_map.size_global() as u64
     }
 
-    /// Integrates `values` against the basis functions of this space over owned cells.
-    #[doc(hidden)]
+    // Design: section 29, Listing F2; ADR-0087.
+    /// Integrates `values` against `op` applied to the basis functions of this space over owned
+    /// cells, returning an L-vector `[dof][component][part]` on the device with owned DOF entries
+    /// assembled across ranks and ghost entries zeroed.
+    ///
+    /// For every owned degree of freedom `i`, the assembled entry is
+    ///
+    /// ```text
+    /// b_i = Σ_K Σ_q w_q · |det J(ξ_q)| · values(x_q) · op(φ_i)(x_q)
+    /// ```
+    ///
+    /// summed in a deterministic order over owned cells (`0..cell_block.index_map.num_owned()`) so
+    /// distributed meshes never double-count ghost cells, then reverse-scattered from ghost DOFs to
+    /// their owners (`ReverseOp::Add`) and ghost entries zeroed with `+0.0`. Whether `values` is
+    /// real (`PARTS = 1`) or complex (`PARTS = 2`) is inferred from `values.components()`
+    /// (`block_size() * op_val_size` or twice that). On oriented 3D surfaces, Piola push-forwards
+    /// use the signed surface determinant detₛ J while the quadrature measure stays positive
+    /// `|det J|`, so the adjoint identity `⟨Bu, v⟩ = ⟨u, Bᵀv⟩` holds across all map types.
+    ///
+    /// Collective over the mesh's communicator. See [Integrating against the basis].
+    ///
+    /// # Errors
+    ///
+    /// - [`GridError::SpaceMismatch`] if `op` is not supported for this space's map type and mesh
+    ///   dimensions, or if a geometric factor's tile width does not match `values.tile()`.
+    /// - [`GridError::CellNotInRule`] if `rule` omits a cell type present in the mesh.
+    /// - [`GridError::LengthMismatch`] if `values.components()` is neither `block_size * op_val_size`
+    ///   nor `2 * block_size * op_val_size`, if `rule` has a non-empty weightless point set, or if
+    ///   `values` has mismatched block/cell/point counts or invalid chunk metadata.
+    /// - [`GridError::TooLarge`] or device/communication errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 1,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    ///     map: None,
+    /// };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// let rule = QuadRule::for_grid(&mesh, 2)?;
+    /// let mut ones = FunctionFields::uninit(&mesh, &rule, 1)?;
+    /// for chunk in ones.block_mut(0) {
+    ///     chunk.data.write_host(&vec![1.0f32; chunk.data.len()])?;
+    /// }
+    /// let b = space.integrate_basis(&rule, &ones, Op::Value)?.to_host()?;
+    /// // Because P1 Lagrange basis functions form a partition of unity, Σ_i b_i = |Ω| = 1.
+    /// let sum: f64 = b.iter().map(|&v| f64::from(v)).sum();
+    /// assert!((sum - 1.0).abs() < 1e-5);
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Integrating against the basis]: https://tetracl.github.io/tetraloma/fem/evaluation.html#integrating-against-the-basis
     pub fn integrate_basis(
         &self,
-        _rule: &QuadRule<G::F, G::TD>,
-        _values: &crate::FunctionFields<G::F>,
-        _op: crate::Op,
+        rule: &QuadRule<G::F, G::TD>,
+        values: &crate::FunctionFields<G::F>,
+        op: crate::Op,
     ) -> Result<DeviceBuffer<G::F>> {
-        unimplemented!("pending M15.T4")
+        crate::integrate::integrate_basis(self, rule, values, op)
     }
 
     pub(crate) fn is_geometry(&self) -> bool {
