@@ -33,6 +33,7 @@ tetraloma-dims = { path = "../tetraloma-dims" }
 tetraloma-element = { path = "../tetraloma-element" }
 tetraloma-function = { path = "../tetraloma-function" }
 tetraloma-geometry = { path = "../tetraloma-geometry" }
+tetraloma-graph = { path = "../tetraloma-graph" }
 tetraloma-io = { path = "../tetraloma-io" }
 tetraloma-parallel = { path = "../tetraloma-parallel" }
 tetraloma-partition = { path = "../tetraloma-partition" }

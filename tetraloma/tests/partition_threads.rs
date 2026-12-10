@@ -350,7 +350,7 @@ fn distributed_partitioners_need_mpi() {
 /// A1, A2 and A5.
 struct M7MultilevelEntry {
     name: &'static str,
-    graph: DistGraph,
+    graph: &'static DistGraph,
     seed0_parts: [Vec<i32>; 3],
 }
 
@@ -359,26 +359,26 @@ const M7_NPARTS: [usize; 3] = [4, 8, 64];
 fn m7_multilevel_cache() -> &'static [M7MultilevelEntry; 2] {
     static CACHE: std::sync::OnceLock<[M7MultilevelEntry; 2]> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| {
-        tetraloma_testing::partition::acceptance_meshes().map(|mesh| {
-            let graph = host_dual_graph(&mesh.host(1));
+        let duals = tetraloma_testing::partition::m7_dual_graphs();
+        std::array::from_fn(|i| {
+            let (name, graph) = &duals[i];
             let n = graph.xadj.len() - 1;
             let seed0_parts = M7_NPARTS.map(|nparts| {
                 let parts = tetraloma::Multilevel::default()
                     .seed(0)
-                    .partition(&tetraloma::Serial, &graph, nparts)
+                    .partition(&tetraloma::Serial, graph, nparts)
                     .unwrap_or_else(|e| {
-                        panic!("Multilevel seed 0 on {} ({nparts} parts): {e}", mesh.name)
+                        panic!("Multilevel seed 0 on {name} ({nparts} parts): {e}")
                     });
-                assert_eq!(parts.len(), n, "{} ({nparts} parts): part count", mesh.name);
+                assert_eq!(parts.len(), n, "{name} ({nparts} parts): part count");
                 assert!(
                     parts.iter().all(|&p| (0..nparts as i32).contains(&p)),
-                    "{} ({nparts} parts): part out of 0..{nparts}",
-                    mesh.name
+                    "{name} ({nparts} parts): part out of 0..{nparts}"
                 );
                 parts
             });
             M7MultilevelEntry {
-                name: mesh.name,
+                name,
                 graph,
                 seed0_parts,
             }
@@ -393,7 +393,7 @@ fn multilevel_imbalance_on_m7_graphs() {
         for (nparts, parts) in M7_NPARTS.into_iter().zip(&entry.seed0_parts) {
             let imb = tetraloma_testing::partition::weighted_imbalance(
                 &tetraloma::Serial,
-                &entry.graph,
+                entry.graph,
                 parts,
                 nparts,
             )
@@ -417,10 +417,10 @@ fn multilevel_edge_cut_within_1_25_of_scotch() {
         for (nparts, ml_parts) in M7_NPARTS.into_iter().zip(&entry.seed0_parts) {
             let scotch_parts = tetraloma::Scotch::default()
                 .seed(0)
-                .partition(&tetraloma::Serial, &entry.graph, nparts)
+                .partition(&tetraloma::Serial, entry.graph, nparts)
                 .unwrap();
-            let cut_ml = edge_cut(&tetraloma::Serial, &entry.graph, ml_parts).unwrap();
-            let cut_sc = edge_cut(&tetraloma::Serial, &entry.graph, &scotch_parts).unwrap();
+            let cut_ml = edge_cut(&tetraloma::Serial, entry.graph, ml_parts).unwrap();
+            let cut_sc = edge_cut(&tetraloma::Serial, entry.graph, &scotch_parts).unwrap();
             let ratio = cut_ml as f64 / cut_sc as f64;
             eprintln!(
                 "M19 A2 {} ({nparts} parts): multilevel={cut_ml}, scotch={cut_sc}, ratio={ratio:.4}",
@@ -499,11 +499,11 @@ fn multilevel_seed_reproducibility() {
     for entry in m7_multilevel_cache() {
         for (nparts, first) in M7_NPARTS.into_iter().zip(&entry.seed0_parts) {
             let other = s1
-                .partition(&tetraloma::Serial, &entry.graph, nparts)
+                .partition(&tetraloma::Serial, entry.graph, nparts)
                 .unwrap();
             assert_eq!(other.len(), first.len());
             let again = s0
-                .partition(&tetraloma::Serial, &entry.graph, nparts)
+                .partition(&tetraloma::Serial, entry.graph, nparts)
                 .unwrap();
             assert_eq!(
                 &again, first,
