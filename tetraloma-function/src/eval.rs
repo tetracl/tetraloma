@@ -95,7 +95,7 @@ impl EvalMode {
         )
     }
 
-    pub(crate) const fn live_vectors(self, td: usize, gd: usize) -> usize {
+    const fn live_vectors(self, td: usize, gd: usize) -> usize {
         match self {
             Self::IdentityValue => 3,
             Self::L2PiolaValue | Self::CovariantCurl2d | Self::ContravariantDiv => 4,
@@ -730,28 +730,45 @@ pub(crate) fn effective_map_type<G: DeviceGrid>(space: &FunctionSpace<'_, G>) ->
     }
 }
 
-/// Validates that `chunks` contiguously partition `0..num_cells` with `align`-aligned boundaries
-/// and exact padded buffer lengths before `chunk_pairs_raw` and `launch_unchecked` (enforced in
-/// release builds as well as debug builds).
-pub(crate) fn validate_eval_chunks<F: Real>(
+/// Shared release-mode chunk validator backing both [`validate_eval_chunks`] (internal buffers,
+/// returning `SpaceMismatch` on metadata violation) and [`validate_values_chunks`] (user-supplied
+/// `FunctionFields` chunks, returning `LengthMismatch` per Listing F2).
+fn validate_chunks_impl<F: Real>(
     chunks: &[QuadChunk<F>],
     num_cells: usize,
     per_cell: usize,
     align: usize,
     tile: usize,
+    mismatch_as_length: bool,
     msg: &'static str,
 ) -> Result<()> {
     if align == 0 || tile == 0 || !align.is_multiple_of(tile) {
         return Err(GridError::SpaceMismatch(msg));
     }
+    let meta_err = |expected: usize, found: usize| {
+        if mismatch_as_length {
+            GridError::LengthMismatch { expected, found }
+        } else {
+            GridError::SpaceMismatch(msg)
+        }
+    };
     let mut seen = 0usize;
     for (ci, ch) in chunks.iter().enumerate() {
-        if ch.first_cell != seen || !ch.first_cell.is_multiple_of(tile) {
-            return Err(GridError::SpaceMismatch(msg));
+        if ch.first_cell != seen {
+            return Err(meta_err(seen, ch.first_cell));
+        }
+        if !ch.first_cell.is_multiple_of(tile) {
+            return Err(meta_err(
+                ch.first_cell.next_multiple_of(tile),
+                ch.first_cell,
+            ));
         }
         let is_last = ci + 1 == chunks.len();
         if !is_last && (ch.num_cells == 0 || !ch.num_cells.is_multiple_of(tile)) {
-            return Err(GridError::SpaceMismatch(msg));
+            return Err(meta_err(
+                ch.num_cells.max(1).next_multiple_of(tile),
+                ch.num_cells,
+            ));
         }
         let padded = ch
             .num_cells
@@ -774,6 +791,39 @@ pub(crate) fn validate_eval_chunks<F: Real>(
         });
     }
     Ok(())
+}
+
+/// Validates that `chunks` contiguously partition `0..num_cells` with `align`-aligned boundaries
+/// and exact padded buffer lengths before `chunk_pairs_raw` and `launch_unchecked` (enforced in
+/// release builds as well as debug builds).
+pub(crate) fn validate_eval_chunks<F: Real>(
+    chunks: &[QuadChunk<F>],
+    num_cells: usize,
+    per_cell: usize,
+    align: usize,
+    tile: usize,
+    msg: &'static str,
+) -> Result<()> {
+    validate_chunks_impl(chunks, num_cells, per_cell, align, tile, false, msg)
+}
+
+/// Validates user-supplied `FunctionFields` chunks (possibly mutated via `block_mut`) before
+/// `launch_unchecked`, returning [`GridError::LengthMismatch`] on any invalid metadata or length.
+pub(crate) fn validate_values_chunks<F: Real>(
+    chunks: &[QuadChunk<F>],
+    num_cells: usize,
+    per_cell: usize,
+    tile: usize,
+) -> Result<()> {
+    validate_chunks_impl(
+        chunks,
+        num_cells,
+        per_cell,
+        tile,
+        tile,
+        true,
+        "invalid FunctionFields tile width",
+    )
 }
 
 /// Launches `FunctionEval` / `FunctionEvalComplex` (`loops` strategy in T2) over one cell block.

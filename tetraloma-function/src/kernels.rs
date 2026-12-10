@@ -770,6 +770,8 @@ pub(crate) fn accumulate_owned_block_into<G: DeviceGrid>(
 
 /// Accumulates a chunked E-vector back into an L-vector in ascending `(block, cell, slot)` order
 /// per DOF, applying folded `DofMap::signs` when present.
+// Retained for `kernels.rs` adjoint/invariance unit tests and M15.T7a's `FunctionAccumulate`
+// benchmark hook; `integrate_basis` uses `accumulate_owned_block_into` for owned-cell-only assembly.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,

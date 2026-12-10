@@ -5,7 +5,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::{
-    DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
+    DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, VectorPolicy, debug_assert_bindings,
 };
 use tetraloma_dims::{CellType, Dim, TopoDim};
 use tetraloma_geometry::{
@@ -16,7 +16,8 @@ use tetraloma_topology::{GridError, Result};
 
 use crate::dof_transform::{TransformDirection, apply_block_dof_transform};
 use crate::eval::{
-    EvalLayout, EvalMode, effective_map_type, load_flip_bit, load_mat, tab_at, validate_eval_chunks,
+    EvalLayout, EvalMode, effective_map_type, load_flip_bit, load_mat, tab_at,
+    validate_eval_chunks, validate_values_chunks,
 };
 use crate::kernels::accumulate_owned_block_into;
 use crate::policy::{FunctionStrategyFamily, choose_supported};
@@ -27,9 +28,21 @@ use crate::{FunctionFields, FunctionSpace, Op};
 /// - `IdentityValue`, `IdentityGrad`, `CovariantValue`: always need `|det J|`.
 /// - The 5 Piola modes that divide by `det_s J`: in codimension 0 (`td == gd`) need `sign(det J)`;
 ///   on codim-1 surfaces (`td == 2, gd == 3`), `|det J| / det_s J = s_c` comes from `flags`; on
-///   codim-2 curves (`td == 1, gd > 1`), `|det J| / det_s J = +1`.
+///   embedded curves (`td == 1, gd > 1`), `|det J| / det_s J = +1`.
 const fn needs_detj_for_integrate(layout: EvalLayout) -> bool {
     !layout.mode.needs_detj() || layout.tdim == layout.gdim
+}
+
+/// Live vector count estimate for the transpose kernel (accounts for both `v_phys` (`gd` or `3`)
+/// and transformed `v_tilde` (`td`) alongside geometric factor matrices).
+const fn integrate_live_vectors(mode: EvalMode, td: usize, gd: usize) -> usize {
+    match mode {
+        EvalMode::IdentityValue => 3,
+        EvalMode::L2PiolaValue | EvalMode::CovariantCurl2d | EvalMode::ContravariantDiv => 4,
+        EvalMode::IdentityGrad | EvalMode::CovariantValue => td + gd + td * gd + 2,
+        EvalMode::CovariantCurl3d => 3 + 3 + 9 + 3,
+        EvalMode::ContravariantValue => td + gd + td * gd + 3,
+    }
 }
 
 #[cube]
@@ -594,58 +607,6 @@ fn function_integrate_loops_kernel<F: Float, N: Size>(
     );
 }
 
-/// Validates user-supplied `FunctionFields` chunks (possibly mutated via `block_mut`) before any
-/// unsafe kernel launch, returning [`GridError::LengthMismatch`] on invalid metadata or lengths.
-fn validate_values_chunks<F: Real>(
-    chunks: &[QuadChunk<F>],
-    num_cells: usize,
-    per_cell: usize,
-    tile: usize,
-) -> Result<()> {
-    let mut seen = 0usize;
-    for (ci, ch) in chunks.iter().enumerate() {
-        if ch.first_cell != seen {
-            return Err(GridError::LengthMismatch {
-                expected: seen,
-                found: ch.first_cell,
-            });
-        }
-        if !ch.first_cell.is_multiple_of(tile) {
-            return Err(GridError::LengthMismatch {
-                expected: ch.first_cell.next_multiple_of(tile),
-                found: ch.first_cell,
-            });
-        }
-        let is_last = ci + 1 == chunks.len();
-        if !is_last && (ch.num_cells == 0 || !ch.num_cells.is_multiple_of(tile)) {
-            return Err(GridError::LengthMismatch {
-                expected: ch.num_cells.max(1).next_multiple_of(tile),
-                found: ch.num_cells,
-            });
-        }
-        let padded = ch
-            .num_cells
-            .checked_next_multiple_of(tile)
-            .ok_or(GridError::TooLarge)?;
-        let expected = padded.checked_mul(per_cell).ok_or(GridError::TooLarge)?;
-        if ch.data.len() != expected {
-            return Err(GridError::LengthMismatch {
-                expected,
-                found: ch.data.len(),
-            });
-        }
-        fit_u32(expected)?;
-        seen = seen.checked_add(ch.num_cells).ok_or(GridError::TooLarge)?;
-    }
-    if seen != num_cells {
-        return Err(GridError::LengthMismatch {
-            expected: num_cells,
-            found: seen,
-        });
-    }
-    Ok(())
-}
-
 /// Tile-aligned cell ranges covering `0..num_owned`, each lying inside one chunk of `e_chunks`
 /// (which covers `0..num_owned`) and one chunk of every slice in `local_slices` (each covering
 /// `0..num_local >= num_owned`).
@@ -865,7 +826,7 @@ pub(crate) fn integrate_block_loops<F: Real>(
     let bs_u32 = fit_u32(block_size)?;
     let last_cell = fit_u32(num_owned - 1)?;
     let last_tab = fit_u32(w_tab.len() - 1)?;
-    let live = layout.mode.live_vectors(layout.tdim, layout.gdim);
+    let live = integrate_live_vectors(layout.mode, layout.tdim, layout.gdim);
     let flags_buf = if layout.surface_signed() {
         flags.unwrap()
     } else {
@@ -1031,6 +992,30 @@ fn integrate_basis_points<'p, G: DeviceGrid>(
         sets.push(ps);
     }
 
+    let layout = EvalLayout {
+        tdim: td,
+        gdim: gd,
+        tile,
+        parts,
+        mode,
+    };
+    let needs_detj = needs_detj_for_integrate(layout);
+    let any_active_block = cell_blocks
+        .iter()
+        .zip(&sets)
+        .enumerate()
+        .any(|(b, (cb, ps))| {
+            cb.index_map.num_owned() > 0 && !ps.is_empty() && space.dofmap(b).element.dim() > 0
+        });
+    if any_active_block
+        && (mode.needs_jac() || mode.needs_pinv() || needs_detj)
+        && VectorPolicy::for_client(client).quad_tile(size_of::<G::F>()) != tile
+    {
+        return Err(GridError::SpaceMismatch(
+            "geometric factor tile width does not match FunctionFields tile width",
+        ));
+    }
+
     let width = space
         .block_size()
         .checked_mul(parts)
@@ -1042,15 +1027,6 @@ fn integrate_basis_points<'p, G: DeviceGrid>(
         .ok_or(GridError::TooLarge)?;
     fit_u32(l_len)?;
     let mut l_vec = DeviceBuffer::<G::F>::zeros(client, l_len)?;
-
-    let layout = EvalLayout {
-        tdim: td,
-        gdim: gd,
-        tile,
-        parts,
-        mode,
-    };
-    let needs_detj = needs_detj_for_integrate(layout);
 
     for (b, (cb, ps)) in cell_blocks.iter().zip(sets).enumerate() {
         let num_owned = cb.index_map.num_owned();
@@ -1141,10 +1117,12 @@ pub(crate) fn integrate_basis<G: DeviceGrid>(
 
 #[cfg(test)]
 mod tests {
+    use std::f64::consts::PI;
+
     use cubecl::prelude::Client;
     use num_complex::Complex;
     use tetraloma::{
-        Cell2, Cell3, D2, D3, DeviceGrid, GhostMode, Mesh, MeshBuilder, NodeFamily,
+        Cell1, Cell2, Cell3, D1, D2, D3, DeviceGrid, GhostMode, Mesh, MeshBuilder, NodeFamily,
         OrientationRule, PlanarMesh, PointSet, QuadRule, QuadratureType,
     };
     use tetraloma_device::{
@@ -1156,8 +1134,9 @@ mod tests {
     use tetraloma_geometry::{QuadChunk, alloc_chunks, chunk_cells};
     use tetraloma_parallel::{CommDyn, CommExt};
     use tetraloma_testing::{
-        TOL_F32, TOL_F64, ThreadComm, bitwise_device, cube_box, mixed_surface, reference, sphere,
-        square_box, supports, test_client, with_permuted_vertices,
+        TOL_F32, TOL_F64, ThreadComm, bitwise_device, circle, cube_box, interval_box,
+        mixed_surface, reference, sphere, square_box, supports, test_client,
+        with_permuted_vertices,
     };
     use tetraloma_topology::GridError;
 
@@ -1701,6 +1680,114 @@ mod tests {
                 })
             });
             assert_slices_match("multi-chunk surface RT integrate_basis", &multi, &single);
+        }
+
+        // Embedded curves (TD = 1, GD = 2 circle and TD = 1, GD = 3 helix): verify adjoint
+        // identity for Identity (Value, Grad) and L2Piola (Value) in real and complex.
+        {
+            fn check_curve<F, T, GD>(
+                client: &Client,
+                mesh: &Mesh<F, D1, GD>,
+                fam: ElementFamily,
+                cont: Continuity,
+                op: Op,
+                seed: u64,
+                label: &str,
+            ) where
+                F: Real + FieldScalar<Real = F>,
+                T: FieldScalar<Real = F>,
+                D1: EmbeddedIn<GD>,
+                GD: Dim,
+            {
+                let rule = QuadRule::for_grid(mesh, 4).unwrap();
+                let sp = FunctionSpace::new(mesh, fam, cont, &[]).unwrap();
+                let u_host = det_vec::<F>(sp.index_map().num_local() * T::PARTS, seed);
+                let u = GridFunction::<_, T>::from_coefficients(
+                    &sp,
+                    DeviceBuffer::from_host(client, &u_host).unwrap(),
+                )
+                .unwrap();
+                let bu = u.evaluate(&rule, op).unwrap();
+                let comps = bu.components();
+                let mut v = FunctionFields::uninit(mesh, &rule, comps).unwrap();
+                fill_fields_det(&mut v, seed + 41);
+                let btv = sp
+                    .integrate_basis(&rule, &v, op)
+                    .unwrap()
+                    .to_host()
+                    .unwrap();
+                let bu_h = bu.to_host_cell_major(0).unwrap();
+                let v_h = v.to_host_cell_major(0).unwrap();
+                let ps = rule.get(Cell1::Interval).unwrap();
+                let detj = reference::detj(mesh, 0, ps.points()).unwrap();
+                let (nc, nq) = (mesh.cell_blocks()[0].index_map.num_owned(), ps.len());
+                let (mut lhs, mut norm) = (0.0_f64, 0.0_f64);
+                for c in 0..nc {
+                    for q in 0..nq {
+                        let wj = ps.weights()[q] * detj[c * nq + q].abs();
+                        let base = (c * nq + q) * comps;
+                        for k in 0..comps {
+                            let (a, bv) = (bu_h[base + k].widen(), v_h[base + k].widen());
+                            lhs += wj * a * bv;
+                            norm += wj * (a * a + bv * bv);
+                        }
+                    }
+                }
+                let rhs: f64 = u_host
+                    .iter()
+                    .zip(&btv)
+                    .map(|(a, b)| a.widen() * b.widen())
+                    .sum();
+                let tol = tol_for::<F>() * (lhs.abs() + norm + 1.0);
+                assert!(
+                    lhs.abs() + norm > 0.0 && (lhs - rhs).abs() <= tol,
+                    "{label} {fam:?} {op:?} parts={}: lhs={lhs:e} rhs={rhs:e} tol={tol:e}",
+                    T::PARTS
+                );
+            }
+
+            let c2 = build_mesh_with_entities::<F, D1, D2>(circle(4, 2), client);
+            let helix = interval_box(4, 2).mapped(3, |x| {
+                let t = 2.0 * PI * x[0];
+                vec![t.cos(), t.sin(), 0.5 * x[0]]
+            });
+            let c3 = build_mesh_with_entities::<F, D1, D3>(helix, client);
+            let lag = ef(Family::Lagrange, 3, Variant::Nodal(NodeFamily::Gll), None);
+            let l2p = ef(
+                Family::Lagrange,
+                2,
+                Variant::Legendre,
+                Some(MapType::L2Piola),
+            );
+            for (idx, (fam, cont, op)) in [
+                (lag, Continuity::Continuous, Op::Value),
+                (lag, Continuity::Continuous, Op::Grad),
+                (l2p, Continuity::Discontinuous, Op::Value),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                check_curve::<F, F, D2>(client, &c2, fam, cont, op, 1100 + idx as u64, "circle");
+                check_curve::<F, Complex<F>, D2>(
+                    client,
+                    &c2,
+                    fam,
+                    cont,
+                    op,
+                    1200 + idx as u64,
+                    "circle",
+                );
+                check_curve::<F, F, D3>(client, &c3, fam, cont, op, 1300 + idx as u64, "helix");
+                check_curve::<F, Complex<F>, D3>(
+                    client,
+                    &c3,
+                    fam,
+                    cont,
+                    op,
+                    1400 + idx as u64,
+                    "helix",
+                );
+            }
         }
     }
 

@@ -281,7 +281,8 @@ On distributed meshes, `integrate_basis` is collective and integrates **owned ce
 (`0..cell_block.index_map.num_owned()`), then applies any dense face transpose $M_c^\top$,
 accumulates cell contributions in a fixed `(block, cell, slot)` order, reverse-scatters ghost DOF
 contributions to their owning ranks (`ReverseOp::Add`), and zeroes all ghost entries with `+0.0`.
-Ghost cells are therefore never double-counted and their entries in `values` are never read.
+Ghost cells are therefore never double-counted and their entries in `values` never contribute to
+the result.
 
 ```rust
 use tetraloma::prelude::*;
@@ -309,14 +310,18 @@ let p1 = ElementFamily {
 let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
 let rule = QuadRule::for_grid(&mesh, 2)?;
 
-// 1. Load vector for f(x) = 1: partition of unity means Σ_i b_i equals the mesh measure.
+// 1. Load vector for f(x) = 1: sum owned DOFs and reduce across the communicator.
+//    Because P1 Lagrange forms a partition of unity, the global sum equals the mesh measure.
 let mut ones = FunctionFields::uninit(&mesh, &rule, 1)?;
 for chunk in ones.block_mut(0) {
     chunk.data.write_host(&vec![1.0f64; chunk.data.len()])?;
 }
 let load = space.integrate_basis(&rule, &ones, Op::Value)?.to_host()?;
-let total: f64 = load.iter().sum();
-assert!((total - mesh.measure(2)?).abs() < 1e-12);
+let owned = space.index_map().num_owned();
+assert!(load[owned..].iter().all(|&v| v == 0.0));
+let local_total: f64 = load[..owned].iter().sum();
+let global_total = mesh.comm().sum(local_total);
+assert!((global_total - mesh.measure(2)?).abs() < 1e-12);
 
 // 2. Adjoint identity ⟨∇u, v⟩ = ⟨u, (∇)ᵀ v⟩ with Op::Grad (2 components per point).
 let u_coeffs = [1.0, -0.5, 2.0, 0.75];
