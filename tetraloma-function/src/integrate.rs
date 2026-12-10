@@ -1600,8 +1600,8 @@ mod tests {
             }
         }
 
-        // Multi-chunk stress test: differing chunk boundaries across values, J, flags and E-vector
-        // on a flipped curved 3D surface (RT Value, complex).
+        // Multi-chunk stress test: differing chunk boundaries between values/J and E-vector on a
+        // flipped curved 3D surface (RT Value, complex).
         {
             let mut surf = build_mesh_with_entities::<F, D2, D3>(
                 mixed_surface(3, 2).with_flipped_cells(13, 0.5),
@@ -2027,6 +2027,7 @@ mod tests {
         detj_chunks: Option<&[QuadChunk<F>]>,
         flags: Option<&DeviceBuffer<u32>>,
         sizes: &[usize],
+        min_e_chunks: usize,
         label: &str,
     ) {
         let kind = if layout.parts == 1 {
@@ -2041,6 +2042,11 @@ mod tests {
                 let per_chunk = chunk_cells::<F>(client, e_per_cell, VECTOR_PAD).unwrap();
                 alloc_chunks::<F>(client, num_cells, e_per_cell, VECTOR_PAD, per_chunk).unwrap()
             };
+            assert!(
+                e_chunks.len() >= min_e_chunks,
+                "{label}: expected >= {min_e_chunks} E-vector chunks, got {}",
+                e_chunks.len()
+            );
             run_eval_at_size(kind, n, num_cells > 0, || {
                 integrate_block_loops(
                     client,
@@ -2369,6 +2375,7 @@ mod tests {
                     Some(&det_chunks),
                     None,
                     &sizes,
+                    1,
                     &format!("p1 Value 1e6+3 parts={parts}"),
                 );
                 let v2 = make_synth_chunks(count, 2 * parts, tile, 0x200 + parts);
@@ -2393,6 +2400,7 @@ mod tests {
                     Some(&det_chunks),
                     None,
                     &sizes,
+                    1,
                     &format!("p2 Grad 1e6+3 parts={parts}"),
                 );
             }
@@ -2436,6 +2444,7 @@ mod tests {
                         Some(&det3),
                         None,
                         &sizes,
+                        3,
                         &format!("p3 Curl 16k+3 parts={parts}"),
                     );
                 });
