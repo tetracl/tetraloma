@@ -292,6 +292,7 @@ fn build_audit_suite() -> AuditSuite {
             if name == "m7_mixed_weighted" && level == 1 {
                 mixed_l1_fixture = format_a10_fixture(&host);
             }
+            let validate_err = host.graph.validate().err().map(|e| e.to_string());
             let mut cut_mismatches = Vec::new();
             for trial in 0..16 {
                 let k = 2 + (trial % 15);
@@ -304,7 +305,11 @@ fn build_audit_suite() -> AuditSuite {
                     coarse.graph.quality(&cp, k).unwrap(),
                     prev_graph.quality(&proj, k).unwrap(),
                 );
-                let host_cut = host.graph.edge_cut(&cp_host).unwrap();
+                let host_cut = if validate_err.is_none() {
+                    host.graph.edge_cut(&cp_host).unwrap()
+                } else {
+                    cq.edge_cut
+                };
                 if cq.edge_cut != fq.edge_cut || cq.edge_cut != host_cut {
                     cut_mismatches.push((trial, cq.edge_cut, fq.edge_cut, host_cut));
                 }
@@ -314,7 +319,7 @@ fn build_audit_suite() -> AuditSuite {
                 total_vwgt,
                 max_vwgt,
                 max_allowed_vwgt,
-                validate_err: host.graph.validate().err().map(|e| e.to_string()),
+                validate_err,
                 has_duplicate_edges: has_duplicate_neighbours(&host.graph),
                 cut_mismatches,
             });
@@ -375,6 +380,7 @@ fn coarsening_conserves_total_vertex_weight() {
 #[ignore = "pending M20.T6"]
 fn coarsening_conserves_random_partition_edge_cuts() {
     for g in &audit_suite().graphs {
+        assert!(!g.levels.is_empty(), "{}: no coarse levels", g.name);
         for l in &g.levels {
             assert!(
                 l.cut_mismatches.is_empty(),
@@ -392,6 +398,7 @@ fn coarsening_conserves_random_partition_edge_cuts() {
 #[ignore = "pending M20.T6"]
 fn coarse_graphs_are_symmetric_simple_and_loopless() {
     for g in &audit_suite().graphs {
+        assert!(!g.levels.is_empty(), "{}: no coarse levels", g.name);
         for l in &g.levels {
             assert!(
                 l.validate_err.is_none(),
@@ -414,6 +421,7 @@ fn coarse_graphs_are_symmetric_simple_and_loopless() {
 #[ignore = "pending M20.T6"]
 fn coarse_vertex_weights_respect_cap() {
     for g in &audit_suite().graphs {
+        assert!(!g.levels.is_empty(), "{}: no coarse levels", g.name);
         for l in &g.levels {
             assert!(
                 l.max_vwgt <= l.max_allowed_vwgt,

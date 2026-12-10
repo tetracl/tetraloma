@@ -77,19 +77,20 @@ fn recorded_launch_plans_are_scalar_or_primitives() {
     let parts_host: Vec<u32> = (0..grid.num_vertices() as u32).map(|v| v % 4).collect();
     let parts = DeviceBuffer::from_host(&client, &parts_host).unwrap();
 
-    let (star_reduced, plans) = record_plans(|| {
+    let (star_two_hop_ok, plans) = record_plans(|| {
         let dg_grid = DeviceGraph::from_graph(&client, &grid).unwrap();
         let _ = dg_grid.quality(&parts, 4).unwrap();
         let _ = coarsen_level(&dg_grid, 8, 0, 0).unwrap();
         let _ = coarsen_hierarchy(&dg_grid, 2, 0).unwrap();
         let dg_star = DeviceGraph::from_graph(&client, &star).unwrap();
         let star_l1 = coarsen_level(&dg_star, 8, 0, 0).unwrap();
-        star_l1.graph.index_map().num_owned() < dg_star.index_map().num_owned()
+        // Heavy-edge alone leaves 2048 of 2049 vertices; two-hop reduces to 1025 (<= 0.55x).
+        star_l1.graph.index_map().num_owned() * 100 <= dg_star.index_map().num_owned() * 55
     });
 
     assert!(
-        star_reduced,
-        "two-hop matching on star did not pair vertices"
+        star_two_hop_ok,
+        "two-hop matching on star did not reduce vertices to <= 0.55x"
     );
 
     assert!(plans.iter().any(|(k, _)| *k == KernelKind::Scalar));
