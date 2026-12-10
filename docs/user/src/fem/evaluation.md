@@ -256,3 +256,100 @@ for (q, (&r, &i)) in val_re.iter().zip(&val_im).enumerate() {
 }
 # Ok(()) }
 ```
+
+## Integrating against the basis
+
+[`FunctionSpace`](../api/tetraloma/struct.FunctionSpace.html)`::integrate_basis`
+performs the algebraic transpose of evaluation: given quadrature-point values $v$ in a
+[`FunctionFields`](../api/tetraloma/struct.FunctionFields.html) and an
+[`Op`](../api/tetraloma/enum.Op.html), it assembles the device L-vector
+
+$$b_i = \sum_K \sum_q w_q \, |\det J(\xi_q)| \, v(x_q) \cdot \operatorname{op}(\varphi_i)(x_q)$$
+
+for every degree of freedom $i$ in the space, satisfying the discrete adjoint identity
+$\langle B u, v \rangle_{w |\det J|} = \langle u, B^\top v \rangle$ for every map type, operator,
+block shape and scalar precision (including flipped cells and oriented 3D surfaces, where Piola
+push-forwards use $\det_s J$ while the quadrature measure stays positive $|\det J|$).
+
+Real or complex arithmetic is inferred automatically from `values.components()`: passing
+`block_size * op_val_size` components produces a real L-vector (`PARTS = 1`), passing twice that
+produces an interleaved complex L-vector (`PARTS = 2`), and any other component count returns
+`GridError::LengthMismatch`. The quadrature rule must carry weights (`PointSet::weights()`), and
+every chunk of `values` is validated before kernels launch.
+
+On distributed meshes, `integrate_basis` is collective and integrates **owned cells only**
+(`0..cell_block.index_map.num_owned()`), then applies any dense face transpose $M_c^\top$,
+accumulates cell contributions in a fixed `(block, cell, slot)` order, reverse-scatters ghost DOF
+contributions to their owning ranks (`ReverseOp::Add`), and zeroes all ghost entries with `+0.0`.
+Ghost cells are therefore never double-counted and their entries in `values` never contribute to
+the result.
+
+```rust
+use tetraloma::prelude::*;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let client = cubecl::Device::cpu()?.client();
+
+// A 1×1 unit square split into two linear triangles.
+let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+let tri = CoordinateElement::<D2> {
+    cell: Cell2::Triangle,
+    degree: 1,
+    family: NodeFamily::Equispaced,
+};
+let mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
+    .nodes(&coords, None)
+    .cell_block(tri, &[0, 1, 2, 3, 2, 1], None)
+    .build()?;
+
+let p1 = ElementFamily {
+    family: Family::Lagrange,
+    degree: 1,
+    variant: Variant::Nodal(NodeFamily::Equispaced),
+    map: None,
+};
+let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+let rule = QuadRule::for_grid(&mesh, 2)?;
+
+// 1. Load vector for f(x) = 1: sum owned DOFs and reduce across the communicator.
+//    Because P1 Lagrange forms a partition of unity, the global sum equals the mesh measure.
+let mut ones = FunctionFields::uninit(&mesh, &rule, 1)?;
+for chunk in ones.block_mut(0) {
+    chunk.data.write_host(&vec![1.0f64; chunk.data.len()])?;
+}
+let load = space.integrate_basis(&rule, &ones, Op::Value)?.to_host()?;
+let owned = space.index_map().num_owned();
+assert!(load[owned..].iter().all(|&v| v == 0.0));
+let local_total: f64 = load[..owned].iter().sum();
+let global_total = mesh.comm().sum(local_total);
+assert!((global_total - mesh.measure(2)?).abs() < 1e-12);
+
+// 2. Adjoint identity ⟨∇u, v⟩ = ⟨u, (∇)ᵀ v⟩ with Op::Grad (2 components per point).
+let u_coeffs = [1.0, -0.5, 2.0, 0.75];
+let u = GridFunction::<_, f64>::from_coefficients(
+    &space,
+    DeviceBuffer::from_host(&client, &u_coeffs)?,
+)?;
+let grad_u = u.evaluate(&rule, Op::Grad)?.to_host_cell_major(0)?;
+let mut v = FunctionFields::uninit(&mesh, &rule, 2)?;
+for chunk in v.block_mut(0) {
+    chunk.data.write_host(&vec![0.5f64; chunk.data.len()])?;
+}
+let v_host = v.to_host_cell_major(0)?;
+let btv = space.integrate_basis(&rule, &v, Op::Grad)?.to_host()?;
+
+let ps = rule.get(Cell2::Triangle)?;
+let detj = mesh.detj(&rule)?.blocks[0].to_host_cell_major()?;
+let nq = ps.len();
+let mut lhs = 0.0;
+for c in 0..2 {
+    for q in 0..nq {
+        let wj = ps.weights()[q] * detj[c * nq + q].abs();
+        for g in 0..2 {
+            lhs += wj * grad_u[(c * nq + q) * 2 + g] * v_host[(c * nq + q) * 2 + g];
+        }
+    }
+}
+let rhs: f64 = u_coeffs.iter().zip(&btv).map(|(&a, &b)| a * b).sum();
+assert!((lhs - rhs).abs() < 1e-12);
+# Ok(()) }
+```

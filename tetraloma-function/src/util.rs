@@ -1,8 +1,91 @@
-//! Shared crate-internal validation and scalar launch helpers for `tetraloma-function`.
+//! Shared crate-internal validation, halo-reduction and scalar launch helpers for
+//! `tetraloma-function`.
 
-use cubecl::prelude::Client;
-use tetraloma_device::{DeviceStrided, KernelKind, LaunchPlan};
+use std::any::Any;
+
+use cubecl::prelude::*;
+use tetraloma_device::{
+    DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, Real, debug_assert_bindings,
+};
+use tetraloma_parallel::{ReverseOp, Scatterer};
 use tetraloma_topology::{GridError, Result};
+
+/// Zeroes `values[start .. start + count]` on the device with `+0.0`.
+#[cube(launch_unchecked)]
+fn zero_tail_kernel<F: Float>(values: &mut [F], start: u32, count: u32, items_per_unit: u32) {
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    let start_u = start as usize;
+    let count_u = count as usize;
+    let zero = F::from_int(0);
+    for k in 0..items_per_unit as usize {
+        let i = first + k;
+        if i < count_u {
+            values[start_u + i] = zero;
+        }
+    }
+}
+
+/// Dispatches `Scatterer::reverse(..., ReverseOp::Add)` over sealed `Real` (`f32`/`f64`).
+pub(crate) fn reverse_add<F: Real>(
+    scatterer: &Scatterer,
+    values: &mut DeviceBuffer<F>,
+) -> Result<()> {
+    let any: &mut dyn Any = values;
+    if let Some(buf) = any.downcast_mut::<DeviceBuffer<f32>>() {
+        scatterer.reverse(buf, ReverseOp::Add)?;
+    } else if let Some(buf) = any.downcast_mut::<DeviceBuffer<f64>>() {
+        scatterer.reverse(buf, ReverseOp::Add)?;
+    } else {
+        return Err(GridError::UnsupportedPrecision {
+            scalar: std::any::type_name::<F>(),
+            device: values.client().name(),
+        });
+    }
+    Ok(())
+}
+
+/// Zeroes the ghost tail (`num_owned * width .. (num_owned + num_ghosts) * width`) of `values`
+/// on the device with `+0.0`.
+pub(crate) fn zero_ghosts<F: Real>(
+    values: &mut DeviceBuffer<F>,
+    num_owned: usize,
+    num_ghosts: usize,
+    width: usize,
+) -> Result<()> {
+    if num_ghosts == 0 {
+        return Ok(());
+    }
+    let start = num_owned.checked_mul(width).ok_or(GridError::TooLarge)?;
+    let count = num_ghosts.checked_mul(width).ok_or(GridError::TooLarge)?;
+    let end = start.checked_add(count).ok_or(GridError::TooLarge)?;
+    fit_u32(end)?;
+    if end != values.len() {
+        return Err(GridError::LengthMismatch {
+            expected: end,
+            found: values.len(),
+        });
+    }
+    let start_u32 = fit_u32(start)?;
+    let count_u32 = fit_u32(count)?;
+    let client = values.client();
+    let plan = scalar_plan(client, count, size_of::<F>())?;
+    debug_assert_bindings(client, 1);
+    // SAFETY: `start + count == end == values.len() <= u32::MAX` and `values` is padded to
+    // `VECTOR_PAD`; the kernel writes only `values[start + i]` for `i < count`, and `plan` is a
+    // scalar launch over `count`.
+    unsafe {
+        zero_tail_kernel::launch_unchecked::<F>(
+            client,
+            plan.cube_count,
+            plan.cube_dim,
+            values.arg(),
+            start_u32,
+            count_u32,
+            plan.items_per_unit,
+        );
+    }
+    Ok(())
+}
 
 /// Converts `n` to `u32`, returning `GridError::TooLarge` on overflow.
 pub(crate) fn fit_u32(n: usize) -> Result<u32> {

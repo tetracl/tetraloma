@@ -99,18 +99,27 @@ fn check_adjoint<F, T, TD, GD>(
         btv_n2 += bi * bi;
     }
     let scale = lhs.abs() + bu_n2.sqrt() * v_n2.sqrt() + u_n2.sqrt() * btv_n2.sqrt();
-    assert!(
-        scale > 0.0 && (lhs - rhs).abs() <= max_tol * scale,
-        "A8 {fam:?} {cont:?} {bshape:?} {op:?} parts={}: lhs={lhs:e} rhs={rhs:e} scale={scale:e} tol={max_tol:e}",
-        T::PARTS
-    );
+    if fam.degree == 0 && op == Op::Grad {
+        // Constant DG0 basis functions have identically zero gradient: B = 0 and Bᵀ = 0.
+        assert_eq!(
+            (lhs, rhs, bu_n2, btv_n2),
+            (0.0, 0.0, 0.0, 0.0),
+            "A8 {fam:?} {cont:?} {bshape:?} {op:?} parts={}: DG0 Grad must vanish identically",
+            T::PARTS
+        );
+    } else {
+        assert!(
+            scale > 0.0 && (lhs - rhs).abs() <= max_tol * scale,
+            "A8 {fam:?} {cont:?} {bshape:?} {op:?} parts={}: lhs={lhs:e} rhs={rhs:e} scale={scale:e} tol={max_tol:e}",
+            T::PARTS
+        );
+    }
 }
 
 /// M15 A8: `evaluate` and `integrate_basis` satisfy `⟨Bu, v⟩ = ⟨u, Bᵀv⟩` to section 16 tolerances
 /// across all families (`p <= 6`, pyramids `p <= 3`), real and complex, `block_shape` `&[]`/`&[3]`,
 /// on affine, curved and oriented surface meshes.
 #[test]
-#[ignore = "pending M15.T4"]
 fn evaluate_and_integrate_basis_adjoint_identity() {
     fn run<F: Real + FieldScalar<Real = F>>(client: &Client)
     where
@@ -370,7 +379,6 @@ where
 /// nodal `Lagrange_p` equals `mesh.measure` to `10^-12` in `f64` (`10^-5` in `f32`) for `p = 1..=4`,
 /// on serial and `ThreadComm` 1–4 rank meshes.
 #[test]
-#[ignore = "pending M15.T4"]
 fn integrate_basis_of_one_equals_measure() {
     fn run<F: Real + FieldScalar<Real = F>>(client: &Client) {
         let m1 = build_with_entities::<F, D1, D1>(interval_box(3, 2).perturbed(0.05), client);

@@ -1,32 +1,14 @@
 // Design: section 29, Listing F2; ADR-0071, ADR-0074, ADR-0085.
 //! Device-resident grid functions and real/complex halo exchanges.
 
-use std::any::Any;
 use std::marker::PhantomData;
 
-use cubecl::prelude::*;
-use tetraloma_device::{DeviceBuffer, FieldScalar, Real, debug_assert_bindings};
+use tetraloma_device::{DeviceBuffer, FieldScalar};
 use tetraloma_geometry::{CellPoints, DeviceGrid, FacetQuadRule, QuadRule};
-use tetraloma_parallel::{ReverseOp, Scatterer};
 use tetraloma_topology::{GridError, Result};
 
-use crate::util::{check_parts, fit_u32, scalar_plan};
+use crate::util::{check_parts, fit_u32, reverse_add, zero_ghosts};
 use crate::{FunctionFields, FunctionSpace, Op};
-
-/// Zeroes `values[start .. start + count]` on the device with `+0.0`.
-#[cube(launch_unchecked)]
-fn zero_tail_kernel<F: Float>(values: &mut [F], start: u32, count: u32, items_per_unit: u32) {
-    let first = ABSOLUTE_POS * items_per_unit as usize;
-    let start_u = start as usize;
-    let count_u = count as usize;
-    let zero = F::from_int(0);
-    for k in 0..items_per_unit as usize {
-        let i = first + k;
-        if i < count_u {
-            values[start_u + i] = zero;
-        }
-    }
-}
 
 fn expected_len<G: DeviceGrid, T: FieldScalar<Real = G::F>>(
     space: &FunctionSpace<'_, G>,
@@ -43,62 +25,6 @@ fn expected_len<G: DeviceGrid, T: FieldScalar<Real = G::F>>(
         .ok_or(GridError::TooLarge)?;
     fit_u32(len)?;
     Ok(len)
-}
-
-fn reverse_add<F: Real>(scatterer: &Scatterer, values: &mut DeviceBuffer<F>) -> Result<()> {
-    let any: &mut dyn Any = values;
-    if let Some(buf) = any.downcast_mut::<DeviceBuffer<f32>>() {
-        scatterer.reverse(buf, ReverseOp::Add)?;
-    } else if let Some(buf) = any.downcast_mut::<DeviceBuffer<f64>>() {
-        scatterer.reverse(buf, ReverseOp::Add)?;
-    } else {
-        return Err(GridError::UnsupportedPrecision {
-            scalar: std::any::type_name::<F>(),
-            device: values.client().name(),
-        });
-    }
-    Ok(())
-}
-
-fn zero_ghosts<F: Real>(
-    values: &mut DeviceBuffer<F>,
-    num_owned: usize,
-    num_ghosts: usize,
-    width: usize,
-) -> Result<()> {
-    if num_ghosts == 0 {
-        return Ok(());
-    }
-    let start = num_owned.checked_mul(width).ok_or(GridError::TooLarge)?;
-    let count = num_ghosts.checked_mul(width).ok_or(GridError::TooLarge)?;
-    let end = start.checked_add(count).ok_or(GridError::TooLarge)?;
-    fit_u32(end)?;
-    if end != values.len() {
-        return Err(GridError::LengthMismatch {
-            expected: end,
-            found: values.len(),
-        });
-    }
-    let start_u32 = fit_u32(start)?;
-    let count_u32 = fit_u32(count)?;
-    let client = values.client();
-    let plan = scalar_plan(client, count, size_of::<F>())?;
-    debug_assert_bindings(client, 1);
-    // SAFETY: `start + count == end == values.len() <= u32::MAX` and `values` is padded to
-    // `VECTOR_PAD`; the kernel writes only `values[start + i]` for `i < count`, and `plan` is a
-    // scalar launch over `count`.
-    unsafe {
-        zero_tail_kernel::launch_unchecked::<F>(
-            client,
-            plan.cube_count,
-            plan.cube_dim,
-            values.arg(),
-            start_u32,
-            count_u32,
-            plan.items_per_unit,
-        );
-    }
-    Ok(())
 }
 
 // Design: section 29, Listing F2; ADR-0071, ADR-0074, ADR-0085.
@@ -308,10 +234,10 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     /// Forward halo exchange (owner → ghosts): overwrites every ghost DOF's entries with the
     /// owning rank's values while leaving owned entries unchanged.
     ///
-    /// Collective over the mesh's communicator. Reuses a cached [`Scatterer`] on the space with
-    /// scatter block size `block_size() * T::PARTS`, so complex functions exchange real and
-    /// imaginary parts identically to two real functions. See [Grid functions and halo exchange]
-    /// and [Forward].
+    /// Collective over the mesh's communicator. Reuses a cached
+    /// [`Scatterer`](tetraloma_parallel::Scatterer) on the space with scatter block size
+    /// `block_size() * T::PARTS`, so complex functions exchange real and imaginary parts
+    /// identically to two real functions. See [Grid functions and halo exchange] and [Forward].
     ///
     /// # Errors
     ///
@@ -344,8 +270,8 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     }
 
     // Design: section 29, Listing F2.
-    /// Reverse halo exchange (ghosts → owner, [`ReverseOp::Add`]) followed by zeroing all ghost
-    /// entries on the device with `+0.0`.
+    /// Reverse halo exchange (ghosts → owner, [`ReverseOp::Add`](tetraloma_parallel::ReverseOp::Add))
+    /// followed by zeroing all ghost entries on the device with `+0.0`.
     ///
     /// Collective over the mesh's communicator. Contributions are summed deterministically in
     /// ascending neighbouring-rank and receive order, and complex real/imaginary parts are summed

@@ -42,6 +42,7 @@ mod eval;
 mod family;
 mod fields;
 mod function;
+mod integrate;
 mod kernels;
 mod numbering;
 mod policy;

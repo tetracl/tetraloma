@@ -560,9 +560,219 @@ pub(crate) fn gather_to_evector<G: DeviceGrid>(
     Ok(FunctionEVector { blocks })
 }
 
+/// Validates transposed block shape and that `chunks` contiguously cover `0..target_cells`.
+fn validate_accumulate_block<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    b: usize,
+    chunks: &[QuadChunk<G::F>],
+    width: usize,
+    target_cells: usize,
+) -> Result<()> {
+    let cb = &space.grid().cell_blocks()[b];
+    let num_local_cells = cb.index_map.num_local();
+    let num_local_dofs = space.index_map().num_local();
+    let offsets_len = num_local_dofs.checked_add(1).ok_or(GridError::TooLarge)?;
+    let dim = space.dofmap(b).element.dim();
+    let tb = space.transposed(b);
+    let num_entries = num_local_cells
+        .checked_mul(dim)
+        .ok_or(GridError::TooLarge)?;
+    if tb.offsets.len() != offsets_len
+        || tb.cells.len() != num_entries
+        || tb.slots.len() != num_entries
+    {
+        return Err(GridError::SpaceMismatch("transposed block shape mismatch"));
+    }
+    let per_cell = dim.checked_mul(width).ok_or(GridError::TooLarge)?;
+    if target_cells == 0 || dim == 0 {
+        if chunks.iter().any(|ch| ch.num_cells != 0) {
+            return Err(GridError::SpaceMismatch(
+                "non-empty E-vector chunk for empty cell block",
+            ));
+        }
+        return Ok(());
+    }
+    let mut next_cell = 0usize;
+    for ch in chunks {
+        if ch.first_cell != next_cell {
+            return Err(GridError::SpaceMismatch(
+                "E-vector chunks must cover cells contiguously in ascending order",
+            ));
+        }
+        let padded = ch
+            .num_cells
+            .checked_next_multiple_of(VECTOR_PAD)
+            .ok_or(GridError::TooLarge)?;
+        let want_len = padded.checked_mul(per_cell).ok_or(GridError::TooLarge)?;
+        if ch.data.len() != want_len {
+            return Err(GridError::SpaceMismatch(
+                "E-vector chunk buffer length does not match cell count and width",
+            ));
+        }
+        fit_u32(want_len)?;
+        next_cell = next_cell
+            .checked_add(ch.num_cells)
+            .ok_or(GridError::TooLarge)?;
+    }
+    if next_cell != target_cells {
+        return Err(GridError::SpaceMismatch(
+            "E-vector chunks do not cover every cell of the block",
+        ));
+    }
+    Ok(())
+}
+
+/// Launches `FunctionAccumulate` for validated `chunks` of block `b`, accumulating into `l_vec`.
+fn launch_accumulate_block<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    b: usize,
+    chunks: &[QuadChunk<G::F>],
+    width: usize,
+    target_cells: usize,
+    l_vec: &mut DeviceBuffer<G::F>,
+) -> Result<()> {
+    let client = space.grid().client();
+    let num_local_dofs = space.index_map().num_local();
+    let cb = &space.grid().cell_blocks()[b];
+    let num_local_cells = cb.index_map.num_local();
+    let dim = space.dofmap(b).element.dim();
+    if num_local_dofs == 0 || target_cells == 0 || dim == 0 {
+        return Ok(());
+    }
+    let tb = space.transposed(b);
+    let num_entries = num_local_cells
+        .checked_mul(dim)
+        .ok_or(GridError::TooLarge)?;
+    let last_entry = fit_u32(num_entries - 1)?;
+    let dim_u32 = fit_u32(dim)?;
+    let num_local_dofs_u32 = fit_u32(num_local_dofs)?;
+    let width_u32 = fit_u32(width)?;
+    for ch in chunks {
+        if ch.num_cells == 0 {
+            continue;
+        }
+        let first_cell = fit_u32(ch.first_cell)?;
+        let end_cell = fit_u32(
+            ch.first_cell
+                .checked_add(ch.num_cells)
+                .ok_or(GridError::TooLarge)?,
+        )?;
+        let chunk_padded = fit_u32(
+            ch.num_cells
+                .checked_next_multiple_of(VECTOR_PAD)
+                .ok_or(GridError::TooLarge)?,
+        )?;
+        let multi_chunk = ch.first_cell != 0 || ch.num_cells != num_local_cells;
+        let plan = LaunchPlan::elementwise(
+            client,
+            KernelKind::FunctionAccumulate,
+            num_local_dofs,
+            size_of::<G::F>(),
+            VECTOR_PAD,
+            2,
+        )?;
+        let n = plan.vector_size;
+        debug_assert_bindings(client, 5);
+        if width == 1 {
+            // SAFETY: `l_vec` holds `pad_len(num_local_dofs)` elements (`num_vectors =
+            // pad_len / n`), `offsets` holds `num_local_dofs + 1` u32s (`d <= num_local_dofs
+            // - 1`), `cells` and `slots` hold `num_entries >= 1` u32s (`idx <= last_entry`),
+            // and `ch.data` holds `dim * chunk_padded` elements (`k < dim`, `clamped_c <
+            // ch.num_cells <= chunk_padded`).
+            unsafe {
+                function_accumulate_scalar_width_kernel::launch_unchecked::<G::F>(
+                    client,
+                    plan.cube_count,
+                    plan.cube_dim,
+                    n,
+                    ch.data.arg(),
+                    tb.offsets.arg(),
+                    tb.cells.arg(),
+                    tb.slots.arg(),
+                    l_vec.vector_arg(n),
+                    first_cell,
+                    end_cell,
+                    chunk_padded,
+                    dim_u32,
+                    num_local_dofs_u32,
+                    last_entry,
+                    plan.num_vectors,
+                    plan.items_per_unit,
+                    multi_chunk,
+                );
+            }
+        } else {
+            // SAFETY: as above, with `ch.data` holding `dim * width * chunk_padded` elements
+            // (`(k * width + w) * chunk_padded + clamped_c < ch.data.len()`) and `l_vec`
+            // holding `num_local_dofs * width` elements (loads clamp `d <= last_dof`; stores
+            // guard `raw_d < num_local_dofs`).
+            unsafe {
+                function_accumulate_strided_kernel::launch_unchecked::<G::F>(
+                    client,
+                    plan.cube_count,
+                    plan.cube_dim,
+                    n,
+                    ch.data.arg(),
+                    tb.offsets.arg(),
+                    tb.cells.arg(),
+                    tb.slots.arg(),
+                    l_vec.arg(),
+                    first_cell,
+                    end_cell,
+                    chunk_padded,
+                    dim_u32,
+                    width_u32,
+                    num_local_dofs_u32,
+                    last_entry,
+                    plan.num_vectors,
+                    plan.items_per_unit,
+                    multi_chunk,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Accumulates owned-cell (`0..num_owned`) E-vector chunks for block `b` into an existing
+/// L-vector `l_vec` in ascending `(cell, slot)` order per DOF, applying folded `DofMap::signs`.
+pub(crate) fn accumulate_owned_block_into<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    b: usize,
+    chunks: &[QuadChunk<G::F>],
+    parts: usize,
+    l_vec: &mut DeviceBuffer<G::F>,
+) -> Result<()> {
+    check_parts(parts)?;
+    let cell_blocks = space.grid().cell_blocks();
+    if b >= cell_blocks.len() {
+        return Err(GridError::SpaceMismatch("cell block index out of range"));
+    }
+    let num_local_dofs = space.index_map().num_local();
+    let width = space
+        .block_size()
+        .checked_mul(parts)
+        .ok_or(GridError::TooLarge)?;
+    let l_len = num_local_dofs
+        .checked_mul(width)
+        .ok_or(GridError::TooLarge)?;
+    fit_u32(l_len)?;
+    if l_vec.len() != l_len {
+        return Err(GridError::LengthMismatch {
+            expected: l_len,
+            found: l_vec.len(),
+        });
+    }
+    let num_owned = cell_blocks[b].index_map.num_owned();
+    validate_accumulate_block(space, b, chunks, width, num_owned)?;
+    launch_accumulate_block(space, b, chunks, width, num_owned, l_vec)
+}
+
 /// Accumulates a chunked E-vector back into an L-vector in ascending `(block, cell, slot)` order
 /// per DOF, applying folded `DofMap::signs` when present.
-#[allow(dead_code)] // called by basis integration in M15
+// Retained for `kernels.rs` adjoint/invariance unit tests and M15.T7a's `FunctionAccumulate`
+// benchmark hook; `integrate_basis` uses `accumulate_owned_block_into` for owned-cell-only assembly.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     e_vec: &FunctionEVector<G::F>,
@@ -585,159 +795,22 @@ pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
         .checked_mul(width)
         .ok_or(GridError::TooLarge)?;
     fit_u32(l_len)?;
-    let num_local_dofs_u32 = fit_u32(num_local_dofs)?;
-    let width_u32 = fit_u32(width)?;
-    let offsets_len = num_local_dofs.checked_add(1).ok_or(GridError::TooLarge)?;
 
     // Validate all blocks and chunks before allocating or launching.
     for (b, (cb, chunks)) in cell_blocks.iter().zip(&e_vec.blocks).enumerate() {
-        let num_cells = cb.index_map.num_local();
-        let dim = space.dofmap(b).element.dim();
-        let tb = space.transposed(b);
-        let num_entries = num_cells.checked_mul(dim).ok_or(GridError::TooLarge)?;
-        if tb.offsets.len() != offsets_len
-            || tb.cells.len() != num_entries
-            || tb.slots.len() != num_entries
-        {
-            return Err(GridError::SpaceMismatch("transposed block shape mismatch"));
-        }
-        let per_cell = dim.checked_mul(width).ok_or(GridError::TooLarge)?;
-        if num_cells == 0 || dim == 0 {
-            if chunks.iter().any(|ch| ch.num_cells != 0) {
-                return Err(GridError::SpaceMismatch(
-                    "non-empty E-vector chunk for empty cell block",
-                ));
-            }
-            continue;
-        }
-        let mut next_cell = 0usize;
-        for ch in chunks {
-            if ch.first_cell != next_cell {
-                return Err(GridError::SpaceMismatch(
-                    "E-vector chunks must cover cells contiguously in ascending order",
-                ));
-            }
-            let padded = ch
-                .num_cells
-                .checked_next_multiple_of(VECTOR_PAD)
-                .ok_or(GridError::TooLarge)?;
-            let want_len = padded.checked_mul(per_cell).ok_or(GridError::TooLarge)?;
-            if ch.data.len() != want_len {
-                return Err(GridError::SpaceMismatch(
-                    "E-vector chunk buffer length does not match cell count and width",
-                ));
-            }
-            fit_u32(want_len)?;
-            next_cell = next_cell
-                .checked_add(ch.num_cells)
-                .ok_or(GridError::TooLarge)?;
-        }
-        if next_cell != num_cells {
-            return Err(GridError::SpaceMismatch(
-                "E-vector chunks do not cover every cell of the block",
-            ));
-        }
+        validate_accumulate_block(space, b, chunks, width, cb.index_map.num_local())?;
     }
 
-    let l_vec = DeviceBuffer::<G::F>::zeros(client, l_len)?;
-    if num_local_dofs == 0 {
-        return Ok(l_vec);
-    }
-
+    let mut l_vec = DeviceBuffer::<G::F>::zeros(client, l_len)?;
     for (b, (cb, chunks)) in cell_blocks.iter().zip(&e_vec.blocks).enumerate() {
-        let num_cells = cb.index_map.num_local();
-        let dim = space.dofmap(b).element.dim();
-        if num_cells == 0 || dim == 0 {
-            continue;
-        }
-        let tb = space.transposed(b);
-        let num_entries = num_cells.checked_mul(dim).ok_or(GridError::TooLarge)?;
-        let last_entry = fit_u32(num_entries - 1)?;
-        let dim_u32 = fit_u32(dim)?;
-        for ch in chunks {
-            if ch.num_cells == 0 {
-                continue;
-            }
-            let first_cell = fit_u32(ch.first_cell)?;
-            let end_cell = fit_u32(
-                ch.first_cell
-                    .checked_add(ch.num_cells)
-                    .ok_or(GridError::TooLarge)?,
-            )?;
-            let chunk_padded = fit_u32(
-                ch.num_cells
-                    .checked_next_multiple_of(VECTOR_PAD)
-                    .ok_or(GridError::TooLarge)?,
-            )?;
-            let multi_chunk = ch.first_cell != 0 || ch.num_cells != num_cells;
-            let plan = LaunchPlan::elementwise(
-                client,
-                KernelKind::FunctionAccumulate,
-                num_local_dofs,
-                size_of::<G::F>(),
-                VECTOR_PAD,
-                2,
-            )?;
-            let n = plan.vector_size;
-            debug_assert_bindings(client, 5);
-            if width == 1 {
-                // SAFETY: `l_vec` holds `pad_len(num_local_dofs)` elements (`num_vectors =
-                // pad_len / n`), `offsets` holds `num_local_dofs + 1` u32s (`d <= num_local_dofs
-                // - 1`), `cells` and `slots` hold `num_entries >= 1` u32s (`idx <= last_entry`),
-                // and `ch.data` holds `dim * chunk_padded` elements (`k < dim`, `clamped_c <
-                // ch.num_cells <= chunk_padded`).
-                unsafe {
-                    function_accumulate_scalar_width_kernel::launch_unchecked::<G::F>(
-                        client,
-                        plan.cube_count,
-                        plan.cube_dim,
-                        n,
-                        ch.data.arg(),
-                        tb.offsets.arg(),
-                        tb.cells.arg(),
-                        tb.slots.arg(),
-                        l_vec.vector_arg(n),
-                        first_cell,
-                        end_cell,
-                        chunk_padded,
-                        dim_u32,
-                        num_local_dofs_u32,
-                        last_entry,
-                        plan.num_vectors,
-                        plan.items_per_unit,
-                        multi_chunk,
-                    );
-                }
-            } else {
-                // SAFETY: as above, with `ch.data` holding `dim * width * chunk_padded` elements
-                // (`(k * width + w) * chunk_padded + clamped_c < ch.data.len()`) and `l_vec`
-                // holding `num_local_dofs * width` elements (loads clamp `d <= last_dof`; stores
-                // guard `raw_d < num_local_dofs`).
-                unsafe {
-                    function_accumulate_strided_kernel::launch_unchecked::<G::F>(
-                        client,
-                        plan.cube_count,
-                        plan.cube_dim,
-                        n,
-                        ch.data.arg(),
-                        tb.offsets.arg(),
-                        tb.cells.arg(),
-                        tb.slots.arg(),
-                        l_vec.arg(),
-                        first_cell,
-                        end_cell,
-                        chunk_padded,
-                        dim_u32,
-                        width_u32,
-                        num_local_dofs_u32,
-                        last_entry,
-                        plan.num_vectors,
-                        plan.items_per_unit,
-                        multi_chunk,
-                    );
-                }
-            }
-        }
+        launch_accumulate_block(
+            space,
+            b,
+            chunks,
+            width,
+            cb.index_map.num_local(),
+            &mut l_vec,
+        )?;
     }
 
     Ok(l_vec)
