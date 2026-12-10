@@ -100,6 +100,8 @@ pub use orient::{
 };
 pub use point_set::PointSet;
 pub use points_jac::{jacobians_block, physical_points_block};
+#[doc(hidden)]
+pub use pull_back::{CellPointsFactors, cell_points_factors};
 pub use pull_back::{PullBack, PullBackOptions, pull_back_block};
 pub use rule::QuadRule;
 pub use shape::{FieldShape, JacShape, PinvShape, ScalarShape, VecShape};

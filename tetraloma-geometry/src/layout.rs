@@ -197,7 +197,10 @@ fn square_det<F: Float, N: Size>(j: &Array<Vector<F, N>>, #[comptime] dim: usize
 /// det J, or the pseudo-determinant sqrt(det(JᵀJ)) when TD < GD.
 #[cube]
 #[allow(unused_assignments)] // every comptime branch assigns `det`
-fn detj_of<F: Float, N: Size>(j: &Array<Vector<F, N>>, #[comptime] l: GeomLayout) -> Vector<F, N> {
+pub(crate) fn detj_of<F: Float, N: Size>(
+    j: &Array<Vector<F, N>>,
+    #[comptime] l: GeomLayout,
+) -> Vector<F, N> {
     let mut det = j[0];
     if comptime!(l.tdim == l.gdim) {
         det = square_det::<F, N>(j, l.tdim);

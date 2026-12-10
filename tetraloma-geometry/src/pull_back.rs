@@ -3,7 +3,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::{
-    DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
+    DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, VectorPolicy, debug_assert_bindings,
 };
 use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
 use tetraloma_topology::{GridError, Result};
@@ -11,7 +11,8 @@ use tetraloma_topology::{GridError, Result};
 use crate::basis_eval::{expansion, expansion_loops, loops_capacity};
 use crate::cooperative::pull_back::{pull_back_cooperative_kernel, step_components};
 use crate::cooperative::{self, MAX_LEAVES};
-use crate::layout::pinv_of;
+use crate::field::{alloc_chunks, chunk_cells, chunk_pairs_raw};
+use crate::layout::{detj_of, pinv_of};
 use crate::layout_loops::loops_layout;
 use crate::shared::{self, pull_back_setup_shared_kernel, pull_back_sumfact_setup_shared_kernel};
 use crate::strategy::Strategy;
@@ -21,7 +22,9 @@ use crate::sumfact::pull_back::{
     sumfact_setup_live,
 };
 use crate::sumfact::tensor::sumfact_layout;
-use crate::{BlockFields, DeviceGrid, GeomLayout, QuadChunk, QuadField, ScalarShape, VecShape};
+use crate::{
+    BlockFields, CellPoints, DeviceGrid, GeomLayout, QuadChunk, QuadField, ScalarShape, VecShape,
+};
 
 // Design: "Pull-back"; ADR-0039, item 13.
 /// The options of the pull-back: the tolerance at which a point stops changing, and the
@@ -1012,4 +1015,937 @@ where
         }
     }
     Ok((xi, step))
+}
+
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
+/// Per-point geometric factors returned by [`cell_points_factors`].
+///
+/// Each requested factor holds tiled [`QuadChunk`]s covering `points.len()` items (`1` point per
+/// item, tiled by `tile` and chunked to `max_page_size`).
+///
+/// Not part of the stable API.
+#[doc(hidden)]
+pub struct CellPointsFactors<F: Real> {
+    /// Tile width shared by every returned factor chunk slice.
+    pub tile: usize,
+    /// Column-major Jacobians `J` (`TD * GD` components per point), when requested.
+    pub jac: Option<Vec<QuadChunk<F>>>,
+    /// Column-major pseudo-inverses `K` (`TD * GD` components per point), when requested.
+    pub pinv: Option<Vec<QuadChunk<F>>>,
+    /// Determinants `det J` (or signed codimension-1 surface `det_s J`), when requested.
+    pub det_s: Option<Vec<QuadChunk<F>>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CellPointFactor {
+    Jacobian,
+    Pinv,
+    DetS,
+}
+
+/// Gathers cell-indexed expansion coefficients `a_cell` (`[col][local_cell]`, stride `ch_padded`)
+/// for cells in `[ch_first, ch_end)` into point-indexed `a_pts` (`[col][local_point]`, stride
+/// `sub_padded`) for point sub-range `sub_first..sub_first + sub_num`.
+///
+/// Pure copy (zero float arithmetic, bitwise invariant across vector sizes); C27-safe (uniform
+/// column loop, clamped reads, guarded store only). Three buffers.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+fn gather_cell_a_to_points_kernel<F: Float>(
+    a_cell: &[F],
+    cells: &[u32],
+    a_pts: &mut [F],
+    sub_first: u32,
+    sub_last: u32,
+    sub_padded: u32,
+    ch_first: u32,
+    ch_end: u32,
+    ch_padded: u32,
+    last_cell: u32,
+    num_cols: u32,
+    items_per_unit: u32,
+) {
+    let sub_pad_u = sub_padded as usize;
+    let ch_pad_u = ch_padded as usize;
+    let cols_u = num_cols as usize;
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    for it in 0..items_per_unit as usize {
+        let lp_raw = first + it;
+        let active = lp_raw < sub_pad_u;
+        let lp_safe = select(active, lp_raw as u32, 0u32);
+        let p_global = min(sub_first + lp_safe, sub_last) as usize;
+        let c = min(cells[p_global], last_cell);
+        let in_chunk = active && (c >= ch_first) && (c < ch_end);
+        let c_local = select(in_chunk, c - ch_first, 0u32) as usize;
+        let lp_u = lp_safe as usize;
+        for col in 0..cols_u {
+            let val = a_cell[col * ch_pad_u + c_local];
+            if in_chunk {
+                a_pts[col * sub_pad_u + lp_u] = val;
+            }
+        }
+    }
+}
+
+/// Evaluates `J`, `K`, or signed `det_s J` at per-cell reference points using
+/// [`expansion_loops`] over `N` consecutive points.
+///
+/// Five buffers: `a_pts`, `cells`, `points`, `flags`, `out`. C16-safe (runtime `zero_arg`/
+/// `one_arg` scalars, lane-0 broadcast loads) and C27-safe (clamped inactive lanes, uniform
+/// inner loops, guarded stores only).
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+fn cell_points_factors_kernel<F: Float, N: Size>(
+    a_pts: &[Vector<F, N>],
+    cells: &[u32],
+    points: &[F],
+    flags: &[u32],
+    out: &mut [Vector<F, N>],
+    sub_first: u32,
+    sub_last: u32,
+    last_cell: u32,
+    a_stride: u32,
+    out_first_tile: u32,
+    degree: u32,
+    num_vectors: u32,
+    items_per_unit: u32,
+    zero_arg: f32,
+    one_arg: f32,
+    #[comptime] l: GeomLayout,
+    #[comptime] cell: CellType,
+    #[comptime] cap: usize,
+    #[comptime] factor: CellPointFactor,
+) {
+    let td = comptime!(l.tdim);
+    let gd = comptime!(l.gdim);
+    let vpt = comptime!(l.tile) / N::value();
+    let lanes = N::value();
+    let zero = Vector::<F, N>::broadcast(F::cast_from(zero_arg));
+    let one = Vector::<F, N>::broadcast(F::cast_from(one_arg));
+    let a_str = a_stride as usize;
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    for it in 0..items_per_unit as usize {
+        let v_raw = first + it;
+        let active = v_raw < num_vectors as usize;
+        let v = select(active, v_raw as u32, 0u32) as usize;
+        // `v - (v / vpt) * vpt` avoids CubeCL's `x % 1` folding bug (C3).
+        let local_tile = v / vpt;
+        let lane = v - local_tile * vpt;
+        let out_tile = out_first_tile as usize + local_tile;
+
+        let mut xi = Array::<Vector<F, N>>::new(comptime!(td));
+        #[unroll]
+        for d in 0..td {
+            let p0 = min(sub_first + (v * lanes) as u32, sub_last) as usize;
+            let mut coord = Vector::<F, N>::broadcast(points[p0 * td + d]);
+            #[unroll]
+            for ln in 1..lanes {
+                let pi = min(sub_first + (v * lanes + ln) as u32, sub_last) as usize;
+                coord.insert(ln, points[pi * td + d]);
+            }
+            xi[d] = coord;
+        }
+
+        let e = expansion_loops::<F, N>(
+            &xi,
+            a_pts,
+            v,
+            a_str,
+            one,
+            zero,
+            degree as usize,
+            cell,
+            gd,
+            cap,
+        );
+        let mut j = Array::<Vector<F, N>>::new(comptime!(td * gd));
+        #[unroll]
+        for d in 0..td {
+            #[unroll]
+            for g in 0..gd {
+                j[d * gd + g] = e[g * (td + 1) + 1 + d];
+            }
+        }
+
+        match comptime!(factor) {
+            CellPointFactor::Jacobian => {
+                let base = out_tile * comptime!(td * gd);
+                #[unroll]
+                for c in 0..comptime!(td * gd) {
+                    if active {
+                        out[(base + c) * vpt + lane] = j[c];
+                    }
+                }
+            }
+            CellPointFactor::Pinv => {
+                let k = pinv_of::<F, N>(&j, l);
+                let base = out_tile * comptime!(td * gd);
+                #[unroll]
+                for c in 0..comptime!(td * gd) {
+                    if active {
+                        out[(base + c) * vpt + lane] = k[c];
+                    }
+                }
+            }
+            CellPointFactor::DetS => {
+                let raw = detj_of::<F, N>(&j, l);
+                let det = if comptime!(td == 2 && gd == 3) {
+                    let mut flip = Vector::<u32, N>::broadcast(0u32);
+                    #[unroll]
+                    for ln in 0..lanes {
+                        let pi = min(sub_first + (v * lanes + ln) as u32, sub_last) as usize;
+                        let ci = min(cells[pi], last_cell) as usize;
+                        flip.insert(ln, flags[ci] & 1u32);
+                    }
+                    select_many(flip.equal(&Vector::<u32, N>::broadcast(1u32)), -raw, raw)
+                } else {
+                    raw
+                };
+                if active {
+                    out[out_tile * vpt + lane] = det;
+                }
+            }
+        }
+    }
+}
+
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
+/// Computes per-point geometric factors (`J`, `K`, and/or codimension-1 signed `det_s J`) at
+/// [`CellPoints`] on the device using [`pull_back_setup_body`] and [`expansion_loops`] without
+/// downloading `CellPoints`.
+///
+/// On codimension-1 surfaces (`TD = 2, GD = 3`), `det_s` applies `s_c = -1` when bit `0` of
+/// `CellBlock::flags[c]` is set and `+1` otherwise.
+///
+/// Not part of the stable API.
+#[doc(hidden)]
+pub fn cell_points_factors<F, TD, GD, G>(
+    g: &G,
+    points: &CellPoints<F, TD>,
+    needs_jac: bool,
+    needs_pinv: bool,
+    needs_det_s: bool,
+) -> Result<CellPointsFactors<F>>
+where
+    F: Real,
+    TD: TopoDim + EmbeddedIn<GD>,
+    GD: Dim,
+    G: DeviceGrid<F = F, TD = TD, GD = GD>,
+{
+    let b = points.block();
+    let cell_blocks = g.cell_blocks();
+    if b >= cell_blocks.len() {
+        return Err(GridError::SpaceMismatch(
+            "CellPoints block index out of range",
+        ));
+    }
+    let client = g.client();
+    let tile = VectorPolicy::for_client(client).quad_tile(size_of::<F>());
+    let num_points = points.len();
+    let num_cells = cell_blocks[b].index_map.num_local();
+    if num_points > 0 && num_cells == 0 {
+        return Err(GridError::SpaceMismatch(
+            "CellPoints references an empty cell block",
+        ));
+    }
+    if num_points == 0 || (!needs_jac && !needs_pinv && !needs_det_s) {
+        return Ok(CellPointsFactors {
+            tile,
+            jac: needs_jac.then(Vec::new),
+            pinv: needs_pinv.then(Vec::new),
+            det_s: needs_det_s.then(Vec::new),
+        });
+    }
+
+    let (td, gd) = (TD::N, GD::N);
+    let expected_coords = num_points.checked_mul(td).ok_or(GridError::TooLarge)?;
+    if points.points().len() != expected_coords {
+        return Err(GridError::LengthMismatch {
+            expected: expected_coords,
+            found: points.points().len(),
+        });
+    }
+    fit(num_points)?;
+    fit(expected_coords)?;
+    let last_cell = fit(num_cells - 1)?;
+    let surface_signed = needs_det_s && td == 2 && gd == 3;
+    if surface_signed && cell_blocks[b].flags.len() < num_cells {
+        return Err(GridError::SpaceMismatch(
+            "missing or short cell flags for codimension-1 surface factors",
+        ));
+    }
+
+    let gb = g.geometry_block(b);
+    let cell: CellType = gb.element.cell.into();
+    let (degree, family, origin) = (gb.element.degree, gb.element.family, g.origin());
+    let nb = tetraloma_refcell::num_lagrange_nodes(cell, degree);
+    let nb_u32 = fit(nb)?;
+    let per_cell_a = nb.checked_mul(gd).ok_or(GridError::TooLarge)?;
+    let num_cols_u32 = fit(per_cell_a)?;
+
+    let xe = g.evector(b)?;
+    let coefficients = xe.coefficients(cell, degree, family, origin.as_ref())?;
+
+    // Step 1: compute cell-indexed geometry polyset expansion coefficients `geom_a` per E-vector
+    // chunk using `pull_back_setup_kernel` (`pull_back_setup_body`, 3 buffers).
+    let mut geom_a_chunks = Vec::with_capacity(xe.chunks().len());
+    for xe_ch in xe.chunks() {
+        if xe_ch.num_cells == 0 {
+            continue;
+        }
+        let ch_padded = xe_ch
+            .num_cells
+            .checked_next_multiple_of(VECTOR_PAD)
+            .ok_or(GridError::TooLarge)?;
+        let ch_len = per_cell_a
+            .checked_mul(ch_padded)
+            .ok_or(GridError::TooLarge)?;
+        fit(ch_len)?;
+        let geom_a_ch = DeviceBuffer::<F>::uninit(client, ch_len)?;
+        let setup = LaunchPlan::elementwise(
+            client,
+            KernelKind::PullBack,
+            ch_padded,
+            size_of::<F>(),
+            tile,
+            2 * gd + 2,
+        )?;
+        let n = setup.vector_size;
+        debug_assert_bindings(client, 3);
+        // SAFETY: `n` divides `tile`, which divides `VECTOR_PAD` and `ch_padded`. `xe_ch.data` and
+        // `geom_a_ch` both hold `nb * gd * ch_padded` scalars (`nb * gd * (ch_padded / n)`
+        // vectors), `coefficients` holds `nb * nb + 2 + gd` scalars (`k * nb + j < nb * nb`), and
+        // `pull_back_setup_kernel` writes only `v < ch_padded / n`.
+        unsafe {
+            pull_back_setup_kernel::launch_unchecked::<F>(
+                client,
+                setup.cube_count,
+                setup.cube_dim,
+                n,
+                xe_ch.data.vector_arg(n),
+                coefficients.arg(),
+                geom_a_ch.vector_arg(n),
+                0u32,
+                fit(ch_padded / n)?,
+                fit(ch_padded / n)?,
+                fit(ch_padded / n)?,
+                setup.items_per_unit,
+                nb_u32,
+                gd,
+            );
+        }
+        geom_a_chunks.push((xe_ch.first_cell, xe_ch.num_cells, ch_padded, geom_a_ch));
+    }
+
+    // Allocate requested per-point output chunk slices (`num_points` single-point tiled items).
+    let jac = if needs_jac {
+        let per_pt = td * gd;
+        let per_ch = chunk_cells::<F>(client, per_pt, tile)?;
+        Some(alloc_chunks::<F>(client, num_points, per_pt, tile, per_ch)?)
+    } else {
+        None
+    };
+    let pinv = if needs_pinv {
+        let per_pt = td * gd;
+        let per_ch = chunk_cells::<F>(client, per_pt, tile)?;
+        Some(alloc_chunks::<F>(client, num_points, per_pt, tile, per_ch)?)
+    } else {
+        None
+    };
+    let det_s = if needs_det_s {
+        let per_ch = chunk_cells::<F>(client, 1, tile)?;
+        Some(alloc_chunks::<F>(client, num_points, 1, tile, per_ch)?)
+    } else {
+        None
+    };
+
+    let mut slices: Vec<&[QuadChunk<F>]> = Vec::with_capacity(3);
+    let jac_idx = jac.as_deref().map(|s| {
+        let i = slices.len();
+        slices.push(s);
+        i
+    });
+    let pinv_idx = pinv.as_deref().map(|s| {
+        let i = slices.len();
+        slices.push(s);
+        i
+    });
+    let det_idx = det_s.as_deref().map(|s| {
+        let i = slices.len();
+        slices.push(s);
+        i
+    });
+    let ranges = chunk_pairs_raw(&slices, tile);
+
+    let pts_per_a = chunk_cells::<F>(client, per_cell_a, tile)?;
+    let max_sub_padded = ranges
+        .iter()
+        .map(|r| r.num_cells.min(pts_per_a).next_multiple_of(tile))
+        .max()
+        .unwrap_or(0);
+    let a_pts_len = per_cell_a
+        .checked_mul(max_sub_padded)
+        .ok_or(GridError::TooLarge)?;
+    fit(a_pts_len)?;
+    let a_pts = DeviceBuffer::<F>::uninit(client, a_pts_len)?;
+
+    let dummy_flags = if !surface_signed {
+        Some(DeviceBuffer::<u32>::uninit(client, 1)?)
+    } else {
+        None
+    };
+    let flags_buf = if surface_signed {
+        &cell_blocks[b].flags
+    } else {
+        dummy_flags.as_ref().unwrap()
+    };
+
+    let cap = loops_capacity(degree);
+    let layout = loops_layout(GeomLayout::new::<TD, GD>(&gb.element, 1, tile));
+    let live = gd * (td + 1) + 3 * cap + 18 + 3 * td * gd;
+
+    for r in &ranges {
+        let mut off = 0usize;
+        while off < r.num_cells {
+            let sub_first = r.first_cell + off;
+            let sub_num = (r.num_cells - off).min(pts_per_a);
+            let sub_padded = sub_num
+                .checked_next_multiple_of(tile)
+                .ok_or(GridError::TooLarge)?;
+            let sub_first_u32 = fit(sub_first)?;
+            let sub_last_u32 = fit(sub_first + sub_num - 1)?;
+            let sub_padded_u32 = fit(sub_padded)?;
+
+            // Gather cell expansion coefficients into point-aligned `a_pts` (3 buffers).
+            let gather_plan = LaunchPlan::elementwise(
+                client,
+                KernelKind::PullBack,
+                sub_padded,
+                size_of::<F>(),
+                1,
+                2,
+            )?;
+            for (ch_first, ch_num, ch_padded, geom_a_ch) in &geom_a_chunks {
+                debug_assert_bindings(client, 3);
+                // SAFETY: `gather_plan` is a scalar launch covering `sub_padded` items.
+                // `geom_a_ch` holds `per_cell_a * ch_padded` scalars (`c_local < ch_num <=
+                // ch_padded`), `points.cells()` holds `num_points` indices (`p_global <=
+                // sub_last < num_points`), and `a_pts` holds at least `per_cell_a * sub_padded`
+                // scalars (`lp_u < sub_padded`). Stores are guarded by `in_chunk`.
+                unsafe {
+                    gather_cell_a_to_points_kernel::launch_unchecked::<F>(
+                        client,
+                        gather_plan.cube_count.clone(),
+                        gather_plan.cube_dim,
+                        geom_a_ch.arg(),
+                        points.cells().arg(),
+                        a_pts.arg(),
+                        sub_first_u32,
+                        sub_last_u32,
+                        sub_padded_u32,
+                        fit(*ch_first)?,
+                        fit(ch_first + ch_num)?,
+                        fit(*ch_padded)?,
+                        last_cell,
+                        num_cols_u32,
+                        gather_plan.items_per_unit,
+                    );
+                }
+            }
+
+            let eval_plan = LaunchPlan::elementwise(
+                client,
+                KernelKind::PullBack,
+                sub_padded,
+                size_of::<F>(),
+                tile,
+                live,
+            )?;
+            let n = eval_plan.vector_size;
+            let a_stride = fit(sub_padded / n)?;
+            let num_vectors = fit(sub_padded / n)?;
+
+            let launch_factor = |out_ch: &QuadChunk<F>, factor: CellPointFactor| -> Result<()> {
+                let out_first_tile = fit((sub_first - out_ch.first_cell) / tile)?;
+                debug_assert_bindings(client, 5);
+                // SAFETY: `n` divides `tile`, which divides `sub_padded` and every chunk boundary.
+                // `a_pts` holds `per_cell_a * sub_padded` scalars (`per_cell_a * a_stride`
+                // vectors, `v < a_stride`); `points.points()` holds `num_points * td` scalars
+                // (`pi <= sub_last < num_points`); `points.cells()` holds `num_points` entries and
+                // `flags_buf` holds at least `num_cells` entries when `surface_signed` (`ci <=
+                // last_cell`, unread otherwise); `out_ch.data` holds `out_ch.num_cells
+                // .next_multiple_of(tile) * comps` scalars covering
+                // `out_first_tile..out_first_tile + sub_padded / tile`. Inactive lanes clamp `v`
+                // to `0` and guard only stores by `active`.
+                unsafe {
+                    cell_points_factors_kernel::launch_unchecked::<F>(
+                        client,
+                        eval_plan.cube_count.clone(),
+                        eval_plan.cube_dim,
+                        n,
+                        a_pts.vector_arg(n),
+                        points.cells().arg(),
+                        points.points().arg(),
+                        flags_buf.arg(),
+                        out_ch.data.vector_arg(n),
+                        sub_first_u32,
+                        sub_last_u32,
+                        last_cell,
+                        a_stride,
+                        out_first_tile,
+                        degree,
+                        num_vectors,
+                        eval_plan.items_per_unit,
+                        0.0f32,
+                        1.0f32,
+                        layout,
+                        cell,
+                        cap,
+                        factor,
+                    );
+                }
+                Ok(())
+            };
+
+            if let (Some(jc), Some(idx)) = (jac.as_ref(), jac_idx) {
+                launch_factor(&jc[r.chunks[idx]], CellPointFactor::Jacobian)?;
+            }
+            if let (Some(pc), Some(idx)) = (pinv.as_ref(), pinv_idx) {
+                launch_factor(&pc[r.chunks[idx]], CellPointFactor::Pinv)?;
+            }
+            if let (Some(dc), Some(idx)) = (det_s.as_ref(), det_idx) {
+                launch_factor(&dc[r.chunks[idx]], CellPointFactor::DetS)?;
+            }
+
+            off += sub_num;
+        }
+    }
+
+    Ok(CellPointsFactors {
+        tile,
+        jac,
+        pinv,
+        det_s,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::PI;
+
+    use cubecl::prelude::Client;
+    use tetraloma::Mesh;
+    use tetraloma_device::testing::{with_properties, with_vector_size};
+    use tetraloma_device::{DeviceBuffer, DeviceStrided, Real, VectorSizeOverride};
+    use tetraloma_dims::{Cell2, Cell3, D1, D2, D3, Dim, EmbeddedIn, TopoDim};
+    use tetraloma_parallel::{CommDyn, IndexMap, Serial};
+    use tetraloma_testing::{
+        bitwise_device, cube_box, interval_box, mixed_box, mixed_surface, reference, sphere,
+        square_box, supports, test_client,
+    };
+    use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock, GridError, Result};
+
+    use super::{CellPointsFactors, cell_points_factors};
+    use crate::{
+        CellPoints, CoordinateElement, DeviceGrid, EVector, Geometry, GeometryBlock, QuadChunk,
+        QuadRule, detj_block, jacobians_block, pseudo_inverse_block,
+    };
+
+    /// Adapter exposing a `tetraloma::Mesh` as `crate::DeviceGrid` for `--lib` unit tests.
+    struct MeshAdapter<'a, F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim> {
+        mesh: &'a Mesh<F, TD, GD>,
+        geometry: Geometry<F, TD, GD>,
+    }
+
+    impl<'a, F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim> MeshAdapter<'a, F, TD, GD> {
+        fn new(mesh: &'a Mesh<F, TD, GD>) -> Self {
+            let client = tetraloma::DeviceGrid::client(mesh);
+            let n_blocks = tetraloma::DeviceGrid::cell_blocks(mesh).len();
+            let mut gblocks = Vec::with_capacity(n_blocks);
+            for b in 0..n_blocks {
+                let gb = tetraloma::DeviceGrid::geometry_block(mesh, b);
+                let element = CoordinateElement::<TD> {
+                    cell: gb.element.cell,
+                    degree: gb.element.degree,
+                    family: gb.element.family,
+                };
+                let data =
+                    DeviceBuffer::from_host(client, &gb.dofmap.data.to_host().unwrap()).unwrap();
+                gblocks.push(GeometryBlock {
+                    element,
+                    dofmap: DeviceStrided {
+                        data,
+                        stride: gb.dofmap.stride,
+                    },
+                });
+            }
+            let nodes = DeviceBuffer::from_host(
+                client,
+                &tetraloma::DeviceGrid::nodes(mesh).to_host().unwrap(),
+            )
+            .unwrap();
+            let geometry = Geometry::new(
+                gblocks,
+                nodes,
+                tetraloma::DeviceGrid::node_index_map(mesh).clone(),
+                tetraloma::DeviceGrid::origin(mesh),
+            )
+            .unwrap();
+            Self { mesh, geometry }
+        }
+    }
+
+    impl<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim> DeviceGrid for MeshAdapter<'_, F, TD, GD> {
+        type F = F;
+        type TD = TD;
+        type GD = GD;
+
+        fn client(&self) -> &Client {
+            tetraloma::DeviceGrid::client(self.mesh)
+        }
+        fn comm(&self) -> &dyn CommDyn {
+            &Serial
+        }
+        fn cell_blocks(&self) -> &[CellBlock<TD>] {
+            tetraloma::DeviceGrid::cell_blocks(self.mesh)
+        }
+        fn vertex_index_map(&self) -> &IndexMap {
+            tetraloma::DeviceGrid::vertex_index_map(self.mesh)
+        }
+        fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
+            tetraloma::DeviceGrid::vertex_origin_ids(self.mesh)
+        }
+        fn entity_blocks(&self, d: usize) -> Result<&[EntityBlock]> {
+            tetraloma::DeviceGrid::entity_blocks(self.mesh, d)
+        }
+        fn connectivity(&self, key: ConnKey) -> Result<&Connectivity> {
+            tetraloma::DeviceGrid::connectivity(self.mesh, key)
+        }
+        fn permutation_info(&self, b: usize) -> Option<&DeviceBuffer<u32>> {
+            tetraloma::DeviceGrid::permutation_info(self.mesh, b)
+        }
+        fn geometry_block(&self, b: usize) -> &GeometryBlock<TD> {
+            &self.geometry.blocks()[b]
+        }
+        fn nodes(&self) -> &DeviceBuffer<F> {
+            self.geometry.nodes()
+        }
+        fn node_index_map(&self) -> &IndexMap {
+            self.geometry.node_index_map()
+        }
+        fn origin(&self) -> GD::Array<f64> {
+            self.geometry.origin()
+        }
+        fn evector(&self, b: usize) -> Result<&EVector<F>> {
+            self.geometry.evector(b)
+        }
+    }
+
+    fn unpack_chunks<F: Real>(
+        chunks: &[QuadChunk<F>],
+        num_items: usize,
+        comps: usize,
+        tile: usize,
+    ) -> Vec<F> {
+        let mut out = Vec::with_capacity(num_items * comps);
+        for ch in chunks {
+            let host = ch.data.to_host().unwrap();
+            for c in 0..ch.num_cells {
+                let t = c / tile;
+                let lane = c % tile;
+                for k in 0..comps {
+                    out.push(host[(t * comps + k) * tile + lane]);
+                }
+            }
+        }
+        assert_eq!(out.len(), num_items * comps);
+        out
+    }
+
+    fn bits<F: Real>(xs: &[F]) -> Vec<u64> {
+        xs.iter().map(|&x| x.widen().to_bits()).collect()
+    }
+
+    fn assert_close(label: &str, got: &[f64], want: &[f64], tol: f64) {
+        assert_eq!(got.len(), want.len(), "{label}: length mismatch");
+        let scale = want.iter().fold(1.0f64, |m, &v| m.max(v.abs()));
+        let mut worst = 0.0f64;
+        for (&g, &w) in got.iter().zip(want) {
+            worst = worst.max((g - w).abs());
+        }
+        assert!(
+            worst <= tol * scale,
+            "{label}: max abs err {worst:.3e} > tol {:.3e} (scale {scale:.3e})",
+            tol * scale
+        );
+    }
+
+    fn check_mesh_factors<F, TD, GD>(mesh: &Mesh<F, TD, GD>, label: &str)
+    where
+        F: Real,
+        TD: TopoDim + EmbeddedIn<GD>,
+        GD: Dim,
+    {
+        let grid = MeshAdapter::new(mesh);
+        let client = grid.client();
+        let rule = QuadRule::for_grid(&grid, 2).unwrap();
+        let tol = reference::tolerance::<F>(8.0);
+        let bw = bitwise_device();
+
+        for (b, cb) in grid.cell_blocks().iter().enumerate() {
+            let nc = cb.index_map.num_local();
+            let ps = rule.get(cb.cell).unwrap();
+            let nq = ps.len();
+            let pts = ps.points();
+
+            // Pack points in scrambled cell order (reverse cells) to exercise non-sequential `cells`.
+            let mut cells = Vec::with_capacity(nc * nq);
+            let mut coords = Vec::with_capacity(nc * pts.len());
+            for c in (0..nc).rev() {
+                cells.extend(std::iter::repeat_n(c as u32, nq));
+                coords.extend(pts.iter().copied().map(F::narrow));
+            }
+            let cp = CellPoints::<F, TD>::new(
+                client,
+                b,
+                DeviceBuffer::from_host(client, &cells).unwrap(),
+                DeviceBuffer::from_host(client, &coords).unwrap(),
+            )
+            .unwrap();
+
+            let f_all: CellPointsFactors<F> =
+                cell_points_factors(&grid, &cp, true, true, true).unwrap();
+            let jac_got: Vec<f64> = unpack_chunks(
+                f_all.jac.as_ref().unwrap(),
+                cp.len(),
+                TD::N * GD::N,
+                f_all.tile,
+            )
+            .into_iter()
+            .map(F::widen)
+            .collect();
+            let pinv_got: Vec<f64> = unpack_chunks(
+                f_all.pinv.as_ref().unwrap(),
+                cp.len(),
+                TD::N * GD::N,
+                f_all.tile,
+            )
+            .into_iter()
+            .map(F::widen)
+            .collect();
+            let det_got: Vec<f64> =
+                unpack_chunks(f_all.det_s.as_ref().unwrap(), cp.len(), 1, f_all.tile)
+                    .into_iter()
+                    .map(F::widen)
+                    .collect();
+
+            let jac_field = jacobians_block(&grid, b, ps).unwrap();
+            let pinv_field = pseudo_inverse_block(&grid, b, ps).unwrap();
+            let det_q = detj_block(&grid, b, ps)
+                .unwrap()
+                .to_host_cell_major()
+                .unwrap();
+            let unpack_quad = |chunks: &[QuadChunk<F>], tile: usize, comps: usize| -> Vec<F> {
+                let mut out = Vec::with_capacity(nc * nq * comps);
+                for ch in chunks {
+                    let host = ch.data.to_host().unwrap();
+                    for c in 0..ch.num_cells {
+                        let t = c / tile;
+                        let lane = c % tile;
+                        for q in 0..nq {
+                            for k in 0..comps {
+                                out.push(host[((t * nq + q) * comps + k) * tile + lane]);
+                            }
+                        }
+                    }
+                }
+                out
+            };
+            let mat_comps = TD::N * GD::N;
+            let jac_q = unpack_quad(jac_field.chunks(), jac_field.tile(), mat_comps);
+            let pinv_q = unpack_quad(pinv_field.chunks(), pinv_field.tile(), mat_comps);
+            let flags = cb.flags.to_host().unwrap();
+
+            let mut jac_want = Vec::with_capacity(jac_got.len());
+            let mut pinv_want = Vec::with_capacity(pinv_got.len());
+            let mut det_want = Vec::with_capacity(det_got.len());
+            for c in (0..nc).rev() {
+                let sign = if TD::N == 2 && GD::N == 3 && (flags[c] & 1) != 0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                for q in 0..nq {
+                    let idx = c * nq + q;
+                    for k in 0..mat_comps {
+                        jac_want.push(jac_q[idx * mat_comps + k].widen());
+                        pinv_want.push(pinv_q[idx * mat_comps + k].widen());
+                    }
+                    det_want.push(sign * det_q[idx].widen());
+                }
+            }
+            assert_close(&format!("{label} b={b} J"), &jac_got, &jac_want, tol);
+            assert_close(&format!("{label} b={b} K"), &pinv_got, &pinv_want, tol);
+            assert_close(&format!("{label} b={b} det_s"), &det_got, &det_want, tol);
+
+            // Vector-size invariance: Scalar vs Widest bitwise on CPU.
+            let sc = with_vector_size(VectorSizeOverride::Scalar, || {
+                cell_points_factors(&grid, &cp, true, true, true).unwrap()
+            });
+            let wi = with_vector_size(VectorSizeOverride::Widest, || {
+                cell_points_factors(&grid, &cp, true, true, true).unwrap()
+            });
+            let sc_j = unpack_chunks(sc.jac.as_ref().unwrap(), cp.len(), TD::N * GD::N, sc.tile);
+            let wi_j = unpack_chunks(wi.jac.as_ref().unwrap(), cp.len(), TD::N * GD::N, wi.tile);
+            let sc_k = unpack_chunks(sc.pinv.as_ref().unwrap(), cp.len(), TD::N * GD::N, sc.tile);
+            let wi_k = unpack_chunks(wi.pinv.as_ref().unwrap(), cp.len(), TD::N * GD::N, wi.tile);
+            let sc_d = unpack_chunks(sc.det_s.as_ref().unwrap(), cp.len(), 1, sc.tile);
+            let wi_d = unpack_chunks(wi.det_s.as_ref().unwrap(), cp.len(), 1, wi.tile);
+            if bw {
+                assert_eq!(bits(&sc_j), bits(&wi_j), "{label} b={b} J vec invariance");
+                assert_eq!(bits(&sc_k), bits(&wi_k), "{label} b={b} K vec invariance");
+                assert_eq!(
+                    bits(&sc_d),
+                    bits(&wi_d),
+                    "{label} b={b} det_s vec invariance"
+                );
+            }
+        }
+    }
+
+    fn run_cell_points_factors<F: Real>(client: &Client) {
+        // 1D in 1D and 1D in 3D curved helix.
+        let m1 = interval_box(4, 2).build::<F, D1, D1>(client).unwrap();
+        check_mesh_factors(&m1, "interval D1->D1");
+        let helix = interval_box(4, 2)
+            .mapped(3, |x| {
+                let t = 2.0 * PI * x[0];
+                vec![t.cos(), t.sin(), 0.5 * x[0]]
+            })
+            .build::<F, D1, D3>(client)
+            .unwrap();
+        check_mesh_factors(&helix, "helix D1->D3");
+
+        // 2D curved quads and triangles.
+        let q2 = square_box(Cell2::Quadrilateral, 2, 2)
+            .perturbed(0.04)
+            .build::<F, D2, D2>(client)
+            .unwrap();
+        check_mesh_factors(&q2, "quad p2 D2->D2");
+
+        // 2D in 3D oriented surface with flipped cells (exercises signed det_s J).
+        let mut surf = mixed_surface(0, 2)
+            .with_flipped_cells(9, 0.5)
+            .build::<F, D2, D3>(client)
+            .unwrap();
+        surf.create_entities(1).unwrap();
+        surf.orient(tetraloma::OrientationRule::AwayFrom([0.5, 0.5, -2.0]))
+            .unwrap();
+        check_mesh_factors(&surf, "oriented mixed_surface D2->D3");
+        let mut sph = sphere(1, 2)
+            .with_flipped_cells(5, 0.5)
+            .build::<F, D2, D3>(client)
+            .unwrap();
+        sph.create_entities(1).unwrap();
+        sph.orient(tetraloma::OrientationRule::Outward).unwrap();
+        check_mesh_factors(&sph, "oriented sphere D2->D3");
+
+        // 3D curved tets, hexes, prisms and pyramids (mixed_box).
+        let tet = cube_box(Cell3::Tetrahedron, 1, 3)
+            .perturbed(0.03)
+            .build::<F, D3, D3>(client)
+            .unwrap();
+        check_mesh_factors(&tet, "tet p3 D3->D3");
+        let hex = cube_box(Cell3::Hexahedron, 1, 2)
+            .perturbed(0.03)
+            .build::<F, D3, D3>(client)
+            .unwrap();
+        check_mesh_factors(&hex, "hex p2 D3->D3");
+        let prism = cube_box(Cell3::Prism, 1, 2)
+            .perturbed(0.02)
+            .build::<F, D3, D3>(client)
+            .unwrap();
+        check_mesh_factors(&prism, "prism p2 D3->D3");
+        let mix3 = mixed_box(1, 2)
+            .perturbed(0.02)
+            .build::<F, D3, D3>(client)
+            .unwrap();
+        check_mesh_factors(&mix3, "mixed_box p2 D3->D3 (pyramids + tets)");
+
+        // Empty CellPoints and out-of-range block.
+        let grid_q2 = MeshAdapter::new(&q2);
+        let empty = CellPoints::<F, D2>::new(
+            client,
+            0,
+            DeviceBuffer::from_host(client, &[]).unwrap(),
+            DeviceBuffer::from_host(client, &[]).unwrap(),
+        )
+        .unwrap();
+        let ef = cell_points_factors(&grid_q2, &empty, true, false, true).unwrap();
+        assert!(ef.jac.as_ref().unwrap().is_empty());
+        assert!(ef.pinv.is_none());
+        assert!(ef.det_s.as_ref().unwrap().is_empty());
+
+        let oob = CellPoints::<F, D2>::new(
+            client,
+            5,
+            DeviceBuffer::from_host(client, &[0u32]).unwrap(),
+            DeviceBuffer::from_host(client, &[F::narrow(0.2), F::narrow(0.3)]).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            cell_points_factors(&grid_q2, &oob, true, false, false),
+            Err(GridError::SpaceMismatch(_))
+        ));
+
+        // Multi-chunk test: lower max_page_size so both `xe` and output factors span multiple chunks.
+        let big = square_box(Cell2::Triangle, 6, 2)
+            .perturbed(0.02)
+            .build::<F, D2, D2>(client)
+            .unwrap();
+        let mut props = client.properties().clone();
+        // 6*6*2 = 72 p2 triangles (6 nodes * 2 dims = 12 scalars/cell, 4 Gauss pts => 288 points,
+        // 576 coord scalars, 1152 J/K scalars): 768 scalars fits coords (576) while forcing >= 2
+        // xe chunks (864 > 768) and >= 2 output J/K chunks (1152 > 768).
+        props.memory.max_page_size = (768 * size_of::<F>()) as u64;
+        with_properties(props, || {
+            let g_big = MeshAdapter::new(&big);
+            assert!(
+                g_big.evector(0).unwrap().chunks().len() >= 2,
+                "expected multi-chunk evector"
+            );
+            let rule_big = QuadRule::for_grid(&g_big, 2).unwrap();
+            let ps_big = rule_big.get(Cell2::Triangle).unwrap();
+            let nc_big = g_big.cell_blocks()[0].index_map.num_local();
+            let mut cells = Vec::with_capacity(nc_big * ps_big.len());
+            let mut coords = Vec::with_capacity(nc_big * ps_big.points().len());
+            for c in (0..nc_big).rev() {
+                cells.extend(std::iter::repeat_n(c as u32, ps_big.len()));
+                coords.extend(ps_big.points().iter().copied().map(F::narrow));
+            }
+            let cp_big = CellPoints::<F, D2>::new(
+                client,
+                0,
+                DeviceBuffer::from_host(client, &cells).unwrap(),
+                DeviceBuffer::from_host(client, &coords).unwrap(),
+            )
+            .unwrap();
+            let f_big = cell_points_factors(&g_big, &cp_big, true, false, false).unwrap();
+            assert!(
+                f_big.jac.as_ref().unwrap().len() >= 2,
+                "expected multi-chunk factor output"
+            );
+            check_mesh_factors(&big, "multi-chunk tri p2 D2->D2");
+        });
+    }
+
+    /// Named unit test for `tetraloma_geometry::cell_points_factors` (M15.T5).
+    #[test]
+    fn cell_points_factors_match_quad_rule() {
+        let client = test_client();
+        run_cell_points_factors::<f32>(&client);
+        if supports::<f64>(&client) {
+            run_cell_points_factors::<f64>(&client);
+        }
+    }
 }

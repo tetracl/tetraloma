@@ -13,8 +13,9 @@ use tetraloma_topology::{GridError, Result};
 ///
 /// Unlike a [`PointSet`](crate::PointSet), which evaluates every cell at the same reference
 /// points, `CellPoints` associates each point with its own cell in a single block (for example
-/// for singular quadrature or probe evaluation). It is a device-side storage container; no
-/// geometric-factor or field-evaluation function accepts `CellPoints` yet. See [Point sets].
+/// for singular quadrature or probe evaluation). Pass it to `GridFunction::evaluate_at` or
+/// `GridFunctionRef::evaluate_at` to evaluate a grid function or its derivatives at these points
+/// on the device. See [Point sets] and [Evaluating at per-cell points].
 ///
 /// # Example
 ///
@@ -32,6 +33,7 @@ use tetraloma_topology::{GridError, Result};
 /// ```
 ///
 /// [Point sets]: https://tetracl.github.io/tetraloma/concepts/quadrature.html#point-sets
+/// [Evaluating at per-cell points]: https://tetracl.github.io/tetraloma/fem/evaluation.html#evaluating-at-per-cell-points
 pub struct CellPoints<F: Real, TD: TopoDim> {
     block: usize,
     cells: DeviceBuffer<u32>,
