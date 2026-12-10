@@ -371,8 +371,10 @@ stores device-resident `(cells, points)` arrays for a single cell block `block`,
 lies inside local cell `cells[i]` at reference coordinates `points[i * tdim .. (i + 1) * tdim]`.
 `CellPoints::new(client, block, cells, points)` checks that the device supports `F` and that
 `points.len() == cells.len() * tdim`, and exposes `block()`, `len()`, `is_empty()`, `cells()`,
-`points()` and `client()`. No geometric-factor or field-evaluation function accepts `CellPoints`
-yet; it currently provides the device container that downstream evaluators will consume.
+`points()` and `client()`. Pass `CellPoints` to `GridFunction::evaluate_at` or
+`GridFunctionRef::evaluate_at` to evaluate a grid function or its derivatives at those per-cell
+points directly on the device; see
+[Evaluating at per-cell points](../fem/evaluation.md#evaluating-at-per-cell-points).
 
 ```rust
 use tetraloma::prelude::*;
