@@ -534,7 +534,6 @@ pub(crate) fn apply_dof_transform<G: DeviceGrid>(
 
 /// Applies the dense DOF transformation (`M_c` or `M_cᵀ`) in-place to the E-vector chunks of
 /// cell block `b` (no-op when `!space.dofmap(b).dense_transforms`).
-#[allow(dead_code)] // called by evaluate_at (T5) and bench (T7a)
 pub(crate) fn apply_block_dof_transform<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     b: usize,

@@ -1032,7 +1032,9 @@ pub struct CellPointsFactors<F: Real> {
     pub jac: Option<Vec<QuadChunk<F>>>,
     /// Column-major pseudo-inverses `K` (`TD * GD` components per point), when requested.
     pub pinv: Option<Vec<QuadChunk<F>>>,
-    /// Determinants `det J` (or signed codimension-1 surface `det_s J`), when requested.
+    /// Determinants `det J` (codimension 0), unsigned pseudo-determinants `sqrt(det(JᵀJ))` on
+    /// curves (`TD = 1, GD > 1`), or signed codimension-1 surface `det_s J` (`TD = 2, GD = 3`),
+    /// when requested.
     pub det_s: Option<Vec<QuadChunk<F>>>,
 }
 
@@ -1417,9 +1419,10 @@ where
             let sub_padded_u32 = fit(sub_padded)?;
 
             // Gather cell expansion coefficients into point-aligned `a_pts` (3 buffers).
+            // Scalar copy kernel: plans under `KernelKind::Scalar` (design §8).
             let gather_plan = LaunchPlan::elementwise(
                 client,
-                KernelKind::PullBack,
+                KernelKind::Scalar,
                 sub_padded,
                 size_of::<F>(),
                 1,
@@ -1453,6 +1456,8 @@ where
                 }
             }
 
+            // Plans under `KernelKind::PullBack` because this kernel shares the pull-back's
+            // `pull_back_setup_body` + `expansion_loops` device basis evaluator over points.
             let eval_plan = LaunchPlan::elementwise(
                 client,
                 KernelKind::PullBack,
@@ -1535,8 +1540,12 @@ mod tests {
 
     use cubecl::prelude::Client;
     use tetraloma::Mesh;
-    use tetraloma_device::testing::{with_properties, with_vector_size};
-    use tetraloma_device::{DeviceBuffer, DeviceStrided, Real, VectorSizeOverride};
+    use tetraloma_device::testing::{
+        record_plans, with_properties, with_quad_tile, with_vector_size,
+    };
+    use tetraloma_device::{
+        DeviceBuffer, DeviceStrided, KernelKind, Real, VectorSizeOverride, device_properties,
+    };
     use tetraloma_dims::{Cell2, Cell3, D1, D2, D3, Dim, EmbeddedIn, TopoDim};
     use tetraloma_parallel::{CommDyn, IndexMap, Serial};
     use tetraloma_testing::{
@@ -1667,17 +1676,23 @@ mod tests {
     }
 
     fn assert_close(label: &str, got: &[f64], want: &[f64], tol: f64) {
-        assert_eq!(got.len(), want.len(), "{label}: length mismatch");
-        let scale = want.iter().fold(1.0f64, |m, &v| m.max(v.abs()));
-        let mut worst = 0.0f64;
-        for (&g, &w) in got.iter().zip(want) {
-            worst = worst.max((g - w).abs());
+        let err = reference::rel_err(got, want);
+        assert!(err <= tol, "{label}: rel err {err:.3e} > tol {tol:.3e}");
+    }
+
+    fn offered_vector_sizes<F: Real>(client: &Client) -> Vec<usize> {
+        let max_n = device_properties(client)
+            .hardware
+            .load_width
+            .div_ceil(8 * size_of::<F>() as u32)
+            .clamp(1, 16) as usize;
+        let mut sizes = Vec::new();
+        let mut n = 1usize;
+        while n <= max_n {
+            sizes.push(n);
+            n *= 2;
         }
-        assert!(
-            worst <= tol * scale,
-            "{label}: max abs err {worst:.3e} > tol {:.3e} (scale {scale:.3e})",
-            tol * scale
-        );
+        sizes
     }
 
     fn check_mesh_factors<F, TD, GD>(mesh: &Mesh<F, TD, GD>, label: &str)
@@ -1689,7 +1704,6 @@ mod tests {
         let grid = MeshAdapter::new(mesh);
         let client = grid.client();
         let rule = QuadRule::for_grid(&grid, 2).unwrap();
-        let tol = reference::tolerance::<F>(8.0);
         let bw = bitwise_device();
 
         for (b, cb) in grid.cell_blocks().iter().enumerate() {
@@ -1697,6 +1711,8 @@ mod tests {
             let ps = rule.get(cb.cell).unwrap();
             let nq = ps.len();
             let pts = ps.points();
+            let tol_j = reference::tolerance::<F>(reference::jacobian_scale(mesh, b, pts).unwrap());
+            let tol_k = reference::tolerance::<F>(reference::pinv_scale(mesh, b, pts).unwrap());
 
             // Pack points in scrambled cell order (reverse cells) to exercise non-sequential `cells`.
             let mut cells = Vec::with_capacity(nc * nq);
@@ -1784,11 +1800,11 @@ mod tests {
                     det_want.push(sign * det_q[idx].widen());
                 }
             }
-            assert_close(&format!("{label} b={b} J"), &jac_got, &jac_want, tol);
-            assert_close(&format!("{label} b={b} K"), &pinv_got, &pinv_want, tol);
-            assert_close(&format!("{label} b={b} det_s"), &det_got, &det_want, tol);
+            assert_close(&format!("{label} b={b} J"), &jac_got, &jac_want, tol_j);
+            assert_close(&format!("{label} b={b} K"), &pinv_got, &pinv_want, tol_k);
+            assert_close(&format!("{label} b={b} det_s"), &det_got, &det_want, tol_j);
 
-            // Vector-size invariance: Scalar vs Widest bitwise on CPU.
+            // Vector-size invariance: Scalar vs Widest bitwise on CPU, within §16 tolerances on GPU.
             let sc = with_vector_size(VectorSizeOverride::Scalar, || {
                 cell_points_factors(&grid, &cp, true, true, true).unwrap()
             });
@@ -1808,6 +1824,26 @@ mod tests {
                     bits(&sc_d),
                     bits(&wi_d),
                     "{label} b={b} det_s vec invariance"
+                );
+            } else {
+                let widen = |xs: &[F]| -> Vec<f64> { xs.iter().map(|&v| v.widen()).collect() };
+                assert_close(
+                    &format!("{label} b={b} J vec invariance"),
+                    &widen(&sc_j),
+                    &widen(&wi_j),
+                    tol_j,
+                );
+                assert_close(
+                    &format!("{label} b={b} K vec invariance"),
+                    &widen(&sc_k),
+                    &widen(&wi_k),
+                    tol_k,
+                );
+                assert_close(
+                    &format!("{label} b={b} det_s vec invariance"),
+                    &widen(&sc_d),
+                    &widen(&wi_d),
+                    tol_j,
                 );
             }
         }
@@ -1946,6 +1982,214 @@ mod tests {
         run_cell_points_factors::<f32>(&client);
         if supports::<f64>(&client) {
             run_cell_points_factors::<f64>(&client);
+        }
+    }
+
+    fn check_factors_invariance_case<F, TD, GD>(
+        grid: &MeshAdapter<'_, F, TD, GD>,
+        cp: &CellPoints<F, TD>,
+        sizes: &[usize],
+        tile: usize,
+        tol_j: f64,
+        tol_k: f64,
+        label: &str,
+    ) where
+        F: Real,
+        TD: TopoDim + EmbeddedIn<GD>,
+        GD: Dim,
+    {
+        let bw = bitwise_device();
+        let mat_comps = TD::N * GD::N;
+        let widen = |xs: &[F]| -> Vec<f64> { xs.iter().map(|&v| v.widen()).collect() };
+        let mut ref_out: Option<(Vec<F>, Vec<F>, Vec<F>)> = None;
+
+        for &n in sizes {
+            let (f, plans) = record_plans(|| {
+                with_quad_tile(tile, || {
+                    with_vector_size(VectorSizeOverride::Fixed(n), || {
+                        cell_points_factors(grid, cp, true, true, true).unwrap()
+                    })
+                })
+            });
+            if !cp.is_empty() {
+                assert!(
+                    plans.iter().any(|(k, _)| *k == KernelKind::Scalar),
+                    "{label}: expected gather kernel under KernelKind::Scalar"
+                );
+                assert!(
+                    plans
+                        .iter()
+                        .any(|(k, p)| *k == KernelKind::PullBack && p.vector_size == n),
+                    "{label}: expected PullBack launch at vector size {n}, got {plans:?}"
+                );
+            }
+            let j = unpack_chunks(f.jac.as_ref().unwrap(), cp.len(), mat_comps, f.tile);
+            let k = unpack_chunks(f.pinv.as_ref().unwrap(), cp.len(), mat_comps, f.tile);
+            let d = unpack_chunks(f.det_s.as_ref().unwrap(), cp.len(), 1, f.tile);
+            if let Some((ref rj, ref rk, ref rd)) = ref_out {
+                if bw {
+                    assert_eq!(bits(&j), bits(rj), "{label} J N={n}");
+                    assert_eq!(bits(&k), bits(rk), "{label} K N={n}");
+                    assert_eq!(bits(&d), bits(rd), "{label} det_s N={n}");
+                } else {
+                    assert_close(&format!("{label} J N={n}"), &widen(&j), &widen(rj), tol_j);
+                    assert_close(&format!("{label} K N={n}"), &widen(&k), &widen(rk), tol_k);
+                    assert_close(
+                        &format!("{label} det_s N={n}"),
+                        &widen(&d),
+                        &widen(rd),
+                        tol_j,
+                    );
+                }
+            } else {
+                ref_out = Some((j, k, d));
+            }
+        }
+    }
+
+    fn make_cp<F: Real, TD: TopoDim>(
+        client: &Client,
+        num_cells: usize,
+        len: usize,
+    ) -> CellPoints<F, TD> {
+        let cells: Vec<u32> = (0..len).map(|i| ((i * 7 + 3) % num_cells) as u32).collect();
+        let coords: Vec<F> = (0..len)
+            .flat_map(|i| {
+                (0..TD::N).map(move |d| {
+                    let v =
+                        0.05 + (((i * (13 + 4 * d) + 5 * d) % 83) as f64) / (95.0 * TD::N as f64);
+                    F::narrow(v)
+                })
+            })
+            .collect();
+        CellPoints::new(
+            client,
+            0,
+            DeviceBuffer::from_host(client, &cells).unwrap(),
+            DeviceBuffer::from_host(client, &coords).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn run_factors_vector_size_and_tile_invariance<F: Real>(client: &Client) {
+        let sizes = offered_vector_sizes::<F>(client);
+        let tile = *sizes.last().unwrap();
+        let bw = bitwise_device();
+        let widen = |xs: &[F]| -> Vec<f64> { xs.iter().map(|&v| v.widen()).collect() };
+
+        // 1) Lengths 0, 1, 15, 16, 17 on curved quad p = 2 and flipped 3D surface, across all
+        //    offered sizes up to 16, plus tile width 1 vs 16 comparison (section 16).
+        let q2 = square_box(Cell2::Quadrilateral, 2, 2)
+            .perturbed(0.03)
+            .build::<F, D2, D2>(client)
+            .unwrap();
+        let gq2 = MeshAdapter::new(&q2);
+        let rule2 = QuadRule::for_grid(&gq2, 2).unwrap();
+        let pts2 = rule2.get(Cell2::Quadrilateral).unwrap().points();
+        let tol_j2 = reference::tolerance::<F>(reference::jacobian_scale(&q2, 0, pts2).unwrap());
+        let tol_k2 = reference::tolerance::<F>(reference::pinv_scale(&q2, 0, pts2).unwrap());
+        let nc_q2 = gq2.cell_blocks()[0].index_map.num_local();
+        for &len in &[0usize, 1, 15, 16, 17] {
+            let cp = make_cp::<F, D2>(client, nc_q2, len);
+            check_factors_invariance_case(
+                &gq2,
+                &cp,
+                &sizes,
+                tile,
+                tol_j2,
+                tol_k2,
+                &format!("quad p2 len={len}"),
+            );
+        }
+
+        // Tile widths 1 vs 16 on curved quad p = 2 and oriented 3D surface (section 16).
+        let cp17 = make_cp::<F, D2>(client, nc_q2, 17);
+        let f_t1 = with_quad_tile(1, || {
+            with_vector_size(VectorSizeOverride::Scalar, || {
+                cell_points_factors(&gq2, &cp17, true, true, true).unwrap()
+            })
+        });
+        let f_t16 = with_quad_tile(16, || {
+            with_vector_size(VectorSizeOverride::Fixed(tile), || {
+                cell_points_factors(&gq2, &cp17, true, true, true).unwrap()
+            })
+        });
+        assert_eq!((f_t1.tile, f_t16.tile), (1, 16));
+        let (j1, j16) = (
+            unpack_chunks(f_t1.jac.as_ref().unwrap(), 17, 4, 1),
+            unpack_chunks(f_t16.jac.as_ref().unwrap(), 17, 4, 16),
+        );
+        let (k1, k16) = (
+            unpack_chunks(f_t1.pinv.as_ref().unwrap(), 17, 4, 1),
+            unpack_chunks(f_t16.pinv.as_ref().unwrap(), 17, 4, 16),
+        );
+        let (d1, d16) = (
+            unpack_chunks(f_t1.det_s.as_ref().unwrap(), 17, 1, 1),
+            unpack_chunks(f_t16.det_s.as_ref().unwrap(), 17, 1, 16),
+        );
+        if bw {
+            assert_eq!(bits(&j1), bits(&j16), "tile 1 vs 16 J");
+            assert_eq!(bits(&k1), bits(&k16), "tile 1 vs 16 K");
+            assert_eq!(bits(&d1), bits(&d16), "tile 1 vs 16 det_s");
+        } else {
+            assert_close("tile 1 vs 16 J", &widen(&j1), &widen(&j16), tol_j2);
+            assert_close("tile 1 vs 16 K", &widen(&k1), &widen(&k16), tol_k2);
+            assert_close("tile 1 vs 16 det_s", &widen(&d1), &widen(&d16), tol_j2);
+        }
+
+        // 2) Section 16 large length: 10^6 + 3 points on p = 1 triangles across all offered sizes.
+        let tri1 = square_box(Cell2::Triangle, 4, 1)
+            .build::<F, D2, D2>(client)
+            .unwrap();
+        let gtri1 = MeshAdapter::new(&tri1);
+        let cp_1m = make_cp::<F, D2>(
+            client,
+            gtri1.cell_blocks()[0].index_map.num_local(),
+            1_000_003,
+        );
+        let tol_1 = reference::tolerance::<F>(1.0);
+        check_factors_invariance_case(&gtri1, &cp_1m, &sizes, tile, tol_1, tol_1, "tri p1 1e6+3");
+
+        // 3) Section 16 p = 3 length: 16k + 3 points on curved p = 3 tetrahedra with lowered
+        //    max_page_size forcing multi-chunk output factors, across all offered sizes.
+        let tet3 = cube_box(Cell3::Tetrahedron, 1, 3)
+            .perturbed(0.02)
+            .build::<F, D3, D3>(client)
+            .unwrap();
+        let gtet3 = MeshAdapter::new(&tet3);
+        let rule3 = QuadRule::for_grid(&gtet3, 2).unwrap();
+        let pts3 = rule3.get(Cell3::Tetrahedron).unwrap().points();
+        let tol_j3 = reference::tolerance::<F>(reference::jacobian_scale(&tet3, 0, pts3).unwrap());
+        let tol_k3 = reference::tolerance::<F>(reference::pinv_scale(&tet3, 0, pts3).unwrap());
+        let cp_16k = make_cp::<F, D3>(
+            client,
+            gtet3.cell_blocks()[0].index_map.num_local(),
+            16 * 1024 + 3,
+        );
+        let mut props = client.properties().clone();
+        // 20 nodes * 3 dims = 60 scalars/point => 5120 * 60 splits 16k + 3 into >= 3 sub-ranges,
+        // and 16k * 9 = 147k scalars for J/K fits comfortably in <= 1 chunk or multi-chunk.
+        props.memory.max_page_size = (5120 * 60 * size_of::<F>()) as u64;
+        with_properties(props, || {
+            check_factors_invariance_case(
+                &gtet3,
+                &cp_16k,
+                &sizes,
+                tile,
+                tol_j3,
+                tol_k3,
+                "tet p3 16k+3",
+            );
+        });
+    }
+
+    /// Section 8 & 16 vector-size and tile-width invariance for `cell_points_factors`.
+    #[test]
+    fn cell_points_factors_vector_size_and_tile_invariance() {
+        let client = test_client();
+        run_factors_vector_size_and_tile_invariance::<f32>(&client);
+        if supports::<f64>(&client) {
+            run_factors_vector_size_and_tile_invariance::<f64>(&client);
         }
     }
 }

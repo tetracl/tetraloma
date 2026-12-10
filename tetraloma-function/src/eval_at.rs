@@ -503,6 +503,8 @@ fn eval_at_block<F: Real>(
         )?;
     }
 
+    // `evaluate_at` always uses the runtime-degree `expansion_loops` device evaluator and plans
+    // under `FunctionEval` / `FunctionEvalComplex` (design §29).
     let kernel_kind = if layout.parts == 1 {
         KernelKind::FunctionEval
     } else {
@@ -864,8 +866,8 @@ mod tests {
     use tetraloma_element::{Family, MapType, Variant};
     use tetraloma_geometry::{CellPoints, QuadChunk, alloc_chunks, chunk_cells};
     use tetraloma_testing::{
-        HostMesh, bitwise_device, cube_box, mixed_surface, reference, sphere, square_box, supports,
-        test_client,
+        HostMesh, bitwise_device, cube_box, function_eval, mixed_box, mixed_surface, reference,
+        sphere, square_box, supports, test_client,
     };
     use tetraloma_topology::GridError;
 
@@ -927,26 +929,52 @@ mod tests {
         xs.iter().map(|&x| x.widen().to_bits()).collect()
     }
 
-    fn assert_close<F: Real>(label: &str, got: &[F], want: &[F], tol: f64) {
-        assert_eq!(got.len(), want.len(), "{label}: length mismatch");
-        let scale = want.iter().fold(1.0f64, |m, &v| m.max(v.widen().abs()));
-        let mut worst = 0.0f64;
-        for (&g, &w) in got.iter().zip(want) {
-            worst = worst.max((g.widen() - w.widen()).abs());
+    fn to_ext_op(op: Op) -> tetraloma::Op {
+        match op {
+            Op::Value => tetraloma::Op::Value,
+            Op::Grad => tetraloma::Op::Grad,
+            Op::Curl => tetraloma::Op::Curl,
+            Op::Div => tetraloma::Op::Div,
         }
-        assert!(
-            worst <= tol * scale,
-            "{label}: max err {worst:.3e} > tol {:.3e}",
-            tol * scale
-        );
     }
 
-    fn assert_slices_match<F: Real>(label: &str, got: &[F], want: &[F]) {
+    /// Section 16 tolerance for `(space, block, pts, op)` using `element_tolerance_scale` and
+    /// `reference::pinv_scale` (whenever `K` or `1/det J` enters, matching `function_eval`).
+    fn eval_tol<F, TD, GD>(
+        mesh: &Mesh<F, TD, GD>,
+        space: &FunctionSpace<'_, Mesh<F, TD, GD>>,
+        b: usize,
+        pts: &[f64],
+        op: Op,
+    ) -> f64
+    where
+        F: Real,
+        TD: TopoDim + EmbeddedIn<GD>,
+        GD: Dim,
+    {
+        let el = &space.dofmap(b).element;
+        let map = space.family().map.unwrap_or_else(|| el.map_type());
+        let el_scale = function_eval::element_tolerance_scale(el, pts, to_ext_op(op));
+        let geom_scale = match (map, op) {
+            (MapType::Identity, Op::Value) => 1.0,
+            _ => reference::pinv_scale(mesh, b, pts).unwrap(),
+        };
+        reference::tolerance::<F>(el_scale * geom_scale)
+    }
+
+    fn assert_close<F: Real>(label: &str, got: &[F], want: &[F], tol: f64) {
+        let g: Vec<f64> = got.iter().map(|&v| v.widen()).collect();
+        let w: Vec<f64> = want.iter().map(|&v| v.widen()).collect();
+        let err = reference::rel_err(&g, &w);
+        assert!(err <= tol, "{label}: rel err {err:.3e} > tol {tol:.3e}");
+    }
+
+    fn assert_slices_match<F: Real>(label: &str, got: &[F], want: &[F], tol: f64) {
         assert_eq!(got.len(), want.len(), "{label}: length mismatch");
         if bitwise_device() {
             assert_eq!(bits(got), bits(want), "{label}: bitwise mismatch on CPU");
         } else {
-            assert_close(label, got, want, reference::tolerance::<F>(16.0));
+            assert_close(label, got, want, tol);
         }
     }
 
@@ -1005,7 +1033,7 @@ mod tests {
             // Scrambled cell indices across 0..num_cells.
             let c = ((i * 7 + 3) % num_cells) as u32;
             cells.push(c);
-            // Coordinates inside the simplex [0, 1]^TD with sum < 0.9 (valid for all cells).
+            // Coordinates inside the simplex [0, 1]^TD with sum < 0.95 (valid for all cells).
             let scale = 0.85 / (TD::N as f64);
             for _ in 0..TD::N {
                 coords.push(F::narrow(0.05 + scale * next()));
@@ -1186,12 +1214,8 @@ mod tests {
                     .unwrap()
                     .to_host_cell_major(0)
                     .unwrap();
-                assert_close(
-                    &format!("DG0 {fam:?} {op:?}"),
-                    &got,
-                    &want,
-                    reference::tolerance::<F>(8.0),
-                );
+                let tol = eval_tol(&m2, &sp, 0, ps2.points(), op);
+                assert_close(&format!("DG0 {fam:?} {op:?}"), &got, &want, tol);
                 if op == Op::Grad {
                     assert!(got.iter().all(|&v| v.widen() == 0.0));
                 }
@@ -1214,7 +1238,7 @@ mod tests {
                 "geom ref evaluate_at Value",
                 &gval_at,
                 &gval_ev,
-                reference::tolerance::<F>(8.0),
+                eval_tol(&m2, &gsp, 0, ps2.points(), Op::Value),
             );
             let ggrad_at = gview
                 .evaluate_at(&cp_rule, Op::Grad)
@@ -1230,7 +1254,7 @@ mod tests {
                 "geom ref evaluate_at Grad",
                 &ggrad_at,
                 &ggrad_ev,
-                reference::tolerance::<F>(8.0),
+                eval_tol(&m2, &gsp, 0, ps2.points(), Op::Grad),
             );
 
             // 6) Multi-chunk CellPoints (`max_page_size` lowered) with scrambled cell order,
@@ -1273,7 +1297,15 @@ mod tests {
                     out_mc.block(0).len()
                 );
                 let got_mc = out_mc.to_host_cell_major(0).unwrap();
-                assert_slices_match("multi-chunk complex Grad", &got_mc, &want_big);
+                let rule_big = QuadRule::for_grid(&big, 2).unwrap();
+                let tol_big = eval_tol(
+                    &big,
+                    &sp_big,
+                    0,
+                    rule_big.get(Cell2::Triangle).unwrap().points(),
+                    Op::Grad,
+                );
+                assert_slices_match("multi-chunk complex Grad", &got_mc, &want_big, tol_big);
             });
         }
         let client = test_client();
@@ -1323,7 +1355,12 @@ mod tests {
             });
             let got = unpack_single_point_chunks(&out, num_points, out_comps, layout.tile);
             if let Some(ref want) = reference {
-                assert_slices_match(&format!("{label} N={n}"), &got, want);
+                assert_slices_match(
+                    &format!("{label} N={n}"),
+                    &got,
+                    want,
+                    reference::tolerance::<F>(1.0),
+                );
             } else {
                 reference = Some(got);
             }
@@ -1400,10 +1437,13 @@ mod tests {
             ),
         ];
 
+        let r_m2 = QuadRule::for_grid(&m2, 2).unwrap();
+        let pts_m2 = r_m2.get(Cell2::Quadrilateral).unwrap().points();
         for &len in &[0usize, 1, 15, 16, 17] {
             let cp = make_cell_points_of_len::<F, D2>(client, 0, nc2, len, 100 + len as u64);
             for (idx, &(tag, fam, cont, bs, op)) in cases_2d.iter().enumerate() {
                 let sp = FunctionSpace::new(&m2, fam, cont, bs).unwrap();
+                let tol = eval_tol(&m2, &sp, 0, pts_m2, op);
                 let nd = sp.index_map().num_local() * sp.block_size();
                 let ur = GridFunction::<_, F>::from_coefficients(
                     &sp,
@@ -1435,12 +1475,12 @@ mod tests {
                         })
                     });
                     if let Some(ref w) = ref_r {
-                        assert_slices_match(&format!("{tag} len={len} real N={n}"), &hr, w);
+                        assert_slices_match(&format!("{tag} len={len} real N={n}"), &hr, w, tol);
                     } else {
                         ref_r = Some(hr);
                     }
                     if let Some(ref w) = ref_c {
-                        assert_slices_match(&format!("{tag} len={len} cx N={n}"), &hc, w);
+                        assert_slices_match(&format!("{tag} len={len} cx N={n}"), &hc, w, tol);
                     } else {
                         ref_c = Some(hc);
                     }
@@ -1454,6 +1494,8 @@ mod tests {
                 cube_box(Cell3::Tetrahedron, 1, 2).perturbed(0.02),
                 client,
             );
+            let r3 = QuadRule::for_grid(&tet, 2).unwrap();
+            let pts3 = r3.get(Cell3::Tetrahedron).unwrap().points();
             let cp3 = make_cell_points_of_len::<F, D3>(
                 client,
                 0,
@@ -1468,6 +1510,7 @@ mod tests {
                 &[],
             )
             .unwrap();
+            let tol3 = eval_tol(&tet, &sp3, 0, pts3, Op::Curl);
             let u3c = GridFunction::<_, Complex<F>>::from_coefficients(
                 &sp3,
                 DeviceBuffer::from_host(client, &det_vec(sp3.index_map().num_local() * 2, 403))
@@ -1485,7 +1528,7 @@ mod tests {
                     })
                 });
                 if let Some(ref w) = ref_c {
-                    assert_slices_match(&format!("tet curl cx N={n}"), &hc, w);
+                    assert_slices_match(&format!("tet curl cx N={n}"), &hc, w, tol3);
                 } else {
                     ref_c = Some(hc);
                 }
@@ -1497,6 +1540,8 @@ mod tests {
             );
             surf.orient(OrientationRule::AwayFrom([0.0, 0.0, 0.0]))
                 .unwrap();
+            let rs = QuadRule::for_grid(&surf, 2).unwrap();
+            let ptss = rs.get(Cell2::Triangle).unwrap().points();
             let cps = make_cell_points_of_len::<F, D2>(
                 client,
                 0,
@@ -1518,6 +1563,7 @@ mod tests {
             )
             .unwrap();
             for op in [Op::Value, Op::Div] {
+                let tols = eval_tol(&surf, &sps, 0, ptss, op);
                 let mut ref_r: Option<Vec<F>> = None;
                 for &n in &sizes {
                     let hr = with_quad_tile(tile, || {
@@ -1529,7 +1575,7 @@ mod tests {
                         })
                     });
                     if let Some(ref w) = ref_r {
-                        assert_slices_match(&format!("surf RT {op:?} N={n}"), &hr, w);
+                        assert_slices_match(&format!("surf RT {op:?} N={n}"), &hr, w, tols);
                     } else {
                         ref_r = Some(hr);
                     }
@@ -1724,6 +1770,147 @@ mod tests {
         run_eval_at_vector_size_invariance::<f32>(&client);
         if supports::<f64>(&client) {
             run_eval_at_vector_size_invariance::<f64>(&client);
+        }
+    }
+
+    /// Covers hexahedra (up to `p = 8`, plus `N1curl` and `RaviartThomas`), prisms (`p = 3`) and
+    /// pyramids (`mixed_box`, `p = 1..=3`), verifying `evaluate_at` agrees with `evaluate` to
+    /// section 16 tolerances across all cell-specific device polyset recurrences.
+    #[test]
+    fn evaluate_at_covers_hex_prism_and_pyramid_cells() {
+        fn check_mesh_family<F, TD, GD>(
+            mesh: &Mesh<F, TD, GD>,
+            fam: ElementFamily,
+            ops: &[Op],
+            rule_deg: u32,
+            seed: u64,
+            label: &str,
+        ) where
+            F: Real + FieldScalar<Real = F>,
+            TD: TopoDim + EmbeddedIn<GD>,
+            GD: Dim,
+        {
+            let client = mesh.client();
+            let rule = QuadRule::for_grid(mesh, rule_deg).unwrap();
+            let sp = FunctionSpace::new(mesh, fam, Continuity::Continuous, &[]).unwrap();
+            let u = GridFunction::<_, F>::from_coefficients(
+                &sp,
+                DeviceBuffer::from_host(client, &det_vec(sp.index_map().num_local(), seed))
+                    .unwrap(),
+            )
+            .unwrap();
+            for (b, cb) in mesh.cell_blocks().iter().enumerate() {
+                let nc = cb.index_map.num_local();
+                let ps = rule.get(cb.cell).unwrap();
+                let mut cells = Vec::with_capacity(nc * ps.len());
+                let mut coords = Vec::with_capacity(nc * ps.points().len());
+                for c in 0..nc {
+                    cells.extend(std::iter::repeat_n(c as u32, ps.len()));
+                    coords.extend(ps.points().iter().copied().map(F::narrow));
+                }
+                let cp = CellPoints::<F, TD>::new(
+                    client,
+                    b,
+                    DeviceBuffer::from_host(client, &cells).unwrap(),
+                    DeviceBuffer::from_host(client, &coords).unwrap(),
+                )
+                .unwrap();
+                for &op in ops {
+                    let got = u
+                        .evaluate_at(&cp, op)
+                        .unwrap()
+                        .to_host_cell_major(b)
+                        .unwrap();
+                    let want = u
+                        .evaluate(&rule, op)
+                        .unwrap()
+                        .to_host_cell_major(b)
+                        .unwrap();
+                    let tol = eval_tol(mesh, &sp, b, ps.points(), op);
+                    assert_close(&format!("{label} b={b} {op:?}"), &got, &want, tol);
+                }
+            }
+        }
+
+        fn run<F: Real + FieldScalar<Real = F>>(client: &Client) {
+            // Hexahedron: curved p = 2 Lagrange, N1curl, RT; affine p = 8 Lagrange GLL (verified range).
+            let hex2 = build_mesh_with_entities::<F, D3, D3>(
+                cube_box(Cell3::Hexahedron, 1, 2).perturbed(0.02),
+                client,
+            );
+            check_mesh_family(
+                &hex2,
+                ef(Family::Lagrange, 2, Variant::Nodal(NodeFamily::Gll), None),
+                &[Op::Value, Op::Grad],
+                2,
+                501,
+                "hex p2 Lagrange",
+            );
+            check_mesh_family(
+                &hex2,
+                ef(Family::N1curl, 2, Variant::Legendre, None),
+                &[Op::Value, Op::Curl],
+                2,
+                503,
+                "hex p2 N1curl",
+            );
+            check_mesh_family(
+                &hex2,
+                ef(Family::RaviartThomas, 2, Variant::Legendre, None),
+                &[Op::Value, Op::Div],
+                2,
+                507,
+                "hex p2 RT",
+            );
+            let hex8 =
+                build_mesh_with_entities::<F, D3, D3>(cube_box(Cell3::Hexahedron, 1, 1), client);
+            check_mesh_family(
+                &hex8,
+                ef(Family::Lagrange, 8, Variant::Nodal(NodeFamily::Gll), None),
+                &[Op::Value, Op::Grad],
+                2,
+                511,
+                "hex p8 Lagrange",
+            );
+
+            // Prism: curved p = 3 Lagrange GLL.
+            let prism = build_mesh_with_entities::<F, D3, D3>(
+                cube_box(Cell3::Prism, 1, 2).perturbed(0.02),
+                client,
+            );
+            check_mesh_family(
+                &prism,
+                ef(Family::Lagrange, 3, Variant::Nodal(NodeFamily::Gll), None),
+                &[Op::Value, Op::Grad],
+                2,
+                521,
+                "prism p3 Lagrange",
+            );
+
+            // Pyramids + tetrahedra (`mixed_box`): curved p = 1..=3 Lagrange (rational basis).
+            let mix3 =
+                build_mesh_with_entities::<F, D3, D3>(mixed_box(1, 2).perturbed(0.02), client);
+            for p in 1..=3 {
+                check_mesh_family(
+                    &mix3,
+                    ef(
+                        Family::Lagrange,
+                        p,
+                        Variant::Nodal(NodeFamily::Equispaced),
+                        None,
+                    ),
+                    &[Op::Value, Op::Grad],
+                    2,
+                    530 + u64::from(p),
+                    &format!("mixed_box p{p} Lagrange"),
+                );
+            }
+        }
+
+        let client = test_client();
+        run::<f32>(&client);
+        if supports::<f64>(&client) {
+            run::<f64>(&client);
         }
     }
 }

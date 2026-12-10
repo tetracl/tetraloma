@@ -374,7 +374,10 @@ per cell block of the mesh (`num_blocks() == mesh.cell_blocks().len()`): block `
 holds `points.len()` single-point tiled items (`num_cells(b0) == points.len()`,
 `num_points(b0) == 1`, so `to_host_cell_major(b0)` returns flat `[i][component]` order), and
 every other block is empty. Passing an out-of-range block index or a non-empty `CellPoints` for
-an empty cell block returns `GridError::SpaceMismatch`.
+an empty cell block returns `GridError::SpaceMismatch`. Every local cell index `cells[i]` must lie
+in `0..mesh.cell_blocks()[points.block()].index_map.num_local()`; because `CellPoints` is never
+downloaded to the host, any out-of-range cell index is clamped to the block's last cell on the
+device.
 
 ```rust
 use tetraloma::prelude::*;

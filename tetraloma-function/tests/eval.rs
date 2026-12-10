@@ -390,7 +390,6 @@ fn check_eval_at_case<F, TD, GD>(
     let bw = bitwise_device();
     for b in 0..n_blocks {
         let cp = pack_cell_points(mesh, &rule, b);
-        // Call `evaluate_at` first so T0c fails with `pending M15.T5`.
         let at1 = u.evaluate_at(&cp, op).unwrap();
         assert_eq!(at1.num_blocks(), n_blocks);
         assert_eq!((at1.num_cells(b), at1.num_points(b)), (cp.len(), 1));

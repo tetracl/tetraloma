@@ -578,7 +578,6 @@ pub(crate) fn gather_block_to_evector<G: DeviceGrid>(
 
 /// Gathers L-vector coefficients `[dof][component][part]` into a chunked E-vector, applying folded
 /// `DofMap::signs` when present.
-#[allow(dead_code)] // called by evaluation in M15
 pub(crate) fn gather_to_evector<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     l_vec: &DeviceBuffer<G::F>,
