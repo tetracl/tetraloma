@@ -20,7 +20,6 @@ fn run_ranks(check: impl Fn(&ThreadComm, &Client) + Sync) {
 
 /// M15 A4: Lagrange value continuity across interior facets on randomly permuted meshes (1–4 ranks).
 #[test]
-#[ignore = "pending M15.T3"]
 fn lagrange_continuity() {
     run_ranks(function_eval::check_lagrange_continuity);
 }
@@ -28,7 +27,6 @@ fn lagrange_continuity() {
 /// M15 A5: N1curl tangential continuity across interior facets on randomly permuted meshes,
 /// including tetrahedral dense transformations at p = 2–5 (1–4 ranks).
 #[test]
-#[ignore = "pending M15.T3"]
 fn n1curl_continuity() {
     run_ranks(function_eval::check_n1curl_continuity);
 }
@@ -36,7 +34,6 @@ fn n1curl_continuity() {
 /// M15 A6: RT normal continuity on 2D/3D meshes and oriented in-plane conormal continuity on
 /// randomly permuted 3D surface meshes (1–4 ranks).
 #[test]
-#[ignore = "pending M15.T3"]
 fn rt_continuity() {
     run_ranks(function_eval::check_rt_continuity);
 }
