@@ -123,7 +123,8 @@ mod tests {
 
     // M18 A4: exhaustive match without a wildcard arm. Adding a variant to `DeviceError`
     // breaks this test and points to `From<DeviceError> for GridError` (in `tetraloma-topology`),
-    // `From<DeviceError> for ParallelError` (in `tetraloma-parallel`), and to
+    // `From<DeviceError> for ParallelError` (in `tetraloma-parallel`), `From<DeviceError> for
+    // GraphError` (in `tetraloma-graph`), and to
     // `tetraloma::pipeline::dual_graph::tests::foundation_errors_convert_to_their_grid_error_variants`.
     fn variant_index(error: &DeviceError) -> usize {
         match error {

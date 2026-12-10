@@ -161,7 +161,8 @@ mod tests {
     use tetraloma_comm::CommError;
 
     // M18 A4: exhaustive match without a wildcard arm. Adding a variant to `PartitionError`
-    // breaks this test and points to `tetraloma::pipeline::dual_graph::partition_error` and to
+    // breaks this test and points to `From<PartitionError> for GraphError` (in `tetraloma-graph`),
+    // `tetraloma::pipeline::dual_graph::partition_error`, and to
     // `tetraloma::pipeline::dual_graph::tests::foundation_errors_convert_to_their_grid_error_variants`.
     fn variant_index(error: &PartitionError) -> usize {
         match error {

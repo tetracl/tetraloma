@@ -110,7 +110,8 @@ mod tests {
     // M18 A4: exhaustive match without a wildcard arm. Adding a variant to `CommError`
     // breaks this test and points to `From<CommError> for GridError` (in `tetraloma-topology`),
     // `From<CommError> for PartitionError` (in `tetraloma-partition`), `From<CommError> for
-    // ParallelError` (in `tetraloma-parallel`), and to
+    // ParallelError` (in `tetraloma-parallel`), `From<CommError> for GraphError` (in
+    // `tetraloma-graph`), and to
     // `tetraloma::pipeline::dual_graph::tests::foundation_errors_convert_to_their_grid_error_variants`.
     fn variant_index(error: &CommError) -> usize {
         match error {
