@@ -39,6 +39,7 @@ pub mod bench;
 mod dof_transform;
 mod dofmap;
 mod eval;
+mod eval_at;
 mod family;
 mod fields;
 mod function;

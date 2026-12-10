@@ -236,6 +236,7 @@ pub struct FunctionSpace<'g, G: DeviceGrid> {
     dofmaps: Vec<DofMap>,
     transposed: Vec<TransposedBlock>,
     dense_transform_caches: Vec<OnceCell<crate::dof_transform::DenseTransformCache<G::F>>>,
+    element_coeffs_caches: Vec<OnceCell<DeviceBuffer<G::F>>>,
     index_map: IndexMap,
     real_scatterer: OnceCell<Scatterer>,
     complex_scatterer: OnceCell<Scatterer>,
@@ -516,6 +517,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
 
         let block_size = block_shape.iter().copied().product();
         let dense_transform_caches = (0..dofmaps.len()).map(|_| OnceCell::new()).collect();
+        let element_coeffs_caches = (0..dofmaps.len()).map(|_| OnceCell::new()).collect();
         Ok(FunctionSpace {
             grid,
             family,
@@ -526,6 +528,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
             dofmaps,
             transposed,
             dense_transform_caches,
+            element_coeffs_caches,
             index_map,
             real_scatterer: OnceCell::new(),
             complex_scatterer: OnceCell::new(),
@@ -653,6 +656,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         let (dofmaps, transposed) = agree(comm, build_blocks)?;
 
         let dense_transform_caches = (0..dofmaps.len()).map(|_| OnceCell::new()).collect();
+        let element_coeffs_caches = (0..dofmaps.len()).map(|_| OnceCell::new()).collect();
         Ok(FunctionSpace {
             grid,
             family,
@@ -663,6 +667,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
             dofmaps,
             transposed,
             dense_transform_caches,
+            element_coeffs_caches,
             index_map,
             real_scatterer: OnceCell::new(),
             complex_scatterer: OnceCell::new(),
@@ -1016,6 +1021,10 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         b: usize,
     ) -> &OnceCell<crate::dof_transform::DenseTransformCache<G::F>> {
         &self.dense_transform_caches[b]
+    }
+
+    pub(crate) fn element_coeffs_cache(&self, b: usize) -> &OnceCell<DeviceBuffer<G::F>> {
+        &self.element_coeffs_caches[b]
     }
 
     #[cfg(test)]

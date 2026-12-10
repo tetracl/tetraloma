@@ -424,14 +424,62 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
         crate::eval::evaluate_source_facets(self, rule, op)
     }
 
-    /// Evaluates this grid function at per-cell reference points `points`.
-    #[doc(hidden)]
+    // Design: section 29, Listing F2; ADR-0087.
+    /// Evaluates `op` applied to this grid function at the per-cell reference points `points` of
+    /// block `points.block()`, directly on the device without downloading `points`.
+    ///
+    /// Uses the device orthogonal-basis evaluator with the element's cached expansion coefficients
+    /// and per-point geometric factors (clamping pyramid reference coordinate `ξ₂ ≤ 1 − 2⁻¹⁰`,
+    /// matching the coordinate pull-back). The returned [`FunctionFields`] has
+    /// `grid.cell_blocks().len()` blocks: block `points.block()` holds `points.len()` tiled
+    /// single-point items (`num_cells(b0) == points.len()`, `num_points(b0) == 1`, so
+    /// `to_host_cell_major(b0)` returns flat `[i][component]` order), and every other block is
+    /// empty. See [Evaluating at per-cell points].
+    ///
+    /// # Errors
+    ///
+    /// - [`GridError::SpaceMismatch`] if `op` is not supported for the space's map type and mesh
+    ///   dimensions, if `T::PARTS` is not `1` or `2`, if `points.block()` is out of range for the
+    ///   mesh, or if `points` is non-empty for a block with zero cells.
+    /// - [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
+    ///   [`coefficients_mut`](Self::coefficients_mut).
+    /// - Allocation, overflow (`TooLarge`) or device errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let p1 = ElementFamily {
+    ///     family: Family::Lagrange,
+    ///     degree: 1,
+    ///     variant: Variant::Nodal(NodeFamily::Equispaced),
+    ///     map: None,
+    /// };
+    /// let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+    /// let u = GridFunction::<_, f32>::from_coefficients(
+    ///     &space,
+    ///     DeviceBuffer::from_host(mesh.client(), &vec![4.0f32; space.index_map().num_local()])?,
+    /// )?;
+    /// let cells = DeviceBuffer::from_host(mesh.client(), &[0u32, 3])?;
+    /// let coords = DeviceBuffer::from_host(mesh.client(), &[0.25f32, 0.25, 0.5, 0.25])?;
+    /// let cp = CellPoints::<f32, D2>::new(mesh.client(), 0, cells, coords)?;
+    /// let vals = u.evaluate_at(&cp, Op::Value)?;
+    /// assert_eq!((vals.num_cells(0), vals.num_points(0)), (2, 1));
+    /// assert!(vals.to_host_cell_major(0)?.iter().all(|&v| (v - 4.0).abs() < 1e-5));
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Evaluating at per-cell points]: https://tetracl.github.io/tetraloma/fem/evaluation.html#evaluating-at-per-cell-points
     pub fn evaluate_at(
         &self,
         points: &CellPoints<G::F, G::TD>,
         op: Op,
     ) -> Result<FunctionFields<G::F>> {
-        crate::eval::evaluate_source_at(self, points, op)
+        crate::eval_at::evaluate_source_at(self, points, op)
     }
 }
 
@@ -671,14 +719,50 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunctionRef<'a, G, T> {
         crate::eval::evaluate_source_facets(self, rule, op)
     }
 
-    /// Evaluates this grid-function view at per-cell reference points `points`.
-    #[doc(hidden)]
+    // Design: section 29, Listing F2; ADR-0087.
+    /// Evaluates `op` applied to this read-only grid-function view at the per-cell reference
+    /// points `points` of block `points.block()`, directly on the device without downloading
+    /// `points`.
+    ///
+    /// For a geometry view created by [`GridFunctionRef::geometry`], `Op::Value` returns physical
+    /// coordinates relative to `grid.origin()` at each per-cell point. The returned
+    /// [`FunctionFields`] has `grid.cell_blocks().len()` blocks, with `points.len()` single-point
+    /// items in block `points.block()` and empty other blocks. See
+    /// [Evaluating at per-cell points].
+    ///
+    /// # Errors
+    ///
+    /// - [`GridError::SpaceMismatch`] if `op` is not supported for the space's map type and mesh
+    ///   dimensions, if `T::PARTS` is not `1` or `2`, if `points.block()` is out of range for the
+    ///   mesh, or if `points` is non-empty for a block with zero cells.
+    /// - [`GridError::LengthMismatch`] if the borrowed buffer length does not match the space.
+    /// - Allocation, overflow (`TooLarge`) or device errors.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma::prelude::*;
+    ///
+    /// // `mesh`: a 2×2 triangular unit square on the test device; see "Building a mesh".
+    /// # let client = tetraloma_testing::test_client();
+    /// # let mesh = tetraloma_testing::square_box(Cell2::Triangle, 2, 1).build::<f32, D2, D2>(&client)?;
+    /// let geom_space = FunctionSpace::geometry(&mesh)?;
+    /// let geom = GridFunctionRef::geometry(&geom_space)?;
+    /// let cells = DeviceBuffer::from_host(mesh.client(), &[0u32, 1])?;
+    /// let coords = DeviceBuffer::from_host(mesh.client(), &[1.0 / 3.0_f32, 1.0 / 3.0, 0.25, 0.25])?;
+    /// let cp = CellPoints::<f32, D2>::new(mesh.client(), 0, cells, coords)?;
+    /// let vals = geom.evaluate_at(&cp, Op::Value)?;
+    /// assert_eq!((vals.num_cells(0), vals.num_points(0), vals.components()), (2, 1, 2));
+    /// # Ok::<(), GridError>(())
+    /// ```
+    ///
+    /// [Evaluating at per-cell points]: https://tetracl.github.io/tetraloma/fem/evaluation.html#evaluating-at-per-cell-points
     pub fn evaluate_at(
         &self,
         points: &CellPoints<G::F, G::TD>,
         op: Op,
     ) -> Result<FunctionFields<G::F>> {
-        crate::eval::evaluate_source_at(self, points, op)
+        crate::eval_at::evaluate_source_at(self, points, op)
     }
 }
 

@@ -9,8 +9,8 @@ use tetraloma_device::{
 use tetraloma_dims::{CellType, Dim, TopoDim};
 use tetraloma_element::{Family, MapType};
 use tetraloma_geometry::{
-    CellPoints, DeviceGrid, FacetQuadRule, PointSet, QuadChunk, QuadRule, chunk_pairs_raw,
-    detj_block, jacobians_block, policy::Strategy, pseudo_inverse_block,
+    DeviceGrid, FacetQuadRule, PointSet, QuadChunk, QuadRule, chunk_pairs_raw, detj_block,
+    jacobians_block, policy::Strategy, pseudo_inverse_block,
 };
 use tetraloma_topology::{GridError, Result};
 
@@ -287,7 +287,7 @@ fn contract_vec_val<F: Float, N: Size>(
 /// `active` is true (C27-safe guarded store).
 #[cube]
 #[allow(clippy::too_many_arguments)]
-fn apply_kt_store<F: Float, N: Size>(
+pub(crate) fn apply_kt_store<F: Float, N: Size>(
     m: &Array<Vector<F, N>>,
     v_ref: &Array<Vector<F, N>>,
     out: &mut [Vector<F, N>],
@@ -316,7 +316,7 @@ fn apply_kt_store<F: Float, N: Size>(
 /// when `active` is true (C27-safe guarded store).
 #[cube]
 #[allow(clippy::too_many_arguments)]
-fn apply_j_div_det_store<F: Float, N: Size>(
+pub(crate) fn apply_j_div_det_store<F: Float, N: Size>(
     m: &Array<Vector<F, N>>,
     v_ref: &Array<Vector<F, N>>,
     det_s: Vector<F, N>,
@@ -1238,14 +1238,6 @@ pub(crate) fn evaluate_source_facets<G: DeviceGrid, S: Source<G>>(
     op: Op,
 ) -> Result<FunctionFields<G::F>> {
     evaluate_source_points(source, |cell| Ok(rule.get(cell)?.points()), op)
-}
-
-pub(crate) fn evaluate_source_at<G: DeviceGrid, S: Source<G>>(
-    _source: &S,
-    _points: &CellPoints<G::F, G::TD>,
-    _op: Op,
-) -> Result<FunctionFields<G::F>> {
-    unimplemented!("pending M15.T5")
 }
 
 #[cfg(test)]

@@ -451,7 +451,6 @@ fn check_eval_at_case<F, TD, GD>(
 /// backend, is bitwise deterministic across runs and `Scalar`/`Widest` on CPU, and matches
 /// separate real/imaginary evaluations for complex functions.
 #[test]
-#[ignore = "pending M15.T5"]
 fn evaluate_at_matches_evaluate_and_is_deterministic() {
     fn run<F: Real + FieldScalar<Real = F>>(client: &Client)
     where
