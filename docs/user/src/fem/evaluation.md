@@ -353,3 +353,84 @@ let rhs: f64 = u_coeffs.iter().zip(&btv).map(|(&a, &b)| a * b).sum();
 assert!((lhs - rhs).abs() < 1e-12);
 # Ok(()) }
 ```
+
+## Evaluating at per-cell points
+
+When each evaluation point lives in its own cell at its own reference coordinates — for example
+for probe sampling, particle tracking, or singular quadrature — pack the pairs `(cells[i], ξ_i)`
+of one cell block into [`CellPoints`](../api/tetraloma/struct.CellPoints.html) and call
+`evaluate_at(&points, op)` on a [`GridFunction`](../api/tetraloma/struct.GridFunction.html) or
+[`GridFunctionRef`](../api/tetraloma/struct.GridFunctionRef.html).
+
+Evaluation stays entirely on the compute device without downloading `CellPoints`: the library
+gathers and transforms the target block's local coefficients, projects them onto the reference
+cell's orthonormal polynomial basis, evaluates values and reference derivatives with the device
+basis evaluator (clamping pyramid reference coordinate $\xi_2 \le 1 - 2^{-10}$, matching the
+coordinate pull-back), computes the required per-point geometric factors ($J$, $K$, and on
+oriented 3D surfaces the signed $\det_s J$), and applies the same push-forward as `evaluate`.
+
+The returned [`FunctionFields`](../api/tetraloma/struct.FunctionFields.html) contains one entry
+per cell block of the mesh (`num_blocks() == mesh.cell_blocks().len()`): block `points.block()`
+holds `points.len()` single-point tiled items (`num_cells(b0) == points.len()`,
+`num_points(b0) == 1`, so `to_host_cell_major(b0)` returns flat `[i][component]` order), and
+every other block is empty. Passing an out-of-range block index or a non-empty `CellPoints` for
+an empty cell block returns `GridError::SpaceMismatch`. Every local cell index `cells[i]` must lie
+in `0..mesh.cell_blocks()[points.block()].index_map.num_local()`; because `CellPoints` is never
+downloaded to the host, an out-of-range cell index yields unspecified (but memory-safe) values.
+
+```rust
+use tetraloma::prelude::*;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let client = cubecl::Device::cpu()?.client();
+
+// A 1×1 unit square split into two linear triangles.
+let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+let tri = CoordinateElement::<D2> {
+    cell: Cell2::Triangle,
+    degree: 1,
+    family: NodeFamily::Equispaced,
+};
+let mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
+    .nodes(&coords, None)
+    .cell_block(tri, &[0, 1, 2, 3, 2, 1], None)
+    .build()?;
+
+// Scalar linear function u(x, y) = 2x + 3y + 1 in continuous P1 Lagrange.
+let p1 = ElementFamily {
+    family: Family::Lagrange,
+    degree: 1,
+    variant: Variant::Nodal(NodeFamily::Equispaced),
+    map: None,
+};
+let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[])?;
+let u = GridFunction::<_, f64>::from_coefficients(
+    &space,
+    DeviceBuffer::from_host(&client, &[1.0, 3.0, 4.0, 6.0])?,
+)?;
+
+// Probe two different reference points in two different cells of block 0.
+let cells = DeviceBuffer::from_host(&client, &[0u32, 1])?;
+let ref_pts = DeviceBuffer::from_host(&client, &[0.25, 0.5, 0.25, 0.25])?;
+let cp = CellPoints::<f64, D2>::new(&client, 0, cells, ref_pts)?;
+
+// Physical positions via GridFunctionRef::geometry + mesh.origin().
+let geom_space = FunctionSpace::geometry(&mesh)?;
+let geom = GridFunctionRef::geometry(&geom_space)?;
+let rel_xyz = geom.evaluate_at(&cp, Op::Value)?.to_host_cell_major(0)?;
+let origin = mesh.origin();
+
+let vals = u.evaluate_at(&cp, Op::Value)?;
+assert_eq!((vals.num_cells(0), vals.num_points(0)), (2, 1));
+let vals_host = vals.to_host_cell_major(0)?;
+for i in 0..cp.len() {
+    let x = rel_xyz[2 * i] + origin[0];
+    let y = rel_xyz[2 * i + 1] + origin[1];
+    assert!((vals_host[i] - (2.0 * x + 3.0 * y + 1.0)).abs() < 1e-12);
+}
+
+let grad = u.evaluate_at(&cp, Op::Grad)?.to_host_cell_major(0)?;
+for g in grad.chunks_exact(2) {
+    assert!((g[0] - 2.0).abs() < 1e-12 && (g[1] - 3.0).abs() < 1e-12);
+}
+# Ok(()) }
+```
