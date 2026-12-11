@@ -6,10 +6,11 @@ use cubecl::prelude::*;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
 };
-use tetraloma_geometry::{DeviceGrid, QuadChunk, alloc_chunks, chunk_cells};
+use tetraloma_geometry::{DeviceGrid, QuadChunk, alloc_chunks, chunk_cells, policy::Strategy};
 use tetraloma_topology::{GridError, Result};
 
 use crate::FunctionSpace;
+use crate::policy::{FunctionStrategyFamily, choose};
 use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
 use crate::util::{check_parts, check_strided, fit_u32};
 
@@ -81,6 +82,76 @@ fn function_gather_kernel<F: Float, N: Size>(
                         x.insert(lane, val);
                     }
                     out[(k * width_u + w) * s_vec + v] = x;
+                }
+            }
+        }
+    }
+}
+
+/// `direct` strategy (`p <= 4`) for `FunctionGather`: comptime `dim` unrolled L → E gather with
+/// folded `signs` bits, writing the exact same values as [`function_gather_kernel`]. Four buffers;
+/// C27-safe (inactive lanes clamp `v` to `0`, `w` clamps to `width - 1`, guarding only stores).
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+fn function_gather_direct_kernel<F: Float, N: Size>(
+    l_vec: &[F],
+    dofs: &[u32],
+    signs: &[u32],
+    out: &mut [Vector<F, N>],
+    first_cell: u32,
+    num_cells: u32,
+    last_dof: u32,
+    dofs_stride: u32,
+    signs_stride: u32,
+    width: u32,
+    stride_vectors: u32,
+    num_vectors: u32,
+    items_per_unit: u32,
+    #[comptime] dim: usize,
+    #[comptime] has_signs: bool,
+) {
+    let lanes = N::value();
+    let last = num_cells - 1u32;
+    let d_stride = dofs_stride as usize;
+    let s_stride = signs_stride as usize;
+    let width_u = width as usize;
+    let last_w = width - 1u32;
+    let s_vec = stride_vectors as usize;
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    for it in 0..items_per_unit as usize {
+        let v_raw = first + it;
+        let active = v_raw < num_vectors as usize;
+        let v = select(active, v_raw as u32, 0u32) as usize;
+        #[unroll]
+        for k in 0..dim {
+            let mut dof_vec = Vector::<u32, N>::broadcast(0u32);
+            let mut neg_vec = Vector::<u32, N>::broadcast(0u32);
+            let word_off = comptime!(k >> 5);
+            let bit_shift = comptime!((k & 31) as u32);
+            #[unroll]
+            for lane in 0..lanes {
+                let c = min(first_cell + (v * lanes + lane) as u32, last) as usize;
+                dof_vec.insert(lane, min(dofs[c * d_stride + k], last_dof));
+                if comptime!(has_signs) {
+                    let word = signs[c * s_stride + word_off];
+                    neg_vec.insert(lane, (word >> bit_shift) & 1u32);
+                }
+            }
+            for w in 0..width_u {
+                let w_safe = min(w as u32, last_w) as usize;
+                let mut x = Vector::<F, N>::broadcast(F::from_int(0));
+                #[unroll]
+                for lane in 0..lanes {
+                    let raw = l_vec[dof_vec.extract(lane) as usize * width_u + w_safe];
+                    let val = if comptime!(has_signs) {
+                        select(neg_vec.extract(lane) != 0u32, -raw, raw)
+                    } else {
+                        raw
+                    };
+                    x.insert(lane, val);
+                }
+                if active {
+                    out[(k * width_u + w_safe) * s_vec + v] = x;
                 }
             }
         }
@@ -445,6 +516,9 @@ fn validate_gather_lvec<G: DeviceGrid>(
         .block_size()
         .checked_mul(parts)
         .ok_or(GridError::TooLarge)?;
+    if width == 0 {
+        return Err(GridError::SpaceMismatch("E-vector width must be positive"));
+    }
     let expected_l_len = num_local_dofs
         .checked_mul(width)
         .ok_or(GridError::TooLarge)?;
@@ -508,6 +582,15 @@ fn gather_block_inner<G: DeviceGrid>(
     let num_cells_u32 = fit_u32(num_cells)?;
     let dim_u32 = fit_u32(dim)?;
     let width_u32 = fit_u32(width)?;
+    let degree = dm.element.key().degree;
+    let strategy = choose(
+        client,
+        FunctionStrategyFamily::FunctionGather,
+        dm.element.key().cell,
+        degree,
+        size_of::<G::F>(),
+        || Ok(None),
+    )?;
     for chunk in &chunks {
         let padded = chunk
             .num_cells
@@ -526,35 +609,72 @@ fn gather_block_inner<G: DeviceGrid>(
         let stride_vectors = fit_u32(padded / n)?;
         let first_cell = fit_u32(chunk.first_cell)?;
         debug_assert_bindings(client, 4);
-        // SAFETY: `chunk.data` holds `padded * dim * width` elements with `padded` a multiple
-        // of `VECTOR_PAD` and hence of `n`; the kernel writes vectors `(k * width + w) *
-        // stride_vectors + v` for `v < num_vectors = padded / n`, `k < dim` and `w < width`.
-        // `dofs` has at least `num_cells * dofs_stride` entries (`c <= num_cells - 1`,
-        // `k < dim <= dofs_stride`), `signs` has at least `num_cells * signs_stride` entries
-        // when `has_signs` (unread otherwise), and `l_vec` has `num_local_dofs * width`
-        // entries with `dof <= last_dof = num_local_dofs - 1`.
-        unsafe {
-            function_gather_kernel::launch_unchecked::<G::F>(
-                client,
-                plan.cube_count,
-                plan.cube_dim,
-                n,
-                l_vec.arg(),
-                dm.dofs.data.arg(),
-                signs_buf.arg(),
-                chunk.data.vector_arg(n),
-                first_cell,
-                num_cells_u32,
-                last_dof,
-                dm.dofs.stride,
-                signs_stride,
-                dim_u32,
-                width_u32,
-                stride_vectors,
-                plan.num_vectors,
-                plan.items_per_unit,
-                has_signs,
-            );
+        match strategy {
+            Strategy::Direct if degree <= 4 => {
+                // SAFETY: `chunk.data` holds `padded * dim * width` elements with `padded` a
+                // multiple of `VECTOR_PAD` and hence of `n`; inactive lanes clamp `v` to `0`
+                // (`num_vectors = stride_vectors >= 1`), `w_safe <= width - 1`, and only stores
+                // are guarded by `active` (`k < dim`, `w_safe < width`). `dofs` has at least
+                // `num_cells * dofs_stride` entries (`c <= num_cells - 1`, `k < dim <=
+                // dofs_stride`), `signs` has at least `num_cells * signs_stride` entries when
+                // `has_signs` (unread otherwise), and `l_vec` has `num_local_dofs * width`
+                // entries with `dof <= last_dof = num_local_dofs - 1`.
+                unsafe {
+                    function_gather_direct_kernel::launch_unchecked::<G::F>(
+                        client,
+                        plan.cube_count,
+                        plan.cube_dim,
+                        n,
+                        l_vec.arg(),
+                        dm.dofs.data.arg(),
+                        signs_buf.arg(),
+                        chunk.data.vector_arg(n),
+                        first_cell,
+                        num_cells_u32,
+                        last_dof,
+                        dm.dofs.stride,
+                        signs_stride,
+                        width_u32,
+                        stride_vectors,
+                        plan.num_vectors,
+                        plan.items_per_unit,
+                        dim,
+                        has_signs,
+                    );
+                }
+            }
+            _ => {
+                // SAFETY: `chunk.data` holds `padded * dim * width` elements with `padded` a
+                // multiple of `VECTOR_PAD` and hence of `n`; the kernel writes vectors `(k * width
+                // + w) * stride_vectors + v` for `v < num_vectors = padded / n`, `k < dim` and
+                // `w < width`. `dofs` has at least `num_cells * dofs_stride` entries (`c <=
+                // num_cells - 1`, `k < dim <= dofs_stride`), `signs` has at least `num_cells *
+                // signs_stride` entries when `has_signs` (unread otherwise), and `l_vec` has
+                // `num_local_dofs * width` entries with `dof <= last_dof = num_local_dofs - 1`.
+                unsafe {
+                    function_gather_kernel::launch_unchecked::<G::F>(
+                        client,
+                        plan.cube_count,
+                        plan.cube_dim,
+                        n,
+                        l_vec.arg(),
+                        dm.dofs.data.arg(),
+                        signs_buf.arg(),
+                        chunk.data.vector_arg(n),
+                        first_cell,
+                        num_cells_u32,
+                        last_dof,
+                        dm.dofs.stride,
+                        signs_stride,
+                        dim_u32,
+                        width_u32,
+                        stride_vectors,
+                        plan.num_vectors,
+                        plan.items_per_unit,
+                        has_signs,
+                    );
+                }
+            }
         }
     }
     Ok(chunks)
@@ -793,6 +913,9 @@ pub(crate) fn accumulate_owned_block_into<G: DeviceGrid>(
         .block_size()
         .checked_mul(parts)
         .ok_or(GridError::TooLarge)?;
+    if width == 0 {
+        return Err(GridError::SpaceMismatch("E-vector width must be positive"));
+    }
     let l_len = num_local_dofs
         .checked_mul(width)
         .ok_or(GridError::TooLarge)?;
@@ -831,6 +954,9 @@ pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
         .block_size()
         .checked_mul(parts)
         .ok_or(GridError::TooLarge)?;
+    if width == 0 {
+        return Err(GridError::SpaceMismatch("E-vector width must be positive"));
+    }
     let l_len = num_local_dofs
         .checked_mul(width)
         .ok_or(GridError::TooLarge)?;
@@ -896,7 +1022,10 @@ mod tests {
         testing::{record_plans, with_kind_vector_size, with_properties},
     };
     use tetraloma_element::{Family, Variant};
-    use tetraloma_geometry::{DeviceGrid, QuadChunk};
+    use tetraloma_geometry::{
+        DeviceGrid, QuadChunk,
+        policy::{Strategy, StrategyOverride},
+    };
     use tetraloma_testing::{
         TOL_F32, TOL_F64, bitwise_device, cube_box, interval_box, mixed_box, mixed_surface,
         square_box, supports, test_client, with_permuted_vertices,
@@ -904,6 +1033,7 @@ mod tests {
     use tetraloma_topology::GridError;
 
     use super::{FunctionEVector, accumulate_from_evector, gather_to_evector};
+    use crate::policy::{FunctionStrategyFamily, hook};
     use crate::{Continuity, ElementFamily, FunctionSpace};
 
     fn ef(family: Family, degree: u32, variant: Variant) -> ElementFamily {
@@ -1404,15 +1534,48 @@ mod tests {
         let client = space.grid().client();
         let l_len = space.index_map().num_local() * space.block_size() * parts;
         let u_dev = DeviceBuffer::from_host(client, &random_vec::<F>(l_len, seed)).unwrap();
-        let ref_ev = run_at_size(KernelKind::FunctionGather, 1, expect_launch, || {
-            gather_to_evector(space, &u_dev, parts).unwrap()
-        });
-        let ref_host = flatten_evector(&ref_ev);
-        for &n in &sizes[1..] {
-            let ev = run_at_size(KernelKind::FunctionGather, n, expect_launch, || {
-                gather_to_evector(space, &u_dev, parts).unwrap()
-            });
-            assert_slices_match(&flatten_evector(&ev), &ref_host, &format!("{what} N={n}"));
+        let degree = space.dofmap(0).element.key().degree;
+        let mut loops_ref: Option<Vec<F>> = None;
+        for strat in [Strategy::Loops, Strategy::Direct] {
+            let want_strat = if strat == Strategy::Direct && degree <= 4 {
+                Strategy::Direct
+            } else {
+                Strategy::Loops
+            };
+            let mut ref_host: Option<Vec<F>> = None;
+            for &n in sizes {
+                let (ev, ran) = hook::recording(|| {
+                    hook::with(
+                        FunctionStrategyFamily::FunctionGather,
+                        StrategyOverride::Fixed(strat),
+                        || {
+                            run_at_size(KernelKind::FunctionGather, n, expect_launch, || {
+                                gather_to_evector(space, &u_dev, parts).unwrap()
+                            })
+                        },
+                    )
+                });
+                if expect_launch {
+                    assert_eq!(
+                        ran,
+                        vec![(FunctionStrategyFamily::FunctionGather, want_strat)],
+                        "{what} {strat:?} N={n}"
+                    );
+                } else {
+                    assert!(ran.is_empty(), "{what} empty input recorded {ran:?}");
+                }
+                let got = flatten_evector(&ev);
+                if let Some(ref want) = ref_host {
+                    assert_slices_match(&got, want, &format!("{what} {strat:?} N={n}"));
+                } else {
+                    if let Some(ref lr) = loops_ref {
+                        assert_slices_match(&got, lr, &format!("{what} {strat:?} vs Loops"));
+                    } else {
+                        loops_ref = Some(got.clone());
+                    }
+                    ref_host = Some(got);
+                }
+            }
         }
     }
 
@@ -1503,6 +1666,61 @@ mod tests {
         for parts in [1, 2] {
             check_gather_invariance_on(&vec3, parts, true, &sizes, &mut seed, "tri_cg2_bs3");
         }
+
+        // DG0 (dim = 1), p = 4 (`Direct` runs), p = 5 (`Direct` falls back to `Loops`),
+        // multi-word signs (dim = 54 > 32), and non-applicable `Shared` fallback.
+        let iv5: Mesh<F, D1, D1> = interval_box(17, 1).build(client).unwrap();
+        let dg0 = FunctionSpace::new(
+            &iv5,
+            ef(Family::Lagrange, 0, eq),
+            Continuity::Discontinuous,
+            &[],
+        )
+        .unwrap();
+        check_gather_invariance_on(&dg0, 1, true, &sizes, &mut seed, "iv_dg0");
+        for p in [4u32, 5] {
+            let sp = FunctionSpace::new(
+                &iv5,
+                ef(Family::Lagrange, p, Variant::Nodal(NodeFamily::Gll)),
+                Continuity::Continuous,
+                &[],
+            )
+            .unwrap();
+            check_gather_invariance_on(&sp, 1, true, &sizes, &mut seed, &format!("iv_cg{p}"));
+        }
+        let mut hex: Mesh<F, D3, D3> =
+            with_permuted_vertices(&cube_box(Cell3::Hexahedron, 2, 1), 107)
+                .build(client)
+                .unwrap();
+        hex.create_entities(1).unwrap();
+        hex.create_entities(2).unwrap();
+        let hex_n1 = FunctionSpace::new(
+            &hex,
+            ef(Family::N1curl, 2, Variant::Legendre),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        assert!(hex_n1.dofmap(0).element.dim() > 32);
+        check_gather_invariance_on(&hex_n1, 1, true, &sizes, &mut seed, "hex_n1curl2_signs");
+
+        // `Shared` does not apply to `FunctionGather`: falls back to and records `Loops`.
+        let u_dg0 = DeviceBuffer::from_host(
+            client,
+            &random_vec::<F>(dg0.index_map().num_local(), &mut seed),
+        )
+        .unwrap();
+        let (_, ran) = hook::recording(|| {
+            hook::with(
+                FunctionStrategyFamily::FunctionGather,
+                StrategyOverride::Fixed(Strategy::Shared),
+                || gather_to_evector(&dg0, &u_dg0, 1).unwrap(),
+            )
+        });
+        assert_eq!(
+            ran,
+            vec![(FunctionStrategyFamily::FunctionGather, Strategy::Loops)]
+        );
     }
 
     fn run_accumulate_invariance<F: Real>(client: &Client) {

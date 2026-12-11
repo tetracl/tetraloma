@@ -193,7 +193,6 @@ fn applies(
 ///
 /// `table` returns the staged element count for `Strategy::Shared` (`None` when the launch has no
 /// shared table) and is evaluated only when `Strategy::Shared` is requested and applicable.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn choose(
     client: &Client,
     family: FunctionStrategyFamily,
