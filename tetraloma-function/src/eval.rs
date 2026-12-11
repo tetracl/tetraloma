@@ -3809,46 +3809,58 @@ mod tests {
 
             // Multi-round `group_sum` (`g.round == 1 < comps == 3`) on 3D `Op::Grad` when shared
             // memory fits exactly one component per cube unit at the forced vector size `chosen_n`.
-            if own >= 2 {
+            assert!(
+                own >= 2,
+                "expected at least 2 cube units for multi-round group_sum check (own={own})"
+            );
+            {
                 let cube = own.min(8);
-                let chosen_n = *vector_sizes(client, size_of::<F>()).last().unwrap();
+                let chosen_n = (*vector_sizes(client, size_of::<F>()).last().unwrap())
+                    .min(orig.hardware.max_vector_size);
                 let one_comp = (cube as usize) * chosen_n * size_of::<F>();
-                if one_comp <= orig.hardware.max_shared_memory_size {
-                    let grad_fn = || {
-                        with_quad_tile(16, || {
-                            u_lag_r
-                                .evaluate(&rule, Op::Grad)
-                                .unwrap()
-                                .to_host_cell_major(0)
-                                .unwrap()
-                        })
-                    };
-                    let ref1 = run_cfg(
-                        1,
-                        None,
-                        VectorSizeOverride::Scalar,
-                        1,
-                        None,
-                        KernelKind::FunctionEval,
-                        &grad_fn,
-                    );
-                    let multi_round = run_cfg(
-                        cube,
-                        Some((one_comp, chosen_n)),
-                        VectorSizeOverride::Fixed(chosen_n),
-                        cube,
-                        None,
-                        KernelKind::FunctionEval,
-                        &grad_fn,
-                    );
-                    assert_slices_match("eval multi-round group_sum", &multi_round, &ref1);
-                }
+                assert!(
+                    one_comp <= orig.hardware.max_shared_memory_size,
+                    "one_comp={one_comp} exceeds max_shared_memory_size={}",
+                    orig.hardware.max_shared_memory_size
+                );
+                let grad_fn = || {
+                    with_quad_tile(16, || {
+                        u_lag_r
+                            .evaluate(&rule, Op::Grad)
+                            .unwrap()
+                            .to_host_cell_major(0)
+                            .unwrap()
+                    })
+                };
+                let ref1 = run_cfg(
+                    1,
+                    None,
+                    VectorSizeOverride::Scalar,
+                    1,
+                    None,
+                    KernelKind::FunctionEval,
+                    &grad_fn,
+                );
+                let multi_round = run_cfg(
+                    cube,
+                    Some((one_comp, chosen_n)),
+                    VectorSizeOverride::Fixed(chosen_n),
+                    cube,
+                    None,
+                    KernelKind::FunctionEval,
+                    &grad_fn,
+                );
+                assert_slices_match("eval multi-round group_sum", &multi_round, &ref1);
             }
 
             // Multi-slot cube (`g.slots >= 2`) with trailing inactive slots (`5` cells at `tile = 1`
             // and `Scalar` gives kernel `num_vectors = 5`, while `cube_dim = own.min(8) >= 4` and
             // P1 interval `dim = 2` gives `leaves = 2`, `slots ∈ {2, 4}`, `5 % slots == 1 != 0`).
-            if own >= 4 {
+            assert!(
+                own >= 4,
+                "expected at least 4 cube units for multi-slot check (own={own})"
+            );
+            {
                 let int5 = build_mesh_with_entities::<F, D1, D1>(interval_box(5, 1), client);
                 let r1 = QuadRule::for_grid(&int5, 2).unwrap();
                 let sp1 = FunctionSpace::new(
@@ -3871,10 +3883,9 @@ mod tests {
                 .unwrap();
                 let eval1 = || {
                     with_quad_tile(1, || {
-                        u1.evaluate(&r1, Op::Grad)
-                            .unwrap()
-                            .to_host_cell_major(0)
-                            .unwrap()
+                        let fields = u1.evaluate(&r1, Op::Grad).unwrap();
+                        assert_eq!(fields.tile(), 1, "expected tile = 1 for multi-slot check");
+                        fields.to_host_cell_major(0).unwrap()
                     })
                 };
                 let ref1 = run_cfg(

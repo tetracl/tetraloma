@@ -4094,7 +4094,11 @@ mod tests {
             // and `Scalar` gives kernel `num_vectors = 5`, while `cube_dim = own.min(8) >= 4` and a
             // degree-2 interval Gauss rule with `nq = 2` gives `leaves = 2`, `slots ∈ {2, 4}`,
             // `5 % slots == 1 != 0`).
-            if own >= 4 {
+            assert!(
+                own >= 4,
+                "expected at least 4 cube units for multi-slot check (own={own})"
+            );
+            {
                 let int5 = build_mesh_with_entities::<F, D1, D1>(interval_box(5, 1), client);
                 let r1 = QuadRule::for_grid(&int5, 2).unwrap();
                 let nq1 = r1.get(Cell1::Interval).unwrap().len();
