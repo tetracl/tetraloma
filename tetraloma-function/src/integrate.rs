@@ -1911,7 +1911,8 @@ mod tests {
         OrientationRule, PlanarMesh, PointSet, QuadRule, QuadratureType,
     };
     use tetraloma_device::{
-        DeviceBuffer, FieldScalar, KernelKind, Real, VECTOR_PAD, VectorSizeOverride,
+        DeviceBuffer, DeviceClass, FieldScalar, KernelKind, LaunchPlan, Real, VECTOR_PAD,
+        VectorSizeOverride,
         testing::{
             record_plans, with_kind_vector_size, with_properties, with_quad_tile, with_vector_size,
         },
@@ -2035,13 +2036,13 @@ mod tests {
         sizes
     }
 
-    fn run_eval_at_size_with_strategy<R>(
+    fn run_eval_at_size_with_strategy_plans<R>(
         kind: KernelKind,
         strategy: Strategy,
         n: usize,
         expect_launch: bool,
         f: impl FnOnce() -> R,
-    ) -> R {
+    ) -> (R, Vec<LaunchPlan>) {
         let family = if kind == KernelKind::FunctionEval {
             FunctionStrategyFamily::FunctionEval
         } else {
@@ -2053,11 +2054,14 @@ mod tests {
                 record_plans(|| with_kind_vector_size(kind, VectorSizeOverride::Fixed(n), f))
             })
         });
-        let matching: Vec<_> = plans.iter().filter(|(k, _)| *k == kind).collect();
+        let matching: Vec<LaunchPlan> = plans
+            .into_iter()
+            .filter_map(|(k, p)| (k == kind).then_some(p))
+            .collect();
         let fam_ran: Vec<_> = ran.into_iter().filter(|(fam, _)| *fam == family).collect();
         if expect_launch {
             assert!(!matching.is_empty(), "expected {kind:?} launch at N={n}");
-            for (_, plan) in matching {
+            for plan in &matching {
                 assert_eq!(plan.vector_size, n, "expected {kind:?} vector_size {n}");
             }
             assert!(
@@ -2074,7 +2078,17 @@ mod tests {
             assert!(matching.is_empty(), "empty input launched {kind:?}");
             assert!(fam_ran.is_empty(), "empty input recorded {fam_ran:?}");
         }
-        res
+        (res, matching)
+    }
+
+    fn run_eval_at_size_with_strategy<R>(
+        kind: KernelKind,
+        strategy: Strategy,
+        n: usize,
+        expect_launch: bool,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        run_eval_at_size_with_strategy_plans(kind, strategy, n, expect_launch, f).0
     }
 
     fn check_validation_flipped_and_multichunk<F: Real + FieldScalar<Real = F>>(client: &Client)
@@ -3230,26 +3244,37 @@ mod tests {
                 "{label}: expected >= {min_e_chunks} E-vector chunks, got {}",
                 e_chunks.len()
             );
-            run_eval_at_size_with_strategy(kind, strategy, n, num_cells > 0, || {
-                integrate_block(
-                    client,
-                    cell,
-                    degree,
-                    dim,
-                    layout,
-                    block_size,
-                    num_cells,
-                    num_cells,
-                    num_points,
-                    values_chunks,
-                    w_tab,
-                    mat_chunks,
-                    detj_chunks,
-                    flags,
-                    &mut e_chunks,
-                )
-                .unwrap();
-            });
+            let (_, plans) =
+                run_eval_at_size_with_strategy_plans(kind, strategy, n, num_cells > 0, || {
+                    integrate_block(
+                        client,
+                        cell,
+                        degree,
+                        dim,
+                        layout,
+                        block_size,
+                        num_cells,
+                        num_cells,
+                        num_points,
+                        values_chunks,
+                        w_tab,
+                        mat_chunks,
+                        detj_chunks,
+                        flags,
+                        &mut e_chunks,
+                    )
+                    .unwrap();
+                });
+            if strategy == Strategy::Cooperative
+                && num_cells > 0
+                && num_points >= 2
+                && DeviceClass::for_client(client) == DeviceClass::Gpu
+            {
+                assert!(
+                    plans.iter().all(|p| p.units_per_group > 1),
+                    "{label}: expected cooperative units_per_group > 1 on GPU for nq={num_points}: {plans:?}"
+                );
+            }
             // Compare only active cells `0..ch.num_cells` (exclude uninitialised VECTOR_PAD tail).
             let mut got = Vec::new();
             let width = block_size * layout.parts;
@@ -3697,8 +3722,22 @@ mod tests {
         };
         {
             let count = 1_000_003usize;
-            let rule = QuadRule::<F, D2>::gauss(client, &[Cell2::Triangle], 1).unwrap();
+            // For `Cooperative`, use a multi-point rule (`nq = 3`, `leaves = 2`) so the transpose
+            // reduction tree and `group_sum` (`units_per_group > 1` on GPU) run at scale.
+            let rule = if strategy == Strategy::Cooperative {
+                QuadRule::<F, D2>::new(client, &[Cell2::Triangle], 2, QuadratureType::Default)
+                    .unwrap()
+            } else {
+                QuadRule::<F, D2>::gauss(client, &[Cell2::Triangle], 1).unwrap()
+            };
             let ps = rule.get(Cell2::Triangle).unwrap();
+            let nq = ps.len();
+            if strategy == Strategy::Cooperative {
+                assert!(
+                    nq >= 2,
+                    "expected multi-point rule for cooperative transpose"
+                );
+            }
             let el1 = ef(
                 Family::Lagrange,
                 1,
@@ -3712,11 +3751,11 @@ mod tests {
                 .element(CellType::Triangle)
                 .unwrap();
             let wtab2 = ps.tabulate_element_weighted(&el2, 1).unwrap();
-            let pinv_chunks = make_synth_chunks(count, 4, tile, 0x201);
+            let pinv_chunks = make_synth_chunks(count, nq * 4, tile, 0x201);
             // Mix positive and negative det J to exercise `abs_detj` sign handling at scale.
-            let det_chunks = make_synth_chunks(count, 1, tile, 0x205);
+            let det_chunks = make_synth_chunks(count, nq, tile, 0x205);
             for parts in [1usize, 2] {
-                let v1 = make_synth_chunks(count, parts, tile, 0x100 + parts);
+                let v1 = make_synth_chunks(count, nq * parts, tile, 0x100 + parts);
                 check_block_invariance(
                     client,
                     CellType::Triangle,
@@ -3731,7 +3770,7 @@ mod tests {
                     },
                     1,
                     count,
-                    1,
+                    nq,
                     &v1,
                     &wtab1,
                     None,
@@ -3742,7 +3781,7 @@ mod tests {
                     strategy,
                     &format!("p1 Value 1e6+3 parts={parts}"),
                 );
-                let v2 = make_synth_chunks(count, 2 * parts, tile, 0x200 + parts);
+                let v2 = make_synth_chunks(count, nq * 2 * parts, tile, 0x200 + parts);
                 check_block_invariance(
                     client,
                     CellType::Triangle,
@@ -3757,7 +3796,7 @@ mod tests {
                     },
                     1,
                     count,
-                    1,
+                    nq,
                     &v2,
                     &wtab2,
                     Some(&pinv_chunks),
@@ -3775,8 +3814,20 @@ mod tests {
         //    lowered `max_page_size` so E-vector spans >= 3 chunks, real & complex.
         {
             let count = 16 * 1024 + 3;
-            let rule = QuadRule::<F, D3>::gauss(client, &[Cell3::Tetrahedron], 1).unwrap();
+            let rule = if strategy == Strategy::Cooperative {
+                QuadRule::<F, D3>::new(client, &[Cell3::Tetrahedron], 3, QuadratureType::Default)
+                    .unwrap()
+            } else {
+                QuadRule::<F, D3>::gauss(client, &[Cell3::Tetrahedron], 1).unwrap()
+            };
             let ps = rule.get(Cell3::Tetrahedron).unwrap();
+            let nq = ps.len();
+            if strategy == Strategy::Cooperative {
+                assert!(
+                    nq >= 2,
+                    "expected multi-point rule for cooperative transpose"
+                );
+            }
             let el3 = ef(Family::N1curl, 3, Variant::Legendre, None)
                 .element(CellType::Tetrahedron)
                 .unwrap();
@@ -3785,9 +3836,9 @@ mod tests {
                 let mut props = client.properties().clone();
                 props.memory.max_page_size = (5120 * el3.dim() * parts * size_of::<F>()) as u64;
                 with_properties(props, || {
-                    let v3 = make_synth_chunks(count, 3 * parts, tile, 0x300 + parts);
-                    let jac3 = make_synth_chunks(count, 9, tile, 0x310);
-                    let det3 = make_synth_chunks(count, 1, tile, 0x320);
+                    let v3 = make_synth_chunks(count, nq * 3 * parts, tile, 0x300 + parts);
+                    let jac3 = make_synth_chunks(count, nq * 9, tile, 0x310);
+                    let det3 = make_synth_chunks(count, nq, tile, 0x320);
                     check_block_invariance(
                         client,
                         CellType::Tetrahedron,
@@ -3802,7 +3853,7 @@ mod tests {
                         },
                         1,
                         count,
-                        1,
+                        nq,
                         &v3,
                         &wtab3,
                         Some(&jac3),
@@ -3925,7 +3976,7 @@ mod tests {
             let run_cfg = |cube: u32,
                            vec_ov: VectorSizeOverride,
                            want_upg: u32,
-                           check_multi_slot: bool,
+                           multi_slot_cells: Option<usize>,
                            kind: KernelKind,
                            f: &dyn Fn() -> Vec<F>| {
                 let fam = if kind == KernelKind::FunctionEval {
@@ -3958,10 +4009,14 @@ mod tests {
                 assert!(!matching.is_empty(), "no {kind:?} plan for cube={cube}");
                 for (_, p) in &matching {
                     assert_eq!(p.units_per_group, want_upg, "cube={cube} {vec_ov:?}");
-                    if check_multi_slot {
-                        assert!(
-                            p.cube_dim.num_elems() > p.units_per_group,
-                            "expected multi-slot cube: {p:?}"
+                    if let Some(active_cells) = multi_slot_cells {
+                        let slots = (p.cube_dim.num_elems() / p.units_per_group) as usize;
+                        assert!(slots >= 2, "expected multi-slot cube: {p:?}");
+                        let actual_vecs = active_cells / p.vector_size;
+                        assert_ne!(
+                            actual_vecs % slots,
+                            0,
+                            "expected trailing inactive slot(s) in cube: actual_vecs={actual_vecs}, slots={slots}, {p:?}"
                         );
                     }
                 }
@@ -4025,30 +4080,28 @@ mod tests {
                 let loops = with_quad_tile(tile, || {
                     hook::with(fam, StrategyOverride::Fixed(Strategy::Loops), int_fn)
                 });
-                let one = run_cfg(1, VectorSizeOverride::Scalar, 1, false, *kind, int_fn);
+                let one = run_cfg(1, VectorSizeOverride::Scalar, 1, None, *kind, int_fn);
                 assert_slices_close(&format!("{tag} coop u=1 vs Loops"), &one, &loops);
                 for &u in &unit_list {
                     for vec_ov in [VectorSizeOverride::Scalar, VectorSizeOverride::Widest] {
-                        let got = run_cfg(u, vec_ov, u, false, *kind, int_fn);
+                        let got = run_cfg(u, vec_ov, u, None, *kind, int_fn);
                         assert_slices_match(&format!("{tag} u={u} {vec_ov:?}"), &got, &one);
                     }
                 }
             }
 
-            // Multi-slot cube (`g.slots >= 2`) with trailing inactive slots (`1` cell -> `1`
-            // vector at `tile = 16`, while `cube_dim = own.min(16) > leaves = 4` for a degree-2
-            // triangle Gauss rule with `nq = 4`).
-            if own >= 8 {
-                let tri1 = build_mesh_with_entities::<F, D2, D2>(
-                    square_box(Cell2::Triangle, 1, 1).first_cells(1),
-                    client,
-                );
-                let r1 = QuadRule::for_grid(&tri1, 2).unwrap();
-                let nq1 = r1.get(Cell2::Triangle).unwrap().len();
+            // Multi-slot cube (`g.slots >= 2`) with trailing inactive slots (`5` cells at `tile = 1`
+            // and `Scalar` gives kernel `num_vectors = 5`, while `cube_dim = own.min(8) >= 4` and a
+            // degree-2 interval Gauss rule with `nq = 2` gives `leaves = 2`, `slots ∈ {2, 4}`,
+            // `5 % slots == 1 != 0`).
+            if own >= 4 {
+                let int5 = build_mesh_with_entities::<F, D1, D1>(interval_box(5, 1), client);
+                let r1 = QuadRule::for_grid(&int5, 2).unwrap();
+                let nq1 = r1.get(Cell1::Interval).unwrap().len();
                 let want_upg = coop::leaves(nq1) as u32;
-                assert!(want_upg >= 2 && want_upg < own.min(16), "nq1={nq1}");
+                assert_eq!(want_upg, 2, "nq1={nq1}");
                 let sp1 = FunctionSpace::new(
-                    &tri1,
+                    &int5,
                     ef(
                         Family::Lagrange,
                         1,
@@ -4059,10 +4112,10 @@ mod tests {
                     &[],
                 )
                 .unwrap();
-                let mut v1 = with_quad_tile(16, || FunctionFields::uninit(&tri1, &r1, 2).unwrap());
+                let mut v1 = with_quad_tile(1, || FunctionFields::uninit(&int5, &r1, 1).unwrap());
                 fill_fields_det(&mut v1, 711);
-                let int1 = || {
-                    with_quad_tile(16, || {
+                let int1_fn = || {
+                    with_quad_tile(1, || {
                         sp1.integrate_basis(&r1, &v1, Op::Grad)
                             .unwrap()
                             .to_host()
@@ -4073,17 +4126,17 @@ mod tests {
                     1,
                     VectorSizeOverride::Scalar,
                     1,
-                    false,
+                    None,
                     KernelKind::FunctionEval,
-                    &int1,
+                    &int1_fn,
                 );
                 let multi_slot = run_cfg(
-                    own.min(16),
-                    VectorSizeOverride::Widest,
+                    own.min(8),
+                    VectorSizeOverride::Scalar,
                     want_upg,
-                    true,
+                    Some(5),
                     KernelKind::FunctionEval,
-                    &int1,
+                    &int1_fn,
                 );
                 assert_slices_match("integrate multi-slot trailing inactive", &multi_slot, &ref1);
             }

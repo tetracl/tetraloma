@@ -3682,10 +3682,10 @@ mod tests {
             .unwrap();
 
             let run_cfg = |cube: u32,
-                           limit_shared: Option<usize>,
+                           limit_shared: Option<(usize, usize)>,
                            vec_ov: VectorSizeOverride,
                            want_upg: u32,
-                           check_multi_slot: bool,
+                           multi_slot_cells: Option<usize>,
                            kind: KernelKind,
                            f: &dyn Fn() -> Vec<F>| {
                 let fam = if kind == KernelKind::FunctionEval {
@@ -3697,7 +3697,8 @@ mod tests {
                 props.hardware.num_cpu_cores = None;
                 props.hardware.max_units_per_cube = cube;
                 props.hardware.max_cube_dim.0 = cube;
-                if let Some(lim) = limit_shared {
+                if let Some((lim, max_vec)) = limit_shared {
+                    props.hardware.max_vector_size = max_vec.min(orig.hardware.max_vector_size);
                     props.hardware.max_shared_memory_size =
                         lim.min(orig.hardware.max_shared_memory_size);
                 }
@@ -3718,10 +3719,23 @@ mod tests {
                 assert!(!matching.is_empty(), "no {kind:?} plan for cube={cube}");
                 for (_, p) in &matching {
                     assert_eq!(p.units_per_group, want_upg, "cube={cube} {vec_ov:?}");
-                    if check_multi_slot {
+                    if let Some((lim, _)) = limit_shared {
+                        let per_comp =
+                            (p.cube_dim.num_elems() as usize) * p.vector_size * size_of::<F>();
+                        let round = (lim / per_comp).min(3);
                         assert!(
-                            p.cube_dim.num_elems() > p.units_per_group,
-                            "expected multi-slot cube: {p:?}"
+                            round < 3,
+                            "expected multi-round group_sum (round < 3), got round={round} for {p:?}"
+                        );
+                    }
+                    if let Some(active_cells) = multi_slot_cells {
+                        let slots = (p.cube_dim.num_elems() / p.units_per_group) as usize;
+                        assert!(slots >= 2, "expected multi-slot cube: {p:?}");
+                        let actual_vecs = active_cells / p.vector_size;
+                        assert_ne!(
+                            actual_vecs % slots,
+                            0,
+                            "expected trailing inactive slot(s) in cube: actual_vecs={actual_vecs}, slots={slots}, {p:?}"
                         );
                     }
                 }
@@ -3783,53 +3797,47 @@ mod tests {
                     FunctionStrategyFamily::FunctionEvalComplex
                 };
                 let loops = hook::with(fam, StrategyOverride::Fixed(Strategy::Loops), eval_fn);
-                let one = run_cfg(
-                    1,
-                    None,
-                    VectorSizeOverride::Scalar,
-                    1,
-                    false,
-                    *kind,
-                    eval_fn,
-                );
+                let one = run_cfg(1, None, VectorSizeOverride::Scalar, 1, None, *kind, eval_fn);
                 assert_slices_close(&format!("{tag} coop u=1 vs Loops"), &one, &loops);
                 for &u in &unit_list {
                     for vec_ov in [VectorSizeOverride::Scalar, VectorSizeOverride::Widest] {
-                        let got = run_cfg(u, None, vec_ov, u, false, *kind, eval_fn);
+                        let got = run_cfg(u, None, vec_ov, u, None, *kind, eval_fn);
                         assert_slices_match(&format!("{tag} u={u} {vec_ov:?}"), &got, &one);
                     }
                 }
             }
 
             // Multi-round `group_sum` (`g.round == 1 < comps == 3`) on 3D `Op::Grad` when shared
-            // memory fits exactly one component per cube unit at `max_vec`.
+            // memory fits exactly one component per cube unit at the forced vector size `chosen_n`.
             if own >= 2 {
                 let cube = own.min(8);
-                let max_vec = orig.hardware.max_vector_size.clamp(1, VECTOR_PAD);
-                let one_comp = (cube as usize) * max_vec * size_of::<F>();
+                let chosen_n = *vector_sizes(client, size_of::<F>()).last().unwrap();
+                let one_comp = (cube as usize) * chosen_n * size_of::<F>();
                 if one_comp <= orig.hardware.max_shared_memory_size {
                     let grad_fn = || {
-                        u_lag_r
-                            .evaluate(&rule, Op::Grad)
-                            .unwrap()
-                            .to_host_cell_major(0)
-                            .unwrap()
+                        with_quad_tile(16, || {
+                            u_lag_r
+                                .evaluate(&rule, Op::Grad)
+                                .unwrap()
+                                .to_host_cell_major(0)
+                                .unwrap()
+                        })
                     };
                     let ref1 = run_cfg(
                         1,
                         None,
                         VectorSizeOverride::Scalar,
                         1,
-                        false,
+                        None,
                         KernelKind::FunctionEval,
                         &grad_fn,
                     );
                     let multi_round = run_cfg(
                         cube,
-                        Some(one_comp),
-                        VectorSizeOverride::Widest,
+                        Some((one_comp, chosen_n)),
+                        VectorSizeOverride::Fixed(chosen_n),
                         cube,
-                        false,
+                        None,
                         KernelKind::FunctionEval,
                         &grad_fn,
                     );
@@ -3837,17 +3845,14 @@ mod tests {
                 }
             }
 
-            // Multi-slot cube (`g.slots >= 2`) with trailing inactive slots (`1` cell -> `1`
-            // vector at `tile = 16`, while `cube_dim = own.min(16) > leaves = 4` for P1 tet
-            // `dim = 4`): inactive slots still reach every `sync_cube` without writing `out`.
-            if own >= 8 {
-                let tet1 = build_mesh_with_entities::<F, D3, D3>(
-                    cube_box(Cell3::Tetrahedron, 1, 1).first_cells(1),
-                    client,
-                );
-                let r1 = QuadRule::for_grid(&tet1, 2).unwrap();
+            // Multi-slot cube (`g.slots >= 2`) with trailing inactive slots (`5` cells at `tile = 1`
+            // and `Scalar` gives kernel `num_vectors = 5`, while `cube_dim = own.min(8) >= 4` and
+            // P1 interval `dim = 2` gives `leaves = 2`, `slots ∈ {2, 4}`, `5 % slots == 1 != 0`).
+            if own >= 4 {
+                let int5 = build_mesh_with_entities::<F, D1, D1>(interval_box(5, 1), client);
+                let r1 = QuadRule::for_grid(&int5, 2).unwrap();
                 let sp1 = FunctionSpace::new(
-                    &tet1,
+                    &int5,
                     ef(
                         Family::Lagrange,
                         1,
@@ -3865,7 +3870,7 @@ mod tests {
                 )
                 .unwrap();
                 let eval1 = || {
-                    with_quad_tile(16, || {
+                    with_quad_tile(1, || {
                         u1.evaluate(&r1, Op::Grad)
                             .unwrap()
                             .to_host_cell_major(0)
@@ -3877,16 +3882,16 @@ mod tests {
                     None,
                     VectorSizeOverride::Scalar,
                     1,
-                    false,
+                    None,
                     KernelKind::FunctionEval,
                     &eval1,
                 );
                 let multi_slot = run_cfg(
-                    own.min(16),
+                    own.min(8),
                     None,
-                    VectorSizeOverride::Widest,
-                    4,
-                    true,
+                    VectorSizeOverride::Scalar,
+                    2,
+                    Some(5),
                     KernelKind::FunctionEval,
                     &eval1,
                 );
