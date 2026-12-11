@@ -1518,15 +1518,12 @@ mod tests {
         out
     }
 
-    /// Bitwise equality on every backend (CPU and GPU), treating `+0.0` and `-0.0` as equal;
-    /// `FunctionGather` is a pure signed copy with zero floating-point arithmetic.
+    /// Exact bitwise equality on every backend (CPU and GPU); `FunctionGather` is a pure signed
+    /// copy with zero floating-point arithmetic.
     fn assert_gather_bitwise<F: Real>(got: &[F], want: &[F], what: &str) {
         assert_eq!(got.len(), want.len(), "{what}: length mismatch");
         for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
             let (gf, wf) = (g.widen(), w.widen());
-            if gf == 0.0 && wf == 0.0 {
-                continue;
-            }
             assert_eq!(
                 gf.to_bits(),
                 wf.to_bits(),

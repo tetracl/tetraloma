@@ -2159,8 +2159,9 @@ mod tests {
             );
             assert_slices_match("eval p=5 direct fallback vs loops", &r5_dir, &r5_loops);
 
-            // Worst-case `p = 4` `Direct` eval: `Hexahedron` `N1curl` `p = 4` (`dim = 300`,
-            // `Op::Curl`, real & complex) at policy vector size `N = 1` (C18/C20 check for A13).
+            // Worst-case `p = 4` `Direct` eval compile/launch check: `Hexahedron` `N1curl` `p = 4`
+            // (`dim = 300`, `Op::Curl`, real & complex), explicitly fixed at `N = 1` so the gate's
+            // `TETRALOMA_VECTOR_SIZE=widest` does not hit C20 (`SimpleCSEPass` at `dim * N`).
             let hex1 =
                 build_mesh_with_entities::<F, D3, D3>(cube_box(Cell3::Hexahedron, 1, 1), client);
             let r_hex = QuadRule::for_grid(&hex1, 1).unwrap();
@@ -2183,57 +2184,80 @@ mod tests {
                 DeviceBuffer::from_host(client, &det_vec(nd_h * 2, 63)).unwrap(),
             )
             .unwrap();
-            let hr_l = hook::with(
-                FunctionStrategyFamily::FunctionEval,
-                StrategyOverride::Fixed(Strategy::Loops),
+            with_kind_vector_size(
+                KernelKind::FunctionEval,
+                VectorSizeOverride::Fixed(1),
                 || {
-                    uh_r.evaluate(&r_hex, Op::Curl)
-                        .unwrap()
-                        .to_host_cell_major(0)
-                        .unwrap()
-                },
-            );
-            let hc_l = hook::with(
-                FunctionStrategyFamily::FunctionEvalComplex,
-                StrategyOverride::Fixed(Strategy::Loops),
-                || {
-                    uh_c.evaluate(&r_hex, Op::Curl)
-                        .unwrap()
-                        .to_host_cell_major(0)
-                        .unwrap()
-                },
-            );
-            let ((hr_d, hc_d), ran_h) = hook::recording(|| {
-                hook::with(
-                    FunctionStrategyFamily::FunctionEval,
-                    StrategyOverride::Fixed(Strategy::Direct),
-                    || {
-                        hook::with(
-                            FunctionStrategyFamily::FunctionEvalComplex,
-                            StrategyOverride::Fixed(Strategy::Direct),
-                            || {
-                                (
+                    with_kind_vector_size(
+                        KernelKind::FunctionEvalComplex,
+                        VectorSizeOverride::Fixed(1),
+                        || {
+                            let hr_l = hook::with(
+                                FunctionStrategyFamily::FunctionEval,
+                                StrategyOverride::Fixed(Strategy::Loops),
+                                || {
                                     uh_r.evaluate(&r_hex, Op::Curl)
                                         .unwrap()
                                         .to_host_cell_major(0)
-                                        .unwrap(),
+                                        .unwrap()
+                                },
+                            );
+                            let hc_l = hook::with(
+                                FunctionStrategyFamily::FunctionEvalComplex,
+                                StrategyOverride::Fixed(Strategy::Loops),
+                                || {
                                     uh_c.evaluate(&r_hex, Op::Curl)
                                         .unwrap()
                                         .to_host_cell_major(0)
-                                        .unwrap(),
+                                        .unwrap()
+                                },
+                            );
+                            let ((hr_d, hc_d), ran_h) = hook::recording(|| {
+                                hook::with(
+                                    FunctionStrategyFamily::FunctionEval,
+                                    StrategyOverride::Fixed(Strategy::Direct),
+                                    || {
+                                        hook::with(
+                                            FunctionStrategyFamily::FunctionEvalComplex,
+                                            StrategyOverride::Fixed(Strategy::Direct),
+                                            || {
+                                                (
+                                                    uh_r.evaluate(&r_hex, Op::Curl)
+                                                        .unwrap()
+                                                        .to_host_cell_major(0)
+                                                        .unwrap(),
+                                                    uh_c.evaluate(&r_hex, Op::Curl)
+                                                        .unwrap()
+                                                        .to_host_cell_major(0)
+                                                        .unwrap(),
+                                                )
+                                            },
+                                        )
+                                    },
                                 )
-                            },
-                        )
-                    },
-                )
-            });
-            assert!(ran_h.contains(&(FunctionStrategyFamily::FunctionEval, Strategy::Direct)));
-            assert!(ran_h.contains(&(
-                FunctionStrategyFamily::FunctionEvalComplex,
-                Strategy::Direct
-            )));
-            assert_slices_match("eval hex N1curl p=4 direct real vs loops", &hr_d, &hr_l);
-            assert_slices_match("eval hex N1curl p=4 direct cx vs loops", &hc_d, &hc_l);
+                            });
+                            assert!(ran_h.contains(&(
+                                FunctionStrategyFamily::FunctionEval,
+                                Strategy::Direct
+                            )));
+                            assert!(ran_h.contains(&(
+                                FunctionStrategyFamily::FunctionEvalComplex,
+                                Strategy::Direct
+                            )));
+                            assert_slices_match(
+                                "eval hex N1curl p=4 direct real vs loops",
+                                &hr_d,
+                                &hr_l,
+                            );
+                            assert_slices_match(
+                                "eval hex N1curl p=4 direct cx vs loops",
+                                &hc_d,
+                                &hc_l,
+                            );
+                        },
+                    )
+                },
+            );
         }
 
         // Multi-chunk stress test: force differing chunk boundaries across E-vector, J, det J and

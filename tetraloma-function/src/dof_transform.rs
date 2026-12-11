@@ -17,7 +17,7 @@ use tetraloma_topology::{GridError, Result};
 
 use crate::FunctionSpace;
 use crate::kernels::FunctionEVector;
-use crate::policy::{FunctionStrategyFamily, choose};
+use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose};
 use crate::util::{check_parts, fit_u32};
 
 const TET_NUM_EDGES: u32 = 6;
@@ -662,7 +662,8 @@ fn apply_dof_transform_chunks<F: Real>(
         debug_assert_bindings(client, 4);
 
         match strategy {
-            Strategy::Direct if el.key().degree <= 4 => {
+            Strategy::Direct => {
+                debug_assert!(el.key().degree <= DIRECT_MAX_DEGREE);
                 // SAFETY: `ch.data` holds `padded * dim * width` elements with `n | VECTOR_PAD |
                 // padded` and `num_vectors = stride_vectors >= 1`; `perm_info` has at least
                 // `num_block_cells > last_cell` u32s; `matrices` holds `table_len + k_face + 1`
@@ -1040,7 +1041,7 @@ mod tests {
                         );
 
                         // Run `Loops` first so both `Direct` and `Shared` are compared against it.
-                        let strategies: &[Strategy] = if degree <= 4 {
+                        let strategies: &[Strategy] = if degree <= super::DIRECT_MAX_DEGREE {
                             &[Strategy::Loops, Strategy::Direct, Strategy::Shared]
                         } else {
                             &[Strategy::Loops, Strategy::Shared]
