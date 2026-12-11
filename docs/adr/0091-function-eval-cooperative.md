@@ -1,6 +1,6 @@
 # ADR-0091: Cooperative strategy for `FunctionEval` and `FunctionEvalComplex`
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-11
 Decision issue: #308
 Raised by: M15.T6b (#259, PR #307 Round 1 review finding R1-F1)
@@ -56,4 +56,6 @@ Option 2. It unifies `tetraloma-function` with `tetraloma-geometry`'s proven ADR
 
 ## Decision
 
-> (Pending maintainer decision.)
+> accept adr 91 as recommended. merge 309 when ci is green, 2026-12-11, said to the agent in a session.
+
+Option 2 (the recommendation) applies as written. The design and ADR index edits are applied in this pull request.
