@@ -22,6 +22,8 @@ fn edge_cut_kernel(
     parts: &[u32],
     cube_partials: &mut [u32],
     num_owned: u32,
+    last_edge: u32,
+    last_local: u32,
     items_per_unit: u32,
     half: u32,
     #[comptime] cube_dim: u32,
@@ -31,23 +33,28 @@ fn edge_cut_kernel(
     let first = ABSOLUTE_POS * items_per_unit as usize;
     for i in 0..items_per_unit as usize {
         let u = first + i;
-        if u < num_owned as usize {
-            let pu = parts[u];
-            let mut e = offsets[u];
-            let end = offsets[u + 1];
-            while e < end {
-                let idx = (e as usize) * 2;
-                let v = edges[idx];
-                let w = edges[idx + 1];
-                if parts[v as usize] != pu {
-                    let next_lo = lo + w;
-                    if next_lo < lo {
-                        hi += 1u32;
-                    }
-                    lo = next_lo;
+        let active = u < num_owned as usize;
+        // C27-safe: clamp inactive lanes and predicated loop-exit passes (Mesa lavapipe 25.2.8
+        // AVX-512 JIT) to in-bounds indices (`num_owned > 0`, `num_edges > 0`, `parts.len() > 0`).
+        let u_safe = if active { u } else { 0usize };
+        let pu = parts[u_safe];
+        let mut e = if active { offsets[u_safe] } else { 0u32 };
+        let end = if active { offsets[u_safe + 1] } else { 0u32 };
+        while e < end {
+            let in_row = e < end;
+            let e_safe = min(e, last_edge);
+            let idx = (e_safe as usize) * 2;
+            let v = edges[idx];
+            let w = edges[idx + 1];
+            let v_safe = min(v, last_local) as usize;
+            if in_row && parts[v_safe] != pu {
+                let next_lo = lo + w;
+                if next_lo < lo {
+                    hi += 1u32;
                 }
-                e += 1u32;
+                lo = next_lo;
             }
+            e += 1u32;
         }
     }
 
@@ -58,12 +65,14 @@ fn edge_cut_kernel(
     shared_hi[tid] = hi;
     sync_cube();
 
+    let last_unit = cube_dim - 1;
     let mut stride = half;
     while stride > 0 {
-        if UNIT_POS < stride && UNIT_POS + stride < cube_dim {
-            let other = (UNIT_POS + stride) as usize;
-            let (a_lo, a_hi) = (shared_lo[tid], shared_hi[tid]);
-            let (b_lo, b_hi) = (shared_lo[other], shared_hi[other]);
+        let active = UNIT_POS < stride && UNIT_POS + stride < cube_dim;
+        let other = min(UNIT_POS + stride, last_unit) as usize;
+        let (a_lo, a_hi) = (shared_lo[tid], shared_hi[tid]);
+        let (b_lo, b_hi) = (shared_lo[other], shared_hi[other]);
+        if active {
             let sum_lo = a_lo + b_lo;
             let mut sum_hi = a_hi + b_hi;
             if sum_lo < a_lo {
@@ -108,22 +117,23 @@ fn part_weights_kernel(
     let first = ABSOLUTE_POS * items_per_unit as usize;
     for i in 0..items_per_unit as usize {
         let u = first + i;
-        if u < num_owned as usize {
-            let p = parts[u];
-            if p >= chunk_start && p - chunk_start < chunk_len {
-                let w = vwgt[u];
-                if w > 0 {
-                    weights[(p - chunk_start) as usize].fetch_add(w);
-                }
-            }
+        let active = u < num_owned as usize;
+        // C27-safe: clamp inactive lanes and exit passes to vertex 0 (`num_owned > 0` at launch).
+        let u_safe = if active { u } else { 0usize };
+        let p = parts[u_safe];
+        let w = vwgt[u_safe];
+        if active && p >= chunk_start && p - chunk_start < chunk_len && w > 0 {
+            weights[(p - chunk_start) as usize].fetch_add(w);
         }
     }
     sync_cube();
 
     let mut b = UNIT_POS as usize;
     while b < chunk_len as usize {
-        let w = weights[b].load();
-        if w > 0 {
+        let in_chunk = b < chunk_len as usize;
+        let b_safe = if in_chunk { b } else { 0usize };
+        let w = weights[b_safe].load();
+        if in_chunk && w > 0 {
             // Exact in u32: total vertex weight across all owned vertices is capped at 2^31 - 1
             // (docs/design.md, section 34 Limits), so no per-part sum can overflow u32.
             out[chunk_start as usize + b].fetch_add(w);
@@ -229,6 +239,9 @@ pub(crate) fn compute_edge_cut(
         .checked_mul(2)
         .and_then(|words| u32::try_from(words).ok())
         .ok_or(GraphError::TooLarge)?;
+    let last_edge = u32::try_from(num_edges - 1).map_err(|_| GraphError::TooLarge)?;
+    let last_local = u32::try_from(parts.len().checked_sub(1).ok_or(GraphError::TooLarge)?)
+        .map_err(|_| GraphError::TooLarge)?;
     let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, num_owned, 4, 1, 1)?;
     let cube_dim = plan.cube_dim.num_elems();
     let shared_bytes = (cube_dim as usize)
@@ -244,11 +257,11 @@ pub(crate) fn compute_edge_cut(
     let cube_partials = DeviceBuffer::<u32>::uninit(client, partials_len)?;
 
     debug_assert_bindings(client, 4);
-    // SAFETY: `offsets` has `num_owned + 1` entries, read only for `u < num_owned`; every `e` in
-    // `offsets[u]..offsets[u + 1]` satisfies `e < num_edges` and `2 * e + 1 < edges.len()`; every
-    // neighbour `v = edges[2 * e]` satisfies `v < parts.len()`; `cube_partials` has `2 * cubes`
-    // entries written by unit 0 of each cube at `2 * CUBE_POS` and `2 * CUBE_POS + 1`; both shared
-    // slices have `cube_dim` entries indexed below `cube_dim` and fit `max_shared_memory_size`.
+    // SAFETY: `offsets` has `num_owned + 1` entries and `u_safe < num_owned`; `e_safe <= last_edge`
+    // so `2 * e_safe + 1 < edges.len()`; `v_safe <= last_local` so `v_safe < parts.len()`;
+    // `cube_partials` has `2 * cubes` entries written by unit 0 of each cube at `2 * CUBE_POS` and
+    // `2 * CUBE_POS + 1`; both shared slices have `cube_dim` entries indexed below `cube_dim` and
+    // fit `max_shared_memory_size`.
     unsafe {
         edge_cut_kernel::launch_unchecked(
             client,
@@ -259,6 +272,8 @@ pub(crate) fn compute_edge_cut(
             parts.arg(),
             cube_partials.arg(),
             n,
+            last_edge,
+            last_local,
             plan.items_per_unit,
             cube_dim.next_power_of_two() / 2,
             cube_dim,
