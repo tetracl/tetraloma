@@ -1,0 +1,636 @@
+// Design: "Multilevel partitioning on devices", Quality & Limits; ADR-0086, ADR-0090.
+//! Device kernels for [`DeviceGraph::quality`].
+
+use cubecl::prelude::*;
+use tetraloma_device::{
+    Client, DeviceBuffer, KernelKind, LaunchPlan, ReduceOp as DeviceReduceOp,
+    debug_assert_bindings, device_properties, reduce,
+};
+use tetraloma_parallel::{CommDyn, DType, ReduceOp as CommReduceOp, agree};
+
+use crate::{DeviceGraph, GraphError, Quality, Result};
+
+/// Maximum number of parts supported by [`DeviceGraph::quality`] (16 KiB shared-memory budget).
+pub(crate) const MAX_PARTS: usize = 4096;
+
+/// Accumulates each cube's owned-row cut edge weights in exact `(lo, hi)` `u32` carry arithmetic
+/// and writes one `[lo, hi]` pair per cube to `cube_partials`.
+#[cube(launch_unchecked)]
+fn edge_cut_kernel(
+    offsets: &[u32],
+    edges: &[u32],
+    parts: &[u32],
+    cube_partials: &mut [u32],
+    num_owned: u32,
+    items_per_unit: u32,
+    half: u32,
+    #[comptime] cube_dim: u32,
+) {
+    let mut lo = 0u32;
+    let mut hi = 0u32;
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    for i in 0..items_per_unit as usize {
+        let u = first + i;
+        if u < num_owned as usize {
+            let pu = parts[u];
+            let mut e = offsets[u];
+            let end = offsets[u + 1];
+            while e < end {
+                let idx = (e as usize) * 2;
+                let v = edges[idx];
+                let w = edges[idx + 1];
+                if parts[v as usize] != pu {
+                    let next_lo = lo + w;
+                    if next_lo < lo {
+                        hi += 1u32;
+                    }
+                    lo = next_lo;
+                }
+                e += 1u32;
+            }
+        }
+    }
+
+    let mut shared_lo = Shared::<[u32]>::new_slice(cube_dim as usize);
+    let mut shared_hi = Shared::<[u32]>::new_slice(cube_dim as usize);
+    let tid = UNIT_POS as usize;
+    shared_lo[tid] = lo;
+    shared_hi[tid] = hi;
+    sync_cube();
+
+    let mut stride = half;
+    while stride > 0 {
+        if UNIT_POS < stride && UNIT_POS + stride < cube_dim {
+            let other = (UNIT_POS + stride) as usize;
+            let (a_lo, a_hi) = (shared_lo[tid], shared_hi[tid]);
+            let (b_lo, b_hi) = (shared_lo[other], shared_hi[other]);
+            let sum_lo = a_lo + b_lo;
+            let mut sum_hi = a_hi + b_hi;
+            if sum_lo < a_lo {
+                sum_hi += 1u32;
+            }
+            shared_lo[tid] = sum_lo;
+            shared_hi[tid] = sum_hi;
+        }
+        sync_cube();
+        stride /= 2;
+    }
+
+    if UNIT_POS == 0 {
+        let out = CUBE_POS * 2;
+        cube_partials[out] = shared_lo[0];
+        cube_partials[out + 1] = shared_hi[0];
+    }
+}
+
+/// Accumulates owned vertex weights per part in `chunk_start..chunk_start + chunk_len` using
+/// shared-memory `u32` atomics and flushes non-zero sums to `out`.
+#[cube(launch_unchecked)]
+fn part_weights_kernel(
+    parts: &[u32],
+    vwgt: &[u32],
+    out: &[Atomic<u32>],
+    num_owned: u32,
+    items_per_unit: u32,
+    chunk_start: u32,
+    chunk_len: u32,
+    #[comptime] chunk_bins: u32,
+    #[comptime] cube_dim: u32,
+) {
+    let weights = Shared::<[Atomic<u32>]>::new_slice(chunk_bins as usize);
+    let mut b = UNIT_POS as usize;
+    while b < chunk_bins as usize {
+        weights[b].store(0u32);
+        b += cube_dim as usize;
+    }
+    sync_cube();
+
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    for i in 0..items_per_unit as usize {
+        let u = first + i;
+        if u < num_owned as usize {
+            let p = parts[u];
+            if p >= chunk_start && p - chunk_start < chunk_len {
+                let w = vwgt[u];
+                if w > 0 {
+                    weights[(p - chunk_start) as usize].fetch_add(w);
+                }
+            }
+        }
+    }
+    sync_cube();
+
+    let mut b = UNIT_POS as usize;
+    while b < chunk_len as usize {
+        let w = weights[b].load();
+        if w > 0 {
+            out[chunk_start as usize + b].fetch_add(w);
+        }
+        b += cube_dim as usize;
+    }
+}
+
+/// Computes the edge cut and per-part vertex weights of `parts` on `graph`. Collective.
+pub(crate) fn quality(
+    graph: &DeviceGraph,
+    parts: &DeviceBuffer<u32>,
+    nparts: usize,
+) -> Result<Quality> {
+    let comm = graph.comm();
+    agree(comm, validate_local(graph, parts, nparts))?;
+    let (local_doubled_cut, local_weights) = agree(comm, compute_local(graph, parts, nparts))?;
+
+    let mut reduced = Vec::with_capacity(nparts + 1);
+    reduced.extend_from_slice(&local_weights);
+    reduced.push(local_doubled_cut);
+    all_reduce_sum_u64(comm, &mut reduced);
+    let doubled_cut = reduced.pop().unwrap_or(0);
+    debug_assert_eq!(doubled_cut % 2, 0);
+
+    Ok(Quality {
+        edge_cut: doubled_cut / 2,
+        part_weights: reduced,
+    })
+}
+
+fn validate_local(graph: &DeviceGraph, parts: &DeviceBuffer<u32>, nparts: usize) -> Result<()> {
+    let num_local = graph.index_map().num_local();
+    if parts.len() != num_local {
+        return Err(GraphError::LengthMismatch {
+            expected: num_local,
+            found: parts.len(),
+        });
+    }
+    if nparts == 0 {
+        return Err(GraphError::LengthMismatch {
+            expected: 1,
+            found: 0,
+        });
+    }
+    if nparts > MAX_PARTS {
+        return Err(GraphError::TooLarge);
+    }
+    if num_local > 0 {
+        let max_part = reduce(parts, DeviceReduceOp::Max)?.to_host()?[0] as usize;
+        if max_part >= nparts {
+            return Err(GraphError::IndexOutOfRange {
+                index: max_part,
+                len: nparts,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn compute_local(
+    graph: &DeviceGraph,
+    parts: &DeviceBuffer<u32>,
+    nparts: usize,
+) -> Result<(u64, Vec<u64>)> {
+    let num_owned = graph.index_map().num_owned();
+    if num_owned == 0 {
+        return Ok((0, vec![0; nparts]));
+    }
+    let doubled_cut = if graph.num_edges() == 0 {
+        0
+    } else {
+        compute_edge_cut(
+            graph.client(),
+            graph.offsets(),
+            graph.edges(),
+            parts,
+            num_owned,
+            graph.num_edges(),
+        )?
+    };
+    let weights = compute_part_weights(graph.client(), parts, graph.vwgt(), num_owned, nparts)?;
+    Ok((doubled_cut, weights))
+}
+
+/// Computes the doubled owned-row edge cut using `(lo, hi)` `u32` carry arithmetic.
+pub(crate) fn compute_edge_cut(
+    client: &Client,
+    offsets: &DeviceBuffer<u32>,
+    edges: &DeviceBuffer<u32>,
+    parts: &DeviceBuffer<u32>,
+    num_owned: usize,
+    num_edges: usize,
+) -> Result<u64> {
+    if num_owned == 0 || num_edges == 0 {
+        return Ok(0);
+    }
+    let n = u32::try_from(num_owned).map_err(|_| GraphError::TooLarge)?;
+    let _ = num_edges
+        .checked_mul(2)
+        .and_then(|words| u32::try_from(words).ok())
+        .ok_or(GraphError::TooLarge)?;
+    let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, num_owned, 4, 1, 1)?;
+    let cube_dim = plan.cube_dim.num_elems();
+    let shared_bytes = (cube_dim as usize)
+        .checked_mul(2 * size_of::<u32>())
+        .ok_or(GraphError::TooLarge)?;
+    if shared_bytes > device_properties(client).hardware.max_shared_memory_size {
+        return Err(GraphError::TooLarge);
+    }
+    let partials_len = num_cubes(&plan.cube_count)?
+        .checked_mul(2)
+        .ok_or(GraphError::TooLarge)?;
+    let _ = u32::try_from(partials_len).map_err(|_| GraphError::TooLarge)?;
+    let cube_partials = DeviceBuffer::<u32>::uninit(client, partials_len)?;
+
+    debug_assert_bindings(client, 4);
+    // SAFETY: `offsets` has `num_owned + 1` entries, read only for `u < num_owned`; every `e` in
+    // `offsets[u]..offsets[u + 1]` satisfies `e < num_edges` and `2 * e + 1 < edges.len()`; every
+    // neighbour `v = edges[2 * e]` satisfies `v < parts.len()`; `cube_partials` has `2 * cubes`
+    // entries written by unit 0 of each cube at `2 * CUBE_POS` and `2 * CUBE_POS + 1`; both shared
+    // slices have `cube_dim` entries indexed below `cube_dim` and fit `max_shared_memory_size`.
+    unsafe {
+        edge_cut_kernel::launch_unchecked(
+            client,
+            plan.cube_count.clone(),
+            plan.cube_dim,
+            offsets.arg(),
+            edges.arg(),
+            parts.arg(),
+            cube_partials.arg(),
+            n,
+            plan.items_per_unit,
+            cube_dim.next_power_of_two() / 2,
+            cube_dim,
+        );
+    }
+
+    let mut doubled = 0_u64;
+    for &[lo, hi] in cube_partials.to_host()?.as_chunks::<2>().0 {
+        let partial = u64::from(lo) | (u64::from(hi) << 32);
+        doubled = doubled.checked_add(partial).ok_or(GraphError::TooLarge)?;
+    }
+    Ok(doubled)
+}
+
+fn compute_part_weights(
+    client: &Client,
+    parts: &DeviceBuffer<u32>,
+    vwgt: &DeviceBuffer<u32>,
+    num_owned: usize,
+    nparts: usize,
+) -> Result<Vec<u64>> {
+    let n = u32::try_from(num_owned).map_err(|_| GraphError::TooLarge)?;
+    let nparts_u32 = u32::try_from(nparts).map_err(|_| GraphError::TooLarge)?;
+    let out = DeviceBuffer::<u32>::zeros(client, nparts)?;
+    let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, num_owned, 4, 1, 1)?;
+    let cube_dim = plan.cube_dim.num_elems();
+    let bins = chunk_bins(
+        device_properties(client).hardware.max_shared_memory_size,
+        nparts_u32,
+    );
+
+    debug_assert_bindings(client, 3);
+    let mut chunk_start = 0_u32;
+    while chunk_start < nparts_u32 {
+        let chunk_len = bins.min(nparts_u32 - chunk_start);
+        // SAFETY: `parts` and `vwgt` have at least `num_owned` entries, read only for
+        // `u < num_owned`; `out` has `nparts` entries updated only at `chunk_start + b` for
+        // `b < chunk_len <= nparts - chunk_start`; the shared atomic slice has `bins >= chunk_len`
+        // entries indexed below `bins` and fits `max_shared_memory_size`.
+        unsafe {
+            part_weights_kernel::launch_unchecked(
+                client,
+                plan.cube_count.clone(),
+                plan.cube_dim,
+                parts.arg(),
+                vwgt.arg(),
+                out.arg(),
+                n,
+                plan.items_per_unit,
+                chunk_start,
+                chunk_len,
+                bins,
+                cube_dim,
+            );
+        }
+        chunk_start += chunk_len;
+    }
+
+    Ok(out.to_host()?.into_iter().map(u64::from).collect())
+}
+
+fn num_cubes(cube_count: &CubeCount) -> Result<usize> {
+    match *cube_count {
+        CubeCount::Static(x, y, z) => (x as usize)
+            .checked_mul(y as usize)
+            .and_then(|xy| xy.checked_mul(z as usize))
+            .ok_or(GraphError::TooLarge),
+        CubeCount::Dynamic(_) => unreachable!("LaunchPlan always produces static cube counts"),
+    }
+}
+
+/// Power-of-two shared-memory bin count for `nparts` (`<= MAX_PARTS`), capped by `shared_bytes`.
+fn chunk_bins(shared_bytes: usize, nparts: u32) -> u32 {
+    let fit = (shared_bytes / size_of::<u32>()).clamp(1, MAX_PARTS);
+    let cap = 1_usize << fit.ilog2();
+    (nparts as usize).next_power_of_two().min(cap) as u32
+}
+
+fn all_reduce_sum_u64(comm: &dyn CommDyn, values: &mut [u64]) {
+    if comm.size() <= 1 || values.is_empty() {
+        return;
+    }
+    let mut bytes = Vec::with_capacity(size_of_val(values));
+    for &v in values.iter() {
+        bytes.extend_from_slice(&v.to_ne_bytes());
+    }
+    comm.all_reduce_bytes(&mut bytes, DType::U64, CommReduceOp::Sum);
+    for (dst, chunk) in values.iter_mut().zip(bytes.as_chunks::<8>().0) {
+        *dst = u64::from_ne_bytes(*chunk);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use tetraloma_device::testing::{record_plans, with_properties, with_vector_size};
+    use tetraloma_device::{DeviceBuffer, KernelKind, VectorSizeOverride, device_properties};
+    use tetraloma_parallel::CommDyn;
+    use tetraloma_partition::Graph;
+    use tetraloma_testing_base::{ThreadComm, test_client};
+
+    use super::{MAX_PARTS, all_reduce_sum_u64, chunk_bins, compute_edge_cut};
+    use crate::{DeviceGraph, GraphError, Quality};
+
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (z ^ (z >> 31)) % bound
+        }
+    }
+
+    fn undirected(n: usize, edges: &[(u32, u32, u32)], vwgt: Option<Vec<u32>>, ew: bool) -> Graph {
+        let mut adj = vec![Vec::new(); n];
+        for &(u, v, w) in edges {
+            adj[u as usize].push((v, w));
+            adj[v as usize].push((u, w));
+        }
+        let (mut xadj, mut adjncy) = (vec![0_u32], Vec::with_capacity(2 * edges.len()));
+        let mut adjwgt = ew.then(|| Vec::with_capacity(2 * edges.len()));
+        for row in adj {
+            for (v, w) in row {
+                adjncy.push(v);
+                if let Some(a) = &mut adjwgt {
+                    a.push(w);
+                }
+            }
+            xadj.push(adjncy.len() as u32);
+        }
+        Graph {
+            xadj,
+            adjncy,
+            vwgt,
+            adjwgt,
+        }
+    }
+
+    fn random_graph(n: usize, m: usize, wv: bool, we: bool, rng: &mut Rng) -> Graph {
+        let mut edges = Vec::new();
+        if n >= 2 {
+            for _ in 0..m {
+                let u = rng.below(n as u64) as u32;
+                let r = rng.below(n as u64 - 1) as u32;
+                let w = if we { rng.below(500) as u32 + 1 } else { 1 };
+                edges.push((u, if r >= u { r + 1 } else { r }, w));
+            }
+        }
+        let vwgt = wv.then(|| (0..n).map(|_| rng.below(200) as u32).collect());
+        undirected(n, &edges, vwgt, we)
+    }
+
+    fn host_quality(g: &Graph, parts: &[u32], nparts: usize) -> Quality {
+        Quality {
+            edge_cut: g.edge_cut(parts).unwrap(),
+            part_weights: g.part_weights(parts, nparts).unwrap(),
+        }
+    }
+
+    #[test]
+    fn quality_empty_isolated_disconnected_and_weighted() {
+        let client = test_client();
+
+        let dg_empty = DeviceGraph::from_graph(&client, &undirected(0, &[], None, false)).unwrap();
+        let empty_parts = DeviceBuffer::<u32>::from_host(&client, &[]).unwrap();
+        let (q_empty, plans) = record_plans(|| dg_empty.quality(&empty_parts, 5).unwrap());
+        assert_eq!(
+            q_empty,
+            Quality {
+                edge_cut: 0,
+                part_weights: vec![0; 5]
+            }
+        );
+        assert!(plans.is_empty(), "empty graph must launch no kernels");
+
+        let iso = undirected(4, &[], Some(vec![0, 7, 0, 11]), false);
+        let iso_p = [2_u32, 0, 2, 1];
+        let dg_iso = DeviceGraph::from_graph(&client, &iso).unwrap();
+        let iso_dev = DeviceBuffer::from_host(&client, &iso_p).unwrap();
+        assert_eq!(
+            dg_iso.quality(&iso_dev, 3).unwrap(),
+            host_quality(&iso, &iso_p, 3)
+        );
+
+        // Disconnected weighted graph with parallel edges (merged on upload).
+        let disc = undirected(
+            6,
+            &[(0, 1, 3), (0, 1, 4), (1, 2, 5), (3, 4, 9)],
+            Some(vec![2, 0, 6, 4, 8, 1]),
+            true,
+        );
+        let dg_disc = DeviceGraph::from_graph(&client, &disc).unwrap();
+        for &(parts, nparts) in &[
+            (&[0_u32, 1, 1, 2, 0, 2][..], 4),
+            (&[0_u32; 6][..], 1),
+            (&[0_u32, 1, 1023, 2048, 4095, 4095][..], MAX_PARTS),
+        ] {
+            let p_dev = DeviceBuffer::from_host(&client, parts).unwrap();
+            assert_eq!(
+                dg_disc.quality(&p_dev, nparts).unwrap(),
+                host_quality(&disc, parts, nparts)
+            );
+        }
+    }
+
+    #[test]
+    fn quality_rejects_invalid_inputs() {
+        #[derive(Debug)]
+        enum Want {
+            Len(usize, usize),
+            TooLarge,
+            Oob(usize, usize),
+        }
+        let client = test_client();
+        let dg =
+            DeviceGraph::from_graph(&client, &undirected(3, &[(0, 1, 2)], None, true)).unwrap();
+        let dg_empty = DeviceGraph::from_graph(&client, &undirected(0, &[], None, false)).unwrap();
+        let cases: &[(&DeviceGraph, &[u32], usize, Want)] = &[
+            (&dg, &[0, 1, 0], 0, Want::Len(1, 0)),
+            (&dg, &[0, 1, 0], MAX_PARTS + 1, Want::TooLarge),
+            (&dg, &[0, 1], 2, Want::Len(3, 2)),
+            (&dg, &[0, 1, 0, 1], 2, Want::Len(3, 4)),
+            (&dg, &[0, 1, 2], 2, Want::Oob(2, 2)),
+            (&dg, &[0, u32::MAX, 0], 2, Want::Oob(u32::MAX as usize, 2)),
+            (&dg_empty, &[], 0, Want::Len(1, 0)),
+            (&dg_empty, &[], MAX_PARTS + 1, Want::TooLarge),
+            (&dg_empty, &[0, 1], 2, Want::Len(0, 2)),
+        ];
+        for (graph, p, nparts, want) in cases {
+            let buf = DeviceBuffer::from_host(&client, p).unwrap();
+            let err = graph.quality(&buf, *nparts).unwrap_err();
+            let ok = match *want {
+                Want::Len(e, f) => matches!(
+                    err,
+                    GraphError::LengthMismatch { expected, found } if (expected, found) == (e, f)
+                ),
+                Want::TooLarge => matches!(err, GraphError::TooLarge),
+                Want::Oob(i, l) => matches!(
+                    err,
+                    GraphError::IndexOutOfRange { index, len } if (index, len) == (i, l)
+                ),
+            };
+            assert!(ok, "expected {want:?}, got {err:?}");
+        }
+    }
+
+    #[test]
+    fn edge_cut_carry_reduction_above_u32_max() {
+        let client = test_client();
+
+        // Intra-thread lo + w carry past 2^32 even when items_per_unit == 1.
+        let offsets_1 = DeviceBuffer::from_host(&client, &[0_u32, 5, 5]).unwrap();
+        let edges_1 = DeviceBuffer::from_host(&client, &[1_u32, 1_000_000_000].repeat(5)).unwrap();
+        let parts_1 = DeviceBuffer::from_host(&client, &[0_u32, 1]).unwrap();
+        assert_eq!(
+            compute_edge_cut(&client, &offsets_1, &edges_1, &parts_1, 2, 5).unwrap(),
+            5_000_000_000
+        );
+
+        // 1024 vertices (512 disjoint edges of weight 2e9 <= i32::MAX): exercises per-thread
+        // carry, shared-memory tree carry and multi-cube host accumulation.
+        let (n, w) = (1024_usize, 2_000_000_000_u32);
+        let offsets_h: Vec<u32> = (0..=n as u32).collect();
+        let edges_h: Vec<u32> = (0..n as u32).flat_map(|u| [u ^ 1, w]).collect();
+        let parts_h: Vec<u32> = (0..n as u32).map(|u| u & 1).collect();
+        let offsets_2 = DeviceBuffer::from_host(&client, &offsets_h).unwrap();
+        let edges_2 = DeviceBuffer::from_host(&client, &edges_h).unwrap();
+        let parts_2 = DeviceBuffer::from_host(&client, &parts_h).unwrap();
+        let expected = (n as u64) * u64::from(w);
+        assert!(expected > u64::from(u32::MAX));
+        assert_eq!(
+            compute_edge_cut(&client, &offsets_2, &edges_2, &parts_2, n, n).unwrap(),
+            expected
+        );
+
+        // Check cube_dim = 1 and a non-power-of-two cube_dim <= the device's own limit.
+        let base = device_properties(&client);
+        for cap in [1_u32, 6_u32] {
+            if cap <= base.hardware.max_units_per_cube {
+                let mut props = (*base).clone();
+                props.hardware.max_units_per_cube = cap;
+                props.hardware.max_cube_dim.0 = props.hardware.max_cube_dim.0.min(cap);
+                with_properties(props, || {
+                    assert_eq!(
+                        compute_edge_cut(&client, &offsets_2, &edges_2, &parts_2, n, n).unwrap(),
+                        expected
+                    );
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn quality_vector_size_invariance_plan_kinds_chunking_and_comm() {
+        let client = test_client();
+        let mut rng = Rng(0x5eed_cafe);
+        let g = random_graph(200, 600, true, true, &mut rng);
+        let dg = DeviceGraph::from_graph(&client, &g).unwrap();
+        let parts_h: Vec<u32> = (0..200).map(|_| rng.below(37) as u32).collect();
+        let parts = DeviceBuffer::from_host(&client, &parts_h).unwrap();
+
+        let (q_scalar, plans) = record_plans(|| {
+            with_vector_size(VectorSizeOverride::Scalar, || {
+                dg.quality(&parts, 37).unwrap()
+            })
+        });
+        let q_widest = with_vector_size(VectorSizeOverride::Widest, || {
+            dg.quality(&parts, 37).unwrap()
+        });
+        assert_eq!(q_scalar, q_widest);
+        assert_eq!(q_scalar, host_quality(&g, &parts_h, 37));
+
+        assert!(plans.iter().any(|(k, _)| *k == KernelKind::Scalar));
+        for (kind, _) in &plans {
+            assert!(
+                matches!(
+                    kind,
+                    KernelKind::Scalar
+                        | KernelKind::Fill
+                        | KernelKind::Copy
+                        | KernelKind::Reduce
+                        | KernelKind::ScanTile
+                        | KernelKind::SortDigits
+                        | KernelKind::Gather
+                        | KernelKind::Pack
+                ),
+                "unexpected KernelKind recorded by DeviceGraph::quality: {kind:?}"
+            );
+        }
+
+        // Shared-memory chunking when `max_shared_memory_size < 4 * nparts` (2048 B -> 512 bins).
+        assert_eq!(chunk_bins(16_384, 4096), 4096);
+        assert_eq!(chunk_bins(16_384, 17), 32);
+        assert_eq!(chunk_bins(2048, 1000), 512);
+        assert_eq!(chunk_bins(0, 5), 1);
+        let parts_1k: Vec<u32> = (0..200).map(|_| rng.below(1000) as u32).collect();
+        let parts_1k_dev = DeviceBuffer::from_host(&client, &parts_1k).unwrap();
+        let mut props = (*device_properties(&client)).clone();
+        props.hardware.max_shared_memory_size = 2048;
+        let q_chunked = with_properties(props, || dg.quality(&parts_1k_dev, 1000).unwrap());
+        assert_eq!(q_chunked, host_quality(&g, &parts_1k, 1000));
+
+        // Multi-rank collective sum helper.
+        let summed = ThreadComm::run(3, |comm| {
+            let r = comm.rank() as u64 + 1;
+            let mut vals = vec![r, 10 * r, 100 * r];
+            all_reduce_sum_u64(&comm, &mut vals);
+            vals
+        });
+        assert_eq!(summed, vec![vec![6, 60, 600]; 3]);
+    }
+
+    fn nparts_strategy() -> impl Strategy<Value = usize> {
+        prop_oneof![6 => 1_usize..=32, 2 => 33_usize..=512, 1 => 513_usize..=MAX_PARTS]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn quality_matches_host_graph_metrics(
+            n in 0_usize..=256,
+            degree in 0_usize..=8,
+            weighted_v in any::<bool>(),
+            weighted_e in any::<bool>(),
+            nparts in nparts_strategy(),
+            seed in any::<u64>(),
+        ) {
+            let client = test_client();
+            let mut rng = Rng(seed);
+            let g = random_graph(n, degree * n / 2, weighted_v, weighted_e, &mut rng);
+            let dg = DeviceGraph::from_graph(&client, &g).unwrap();
+            let parts_h: Vec<u32> = (0..n).map(|_| rng.below(nparts as u64) as u32).collect();
+            let parts_dev = DeviceBuffer::from_host(&client, &parts_h).unwrap();
+            prop_assert_eq!(dg.quality(&parts_dev, nparts).unwrap(), host_quality(&g, &parts_h, nparts));
+        }
+    }
+}

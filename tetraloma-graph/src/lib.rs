@@ -8,7 +8,8 @@
 //!   together with its [`IndexMap`](tetraloma_parallel::IndexMap).
 //!   [`DeviceGraph::from_graph`] validates a host [`Graph`](tetraloma_partition::Graph), merges
 //!   any parallel edges by summing their weights, and uploads the graph to the device.
-//! - [`Quality`] reports a partition's edge cut and per-part vertex weights.
+//! - [`Quality`] reports a partition's edge cut and per-part vertex weights, computed on the
+//!   device by [`DeviceGraph::quality`].
 //! - [`GraphError`] and [`Result`] report validation, device, communication and partitioner
 //!   errors; the facade crate `tetraloma` re-exports [`GraphError`] at its root.
 //!
@@ -40,6 +41,7 @@
 
 mod device_graph;
 mod error;
+mod quality;
 
 #[cfg(feature = "testing")]
 #[doc(hidden)]
