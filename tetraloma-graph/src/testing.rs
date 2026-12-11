@@ -7,7 +7,7 @@
 use tetraloma_device::DeviceBuffer;
 use tetraloma_partition::Graph;
 
-use crate::{DeviceGraph, Result};
+use crate::{DeviceGraph, GraphError, Result};
 
 /// A host read-back of a [`DeviceGraph`] together with each row's global vertex id.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,8 +29,45 @@ pub struct CoarseLevel {
 }
 
 /// Reads a single-process [`DeviceGraph`] back to the host.
-pub fn to_host_graph(_g: &DeviceGraph) -> Result<HostGraph> {
-    unimplemented!("pending M20.T1b")
+///
+/// The returned `graph.adjncy` holds local row indices `0..n` (matching [`Graph::validate`]);
+/// each entry `v`'s global vertex id is `global_ids[v as usize]`. Rejects any graph whose
+/// [`IndexMap`](tetraloma_parallel::IndexMap) has ghosts or does not own all global vertices.
+pub fn to_host_graph(g: &DeviceGraph) -> Result<HostGraph> {
+    let im = g.index_map();
+    if im.num_ghosts() != 0 {
+        return Err(GraphError::LengthMismatch {
+            expected: im.num_owned(),
+            found: im.num_local(),
+        });
+    }
+    if im.size_global() != im.num_owned() as i64 {
+        return Err(GraphError::LengthMismatch {
+            expected: im.num_owned(),
+            found: usize::try_from(im.size_global()).unwrap_or(usize::MAX),
+        });
+    }
+    let xadj = g.offsets().to_host()?;
+    let edges = g.edges().to_host()?;
+    let vwgt = g.vwgt().to_host()?;
+    let global_ids = g.global_ids().to_host()?;
+    let (pairs, rem) = edges.as_chunks::<2>();
+    debug_assert!(rem.is_empty());
+    let mut adjncy = Vec::with_capacity(pairs.len());
+    let mut adjwgt = Vec::with_capacity(pairs.len());
+    for &[v, w] in pairs {
+        adjncy.push(v);
+        adjwgt.push(w);
+    }
+    Ok(HostGraph {
+        global_ids,
+        graph: Graph {
+            xadj,
+            adjncy,
+            vwgt: Some(vwgt),
+            adjwgt: Some(adjwgt),
+        },
+    })
 }
 
 /// Pair-weight cap `W_c` for total vertex weight `total_weight` and `nparts` parts.
@@ -51,4 +88,50 @@ pub fn coarsen_level(
 /// Coarsens `g` to a full multilevel hierarchy for `nparts` parts using `seed`.
 pub fn coarsen_hierarchy(_g: &DeviceGraph, _nparts: usize, _seed: u32) -> Result<Vec<CoarseLevel>> {
     unimplemented!("pending M20.T5b")
+}
+
+#[cfg(test)]
+mod tests {
+    use tetraloma_partition::Graph;
+    use tetraloma_testing_base::test_client;
+
+    use crate::DeviceGraph;
+    use crate::testing::{HostGraph, to_host_graph};
+
+    #[test]
+    fn to_host_graph_round_trips_device_graph() {
+        let client = test_client();
+
+        // Weighted simple graph with non-sorted row order.
+        let weighted = Graph {
+            xadj: vec![0, 2, 4, 6],
+            adjncy: vec![2, 1, 2, 0, 1, 0],
+            vwgt: Some(vec![4, 7, 9]),
+            adjwgt: Some(vec![5, 3, 8, 3, 8, 5]),
+        };
+        let dg = DeviceGraph::from_graph(&client, &weighted).unwrap();
+        let host = to_host_graph(&dg).unwrap();
+        assert_eq!(
+            host,
+            HostGraph {
+                global_ids: vec![0, 1, 2],
+                graph: weighted,
+            }
+        );
+
+        // Unweighted simple graph expands to explicit unit weights.
+        let unweighted = Graph {
+            xadj: vec![0, 1, 2],
+            adjncy: vec![1, 0],
+            vwgt: None,
+            adjwgt: None,
+        };
+        let dg_u = DeviceGraph::from_graph(&client, &unweighted).unwrap();
+        let host_u = to_host_graph(&dg_u).unwrap();
+        assert_eq!(host_u.global_ids, vec![0, 1]);
+        assert_eq!(host_u.graph.xadj, vec![0, 1, 2]);
+        assert_eq!(host_u.graph.adjncy, vec![1, 0]);
+        assert_eq!(host_u.graph.vwgt, Some(vec![1, 1]));
+        assert_eq!(host_u.graph.adjwgt, Some(vec![1, 1]));
+    }
 }

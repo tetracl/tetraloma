@@ -73,6 +73,7 @@ LIBRARY_CRATES = [
     "tetraloma-topology",
     "tetraloma-geometry",
     "tetraloma-partition",
+    "tetraloma-graph",
     "tetraloma-io",
     "tetraloma-element",
     "tetraloma-function",

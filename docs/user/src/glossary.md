@@ -174,6 +174,12 @@ Device
 CPU runtime.
 See [Compute devices](devices.md).
 
+`DeviceGraph`
+: One rank's rows of a symmetric, weighted graph stored on a compute device, with its `IndexMap`,
+interleaved `(neighbour, weight)` rows and global vertex ids (`tetraloma-graph`). Errors are
+reported as `GraphError`, re-exported at the root of `tetraloma`.
+See [Partitioners](tutorials/distributed.md#partitioners).
+
 `DeviceGrid`
 : The trait through which a downstream crate reads a mesh's device arrays: cell blocks, geometry
 blocks, nodes, index maps and topology. Every mesh and submesh implements it.
@@ -332,6 +338,11 @@ recursive GLL points on triangles and tetrahedra, and their product on prisms. T
 interpolation well conditioned at high degree, and are not offered on pyramids.
 See [GLL and equispaced nodes](concepts/geometry.md#gll-and-equispaced-nodes).
 
+`GraphError`
+: The error type of `tetraloma-graph` (re-exported at the root of `tetraloma`, not in `prelude`)
+for device-resident graphs and device multilevel partitioning.
+See [Partitioners](tutorials/distributed.md#partitioners).
+
 Grid function
 : A finite-element function on a `FunctionSpace` (`GridFunction`), storing its real or complex
 coefficients on the device in interleaved `[dof][component][part]` order (owned DOFs followed by
@@ -387,6 +398,10 @@ Launch shape
 : The cube count and cube dimension of a kernel launch. A downstream kernel chooses its own from
 the device's properties.
 See [The launch shape](tutorials/kernels.md#the-launch-shape).
+
+Level
+: One graph of a multilevel coarsening hierarchy; level 0 is the input graph.
+See [Partitioners](tutorials/distributed.md#partitioners).
 
 `local_gpu_index`
 : The function that returns a rank's index among the ranks of its node, the GPU that the rank

@@ -21,7 +21,7 @@
 #                            `--no-cubecl tetraloma-geometry` must fail.
 #   --no-mesh CRATE          add CRATE to the mesh-free list (repeatable; default:
 #                            tetraloma-comm, tetraloma-device, tetraloma-parallel,
-#                            tetraloma-partition); e.g. `--no-mesh tetraloma-topology` must fail.
+#                            tetraloma-partition, tetraloma-graph); e.g. `--no-mesh tetraloma-topology` must fail.
 #   --element-only CRATE     add CRATE to the rule-8 allowlist check (repeatable; default:
 #                            tetraloma-element); e.g. `--element-only tetraloma-topology` and
 #                            `--element-only tetraloma-comm` must fail.
@@ -42,7 +42,7 @@ cd "$(dirname "$script_path")/.."
 
 # Default lists; enabling tasks add their crates here.
 no_cubecl_crates=("tetraloma-element" "tetraloma-comm" "tetraloma-partition")
-no_mesh_crates=("tetraloma-comm" "tetraloma-device" "tetraloma-parallel" "tetraloma-partition")
+no_mesh_crates=("tetraloma-comm" "tetraloma-device" "tetraloma-parallel" "tetraloma-partition" "tetraloma-graph")
 element_only_crates=("tetraloma-element")
 foundation_only_crates=("tetraloma-foundation-tests")
 tree_args=()

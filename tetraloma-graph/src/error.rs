@@ -9,11 +9,48 @@ use tetraloma_parallel::{CommError, ParallelError};
 use tetraloma_partition::PartitionError;
 
 /// The result type of `tetraloma-graph`: `Ok(T)` or a [`GraphError`].
-#[doc(hidden)]
+///
+/// Every fallible device-graph operation returns it, and a [`GraphError`] converts into
+/// `Box<dyn std::error::Error>`. See [Distributed
+/// meshes](https://tetracl.github.io/tetraloma/tutorials/distributed.html#partitioners).
+///
+/// # Example
+///
+/// ```
+/// use tetraloma_graph::{GraphError, Result};
+///
+/// fn check_parts(nparts: usize) -> Result<usize> {
+///     if nparts > 0 {
+///         Ok(nparts)
+///     } else {
+///         Err(GraphError::LengthMismatch { expected: 1, found: 0 })
+///     }
+/// }
+/// assert_eq!(check_parts(2).unwrap(), 2);
+/// assert!(matches!(
+///     check_parts(0),
+///     Err(GraphError::LengthMismatch { expected: 1, found: 0 })
+/// ));
+/// ```
 pub type Result<T, E = GraphError> = core::result::Result<T, E>;
 
+// Design: "Multilevel partitioning on devices", Listing G2; ADR-0086, ADR-0090.
 /// Errors of device-resident graphs and device multilevel partitioning.
-#[doc(hidden)]
+///
+/// Each variant names one kind of failure, and its `Display` text says what went wrong. The enum
+/// is `#[non_exhaustive]`, so a `match` on it needs a `_` arm. Collective operations agree on
+/// their errors: the rank that failed returns its own error, and the other ranks return
+/// [`RemoteFailure`](GraphError::RemoteFailure). See [Distributed
+/// meshes](https://tetracl.github.io/tetraloma/tutorials/distributed.html#partitioners).
+///
+/// # Example
+///
+/// ```
+/// use tetraloma_graph::GraphError;
+///
+/// let err = GraphError::TooLarge;
+/// assert_eq!(err.to_string(), "a size or index does not fit its type");
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum GraphError {
