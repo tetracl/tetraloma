@@ -188,8 +188,7 @@ fn applies(
 
 /// Chooses the evaluation strategy for a launch of `family` on `(cell, degree, elem_bytes)`:
 /// scoped test hook, then `TETRALOMA_FUNCTION_STRATEGY`, then `degree-policy.toml`; falls back to
-/// `Strategy::Loops` when a strategy does not apply, is not yet supported by the caller, or does
-/// not fit shared memory.
+/// `Strategy::Loops` when a strategy does not apply or does not fit shared memory.
 ///
 /// Under `StrategyOverride::Policy`, `degree == 0` (discontinuous Lagrange `p = 0`) resolves to
 /// the first policy range starting at `1` (`degree.max(1)`).
@@ -203,20 +202,6 @@ pub(crate) fn choose(
     degree: u32,
     elem_bytes: usize,
     table: impl FnOnce() -> Result<Option<usize>>,
-) -> Result<Strategy> {
-    choose_supported(client, family, cell, degree, elem_bytes, table, |_| true)
-}
-
-/// Like [`choose`], additionally requiring `supported(wanted)` so callers that implement a subset
-/// of strategies fall back to and record `Strategy::Loops` truthfully.
-pub(crate) fn choose_supported(
-    client: &Client,
-    family: FunctionStrategyFamily,
-    cell: CellType,
-    degree: u32,
-    elem_bytes: usize,
-    table: impl FnOnce() -> Result<Option<usize>>,
-    supported: impl FnOnce(Strategy) -> bool,
 ) -> Result<Strategy> {
     let wanted = match hook::get(family)
         .or_else(|| env_override(family))
@@ -237,7 +222,6 @@ pub(crate) fn choose_supported(
         StrategyOverride::Fixed(s) => s,
     };
     let ok = applies(wanted, family, cell, degree)
-        && supported(wanted)
         && (wanted != Strategy::Shared
             || table()?
                 .is_some_and(|len| tetraloma_geometry::shared_mem::fits(client, len, elem_bytes)))
