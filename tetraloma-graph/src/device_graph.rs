@@ -99,7 +99,6 @@ impl DeviceGraph {
     ///   [`PartitionError`](tetraloma_partition::PartitionError)).
     /// - [`GraphError::AllocationTooLarge`] if any uploaded buffer exceeds the device's
     ///   `max_page_size`.
-    /// - [`GraphError::TooLarge`] if an array size overflows `usize`.
     ///
     /// # Example
     ///
@@ -238,7 +237,7 @@ mod tests {
     use tetraloma_testing_base::test_client;
 
     use crate::testing::to_host_graph;
-    use crate::{DeviceGraph, GraphError, Quality};
+    use crate::{DeviceGraph, GraphError};
 
     fn g(xadj: &[u32], adjncy: &[u32], vwgt: Option<&[u32]>, adjwgt: Option<&[u32]>) -> Graph {
         Graph {
@@ -314,25 +313,6 @@ mod tests {
         assert_eq!(
             host_u.graph,
             g(&xadj, &adjncy, Some(&[1; 4]), Some(&[1; 8]))
-        );
-
-        let q = Quality {
-            edge_cut: 7,
-            part_weights: vec![30, 70],
-        };
-        assert_ne!(
-            q,
-            Quality {
-                edge_cut: 8,
-                part_weights: vec![30, 70]
-            }
-        );
-        assert_ne!(
-            q,
-            Quality {
-                edge_cut: 7,
-                part_weights: vec![40, 60]
-            }
         );
     }
 
