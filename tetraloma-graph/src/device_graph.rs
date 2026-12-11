@@ -1,6 +1,7 @@
 // Design: "Multilevel partitioning on devices", Listing G2; ADR-0086, ADR-0090.
 //! `DeviceGraph` and `Quality`.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use tetraloma_device::{Client, DeviceBuffer};
@@ -156,20 +157,16 @@ impl DeviceGraph {
             offsets_host.push((edges_host.len() / 2) as u32);
         }
 
-        let (vwgt_owned, total_weight): (Option<Vec<u32>>, u64) = match &g.vwgt {
-            Some(w) => (None, w.iter().map(|&x| u64::from(x)).sum()),
-            None => (Some(vec![1_u32; n]), n as u64),
+        let (vwgt_host, total_weight): (Cow<'_, [u32]>, u64) = match &g.vwgt {
+            Some(w) => (Cow::Borrowed(w), w.iter().map(|&x| u64::from(x)).sum()),
+            None => (Cow::Owned(vec![1_u32; n]), n as u64),
         };
-        let vwgt_slice = g
-            .vwgt
-            .as_deref()
-            .unwrap_or_else(|| vwgt_owned.as_deref().unwrap());
         let global_ids_host: Vec<u32> = (0..n as u32).collect();
         let num_edges = edges_host.len() / 2;
 
         let offsets = DeviceBuffer::from_host(client, &offsets_host)?;
         let edges = DeviceBuffer::from_host(client, &edges_host)?;
-        let vwgt = DeviceBuffer::from_host(client, vwgt_slice)?;
+        let vwgt = DeviceBuffer::from_host(client, &vwgt_host)?;
         let global_ids = DeviceBuffer::from_host(client, &global_ids_host)?;
         let index_map = IndexMap::new(&Serial, n)?;
         let comm: Rc<dyn CommDyn> = Rc::new(Serial);
@@ -263,9 +260,11 @@ mod tests {
                 im.num_owned(),
                 im.num_ghosts(),
                 im.size_global(),
-                im.owned_range()
+                im.owned_range(),
+                dg_empty.total_weight,
+                dg_empty.num_edges,
             ),
-            (0, 0, 0, (0, 0))
+            (0, 0, 0, (0, 0), 0, 0)
         );
         let h_empty = to_host_graph(&dg_empty).unwrap();
         assert!(h_empty.global_ids.is_empty());
@@ -276,9 +275,11 @@ mod tests {
         assert_eq!(
             (
                 dg_iso.index_map().owned_range(),
-                dg_iso.index_map().num_ghosts()
+                dg_iso.index_map().num_ghosts(),
+                dg_iso.total_weight,
+                dg_iso.num_edges,
             ),
-            ((0, 4), 0)
+            ((0, 4), 0, 10, 0)
         );
         let h_iso = to_host_graph(&dg_iso).unwrap();
         assert_eq!(h_iso.global_ids, [0, 1, 2, 3]);
@@ -319,7 +320,20 @@ mod tests {
             edge_cut: 7,
             part_weights: vec![30, 70],
         };
-        assert_eq!(q.clone(), q);
+        assert_ne!(
+            q,
+            Quality {
+                edge_cut: 8,
+                part_weights: vec![30, 70]
+            }
+        );
+        assert_ne!(
+            q,
+            Quality {
+                edge_cut: 7,
+                part_weights: vec![40, 60]
+            }
+        );
     }
 
     #[test]
@@ -332,7 +346,17 @@ mod tests {
             Some(&[2, 3, 5]),
             Some(&[3, 5, 4, 2, 6, 5, 1, 2, 1, 4, 6, 3]),
         );
-        let host = to_host_graph(&DeviceGraph::from_graph(&client, &multi).unwrap()).unwrap();
+        let dg = DeviceGraph::from_graph(&client, &multi).unwrap();
+        // Pin raw device layout directly: pair-unit offsets and interleaved [neighbour, weight].
+        assert_eq!((dg.total_weight, dg.num_edges), (10, 6));
+        assert_eq!(dg.offsets().to_host().unwrap(), [0, 2, 4, 6]);
+        assert_eq!(
+            dg.edges().to_host().unwrap(),
+            [2, 9, 1, 5, 2, 7, 0, 5, 0, 9, 1, 7]
+        );
+        assert_eq!(dg.vwgt().to_host().unwrap(), [2, 3, 5]);
+        assert_eq!(dg.global_ids().to_host().unwrap(), [0, 1, 2]);
+        let host = to_host_graph(&dg).unwrap();
         host.graph.validate().unwrap();
         assert_eq!(host.global_ids, [0, 1, 2]);
         assert_eq!(
@@ -346,7 +370,10 @@ mod tests {
         );
 
         let multi_u = g(&[0, 3, 6], &[1, 1, 1, 0, 0, 0], None, None);
-        let host_u = to_host_graph(&DeviceGraph::from_graph(&client, &multi_u).unwrap()).unwrap();
+        let dg_u = DeviceGraph::from_graph(&client, &multi_u).unwrap();
+        assert_eq!((dg_u.total_weight, dg_u.num_edges), (2, 2));
+        assert_eq!(dg_u.edges().to_host().unwrap(), [1, 3, 0, 3]);
+        let host_u = to_host_graph(&dg_u).unwrap();
         host_u.graph.validate().unwrap();
         assert_eq!(
             host_u.graph,

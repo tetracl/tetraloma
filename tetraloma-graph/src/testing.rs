@@ -29,11 +29,22 @@ pub struct CoarseLevel {
 }
 
 /// Reads a single-process [`DeviceGraph`] back to the host.
+///
+/// The returned `graph.adjncy` holds local row indices `0..n` (matching [`Graph::validate`]);
+/// each entry `v`'s global vertex id is `global_ids[v as usize]`. Rejects any graph whose
+/// [`IndexMap`](tetraloma_parallel::IndexMap) has ghosts or does not own all global vertices.
 pub fn to_host_graph(g: &DeviceGraph) -> Result<HostGraph> {
-    if g.index_map().num_ghosts() != 0 {
+    let im = g.index_map();
+    if im.num_ghosts() != 0 {
         return Err(GraphError::LengthMismatch {
-            expected: g.index_map().num_owned(),
-            found: g.index_map().num_local(),
+            expected: im.num_owned(),
+            found: im.num_local(),
+        });
+    }
+    if im.size_global() != im.num_owned() as i64 {
+        return Err(GraphError::LengthMismatch {
+            expected: im.num_owned(),
+            found: usize::try_from(im.size_global()).unwrap_or(usize::MAX),
         });
     }
     let xadj = g.offsets().to_host()?;
