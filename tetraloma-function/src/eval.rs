@@ -16,7 +16,7 @@ use tetraloma_topology::{GridError, Result};
 
 use crate::dof_transform::{TransformDirection, apply_dof_transform};
 use crate::kernels::gather_to_evector;
-use crate::policy::{FunctionStrategyFamily, choose_supported};
+use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose_supported};
 use crate::util::{check_parts, fit_u32};
 use crate::{FunctionFields, FunctionSpace, Op, Source};
 
@@ -1312,7 +1312,8 @@ pub(crate) fn eval_block<F: Real>(
 
         debug_assert_bindings(client, 6);
         match strategy {
-            Strategy::Direct if degree <= 4 => {
+            Strategy::Direct => {
+                debug_assert!(degree <= DIRECT_MAX_DEGREE);
                 // SAFETY: `validate_eval_chunks` enforced every chunk's contiguous tile-aligned
                 // layout and exact padded buffer length in release builds; `n` divides `tile`,
                 // which divides `VECTOR_PAD` and `r.padded_cells`. Inactive lanes clamp `v` to
@@ -2157,6 +2158,82 @@ mod tests {
                 "p=5 direct fallback: {ran5:?}"
             );
             assert_slices_match("eval p=5 direct fallback vs loops", &r5_dir, &r5_loops);
+
+            // Worst-case `p = 4` `Direct` eval: `Hexahedron` `N1curl` `p = 4` (`dim = 300`,
+            // `Op::Curl`, real & complex) at policy vector size `N = 1` (C18/C20 check for A13).
+            let hex1 =
+                build_mesh_with_entities::<F, D3, D3>(cube_box(Cell3::Hexahedron, 1, 1), client);
+            let r_hex = QuadRule::for_grid(&hex1, 1).unwrap();
+            let sp_hex4 = FunctionSpace::new(
+                &hex1,
+                ef(Family::N1curl, 4, Variant::Legendre, None),
+                Continuity::Continuous,
+                &[],
+            )
+            .unwrap();
+            assert_eq!(sp_hex4.dofmap(0).element.dim(), 300);
+            let nd_h = sp_hex4.index_map().num_local();
+            let uh_r = GridFunction::<_, F>::from_coefficients(
+                &sp_hex4,
+                DeviceBuffer::from_host(client, &det_vec(nd_h, 61)).unwrap(),
+            )
+            .unwrap();
+            let uh_c = GridFunction::<_, Complex<F>>::from_coefficients(
+                &sp_hex4,
+                DeviceBuffer::from_host(client, &det_vec(nd_h * 2, 63)).unwrap(),
+            )
+            .unwrap();
+            let hr_l = hook::with(
+                FunctionStrategyFamily::FunctionEval,
+                StrategyOverride::Fixed(Strategy::Loops),
+                || {
+                    uh_r.evaluate(&r_hex, Op::Curl)
+                        .unwrap()
+                        .to_host_cell_major(0)
+                        .unwrap()
+                },
+            );
+            let hc_l = hook::with(
+                FunctionStrategyFamily::FunctionEvalComplex,
+                StrategyOverride::Fixed(Strategy::Loops),
+                || {
+                    uh_c.evaluate(&r_hex, Op::Curl)
+                        .unwrap()
+                        .to_host_cell_major(0)
+                        .unwrap()
+                },
+            );
+            let ((hr_d, hc_d), ran_h) = hook::recording(|| {
+                hook::with(
+                    FunctionStrategyFamily::FunctionEval,
+                    StrategyOverride::Fixed(Strategy::Direct),
+                    || {
+                        hook::with(
+                            FunctionStrategyFamily::FunctionEvalComplex,
+                            StrategyOverride::Fixed(Strategy::Direct),
+                            || {
+                                (
+                                    uh_r.evaluate(&r_hex, Op::Curl)
+                                        .unwrap()
+                                        .to_host_cell_major(0)
+                                        .unwrap(),
+                                    uh_c.evaluate(&r_hex, Op::Curl)
+                                        .unwrap()
+                                        .to_host_cell_major(0)
+                                        .unwrap(),
+                                )
+                            },
+                        )
+                    },
+                )
+            });
+            assert!(ran_h.contains(&(FunctionStrategyFamily::FunctionEval, Strategy::Direct)));
+            assert!(ran_h.contains(&(
+                FunctionStrategyFamily::FunctionEvalComplex,
+                Strategy::Direct
+            )));
+            assert_slices_match("eval hex N1curl p=4 direct real vs loops", &hr_d, &hr_l);
+            assert_slices_match("eval hex N1curl p=4 direct cx vs loops", &hc_d, &hc_l);
         }
 
         // Multi-chunk stress test: force differing chunk boundaries across E-vector, J, det J and

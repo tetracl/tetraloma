@@ -10,7 +10,7 @@ use tetraloma_geometry::{DeviceGrid, QuadChunk, alloc_chunks, chunk_cells, polic
 use tetraloma_topology::{GridError, Result};
 
 use crate::FunctionSpace;
-use crate::policy::{FunctionStrategyFamily, choose};
+use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose};
 use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
 use crate::util::{check_parts, check_strided, fit_u32};
 
@@ -610,7 +610,8 @@ fn gather_block_inner<G: DeviceGrid>(
         let first_cell = fit_u32(chunk.first_cell)?;
         debug_assert_bindings(client, 4);
         match strategy {
-            Strategy::Direct if degree <= 4 => {
+            Strategy::Direct => {
+                debug_assert!(degree <= DIRECT_MAX_DEGREE);
                 // SAFETY: `chunk.data` holds `padded * dim * width` elements with `padded` a
                 // multiple of `VECTOR_PAD` and hence of `n`; inactive lanes clamp `v` to `0`
                 // (`num_vectors = stride_vectors >= 1`), `w_safe <= width - 1`, and only stores
@@ -913,9 +914,6 @@ pub(crate) fn accumulate_owned_block_into<G: DeviceGrid>(
         .block_size()
         .checked_mul(parts)
         .ok_or(GridError::TooLarge)?;
-    if width == 0 {
-        return Err(GridError::SpaceMismatch("E-vector width must be positive"));
-    }
     let l_len = num_local_dofs
         .checked_mul(width)
         .ok_or(GridError::TooLarge)?;
@@ -954,9 +952,6 @@ pub(crate) fn accumulate_from_evector<G: DeviceGrid>(
         .block_size()
         .checked_mul(parts)
         .ok_or(GridError::TooLarge)?;
-    if width == 0 {
-        return Err(GridError::SpaceMismatch("E-vector width must be positive"));
-    }
     let l_len = num_local_dofs
         .checked_mul(width)
         .ok_or(GridError::TooLarge)?;
@@ -1523,6 +1518,23 @@ mod tests {
         out
     }
 
+    /// Bitwise equality on every backend (CPU and GPU), treating `+0.0` and `-0.0` as equal;
+    /// `FunctionGather` is a pure signed copy with zero floating-point arithmetic.
+    fn assert_gather_bitwise<F: Real>(got: &[F], want: &[F], what: &str) {
+        assert_eq!(got.len(), want.len(), "{what}: length mismatch");
+        for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
+            let (gf, wf) = (g.widen(), w.widen());
+            if gf == 0.0 && wf == 0.0 {
+                continue;
+            }
+            assert_eq!(
+                gf.to_bits(),
+                wf.to_bits(),
+                "{what}[{i}]: bitwise mismatch (got {gf}, want {wf})"
+            );
+        }
+    }
+
     fn check_gather_invariance_on<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
         space: &FunctionSpace<'_, Mesh<F, TD, GD>>,
         parts: usize,
@@ -1537,7 +1549,7 @@ mod tests {
         let degree = space.dofmap(0).element.key().degree;
         let mut loops_ref: Option<Vec<F>> = None;
         for strat in [Strategy::Loops, Strategy::Direct] {
-            let want_strat = if strat == Strategy::Direct && degree <= 4 {
+            let want_strat = if strat == Strategy::Direct && degree <= super::DIRECT_MAX_DEGREE {
                 Strategy::Direct
             } else {
                 Strategy::Loops
@@ -1566,10 +1578,10 @@ mod tests {
                 }
                 let got = flatten_evector(&ev);
                 if let Some(ref want) = ref_host {
-                    assert_slices_match(&got, want, &format!("{what} {strat:?} N={n}"));
+                    assert_gather_bitwise(&got, want, &format!("{what} {strat:?} N={n}"));
                 } else {
                     if let Some(ref lr) = loops_ref {
-                        assert_slices_match(&got, lr, &format!("{what} {strat:?} vs Loops"));
+                        assert_gather_bitwise(&got, lr, &format!("{what} {strat:?} vs Loops"));
                     } else {
                         loops_ref = Some(got.clone());
                     }
@@ -1703,6 +1715,74 @@ mod tests {
         .unwrap();
         assert!(hex_n1.dofmap(0).element.dim() > 32);
         check_gather_invariance_on(&hex_n1, 1, true, &sizes, &mut seed, "hex_n1curl2_signs");
+
+        // Multi-chunk (`first_cell > 0`) `Direct` vs `Loops` gather on signed 2D N1curl.
+        {
+            let mut tri_mc: Mesh<F, D2, D2> =
+                with_permuted_vertices(&square_box(Cell2::Triangle, 5, 1), 109)
+                    .build(client)
+                    .unwrap();
+            tri_mc.create_entities(1).unwrap();
+            let sp_mc = FunctionSpace::new(
+                &tri_mc,
+                ef(Family::N1curl, 2, Variant::Legendre),
+                Continuity::Continuous,
+                &[],
+            )
+            .unwrap();
+            let dim_mc = sp_mc.dofmap(0).element.dim();
+            let u_mc = DeviceBuffer::from_host(
+                client,
+                &random_vec::<F>(sp_mc.index_map().num_local(), &mut seed),
+            )
+            .unwrap();
+            let mut props = client.properties().clone();
+            props.memory.max_page_size = (VECTOR_PAD * dim_mc * size_of::<F>()) as u64;
+            with_properties(props, || {
+                let ev_l = hook::with(
+                    FunctionStrategyFamily::FunctionGather,
+                    StrategyOverride::Fixed(Strategy::Loops),
+                    || gather_to_evector(&sp_mc, &u_mc, 1).unwrap(),
+                );
+                assert!(ev_l.blocks[0].len() >= 3, "expected >= 3 gather chunks");
+                assert!(ev_l.blocks[0][1].first_cell > 0);
+                let (ev_d, ran) = hook::recording(|| {
+                    hook::with(
+                        FunctionStrategyFamily::FunctionGather,
+                        StrategyOverride::Fixed(Strategy::Direct),
+                        || gather_to_evector(&sp_mc, &u_mc, 1).unwrap(),
+                    )
+                });
+                assert_eq!(
+                    ran,
+                    vec![(FunctionStrategyFamily::FunctionGather, Strategy::Direct)]
+                );
+                assert_gather_bitwise(
+                    &flatten_evector(&ev_d),
+                    &flatten_evector(&ev_l),
+                    "tri_n1curl2_multichunk Direct vs Loops",
+                );
+            });
+        }
+
+        // Worst-case `p = 4` `Direct` gather: `Hexahedron` `N1curl` `p = 4` (`dim = 300`, C18/C20).
+        {
+            let mut hex1: Mesh<F, D3, D3> =
+                with_permuted_vertices(&cube_box(Cell3::Hexahedron, 1, 1), 113)
+                    .build(client)
+                    .unwrap();
+            hex1.create_entities(1).unwrap();
+            hex1.create_entities(2).unwrap();
+            let hex_p4 = FunctionSpace::new(
+                &hex1,
+                ef(Family::N1curl, 4, Variant::Legendre),
+                Continuity::Continuous,
+                &[],
+            )
+            .unwrap();
+            assert_eq!(hex_p4.dofmap(0).element.dim(), 300);
+            check_gather_invariance_on(&hex_p4, 1, true, &[1], &mut seed, "hex_n1curl4_dim300");
+        }
 
         // `Shared` does not apply to `FunctionGather`: falls back to and records `Loops`.
         let u_dg0 = DeviceBuffer::from_host(

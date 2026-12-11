@@ -145,6 +145,9 @@ fn env_override(family: FunctionStrategyFamily) -> Option<StrategyOverride> {
     .copied()
 }
 
+/// Maximum element degree at which `Strategy::Direct` applies (C18/C20).
+pub(crate) const DIRECT_MAX_DEGREE: u32 = 4;
+
 fn applies(
     strategy: Strategy,
     family: FunctionStrategyFamily,
@@ -154,7 +157,7 @@ fn applies(
     match strategy {
         Strategy::Loops => true,
         Strategy::Direct => {
-            degree <= 4
+            degree <= DIRECT_MAX_DEGREE
                 && match family {
                     FunctionStrategyFamily::FunctionGather
                     | FunctionStrategyFamily::FunctionEval

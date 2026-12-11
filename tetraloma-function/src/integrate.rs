@@ -20,7 +20,7 @@ use crate::eval::{
     validate_eval_chunks, validate_values_chunks,
 };
 use crate::kernels::accumulate_owned_block_into;
-use crate::policy::{FunctionStrategyFamily, choose_supported};
+use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose_supported};
 use crate::util::{check_parts, fit_u32, reverse_add, zero_ghosts};
 use crate::{FunctionFields, FunctionSpace, Op};
 
@@ -1204,7 +1204,8 @@ pub(crate) fn integrate_block<F: Real>(
 
         debug_assert_bindings(client, 6);
         match strategy {
-            Strategy::Direct if degree <= 4 => {
+            Strategy::Direct => {
+                debug_assert!(degree <= DIRECT_MAX_DEGREE);
                 // SAFETY: `validate_eval_chunks` and `validate_values_chunks` enforced every
                 // chunk's contiguous tile-aligned layout and exact padded buffer length in release
                 // builds; `n` divides `tile`, which divides `VECTOR_PAD` and `r.padded_cells`.
@@ -2082,6 +2083,88 @@ mod tests {
                 vec![(FunctionStrategyFamily::FunctionEval, Strategy::Loops)]
             );
             assert_slices_match("integrate p=5 direct fallback vs loops", &r5_dir, &r5_loops);
+
+            // Worst-case `p = 4` `Direct` transpose: `Hexahedron` `N1curl` `p = 4` (`dim = 300`,
+            // `Op::Curl`, real & complex) at policy vector size `N = 1` (C18/C20 check).
+            let hex1 =
+                build_mesh_with_entities::<F, D3, D3>(cube_box(Cell3::Hexahedron, 1, 1), client);
+            let r_hex = QuadRule::for_grid(&hex1, 1).unwrap();
+            let sp_hex4 = FunctionSpace::new(
+                &hex1,
+                ef(Family::N1curl, 4, Variant::Legendre, None),
+                Continuity::Continuous,
+                &[],
+            )
+            .unwrap();
+            assert_eq!(sp_hex4.dofmap(0).element.dim(), 300);
+            let mut vh_r = FunctionFields::uninit(&hex1, &r_hex, 3).unwrap();
+            let mut vh_c = FunctionFields::uninit(&hex1, &r_hex, 6).unwrap();
+            fill_fields_det(&mut vh_r, 65);
+            fill_fields_det(&mut vh_c, 67);
+            let hr_l = hook::with(
+                FunctionStrategyFamily::FunctionEval,
+                StrategyOverride::Fixed(Strategy::Loops),
+                || {
+                    sp_hex4
+                        .integrate_basis(&r_hex, &vh_r, Op::Curl)
+                        .unwrap()
+                        .to_host()
+                        .unwrap()
+                },
+            );
+            let hc_l = hook::with(
+                FunctionStrategyFamily::FunctionEvalComplex,
+                StrategyOverride::Fixed(Strategy::Loops),
+                || {
+                    sp_hex4
+                        .integrate_basis(&r_hex, &vh_c, Op::Curl)
+                        .unwrap()
+                        .to_host()
+                        .unwrap()
+                },
+            );
+            let ((hr_d, hc_d), ran_h) = hook::recording(|| {
+                hook::with(
+                    FunctionStrategyFamily::FunctionEval,
+                    StrategyOverride::Fixed(Strategy::Direct),
+                    || {
+                        hook::with(
+                            FunctionStrategyFamily::FunctionEvalComplex,
+                            StrategyOverride::Fixed(Strategy::Direct),
+                            || {
+                                (
+                                    sp_hex4
+                                        .integrate_basis(&r_hex, &vh_r, Op::Curl)
+                                        .unwrap()
+                                        .to_host()
+                                        .unwrap(),
+                                    sp_hex4
+                                        .integrate_basis(&r_hex, &vh_c, Op::Curl)
+                                        .unwrap()
+                                        .to_host()
+                                        .unwrap(),
+                                )
+                            },
+                        )
+                    },
+                )
+            });
+            assert_eq!(
+                ran_h,
+                vec![
+                    (FunctionStrategyFamily::FunctionEval, Strategy::Direct),
+                    (
+                        FunctionStrategyFamily::FunctionEvalComplex,
+                        Strategy::Direct
+                    ),
+                ]
+            );
+            assert_slices_match(
+                "integrate hex N1curl p=4 direct real vs loops",
+                &hr_d,
+                &hr_l,
+            );
+            assert_slices_match("integrate hex N1curl p=4 direct cx vs loops", &hc_d, &hc_l);
         }
 
         // Flipped codimension-0 cells (`det J < 0` on half the triangles): verify adjoint identity
