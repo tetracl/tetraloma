@@ -75,7 +75,6 @@ pub struct DeviceGraph {
     edges: DeviceBuffer<u32>,
     vwgt: DeviceBuffer<u32>,
     global_ids: DeviceBuffer<u32>,
-    #[allow(dead_code)] // Used by coarsening kernels in subsequent tasks.
     total_weight: u64,
     num_edges: usize,
 }
@@ -206,9 +205,11 @@ impl DeviceGraph {
     /// over the ranks. Collective.
     ///
     /// Computes the cut weight across owned rows on the device (counting each undirected cut edge
-    /// once) and sums each part's owned vertex weights. Empty graphs return zero edge cut and
-    /// `vec![0; nparts]` without launching device kernels. See [Distributed meshes], [Host–device
-    /// transfers] and [Glossary].
+    /// once) and sums each part's owned vertex weights. `parts` must live on the same device
+    /// client as `self`. This call blocks to read back the range-check maximum, per-cube cut
+    /// partials and per-part weights; empty graphs return zero edge cut and `vec![0; nparts]`
+    /// without launching device kernels. See [Distributed meshes], [Host–device transfers] and
+    /// [Glossary].
     ///
     /// # Errors
     ///
@@ -280,6 +281,10 @@ impl DeviceGraph {
 
     pub(crate) fn num_edges(&self) -> usize {
         self.num_edges
+    }
+
+    pub(crate) fn total_weight(&self) -> u64 {
+        self.total_weight
     }
 }
 

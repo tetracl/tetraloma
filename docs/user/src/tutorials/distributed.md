@@ -133,10 +133,10 @@ edge cut and part weights. For graphs that live in device memory,
 [`DeviceGraph`](../api/tetraloma_graph/struct.DeviceGraph.html) (uploaded from a host `Graph` via
 `DeviceGraph::from_graph`, which validates the input and merges parallel edges) and
 [`Quality`](../api/tetraloma_graph/struct.Quality.html) for partition edge cut and part weights
-computed on the device by
-[`DeviceGraph::quality`](../api/tetraloma_graph/struct.DeviceGraph.html) (for up to 4096 parts), reporting errors as [`GraphError`](../api/tetraloma/enum.GraphError.html) (re-exported
-at the root of `tetraloma`, not in `prelude`). Multilevel graph partitioning coarsens a graph through
-a hierarchy of levels, starting from the input graph at level 0.
+computed on the device by [`DeviceGraph::quality`](../api/tetraloma_graph/struct.DeviceGraph.html)
+(for up to 4096 parts), reporting errors as [`GraphError`](../api/tetraloma/enum.GraphError.html)
+(re-exported at the root of `tetraloma`, not in `prelude`). Multilevel graph partitioning coarsens
+a graph through a hierarchy of levels, starting from the input graph at level 0.
 
 The built-in [`Block`](../api/tetraloma/struct.Block.html) partitioner is the default. It sends
 graph vertex $i$ of $N$ to rank $\lfloor i p / N \rfloor$ on $p$ ranks. The graph numbers the

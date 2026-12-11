@@ -124,6 +124,8 @@ fn part_weights_kernel(
     while b < chunk_len as usize {
         let w = weights[b].load();
         if w > 0 {
+            // Exact in u32: total vertex weight across all owned vertices is capped at 2^31 - 1
+            // (docs/design.md, section 34 Limits), so no per-part sum can overflow u32.
             out[chunk_start as usize + b].fetch_add(w);
         }
         b += cube_dim as usize;
@@ -191,6 +193,9 @@ fn compute_local(
     if num_owned == 0 {
         return Ok((0, vec![0; nparts]));
     }
+    // Global u32 atomic accumulation in `compute_part_weights` relies on total owned vertex
+    // weight fitting in `i32::MAX` (2^31 - 1, docs/design.md section 34 Limits).
+    debug_assert!(graph.total_weight() <= i32::MAX as u64);
     let doubled_cut = if graph.num_edges() == 0 {
         0
     } else {
@@ -291,8 +296,9 @@ fn compute_part_weights(
         let chunk_len = bins.min(nparts_u32 - chunk_start);
         // SAFETY: `parts` and `vwgt` have at least `num_owned` entries, read only for
         // `u < num_owned`; `out` has `nparts` entries updated only at `chunk_start + b` for
-        // `b < chunk_len <= nparts - chunk_start`; the shared atomic slice has `bins >= chunk_len`
-        // entries indexed below `bins` and fits `max_shared_memory_size`.
+        // `b < chunk_len <= nparts - chunk_start` (sums cannot overflow u32 because total owned
+        // vertex weight <= 2^31 - 1); the shared atomic slice has `bins >= chunk_len` entries
+        // indexed below `bins` and fits `max_shared_memory_size`.
         unsafe {
             part_weights_kernel::launch_unchecked(
                 client,
@@ -349,13 +355,18 @@ fn all_reduce_sum_u64(comm: &dyn CommDyn, values: &mut [u64]) {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
-    use tetraloma_device::testing::{record_plans, with_properties, with_vector_size};
+    use tetraloma_device::testing::{
+        record_plans, with_cpu_block_bytes, with_properties, with_vector_size,
+    };
     use tetraloma_device::{DeviceBuffer, KernelKind, VectorSizeOverride, device_properties};
     use tetraloma_parallel::CommDyn;
     use tetraloma_partition::Graph;
     use tetraloma_testing_base::{ThreadComm, test_client};
 
-    use super::{MAX_PARTS, all_reduce_sum_u64, chunk_bins, compute_edge_cut};
+    use super::{
+        MAX_PARTS, all_reduce_sum_u64, chunk_bins, compute_edge_cut, compute_part_weights,
+        num_cubes,
+    };
     use crate::{DeviceGraph, GraphError, Quality};
 
     struct Rng(u64);
@@ -515,21 +526,37 @@ mod tests {
             5_000_000_000
         );
 
-        // 1024 vertices (512 disjoint edges of weight 2e9 <= i32::MAX): exercises per-thread
-        // carry, shared-memory tree carry and multi-cube host accumulation.
-        let (n, w) = (1024_usize, 2_000_000_000_u32);
+        // 16_384 vertices (8_192 disjoint edges of weight 2e9 <= i32::MAX): with a 4 KiB CPU
+        // block (1024 items/unit on CPU, 1 on GPU) and cube_dim <= 6, every backend launches
+        // multiple cubes with non-zero (lo, hi) pairs per unit, exercising per-thread carry,
+        // shared-memory tree carry, multi-cube host accumulation and multi-unit atomic sums.
+        let (n, w) = (16_384_usize, 2_000_000_000_u32);
         let offsets_h: Vec<u32> = (0..=n as u32).collect();
         let edges_h: Vec<u32> = (0..n as u32).flat_map(|u| [u ^ 1, w]).collect();
         let parts_h: Vec<u32> = (0..n as u32).map(|u| u & 1).collect();
+        let vwgt_h: Vec<u32> = (0..n as u32).map(|u| (u % 7) + 1).collect();
         let offsets_2 = DeviceBuffer::from_host(&client, &offsets_h).unwrap();
         let edges_2 = DeviceBuffer::from_host(&client, &edges_h).unwrap();
         let parts_2 = DeviceBuffer::from_host(&client, &parts_h).unwrap();
+        let vwgt_2 = DeviceBuffer::from_host(&client, &vwgt_h).unwrap();
         let expected = (n as u64) * u64::from(w);
         assert!(expected > u64::from(u32::MAX));
         assert_eq!(
             compute_edge_cut(&client, &offsets_2, &edges_2, &parts_2, n, n).unwrap(),
             expected
         );
+
+        let want_pw: Vec<u64> = [0_u32, 1]
+            .iter()
+            .map(|&p| {
+                parts_h
+                    .iter()
+                    .zip(&vwgt_h)
+                    .filter(|&(&q, _)| q == p)
+                    .map(|(_, &vw)| u64::from(vw))
+                    .sum()
+            })
+            .collect();
 
         // Check cube_dim = 1 and a non-power-of-two cube_dim <= the device's own limit.
         let base = device_properties(&client);
@@ -538,12 +565,28 @@ mod tests {
                 let mut props = (*base).clone();
                 props.hardware.max_units_per_cube = cap;
                 props.hardware.max_cube_dim.0 = props.hardware.max_cube_dim.0.min(cap);
-                with_properties(props, || {
-                    assert_eq!(
-                        compute_edge_cut(&client, &offsets_2, &edges_2, &parts_2, n, n).unwrap(),
-                        expected
-                    );
+                let ((cut, pw), plans) = record_plans(|| {
+                    with_properties(props, || {
+                        with_cpu_block_bytes(4096, || {
+                            let c = compute_edge_cut(&client, &offsets_2, &edges_2, &parts_2, n, n)
+                                .unwrap();
+                            let w = compute_part_weights(&client, &parts_2, &vwgt_2, n, 2).unwrap();
+                            (c, w)
+                        })
+                    })
                 });
+                assert_eq!(cut, expected);
+                assert_eq!(pw, want_pw);
+                let scalar_cubes: Vec<usize> = plans
+                    .iter()
+                    .filter(|(k, _)| *k == KernelKind::Scalar)
+                    .map(|(_, p)| num_cubes(&p.cube_count).unwrap())
+                    .collect();
+                assert_eq!(scalar_cubes.len(), 2);
+                assert!(
+                    scalar_cubes.iter().all(|&c| c > 1),
+                    "expected > 1 cube for cap={cap}, got {scalar_cubes:?}"
+                );
             }
         }
     }
@@ -586,17 +629,18 @@ mod tests {
             );
         }
 
-        // Shared-memory chunking when `max_shared_memory_size < 4 * nparts` (2048 B -> 512 bins).
+        // Shared-memory chunking when `max_shared_memory_size < 4 * nparts` (64 B -> 16 bins,
+        // 3 chunks for 37 parts, independent of the host's hardware thread count).
         assert_eq!(chunk_bins(16_384, 4096), 4096);
         assert_eq!(chunk_bins(16_384, 17), 32);
-        assert_eq!(chunk_bins(2048, 1000), 512);
+        assert_eq!(chunk_bins(64, 37), 16);
         assert_eq!(chunk_bins(0, 5), 1);
-        let parts_1k: Vec<u32> = (0..200).map(|_| rng.below(1000) as u32).collect();
-        let parts_1k_dev = DeviceBuffer::from_host(&client, &parts_1k).unwrap();
         let mut props = (*device_properties(&client)).clone();
-        props.hardware.max_shared_memory_size = 2048;
-        let q_chunked = with_properties(props, || dg.quality(&parts_1k_dev, 1000).unwrap());
-        assert_eq!(q_chunked, host_quality(&g, &parts_1k, 1000));
+        props.hardware.max_shared_memory_size = 64;
+        let pw_chunked = with_properties(props, || {
+            compute_part_weights(&client, &parts, dg.vwgt(), 200, 37).unwrap()
+        });
+        assert_eq!(pw_chunked, g.part_weights(&parts_h, 37).unwrap());
 
         // Multi-rank collective sum helper.
         let summed = ThreadComm::run(3, |comm| {

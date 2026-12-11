@@ -252,6 +252,9 @@ These calls copy:
 - **`Mesh::read_node`** copies the whole node array to read one node: for tests and debugging only.
 - **`measure`** sums each block on the device and reads one number per block, which it adds in
   `f64` on the host.
+- **Device graphs**: [`DeviceGraph::from_graph`](api/tetraloma_graph/struct.DeviceGraph.html)
+  uploads a host graph, and `DeviceGraph::quality` blocks to read back the range-check maximum,
+  per-cube cut partials and per-part weights.
 - **File output** and **halo exchange** copy to the host, by their nature.
 
 Everything else, from geometric factors to connectivity, is computed on the device and returned
