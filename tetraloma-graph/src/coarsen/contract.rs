@@ -13,15 +13,22 @@ use crate::{DeviceGraph, GraphError, Result};
 
 /// Leader numbering produced before edge contraction so `coarsen_hierarchy` can discard stalled
 /// levels without contracting edges.
-pub(crate) struct LeaderNumbering {
-    /// Canonical endpoint `min(u, partner[u])` (or `u` if unmatched) for each owned vertex.
-    pub(crate) rep: DeviceBuffer<u32>,
-    /// `1` if `u` is a coarse-vertex leader (`rep[u] == u`), else `0`.
-    pub(crate) is_leader: DeviceBuffer<u32>,
-    /// Exclusive scan of `is_leader` (`num_owned + 1` entries, ending at `n_coarse`).
-    pub(crate) leader_scan: DeviceBuffer<u32>,
+///
+/// Constructed exclusively by [`number_leaders`], which keeps `partner`, `rep`, `is_leader`,
+/// `leader_scan` and `n_coarse` consistent by construction.
+pub(crate) struct LeaderNumbering<'a> {
+    partner: &'a DeviceBuffer<u32>,
+    rep: DeviceBuffer<u32>,
+    is_leader: DeviceBuffer<u32>,
+    leader_scan: DeviceBuffer<u32>,
+    n_coarse: usize,
+}
+
+impl LeaderNumbering<'_> {
     /// Number of coarse vertices (`leader_scan[num_owned]`).
-    pub(crate) n_coarse: usize,
+    pub(crate) fn n_coarse(&self) -> usize {
+        self.n_coarse
+    }
 }
 
 /// Output of contracting a single-device [`DeviceGraph`] under a vertex matching.
@@ -68,6 +75,7 @@ fn coarse_vwgt_kernel(
     coarse_vwgt: &mut [u32],
     num_owned: u32,
     last_local: u32,
+    last_coarse_v: u32,
     items_per_unit: u32,
 ) {
     let first = ABSOLUTE_POS * items_per_unit as usize;
@@ -85,7 +93,7 @@ fn coarse_vwgt_kernel(
             0usize
         };
         let sum = vwgt[u_safe] + select(matched, vwgt[p_safe], 0u32);
-        let c = leader_scan[u_safe] as usize;
+        let c = min(leader_scan[u_safe], last_coarse_v) as usize;
         if leader {
             coarse_vwgt[c] = sum;
         }
@@ -291,16 +299,17 @@ fn scalar_plan(client: &Client, len: usize) -> Result<LaunchPlan> {
 }
 
 /// Numbers coarse leaders in canonical endpoint order (`min(u, partner[u])`).
-pub(crate) fn number_leaders(
+pub(crate) fn number_leaders<'a>(
     client: &Client,
-    partner: &DeviceBuffer<u32>,
-) -> Result<LeaderNumbering> {
+    partner: &'a DeviceBuffer<u32>,
+) -> Result<LeaderNumbering<'a>> {
     let num_owned = partner.len();
     if num_owned > i32::MAX as usize {
         return Err(GraphError::TooLarge);
     }
     if num_owned == 0 {
         return Ok(LeaderNumbering {
+            partner,
             rep: DeviceBuffer::uninit(client, 0)?,
             is_leader: DeviceBuffer::uninit(client, 0)?,
             leader_scan: DeviceBuffer::zeros(client, 1)?,
@@ -329,6 +338,7 @@ pub(crate) fn number_leaders(
     let leader_scan = exclusive_scan(&is_leader)?;
     let n_coarse = reduce(&is_leader, ReduceOp::Sum)?.to_host()?[0] as usize;
     Ok(LeaderNumbering {
+        partner,
         rep,
         is_leader,
         leader_scan,
@@ -336,24 +346,20 @@ pub(crate) fn number_leaders(
     })
 }
 
-/// Contracts `graph` using precomputed `leaders` and `partner`, checking `wdeg <= 2^31 - 1`.
+/// Contracts `graph` using precomputed `leaders`, checking `wdeg <= 2^31 - 1`.
 pub(crate) fn contract_with_leaders(
     graph: &DeviceGraph,
-    partner: &DeviceBuffer<u32>,
-    leaders: LeaderNumbering,
+    leaders: LeaderNumbering<'_>,
 ) -> Result<ContractedGraph> {
     let client = graph.client();
+    debug_assert_eq!(graph.comm().size(), 1);
     let num_owned = graph.index_map().num_owned();
     check_len(num_owned, graph.index_map().num_local())?;
-    check_len(num_owned, partner.len())?;
-    check_len(num_owned, leaders.rep.len())?;
-    check_len(num_owned, leaders.is_leader.len())?;
-    check_len(num_owned + 1, leaders.leader_scan.len())?;
+    check_len(num_owned, leaders.partner.len())?;
     if num_owned > i32::MAX as usize {
         return Err(GraphError::TooLarge);
     }
     if num_owned == 0 {
-        check_len(0, leaders.n_coarse)?;
         return Ok(ContractedGraph {
             graph: DeviceGraph::from_parts(
                 client.clone(),
@@ -370,13 +376,13 @@ pub(crate) fn contract_with_leaders(
         });
     }
     let n_coarse = leaders.n_coarse;
-    if n_coarse == 0 || n_coarse > num_owned {
-        return Err(GraphError::LengthMismatch {
-            expected: num_owned,
-            found: n_coarse,
-        });
-    }
-    let (n, last_local, nc) = (num_owned as u32, (num_owned - 1) as u32, n_coarse as u32);
+    debug_assert!(n_coarse >= 1 && n_coarse <= num_owned);
+    let (n, last_local, nc, last_coarse_v) = (
+        num_owned as u32,
+        (num_owned - 1) as u32,
+        n_coarse as u32,
+        (n_coarse - 1) as u32,
+    );
     let fine_to_coarse = gather(&leaders.leader_scan, &leaders.rep)?;
     drop(leaders.rep);
 
@@ -384,19 +390,22 @@ pub(crate) fn contract_with_leaders(
     let coarse_vwgt = DeviceBuffer::<u32>::uninit(client, n_coarse)?;
     debug_assert_bindings(client, 5);
     // SAFETY: `vwgt`, `partner`, `is_leader` have `num_owned` entries (`leader_scan` has
-    // `num_owned + 1`); reads clamp to `<= last_local` and each leader writes a unique `c < n_coarse`.
+    // `num_owned + 1`); reads clamp to `<= last_local` and writes clamp to `<= last_coarse_v`.
+    // Because `leaders` is constructed only by `number_leaders`, every leader has a unique
+    // `leader_scan[u] < n_coarse = coarse_vwgt.len()`.
     unsafe {
         coarse_vwgt_kernel::launch_unchecked(
             client,
             plan_owned.cube_count,
             plan_owned.cube_dim,
             graph.vwgt().arg(),
-            partner.arg(),
+            leaders.partner.arg(),
             leaders.is_leader.arg(),
             leaders.leader_scan.arg(),
             coarse_vwgt.arg(),
             n,
             last_local,
+            last_coarse_v,
             plan_owned.items_per_unit,
         );
     }
@@ -612,7 +621,7 @@ pub(crate) fn contract(
     partner: &DeviceBuffer<u32>,
 ) -> Result<ContractedGraph> {
     let leaders = number_leaders(graph.client(), partner)?;
-    contract_with_leaders(graph, partner, leaders)
+    contract_with_leaders(graph, leaders)
 }
 
 #[cfg(test)]
@@ -687,8 +696,8 @@ mod tests {
         let p_dev = DeviceBuffer::from_host(dg.client(), partner).unwrap();
         let leaders = number_leaders(dg.client(), &p_dev).unwrap();
         let (want_g, want_gids, want_f2c) = host_contract(&host_in.graph, partner).unwrap();
-        assert_eq!(leaders.n_coarse, want_g.num_vertices());
-        let out = contract_with_leaders(dg, &p_dev, leaders).unwrap();
+        assert_eq!(leaders.n_coarse(), want_g.num_vertices());
+        let out = contract_with_leaders(dg, leaders).unwrap();
         let got_f2c = out.fine_to_coarse.to_host().unwrap();
         let got_host = to_host_graph(&out.graph).unwrap();
         assert_eq!(
@@ -751,14 +760,12 @@ mod tests {
                 found: 1
             })
         ));
-        let p_two = DeviceBuffer::from_host(&client, &[1, 0]).unwrap();
-        let mut bad_l = number_leaders(&client, &p_two).unwrap();
-        bad_l.n_coarse = 0;
+        let bad_l = number_leaders(&client, &bad_p).unwrap();
         assert!(matches!(
-            contract_with_leaders(&dg_one, &p_two, bad_l),
+            contract_with_leaders(&dg_one, bad_l),
             Err(GraphError::LengthMismatch {
                 expected: 2,
-                found: 0
+                found: 1
             })
         ));
     }
