@@ -365,11 +365,8 @@ mod tests {
     /// Exact host reference of section 34's two-hop matching pass (ADR-0090).
     fn host_two_hop(g: &Graph, gids: &[u32], partner: &mut [u32], w_cap: u32) -> bool {
         let n = g.num_vertices();
-        if n < 2 || g.adjncy.is_empty() {
-            return false;
-        }
         let unmatched: Vec<usize> = (0..n).filter(|&u| partner[u] == UNMATCHED).collect();
-        if (unmatched.len() as u64) * 4 <= n as u64 {
+        if n < 2 || g.adjncy.is_empty() || (unmatched.len() as u64) * 4 <= n as u64 {
             return false;
         }
         if unmatched.len() < 2 {
@@ -380,13 +377,10 @@ mod tests {
             .map(|u| {
                 let (mut best_w, mut best_nbr) = (0_u32, UNMATCHED);
                 for idx in g.xadj[u] as usize..g.xadj[u + 1] as usize {
-                    let (v, w) = (
-                        g.adjncy[idx] as usize,
-                        g.adjwgt.as_ref().map_or(1, |a| a[idx]),
-                    );
-                    let gid_v = gids[v];
-                    if w > best_w || (w == best_w && gid_v < best_nbr) {
-                        (best_w, best_nbr) = (w, gid_v);
+                    let v = g.adjncy[idx] as usize;
+                    let w = g.adjwgt.as_ref().map_or(1, |a| a[idx]);
+                    if w > best_w || (w == best_w && gids[v] < best_nbr) {
+                        (best_w, best_nbr) = (w, gids[v]);
                     }
                 }
                 (best_nbr, gids[u], u as u32)
@@ -400,9 +394,8 @@ mod tests {
             if key != UNMATCHED {
                 for &[(_, _, a), (_, _, b)] in entries[start..end].as_chunks::<2>().0 {
                     let (a, b) = (a as usize, b as usize);
-                    let wa = g.vwgt.as_ref().map_or(1, |w| w[a]);
-                    let wb = g.vwgt.as_ref().map_or(1, |w| w[b]);
-                    if u64::from(wa) + u64::from(wb) <= u64::from(w_cap) {
+                    let w = |v| g.vwgt.as_ref().map_or(1, |vw| vw[v]);
+                    if u64::from(w(a)) + u64::from(w(b)) <= u64::from(w_cap) {
                         (partner[a], partner[b]) = (b as u32, a as u32);
                     }
                 }
@@ -422,15 +415,17 @@ mod tests {
         assert_eq!((&got, triggered), (&want, want_trig));
         let vwgt = host.graph.vwgt.as_ref().unwrap();
         for (u, &p) in got.iter().enumerate() {
-            if p != UNMATCHED {
+            if p == UNMATCHED {
+                assert_eq!(initial[u], UNMATCHED);
+            } else {
                 let v = p as usize;
                 assert!(v < got.len() && v != u && got[v] == u as u32);
                 if initial[u] == UNMATCHED {
-                    assert_eq!(initial[v], UNMATCHED);
-                    assert!(u64::from(vwgt[u]) + u64::from(vwgt[v]) <= u64::from(w_cap));
+                    assert!(
+                        initial[v] == UNMATCHED
+                            && u64::from(vwgt[u]) + u64::from(vwgt[v]) <= u64::from(w_cap)
+                    );
                 }
-            } else {
-                assert_eq!(initial[u], UNMATCHED);
             }
         }
         (got, triggered)
@@ -454,13 +449,9 @@ mod tests {
         let hem = heavy_edge_match(&dg, w_cap, 0, 0).unwrap();
         assert_eq!(hem.matched, 2);
         let (got, triggered) = check(&dg, &hem.partner.to_host().unwrap(), w_cap);
-        assert!(triggered);
         let matched = got.iter().filter(|&&p| p != UNMATCHED).count();
         let unmatched = got.len() - matched;
-        assert_eq!(
-            (matched, unmatched, matched / 2 + unmatched),
-            (100_000, 1, 50_001)
-        );
+        assert!(triggered && (matched, unmatched, matched / 2 + unmatched) == (100_000, 1, 50_001));
     }
 
     #[test]
@@ -468,6 +459,8 @@ mod tests {
         const U: u32 = UNMATCHED;
         let client = test_client();
         let upload = |g: &Graph| DeviceGraph::from_graph(&client, g).unwrap();
+        let check_u =
+            |e, init: &[u32]| check(&upload(&undirected(init.len(), e, None, true)), init, 10);
 
         // Empty graph launches zero kernels; all-isolated returns false; wrong partner len errors.
         let dg_empty = upload(&undirected(0, &[], None, false));
@@ -479,9 +472,12 @@ mod tests {
             (vec![U; 6], false)
         );
         let mut bad_p = DeviceBuffer::<u32>::from_host(&client, &[U]).unwrap();
-        let dg_pair = upload(&undirected(2, &[(0, 1, 1)], None, true));
         assert!(matches!(
-            two_hop_match(&dg_pair, &mut bad_p, 10),
+            two_hop_match(
+                &upload(&undirected(2, &[(0, 1, 1)], None, true)),
+                &mut bad_p,
+                10
+            ),
             Err(GraphError::LengthMismatch {
                 expected: 2,
                 found: 1
@@ -490,44 +486,35 @@ mod tests {
 
         // Exact 25% boundary: 4*2 == 8 (false), 4*4 > 8 (true), 4*1 < 5 (false),
         // 4*1 > 3 (true, 0 pairs), 4*2 > 6 (true, pairs (4, 5)).
-        type Case<'a> = (&'a [(u32, u32, u32)], &'a [u32], &'a [u32], bool);
         let e8 = [(0, 1, 5), (2, 3, 5), (4, 5, 5), (0, 6, 5), (0, 7, 5)];
-        let e5 = [(0, 1, 5), (2, 3, 5), (0, 4, 5)];
-        let e3 = [(0, 1, 5), (0, 2, 5)];
-        let e6 = [(0, 1, 5), (2, 3, 5), (0, 4, 5), (0, 5, 5)];
-        let cases: &[Case<'_>] = &[
-            (
-                &e8,
-                &[1, 0, 3, 2, 5, 4, U, U],
-                &[1, 0, 3, 2, 5, 4, U, U],
-                false,
+        assert_eq!(
+            check_u(&e8, &[1, 0, 3, 2, 5, 4, U, U]),
+            (vec![1, 0, 3, 2, 5, 4, U, U], false)
+        );
+        assert_eq!(
+            check_u(&e8, &[1, 0, 3, 2, U, U, U, U]),
+            (vec![1, 0, 3, 2, U, U, 7, 6], true)
+        );
+        assert_eq!(
+            check_u(&[(0, 1, 5), (2, 3, 5), (0, 4, 5)], &[1, 0, 3, 2, U]),
+            (vec![1, 0, 3, 2, U], false)
+        );
+        assert_eq!(
+            check_u(&[(0, 1, 5), (0, 2, 5)], &[1, 0, U]),
+            (vec![1, 0, U], true)
+        );
+        assert_eq!(
+            check_u(
+                &[(0, 1, 5), (2, 3, 5), (0, 4, 5), (0, 5, 5)],
+                &[1, 0, 3, 2, U, U]
             ),
-            (
-                &e8,
-                &[1, 0, 3, 2, U, U, U, U],
-                &[1, 0, 3, 2, U, U, 7, 6],
-                true,
-            ),
-            (&e5, &[1, 0, 3, 2, U], &[1, 0, 3, 2, U], false),
-            (&e3, &[1, 0, U], &[1, 0, U], true),
-            (&e6, &[1, 0, 3, 2, U, U], &[1, 0, 3, 2, 5, 4], true),
-        ];
-        for &(edges, init, want, trig) in cases {
-            assert_eq!(
-                check(
-                    &upload(&undirected(init.len(), edges, None, true)),
-                    init,
-                    10
-                ),
-                (want.to_vec(), trig)
-            );
-        }
+            (vec![1, 0, 3, 2, 5, 4], true)
+        );
 
-        // Multi-hub graph: odd run [2, 3, 7] (hub 0; leaf 7 ties wt 9 -> lowest gid 0 wins)
-        // followed by run [4, 8, 9, 10] (hub 5; starts at odd sorted index 3; (4, 8) weighs
-        // 9 + 5 > 10 so skipped, (9, 10) weighs 3 + 3 <= 10 so paired) and isolated [11, 12]
-        // (trailing u32::MAX run of len 2 skipped).
-        let multi_edges = [
+        // Multi-hub: odd run [2, 3, 7] (hub 0; leaf 7 ties wt 9 -> gid 0 wins), then run
+        // [4, 8, 9, 10] (hub 5; starts at odd index 3; (4, 8) weighs 9+5>10, (9, 10) weighs 3+3<=10),
+        // then isolated [11, 12] (trailing u32::MAX run of len 2 skipped).
+        let me = [
             (0, 1, 5),
             (5, 6, 5),
             (0, 2, 9),
@@ -540,11 +527,14 @@ mod tests {
             (5, 9, 4),
             (5, 10, 4),
         ];
-        let base_vw = [1_u32, 1, 2, 2, 9, 1, 1, 2, 5, 3, 3, 1, 1];
-        let init_multi = [1, 0, U, U, U, 6, 5, U, U, U, U, U, U];
-        let dg_multi = upload(&undirected(13, &multi_edges, Some(base_vw.to_vec()), true));
-        let (got_multi, trig_multi) = check(&dg_multi, &init_multi, 10);
-        assert!(trig_multi && got_multi == [1, 0, 3, 2, U, 6, 5, U, U, 10, 9, U, U]);
+        let vw = [1_u32, 1, 2, 2, 9, 1, 1, 2, 5, 3, 3, 1, 1];
+        let init_m = [1, 0, U, U, U, 6, 5, U, U, U, U, U, U];
+        let (got_m, trig_m) = check(
+            &upload(&undirected(13, &me, Some(vw.to_vec()), true)),
+            &init_m,
+            10,
+        );
+        assert!(trig_m && got_m == [1, 0, 3, 2, U, 6, 5, U, U, 10, 9, U, U]);
 
         // High weights near 2^31 and w_cap = u32::MAX exercise overflow-free cap arithmetic.
         let dg_big = upload(&undirected(
@@ -553,14 +543,14 @@ mod tests {
             Some(vec![1, 1, 1_500_000_000, 600_000_000]),
             true,
         ));
-        let init_big = [1, 0, U, U];
+        let init_b = [1, 0, U, U];
         for (cap, want) in [
             (u32::MAX, [1, 0, 3, 2]),
             (2_100_000_000, [1, 0, 3, 2]),
-            (2_099_999_999, init_big),
-            (1_499_999_999, init_big),
+            (2_099_999_999, init_b),
+            (1_499_999_999, init_b),
         ] {
-            assert_eq!(check(&dg_big, &init_big, cap).0, want);
+            assert_eq!(check(&dg_big, &init_b, cap).0, want);
         }
 
         // Local-vertex permutation with same global_ids produces identical global pairs.
@@ -570,39 +560,36 @@ mod tests {
             inv[g as usize] = i as u32;
         }
         let map_p = |p: u32, tbl: &[u32]| if p == U { U } else { tbl[p as usize] };
-        let pe: Vec<_> = multi_edges
+        let pe: Vec<_> = me
             .iter()
             .map(|&(u, v, w)| (inv[u as usize], inv[v as usize], w))
             .collect();
-        let pvw: Vec<_> = perm.iter().map(|&g| base_vw[g as usize]).collect();
+        let pvw: Vec<_> = perm.iter().map(|&g| vw[g as usize]).collect();
         let p_init: Vec<_> = perm
             .iter()
-            .map(|&g| map_p(init_multi[g as usize], &inv))
+            .map(|&g| map_p(init_m[g as usize], &inv))
             .collect();
         let dg_perm = upload(&undirected(13, &pe, Some(pvw), true));
         let gids = DeviceBuffer::from_host(&client, &perm).unwrap();
         let mut p_dev = DeviceBuffer::from_host(&client, &p_init).unwrap();
         assert!(two_hop_match_with_gids(&dg_perm, &gids, &mut p_dev, 10).unwrap());
-        let got_perm = p_dev.to_host().unwrap();
-        for (u, &gid_u) in perm.iter().enumerate() {
-            assert_eq!(map_p(got_perm[u], &perm), got_multi[gid_u as usize]);
+        for (u, &p) in p_dev.to_host().unwrap().iter().enumerate() {
+            assert_eq!(map_p(p, &perm), got_m[perm[u] as usize]);
         }
 
         // Vector-size invariance (Scalar vs Widest) and LaunchPlan kind check.
         let dg_star = upload(&star_graph(600));
-        let init_star: Vec<u32> = [1, 0]
+        let init_s: Vec<u32> = [1, 0]
             .into_iter()
             .chain(std::iter::repeat_n(U, 599))
             .collect();
         let (sc, plans) = record_plans(|| {
-            with_vector_size(VectorSizeOverride::Scalar, || {
-                check(&dg_star, &init_star, 10)
-            })
+            with_vector_size(VectorSizeOverride::Scalar, || check(&dg_star, &init_s, 10))
         });
-        let wi = with_vector_size(VectorSizeOverride::Widest, || {
-            check(&dg_star, &init_star, 10)
-        });
-        assert_eq!(sc, wi);
+        assert_eq!(
+            sc,
+            with_vector_size(VectorSizeOverride::Widest, || check(&dg_star, &init_s, 10))
+        );
         assert!(plans.iter().any(|(k, _)| *k == KernelKind::Scalar));
         assert!(plans.iter().all(|(k, _)| matches!(
             k,
