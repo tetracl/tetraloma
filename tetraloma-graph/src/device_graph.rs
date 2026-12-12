@@ -255,12 +255,45 @@ impl DeviceGraph {
 
 #[allow(dead_code)] // Read by `testing` (feature-gated) and by coarsening in later tasks.
 impl DeviceGraph {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_parts(
+        client: Client,
+        comm: Rc<dyn CommDyn>,
+        index_map: IndexMap,
+        offsets: DeviceBuffer<u32>,
+        edges: DeviceBuffer<u32>,
+        vwgt: DeviceBuffer<u32>,
+        global_ids: DeviceBuffer<u32>,
+        total_weight: u64,
+        num_edges: usize,
+    ) -> Self {
+        debug_assert_eq!(offsets.len(), index_map.num_owned() + 1);
+        debug_assert_eq!(edges.len(), num_edges * 2);
+        debug_assert_eq!(vwgt.len(), index_map.num_local());
+        debug_assert_eq!(global_ids.len(), index_map.num_local());
+        DeviceGraph {
+            client,
+            comm,
+            index_map,
+            offsets,
+            edges,
+            vwgt,
+            global_ids,
+            total_weight,
+            num_edges,
+        }
+    }
+
     pub(crate) fn client(&self) -> &Client {
         &self.client
     }
 
     pub(crate) fn comm(&self) -> &dyn CommDyn {
         self.comm.as_ref()
+    }
+
+    pub(crate) fn comm_rc(&self) -> Rc<dyn CommDyn> {
+        Rc::clone(&self.comm)
     }
 
     pub(crate) fn offsets(&self) -> &DeviceBuffer<u32> {

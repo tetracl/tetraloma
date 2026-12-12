@@ -2,6 +2,8 @@
 //! Deterministic single-device graph coarsening kernels and helpers.
 
 #[allow(dead_code)] // Wired into `coarsen_level` and `coarsen_hierarchy` in M20.T5b.
+pub(crate) mod contract;
+#[allow(dead_code)] // Wired into `coarsen_level` and `coarsen_hierarchy` in M20.T5b.
 pub(crate) mod matching;
 #[allow(dead_code)] // Wired into `coarsen_level` and `coarsen_hierarchy` in M20.T5b.
 pub(crate) mod two_hop;
