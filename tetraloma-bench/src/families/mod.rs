@@ -6,10 +6,13 @@
 //! - [`mesh`]: the mesh families (TopologyKeys, PermutationInfo, EVector, GeomFactors), with
 //!   cells as items;
 //! - [`degree`]: the M9h degree sweep of the degree-dependent families at p = 1–8, with
-//!   quadrature points as items.
+//!   quadrature points as items;
+//! - [`function`]: the M15 function-evaluation sweep of `tetraloma-function`'s five kernel
+//!   families at p = 1, 4, 8 (pyramids 1, 3; `DofTransform` 2, 4, 8).
 
 pub mod degree;
 pub mod device;
+pub mod function;
 pub mod mesh;
 
 use std::collections::BTreeMap;

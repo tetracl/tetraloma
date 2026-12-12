@@ -1438,6 +1438,235 @@ pub fn load_m10_dir(dir: &Path) -> Result<M10Data, String> {
     Ok(data)
 }
 
+// ---------------------------------------------------------------------------------------------
+// M15 function evaluation sweep (docs/plans/M15.md, T7a; ADR-0087).
+
+/// The five M15 function kernel families measured by `function_sweep`.
+///
+/// Kept separate from [`DEGREE_FAMILIES`] so M9h/M10 degree-policy checks are unaffected.
+pub const FUNCTION_FAMILIES: [&str; 5] = [
+    "FunctionGather",
+    "DofTransform",
+    "FunctionEval",
+    "FunctionEvalComplex",
+    "FunctionAccumulate",
+];
+
+/// One measured (or launched) configuration of the M15 function-evaluation sweep.
+///
+/// Names follow `function_sweep`: `family` one of [`FUNCTION_FAMILIES`], `cell` one of
+/// [`CELL_NAMES`], `scalar` `f32` or `f64`, `strategy` one of [`STRATEGIES`] or `policy`, and
+/// `strategy_ran` one of [`STRATEGIES`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FunctionRecord {
+    /// CubeCL runtime as `TETRALOMA_TEST_DEVICE` names it: `cpu`, `metal`, `cuda`, ...
+    pub backend: String,
+    /// Device name as the client reports it.
+    pub device: String,
+    /// Device class the record was measured on (`Cpu` or `Gpu`; ADR-0058).
+    pub device_class: DeviceClass,
+    /// The machine: `macmini`, or a target of scripts/hpc/remote-test.sh.
+    pub target: String,
+    /// The job (or local run) that wrote the record.
+    pub run_id: String,
+    /// The bench family, one of [`FUNCTION_FAMILIES`].
+    pub family: String,
+    /// The cell type name, one of [`CELL_NAMES`].
+    pub cell: String,
+    /// The finite-element polyset superdegree.
+    pub degree: u32,
+    /// The scalar type (`f32` or `f64`).
+    pub scalar: Scalar,
+    /// The requested strategy, or `policy`.
+    pub strategy: String,
+    /// The strategy that ran (`record_strategies`): the requested one or its fallback `loops`.
+    pub strategy_ran: String,
+    /// Quadrature points of the protocol (`10^6` on `Cpu`; `10^6` and `10^7` on `Gpu`).
+    pub nominal_points: usize,
+    /// Cells of the mesh.
+    pub cells: usize,
+    /// Quadrature points per cell (Gauss degree `2p`).
+    pub points_per_cell: usize,
+    /// The requested vector size (from `VectorPolicy`).
+    pub vector_size: usize,
+    /// The widest vector size recorded in the family's plans.
+    pub vector_size_ran: usize,
+    /// The vector size `VectorPolicy` gives the family's `KernelKind` on this device.
+    pub policy_vector_size: usize,
+    /// `QuadField` / `FunctionFields` tile width.
+    pub tile: usize,
+    /// CPU block target in bytes (`None` on GPUs).
+    pub block_bytes: Option<usize>,
+    /// Units that cooperate on one group in the family's plans.
+    pub units_per_group: u32,
+    /// `ok`, `too slow`, `too slow to compile`, or `failed: <message>`.
+    pub status: String,
+    /// A `function_sweep --launch-only` record: one call, no timing.
+    pub launch_only: bool,
+    /// Timed with alternating runs across candidate strategies (ADR-0055).
+    pub interleaved: bool,
+    /// Relative error of the warm-up accuracy check; `None` when no check ran.
+    pub check_error: Option<f64>,
+    /// Tolerance `check_error` was held to.
+    pub check_tolerance: Option<f64>,
+    /// Every timed run, as seconds per call.
+    pub times_s: Vec<f64>,
+    /// Median of `times_s`, in seconds per call.
+    pub median_s: f64,
+    /// Calls per timed run (ADR-0018).
+    pub calls_per_run: usize,
+    /// Untimed calibration call that fixed `calls_per_run`, in seconds.
+    pub calibration_s: f64,
+    /// First-use compile and load time: warm-up minus median.
+    pub compile_s: f64,
+    /// `disabled` where `CUDA_CACHE_DISABLE=1` was set, else CubeCL's cache state.
+    pub kernel_cache: String,
+    /// The commit the benchmark ran from.
+    pub commit: String,
+    /// `release` or `debug`.
+    pub profile: String,
+    /// Core counts of the machine.
+    pub cores: Cores,
+    /// `hardware.load_width` of the client in bits.
+    pub load_width: Option<u32>,
+    /// Why a fallback target ran in place of the usual one; empty elsewhere.
+    pub fallback_reason: Option<String>,
+    /// Locust's node-load snapshots.
+    pub node_load: Option<NodeLoad>,
+}
+
+impl FunctionRecord {
+    /// Seconds per quadrature point: the median per call over `cells * points_per_cell`.
+    pub fn time_per_point(&self) -> f64 {
+        self.median_s / (self.cells * self.points_per_cell) as f64
+    }
+
+    /// The record as a JSON object, in the field order of `m15-function-*.json`.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "backend": self.backend,
+            "device": self.device,
+            "device_class": format!("{:?}", self.device_class),
+            "target": self.target,
+            "run_id": self.run_id,
+            "family": self.family,
+            "cell": self.cell,
+            "degree": self.degree,
+            "scalar": self.scalar.name(),
+            "strategy": self.strategy,
+            "strategy_ran": self.strategy_ran,
+            "nominal_points": self.nominal_points,
+            "cells": self.cells,
+            "points_per_cell": self.points_per_cell,
+            "vector_size": self.vector_size,
+            "vector_size_ran": self.vector_size_ran,
+            "policy_vector_size": self.policy_vector_size,
+            "tile": self.tile,
+            "block_bytes": self.block_bytes,
+            "units_per_group": self.units_per_group,
+            "status": self.status,
+            "launch_only": self.launch_only,
+            "interleaved": self.interleaved,
+            "check_error": self.check_error,
+            "check_tolerance": self.check_tolerance,
+            "times_s": self.times_s,
+            "median_s": self.median_s,
+            "calls_per_run": self.calls_per_run,
+            "calibration_s": self.calibration_s,
+            "compile_s": self.compile_s,
+            "kernel_cache": self.kernel_cache,
+            "commit": self.commit,
+            "profile": self.profile,
+            "cores": self.cores.to_json(),
+            "load_width": self.load_width,
+            "fallback_reason": self.fallback_reason,
+            "node_load": self.node_load.as_ref().map(NodeLoad::to_json),
+        })
+    }
+
+    /// The record of a JSON object.
+    ///
+    /// # Errors
+    ///
+    /// A message, for a value that is not an object and for a missing or malformed field.
+    pub fn from_json(v: &Value) -> Result<FunctionRecord, String> {
+        let o = Fields::new(v, "function record")?;
+        Ok(FunctionRecord {
+            backend: o.string("backend")?,
+            device: o.string("device")?,
+            device_class: o.parsed("device_class", class_named)?,
+            target: o.string("target")?,
+            run_id: o.string("run_id")?,
+            family: o.parsed("family", |f| {
+                FUNCTION_FAMILIES.contains(&f).then(|| f.to_owned())
+            })?,
+            cell: o.parsed("cell", |c| CELL_NAMES.contains(&c).then(|| c.to_owned()))?,
+            degree: o.u32("degree")?,
+            scalar: o.parsed("scalar", |s| {
+                Scalar::named(s).filter(|&sc| sc != Scalar::U32)
+            })?,
+            strategy: o.parsed("strategy", strategy_named)?,
+            strategy_ran: o.parsed("strategy_ran", |s| {
+                STRATEGIES.contains(&s).then(|| s.to_owned())
+            })?,
+            nominal_points: o.usize("nominal_points")?,
+            cells: o.usize("cells")?,
+            points_per_cell: o.usize("points_per_cell")?,
+            vector_size: o.usize("vector_size")?,
+            vector_size_ran: o.usize("vector_size_ran")?,
+            policy_vector_size: o.usize("policy_vector_size")?,
+            tile: o.usize("tile")?,
+            block_bytes: o.opt_usize("block_bytes")?,
+            units_per_group: o.u32("units_per_group")?,
+            status: o.string("status")?,
+            launch_only: o.typed("launch_only", "a boolean", Value::as_bool)?,
+            interleaved: o
+                .opt_typed("interleaved", "a boolean", Value::as_bool)?
+                .unwrap_or(false),
+            check_error: o.opt_f64("check_error")?,
+            check_tolerance: o.opt_f64("check_tolerance")?,
+            times_s: o.times("times_s")?,
+            median_s: o.f64("median_s")?,
+            calls_per_run: o.usize("calls_per_run")?,
+            calibration_s: o.f64("calibration_s")?,
+            compile_s: o.f64("compile_s")?,
+            kernel_cache: o.string("kernel_cache")?,
+            commit: o.string("commit")?,
+            profile: o.string("profile")?,
+            cores: Cores::from_json(o.get("cores")?)?,
+            load_width: o.opt_u32("load_width")?,
+            fallback_reason: o.opt_string("fallback_reason")?,
+            node_load: o.opt("node_load").map(NodeLoad::from_json).transpose()?,
+        })
+    }
+}
+
+/// The records of every `m15-function-*.json` file in `dir`, sorted by file name.
+///
+/// # Errors
+///
+/// A message naming the file, for unreadable files, malformed records and unexpected `m15-*.json`
+/// files.
+pub fn load_m15_dir(dir: &Path) -> Result<Vec<FunctionRecord>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with("m15-") && name.ends_with(".json"))
+        .collect();
+    names.sort();
+    let mut records = Vec::new();
+    for name in names {
+        let path = dir.join(&name);
+        if name.starts_with("m15-function-") {
+            records.extend(read_records(&path, FunctionRecord::from_json)?);
+        } else {
+            return Err(format!("{}: not an m15-function- file", path.display()));
+        }
+    }
+    Ok(records)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1974,6 +2203,100 @@ mod tests {
         let load = NodeLoad::from_results_dir(&dir);
         assert_eq!(load.before, "idle");
         assert_eq!(load.after, "not recorded");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn function_rec() -> FunctionRecord {
+        FunctionRecord {
+            backend: "cuda".to_owned(),
+            device: "NVIDIA H100".to_owned(),
+            device_class: DeviceClass::Gpu,
+            target: "locust".to_owned(),
+            run_id: "m15-run".to_owned(),
+            family: "FunctionEval".to_owned(),
+            cell: "Hexahedron".to_owned(),
+            degree: 4,
+            scalar: Scalar::F64,
+            strategy: "shared".to_owned(),
+            strategy_ran: "shared".to_owned(),
+            nominal_points: 1_000_000,
+            cells: 8_000,
+            points_per_cell: 125,
+            vector_size: 1,
+            vector_size_ran: 1,
+            policy_vector_size: 1,
+            tile: 16,
+            block_bytes: None,
+            units_per_group: 1,
+            status: "ok".to_owned(),
+            launch_only: false,
+            interleaved: false,
+            check_error: Some(1e-13),
+            check_tolerance: Some(1e-12),
+            times_s: vec![0.01, 0.02, 0.015, 0.012, 0.014],
+            median_s: 0.014,
+            calls_per_run: 2,
+            calibration_s: 0.015,
+            compile_s: 1.25,
+            kernel_cache: "disabled".to_owned(),
+            commit: "abc".to_owned(),
+            profile: "release".to_owned(),
+            cores: cores(),
+            load_width: Some(128),
+            fallback_reason: None,
+            node_load: Some(NodeLoad {
+                before: "idle".to_owned(),
+                after: "idle".to_owned(),
+            }),
+        }
+    }
+
+    #[test]
+    fn function_records_round_trip_and_load_m15_dir() {
+        let r = function_rec();
+        assert_eq!(FunctionRecord::from_json(&r.to_json()).unwrap(), r);
+        assert_eq!(r.time_per_point(), 0.014 / (8_000.0 * 125.0));
+
+        for (key, value, err) in [
+            (
+                "family",
+                json!("Points"),
+                "field family: unknown value 'Points'",
+            ),
+            ("scalar", json!("u32"), "field scalar: unknown value 'u32'"),
+            (
+                "device_class",
+                json!("CpuSimd128"),
+                "field device_class: unknown value 'CpuSimd128'",
+            ),
+            (
+                "strategy_ran",
+                json!("policy"),
+                "field strategy_ran: unknown value 'policy'",
+            ),
+        ] {
+            let mut v = r.to_json();
+            v[key] = value;
+            assert_eq!(FunctionRecord::from_json(&v).unwrap_err(), err, "{key}");
+        }
+
+        let dir = std::env::temp_dir().join(format!("tetraloma-bench-m15-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_records(&dir.join("m15-function-cuda-locust.json"), &[r.to_json()]).unwrap();
+        // Other milestone files are ignored by `load_m15_dir`.
+        write_records(
+            &dir.join("m10-degree-cpu-macmini.json"),
+            &[degree().to_json()],
+        )
+        .unwrap();
+        assert_eq!(load_m15_dir(&dir).unwrap(), vec![r]);
+
+        std::fs::write(dir.join("m15-other.json"), "[]").unwrap();
+        assert!(
+            load_m15_dir(&dir)
+                .unwrap_err()
+                .contains("m15-other.json: not an m15-function- file")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
