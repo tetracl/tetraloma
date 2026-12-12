@@ -6589,9 +6589,9 @@ compile bound; ADR-0056, ADR-0058, ADR-0065) and the deterministic M15 degree-ra
   (p ≤ 4), `loops` and `shared` on `Gpu` for `DofTransform`; `direct` (p ≤ 4), `loops`, `shared`
   and `cooperative` on `Gpu` for `FunctionEval` and `FunctionEvalComplex`; `loops` alone for
   `FunctionAccumulate`. Sizes: 10^6 quadrature points interleaved on `Cpu`, 10^6 and 10^7 on
-  `Gpu`; steady-state calibration (refining the post-check call via `calibrate_steady`, ADR-0018)
-  fixing `k = ⌈20 ms / t_cal⌉` calls per run, five timed runs, median per call;
-  `CUDA_CACHE_DISABLE=1` on Locust CUDA.
+  `Gpu`; steady-state calibration (refining the post-check call via `calibrate_steady`, T8
+  decision of 2026-12-12 extending ADR-0018) fixing `k = ⌈20 ms / t_cal⌉` calls per run, five
+  timed runs, median per call; `CUDA_CACHE_DISABLE=1` on Locust CUDA.
 
 ### Conditions (M15)
 
@@ -6601,8 +6601,8 @@ All five primary benchmark platforms ran from a clean detached worktree pinned a
 
 | Target | Backend, class | Device | Run (UTC) | Wall time | Records | Conditions |
 | --- | --- | --- | --- | ---: | ---: | --- |
-| macmini | cpu, Cpu | Apple M6 (2 Super, 4 Performance, 6 Efficiency cores; 12 threads) | 2026-12-12 15:47–15:50 | 188 s | 254 | local solo run (no concurrent remote sync/polling); load average 2.92 before, 8.01 after; mains power and other user apps not separately checked; interleaved, load_width 128 |
-| macmini | metal, Gpu | Apple M6 (f32 only) | 2026-12-12 15:50–15:55 | 239 s | 420 | local solo run right after CPU run; load average 7.44 before, 2.16 after; mains power and other user apps not separately checked |
+| macmini | cpu, Cpu | Apple M6 (2 Super, 4 Performance, 6 Efficiency cores; 12 threads) | 2026-12-12 15:47–15:50 | 188 s | 254 | local solo run on AC mains power (no concurrent remote sync/polling); load average 2.92 before, 8.01 after; other user applications not separately closed/checked (recorded T8 deviation); interleaved, load_width 128 |
+| macmini | metal, Gpu | Apple M6 (f32 only) | 2026-12-12 15:50–15:55 | 239 s | 420 | local solo run on AC mains power right after CPU run; load average 7.44 before, 2.16 after; other user applications not separately closed/checked (recorded T8 deviation) |
 | kathleen | cpu, Cpu | Xeon Gold 6248, 1 socket (20 threads, `numactl --physcpubind=0-19 --membind=0`) | job 690844: 2026-12-12 16:04–16:10 | 325 s (queue 308 s) | 254 | whole node, interleaved, load_width 512 |
 | locust | cuda, Gpu | NVIDIA GH200 480GB | job 20261212155710-2227051: 2026-12-12 15:57–16:05 | 498 s | 840 | `node load: idle` before and after; `CUDA_CACHE_DISABLE=1` |
 | locust | cpu, Cpu | Grace (Neoverse-V2, 72 threads) | job 20261212160619-2242459: 2026-12-12 16:06–16:09 | 175 s | 254 | `node load: idle` before and after; interleaved, load_width 128 |
@@ -6611,11 +6611,22 @@ All five primary benchmark platforms ran from a clean detached worktree pinned a
 
 - **Records, run lengths and compile times.** All 2,022 records have `status = "ok"` with zero
   timeouts or errors. With steady-state calibration, median batched run length (`calls_per_run *
-  median_s`) is 20.06–21.10 ms on every platform (minimum 11.25 ms on Mac CPU, 10.03 ms on Metal,
-  14.33 ms on Locust CUDA, 5.49 ms on Kathleen, 4.89 ms on Grace CPU — 1 of 2,022 records under
-  5 ms). Maximum first-use compile time across every platform is 2.76 s (`FunctionGather` on
-  `Hexahedron` p = 4 f32 `direct` on Locust CUDA), well below the 30 s bound (ADR-0056). Maximum
-  warm-up error over tolerance is 0.193 in f32 and 0.0029 in f64.
+  median_s`) is 20.06–21.10 ms on every platform, with 572 of 2,022 records (28%) below 20 ms
+  (Kathleen 50/254, Grace CPU 117/254, Mac CPU 104/254, Locust CUDA 276/840, Metal 25/420), 24
+  below 10 ms (Kathleen 7, Grace CPU 17; zero on Mac CPU, Metal and Locust CUDA), and 1 below
+  5 ms (Grace CPU 4.89 ms; minima: Mac CPU 11.25 ms, Metal 10.03 ms, Locust CUDA 14.33 ms,
+  Kathleen 5.49 ms). Maximum first-use compile time across every platform is 2.76 s
+  (`FunctionGather` on `Hexahedron` p = 4 f32 `direct` on Locust CUDA), well below the 30 s bound
+  (ADR-0056). Maximum warm-up error over tolerance is 0.193 in f32 and 0.0029 in f64.
+- **CPU interleaved variance on Grace.** On Locust Grace CPU, 37 of 254 records have a max/min
+  spread above 2× across their five interleaved runs (against 4 on Mac CPU, 3 on Kathleen, and 0
+  on GPUs), jumping between two timing levels mid-sequence (for example `FunctionGather`
+  `Quadrilateral` f64 p = 1: `direct` `[121, 103, 102, 53.7, 53.2]` µs vs `loops`
+  `[120, 132, 54.5, 54.4, 54.7]` µs, whose median ratio 0.536 admits `loops` and sets
+  `Quadrilateral = { 8 = [[1, "loops"]] }`; and `FunctionEvalComplex` `Tetrahedron` f64 p = 1:
+  `direct` `[153, 258, 259, 136, 298]` µs, causing a worst-case fallback). The 1.25 bound limits
+  any policy impact on Mac and Kathleen, and `calibrate_steady` stops once a batch reaches
+  0.9 × 20 ms even if later interleaved rounds shift to the faster level.
 - **Runtime strategy fallbacks (`shared → loops`).** In 46 of 1,260 `Gpu` records, `shared`
   exceeded shared-memory capacity and fell back at run time to `loops` (`strategy !=
   strategy_ran`): `FunctionEval` and `FunctionEvalComplex` on `Tetrahedron`, `Hexahedron` and
@@ -6623,8 +6634,9 @@ All five primary benchmark platforms ran from a clean detached worktree pinned a
   p = 4 (8 Metal records) and `DofTransform` on `Tetrahedron` at p = 8 (2 Metal records). Both
   `decide_function` and A14 exclude those records so `shared` is not selectable for the `Gpu`
   class there; this leaves `Gpu` f32 `DofTransform` at `loops` for p ≥ 5 (whereas `Gpu` f64, where
-  CUDA votes alone, selects `shared`) and removes `shared` from the `Gpu` f32 `Hexahedron` and
-  `Prism` p = 4 entries.
+  CUDA votes alone, selects `shared` — on GH200 f32 p = 8 `shared` is 1.56× faster than `loops`,
+  397 vs 621 µs at 10^6 and 408 vs 639 µs at 10^7, while Metal falls back to `loops` at run time)
+  and removes `shared` from the `Gpu` f32 `Hexahedron` and `Prism` p = 4 entries.
 - **Policy summary.**
   - `Cpu`: `FunctionGather` uses `direct` at low degrees (`p ≤ 4` on `Interval` f32, `Triangle`
     f32, `Quadrilateral` f32, `Hexahedron` f32 and `Prism`; `p ≤ 3` on `Triangle` f64,
@@ -6648,13 +6660,15 @@ All five primary benchmark platforms ran from a clean detached worktree pinned a
     `Hexahedron` and `Prism` at `p ≥ 5` in both f32 and f64. `FunctionAccumulate` and
     `Interpolate` use `loops` at all degrees.
 - **Fallbacks.** Among 332 choices at measured degrees, 13 waive admission (ADR-0065) and 8 need
-  the worst-case fallback — 2 on `Cpu` where Grace and Mac/Kathleen diverge (`FunctionEval`
-  `Interval` f32 p = 4; `FunctionEvalComplex` `Tetrahedron` f64 p = 1), 3 on `Gpu` f32 where
-  Metal and the GH200 diverge (`FunctionEval` `Hexahedron` p = 4; `FunctionEvalComplex`
-  `Hexahedron` p = 4 and `Prism` p = 4), and 3 on `Gpu` where every voting platform shares one
-  best strategy (`shared` across Metal and GH200 on `FunctionEvalComplex` `Quadrilateral` f32
-  p = 8; `loops` on GH200 alone for `FunctionGather` `Tetrahedron` f64 p = 4 and `Pyramid` f64
-  p = 3) yet no candidate stays within r ≤ 1.25 across both rule sizes (`10^6` and `10^7`).
+  the worst-case fallback — 2 on `Cpu` where Grace's interleaved timings diverge from Mac and
+  Kathleen (`FunctionEval` `Interval` f32 p = 4; `FunctionEvalComplex` `Tetrahedron` f64 p = 1),
+  3 on `Gpu` f32 where Metal and the GH200 prefer different strategies (`FunctionEval`
+  `Hexahedron` p = 4; `FunctionEvalComplex` `Hexahedron` p = 4 and `Prism` p = 4), and 3 on `Gpu`
+  where the fastest strategy flips between 10^6 and 10^7 points so the non-baseline is not
+  admitted across both sizes and the baseline is taken as the admitted candidate (`FunctionEvalComplex`
+  `Quadrilateral` f32 p = 8: `loops` vs `shared`, worst r 1.43 on Metal; `FunctionGather`
+  `Tetrahedron` f64 p = 4 and `Pyramid` f64 p = 3: `direct` vs `loops`, worst r 1.73 and 1.70 on
+  GH200).
 - **Transpose (`integrate_basis`).** `FunctionSpace::integrate_basis` selects its strategy from
   the same `FunctionEval` / `FunctionEvalComplex` policy family as forward `evaluate`, while
   transpose `cooperative` recomputes per-point geometric push-forwards once per `(k, w)`. Because
