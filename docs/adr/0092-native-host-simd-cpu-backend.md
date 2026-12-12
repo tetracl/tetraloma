@@ -1,6 +1,6 @@
 # ADR-0092: Native host SIMD CPU backend (M24–M26)
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-12
 Decision issue: #317
 Raised by: Maintainer request (2026-12-12, during M15 gate; revised after Codex Astra architectural review)
@@ -154,4 +154,6 @@ The thirteen contracts below are fixed by this ADR rather than left open to mile
 
 ## Decision
 
-> (pending maintainer decision)
+> Accept ADR 92 as recommended, 2026-12-12, said to the agent in a session.
+
+Option 2 applies as written. The design, roadmap, `AGENTS.md` and ADR index edits are applied in this pull request.
