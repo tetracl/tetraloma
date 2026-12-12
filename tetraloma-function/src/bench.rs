@@ -1,6 +1,546 @@
-// Design: section 18 ("Cargo features"); ADR-0087.
+// Design: section 18 ("Cargo features"), section 29 ("Pipeline"); ADR-0087.
 //! Benchmark hooks for `tetraloma-bench`. Only with the Cargo feature `bench`, which is off by
 //! default and not part of the stable API; `tetraloma-bench` turns it on.
 //!
-//! Populated with direct timing entry points for `FunctionGather`, `DofTransform`, `FunctionEval`,
-//! `FunctionEvalComplex` and `FunctionAccumulate` when benchmarks land.
+//! Each entry point isolates one kernel family (`FunctionGather`, `DofTransform`,
+//! `FunctionEval`, `FunctionEvalComplex` or `FunctionAccumulate`) so `tetraloma-bench` can
+//! pre-allocate meshes, spaces, E-vectors, tabulations and geometric factors outside the timed
+//! loop.
+
+use tetraloma_device::{DeviceBuffer, Real, VectorPolicy};
+use tetraloma_dims::Dim;
+use tetraloma_geometry::{
+    DeviceGrid, JacShape, PinvShape, QuadChunk, QuadField, QuadRule, ScalarShape, detj_block,
+    jacobians_block, pseudo_inverse_block,
+};
+use tetraloma_topology::{GridError, Result};
+
+use crate::dof_transform::{TransformDirection, apply_dof_transform};
+use crate::eval::{EvalLayout, EvalMode, effective_map_type, eval_block};
+use crate::kernels::{FunctionEVector, accumulate_owned_block_into, gather_to_evector};
+use crate::util::{check_parts, fit_u32};
+use crate::{FunctionFields, FunctionSpace, Op};
+
+/// Opaque device E-vector handle returned by [`gather`] and consumed by [`dof_transform`] and
+/// [`accumulate_into`].
+///
+/// Not part of the stable API.
+pub struct BenchEVector<F: Real> {
+    inner: FunctionEVector<F>,
+    parts: usize,
+}
+
+impl<F: Real> BenchEVector<F> {
+    /// E-vector chunks of cell block `b` (for warm-up verification).
+    pub fn block(&self, b: usize) -> &[QuadChunk<F>] {
+        &self.inner.blocks[b]
+    }
+
+    /// Number of real parts per coefficient (`1` real, `2` complex).
+    pub fn parts(&self) -> usize {
+        self.parts
+    }
+
+    /// Deep-clones every device chunk so in-place [`dof_transform`] timing can reset its input
+    /// outside the timed call.
+    pub fn deep_clone(&self) -> Result<Self> {
+        let mut blocks = Vec::with_capacity(self.inner.blocks.len());
+        for blk in &self.inner.blocks {
+            let mut chunks = Vec::with_capacity(blk.len());
+            for ch in blk {
+                chunks.push(QuadChunk {
+                    first_cell: ch.first_cell,
+                    num_cells: ch.num_cells,
+                    data: ch.data.deep_clone()?,
+                });
+            }
+            blocks.push(chunks);
+        }
+        Ok(Self {
+            inner: FunctionEVector { blocks },
+            parts: self.parts,
+        })
+    }
+}
+
+/// Gathers L-vector `coefficients` (`parts = 1` real, `2` complex) into a device E-vector,
+/// launching only `FunctionGather`.
+///
+/// Not part of the stable API.
+pub fn gather<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    coefficients: &DeviceBuffer<G::F>,
+    parts: usize,
+) -> Result<BenchEVector<G::F>> {
+    let inner = gather_to_evector(space, coefficients, parts)?;
+    Ok(BenchEVector { inner, parts })
+}
+
+/// Applies the forward dense DOF transformation `M_c` in-place to `e_vec`, launching only
+/// `DofTransform`.
+///
+/// Not part of the stable API.
+pub fn dof_transform<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    e_vec: &mut BenchEVector<G::F>,
+) -> Result<()> {
+    apply_dof_transform(
+        space,
+        &mut e_vec.inner,
+        e_vec.parts,
+        TransformDirection::Forward,
+    )
+}
+
+/// Accumulates `e_vec` into a pre-zeroed L-vector `l_vec` over owned cells of every cell block,
+/// launching only `FunctionAccumulate`.
+///
+/// Not part of the stable API.
+pub fn accumulate_into<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    e_vec: &BenchEVector<G::F>,
+    l_vec: &mut DeviceBuffer<G::F>,
+) -> Result<()> {
+    check_parts(e_vec.parts)?;
+    let cell_blocks = space.grid().cell_blocks();
+    if e_vec.inner.blocks.len() != cell_blocks.len() {
+        return Err(GridError::SpaceMismatch(
+            "E-vector block count does not match function space",
+        ));
+    }
+    let width = space
+        .block_size()
+        .checked_mul(e_vec.parts)
+        .ok_or(GridError::TooLarge)?;
+    let expected = space
+        .index_map()
+        .num_local()
+        .checked_mul(width)
+        .ok_or(GridError::TooLarge)?;
+    if l_vec.len() != expected {
+        return Err(GridError::LengthMismatch {
+            expected,
+            found: l_vec.len(),
+        });
+    }
+    for (b, cb) in cell_blocks.iter().enumerate() {
+        if cb.index_map.num_owned() != cb.index_map.num_local() {
+            return Err(GridError::SpaceMismatch(
+                "accumulate_into benchmark hook expects single-rank owned blocks",
+            ));
+        }
+        accumulate_owned_block_into(space, b, &e_vec.inner.blocks[b], e_vec.parts, l_vec)?;
+    }
+    Ok(())
+}
+
+type JacField<G> =
+    QuadField<<G as DeviceGrid>::F, JacShape<<G as DeviceGrid>::TD, <G as DeviceGrid>::GD>>;
+type PinvField<G> =
+    QuadField<<G as DeviceGrid>::F, PinvShape<<G as DeviceGrid>::TD, <G as DeviceGrid>::GD>>;
+
+struct EvalBlockData<G: DeviceGrid> {
+    num_cells: usize,
+    num_points: usize,
+    tab: DeviceBuffer<G::F>,
+    jac: Option<JacField<G>>,
+    pinv: Option<PinvField<G>>,
+    detj: Option<QuadField<G::F, ScalarShape>>,
+}
+
+/// Pre-allocated evaluation state for benchmarking `FunctionEval` (`parts = 1`) or
+/// `FunctionEvalComplex` (`parts = 2`) without gathering, transforming, tabulating or computing
+/// geometric factors inside the timed call.
+///
+/// Not part of the stable API.
+pub struct EvalBench<'a, G: DeviceGrid>
+where
+    G::TD: Dim,
+    G::GD: Dim,
+{
+    space: &'a FunctionSpace<'a, G>,
+    e_vec: FunctionEVector<G::F>,
+    layout: EvalLayout,
+    shapes: Vec<(usize, usize)>,
+    components: usize,
+    blocks: Vec<Option<EvalBlockData<G>>>,
+}
+
+impl<'a, G: DeviceGrid> EvalBench<'a, G> {
+    /// Pre-gathers `coefficients`, applies any forward `DofTransform`, caches element tabulations
+    /// and precomputes the geometric factors required by `op`.
+    pub fn new(
+        space: &'a FunctionSpace<'a, G>,
+        coefficients: &DeviceBuffer<G::F>,
+        parts: usize,
+        rule: &QuadRule<G::F, G::TD>,
+        op: Op,
+    ) -> Result<Self> {
+        check_parts(parts)?;
+        let grid = space.grid();
+        let client = grid.client();
+        let (td, gd) = (<G::TD as Dim>::N, <G::GD as Dim>::N);
+        let map_type = effective_map_type(space);
+        let mode = EvalMode::from_map_op(map_type, op, td, gd)?;
+
+        let width = space
+            .block_size()
+            .checked_mul(parts)
+            .ok_or(GridError::TooLarge)?;
+        let expected_l_len = space
+            .index_map()
+            .num_local()
+            .checked_mul(width)
+            .ok_or(GridError::TooLarge)?;
+        fit_u32(expected_l_len)?;
+        if coefficients.len() != expected_l_len {
+            return Err(GridError::LengthMismatch {
+                expected: expected_l_len,
+                found: coefficients.len(),
+            });
+        }
+
+        let cell_blocks = grid.cell_blocks();
+        let mut sets = Vec::with_capacity(cell_blocks.len());
+        let mut shapes = Vec::with_capacity(cell_blocks.len());
+        for cb in cell_blocks {
+            let ps = rule.get(cb.cell)?;
+            sets.push(ps);
+            shapes.push((cb.index_map.num_local(), ps.len()));
+        }
+
+        let op_vs = mode.op_val_size(gd);
+        let components = space
+            .block_size()
+            .checked_mul(op_vs)
+            .and_then(|v| v.checked_mul(parts))
+            .ok_or(GridError::TooLarge)?;
+        let tile = VectorPolicy::for_client(client).quad_tile(size_of::<G::F>());
+        let layout = EvalLayout {
+            tdim: td,
+            gdim: gd,
+            tile,
+            parts,
+            mode,
+        };
+
+        let mut e_vec = gather_to_evector(space, coefficients, parts)?;
+        apply_dof_transform(space, &mut e_vec, parts, TransformDirection::Forward)?;
+
+        let mut blocks = Vec::with_capacity(cell_blocks.len());
+        for (b, (cb, ps)) in cell_blocks.iter().zip(sets).enumerate() {
+            let num_cells = cb.index_map.num_local();
+            let num_points = ps.len();
+            let dm = space.dofmap(b);
+            if num_cells == 0 || num_points == 0 || dm.element.dim() == 0 {
+                blocks.push(None);
+                continue;
+            }
+            let tab = ps.tabulate_element(&dm.element, mode.nderivs())?;
+            let jac = mode
+                .needs_jac()
+                .then(|| jacobians_block(grid, b, ps))
+                .transpose()?;
+            let pinv = mode
+                .needs_pinv()
+                .then(|| pseudo_inverse_block(grid, b, ps))
+                .transpose()?;
+            let detj = mode
+                .needs_detj()
+                .then(|| detj_block(grid, b, ps))
+                .transpose()?;
+            if jac.as_ref().is_some_and(|f| f.tile() != layout.tile)
+                || pinv.as_ref().is_some_and(|f| f.tile() != layout.tile)
+                || detj.as_ref().is_some_and(|f| f.tile() != layout.tile)
+            {
+                return Err(GridError::SpaceMismatch(
+                    "geometric factor tile width does not match evaluation output tile width",
+                ));
+            }
+            blocks.push(Some(EvalBlockData {
+                num_cells,
+                num_points,
+                tab,
+                jac,
+                pinv,
+                detj,
+            }));
+        }
+
+        Ok(Self {
+            space,
+            e_vec,
+            layout,
+            shapes,
+            components,
+            blocks,
+        })
+    }
+
+    /// Allocates an uninitialised [`FunctionFields`] matching this benchmark's output shape.
+    pub fn alloc_output(&self) -> Result<FunctionFields<G::F>> {
+        let out = FunctionFields::<G::F>::uninit_with_shapes(
+            self.space.grid().client(),
+            &self.shapes,
+            self.components,
+        )?;
+        if out.tile() != self.layout.tile {
+            return Err(GridError::SpaceMismatch(
+                "quad tile changed after EvalBench creation",
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Allocates a zero-initialised [`FunctionFields`] matching this benchmark's output shape,
+    /// so warm-up checks cannot read stale output from an earlier strategy.
+    pub fn alloc_zeroed_output(&self) -> Result<FunctionFields<G::F>> {
+        let client = self.space.grid().client();
+        let mut out = self.alloc_output()?;
+        for b in 0..out.num_blocks() {
+            for ch in out.block_mut(b) {
+                ch.data = DeviceBuffer::<G::F>::zeros(client, ch.data.len())?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Runs `FunctionEval` (`parts = 1`) or `FunctionEvalComplex` (`parts = 2`) into `out`,
+    /// launching only that kernel family.
+    pub fn run_into(&self, out: &mut FunctionFields<G::F>) -> Result<()> {
+        if out.num_blocks() != self.blocks.len()
+            || out.components() != self.components
+            || out.tile() != self.layout.tile
+        {
+            return Err(GridError::SpaceMismatch(
+                "FunctionFields shape does not match EvalBench",
+            ));
+        }
+        let grid = self.space.grid();
+        let client = grid.client();
+        let cell_blocks = grid.cell_blocks();
+        for (b, blk) in self.blocks.iter().enumerate() {
+            let Some(blk) = blk else {
+                continue;
+            };
+            let dm = self.space.dofmap(b);
+            let mat_chunks = blk
+                .jac
+                .as_ref()
+                .map(|f| f.chunks())
+                .or_else(|| blk.pinv.as_ref().map(|f| f.chunks()));
+            let detj_chunks = blk.detj.as_ref().map(|f| f.chunks());
+            let flags = self
+                .layout
+                .surface_signed()
+                .then_some(&cell_blocks[b].flags);
+            eval_block(
+                client,
+                dm.element.key().cell,
+                dm.element.key().degree,
+                dm.element.dim(),
+                self.layout,
+                self.space.block_size(),
+                blk.num_cells,
+                blk.num_points,
+                &self.e_vec.blocks[b],
+                &blk.tab,
+                mat_chunks,
+                detj_chunks,
+                flags,
+                out.block_mut(b),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cubecl::prelude::Client;
+    use num_complex::Complex;
+    use tetraloma::{Cell2, Cell3, D2, D3, Mesh, NodeFamily, QuadRule};
+    use tetraloma_device::{
+        DeviceBuffer, FieldScalar, KernelKind, Real, VECTOR_PAD, check_precision,
+        testing::record_plans,
+    };
+    use tetraloma_element::{Family, Variant};
+    use tetraloma_testing::{cube_box, square_box, test_client, with_permuted_vertices};
+
+    use super::*;
+    use crate::{Continuity, ElementFamily, GridFunction};
+
+    fn run_all_families<F>(client: &Client)
+    where
+        F: Real + FieldScalar<Real = F>,
+        Complex<F>: FieldScalar<Real = F>,
+    {
+        // 1. Triangle P2 continuous Lagrange: FunctionGather, FunctionEval, FunctionEvalComplex,
+        //    FunctionAccumulate.
+        let mut tri: Mesh<F, D2, D2> = square_box(Cell2::Triangle, 3, 1).build(client).unwrap();
+        let lag = ElementFamily {
+            family: Family::Lagrange,
+            degree: 2,
+            variant: Variant::Nodal(NodeFamily::Gll),
+            map: None,
+        };
+        tri.create_entities(1).unwrap();
+        let space = FunctionSpace::new(&tri, lag, Continuity::Continuous, &[]).unwrap();
+        let rule = QuadRule::for_grid(&tri, 4).unwrap();
+        let n_dofs = space.index_map().num_local();
+        let real_vals: Vec<F> = (0..n_dofs)
+            .map(|d| F::narrow(1.0 + (d % 17) as f64 / 16.0))
+            .collect();
+        let real_buf = DeviceBuffer::from_host(client, &real_vals).unwrap();
+
+        // FunctionGather
+        let (e_vec, plans) = record_plans(|| gather(&space, &real_buf, 1).unwrap());
+        assert_eq!(e_vec.parts(), 1);
+        assert!(!plans.is_empty());
+        assert!(plans.iter().all(|(k, _)| *k == KernelKind::FunctionGather));
+        let dofs_host = space.dofmap(0).dofs.data.to_host().unwrap();
+        let dim = space.dofmap(0).element.dim();
+        let ch = &e_vec.block(0)[0];
+        let e_host = ch.data.to_host().unwrap();
+        let stride = ch.num_cells.next_multiple_of(VECTOR_PAD);
+        for c in 0..ch.num_cells {
+            for k in 0..dim {
+                let want = real_vals[dofs_host[c * dim + k] as usize];
+                assert_eq!(
+                    e_host[k * stride + c].widen().to_bits(),
+                    want.widen().to_bits()
+                );
+            }
+        }
+
+        // FunctionEval (real)
+        let eval_real = EvalBench::new(&space, &real_buf, 1, &rule, Op::Value).unwrap();
+        let mut out_real = eval_real.alloc_zeroed_output().unwrap();
+        let (res, plans) = record_plans(|| eval_real.run_into(&mut out_real));
+        res.unwrap();
+        assert!(!plans.is_empty());
+        assert!(plans.iter().all(|(k, _)| *k == KernelKind::FunctionEval));
+        let gf_real = GridFunction::<_, F>::from_coefficients(&space, real_buf.share()).unwrap();
+        let want_real = gf_real
+            .evaluate(&rule, Op::Value)
+            .unwrap()
+            .to_host_cell_major(0)
+            .unwrap();
+        let got_real = out_real.to_host_cell_major(0).unwrap();
+        assert_eq!(got_real.len(), want_real.len());
+        for (g, w) in got_real.iter().zip(&want_real) {
+            assert!((g.widen() - w.widen()).abs() <= 1e-5 * w.widen().abs().max(1.0));
+        }
+
+        // FunctionEvalComplex (complex)
+        let cx_vals: Vec<F> = (0..2 * n_dofs)
+            .map(|i| F::narrow(1.0 + (i % 19) as f64 / 16.0))
+            .collect();
+        let cx_buf = DeviceBuffer::from_host(client, &cx_vals).unwrap();
+        let eval_cx = EvalBench::new(&space, &cx_buf, 2, &rule, Op::Value).unwrap();
+        let mut out_cx = eval_cx.alloc_output().unwrap();
+        let (res, plans) = record_plans(|| eval_cx.run_into(&mut out_cx));
+        res.unwrap();
+        assert!(!plans.is_empty());
+        assert!(
+            plans
+                .iter()
+                .all(|(k, _)| *k == KernelKind::FunctionEvalComplex)
+        );
+        let gf_cx =
+            GridFunction::<_, Complex<F>>::from_coefficients(&space, cx_buf.share()).unwrap();
+        let want_cx = gf_cx
+            .evaluate(&rule, Op::Value)
+            .unwrap()
+            .to_host_cell_major(0)
+            .unwrap();
+        let got_cx = out_cx.to_host_cell_major(0).unwrap();
+        assert_eq!(got_cx.len(), want_cx.len());
+        for (g, w) in got_cx.iter().zip(&want_cx) {
+            assert!((g.widen() - w.widen()).abs() <= 1e-5 * w.widen().abs().max(1.0));
+        }
+
+        // FunctionAccumulate
+        let mut l_out = DeviceBuffer::<F>::zeros(client, n_dofs).unwrap();
+        let (res, plans) = record_plans(|| accumulate_into(&space, &e_vec, &mut l_out));
+        res.unwrap();
+        assert!(!plans.is_empty());
+        assert!(
+            plans
+                .iter()
+                .all(|(k, _)| *k == KernelKind::FunctionAccumulate)
+        );
+        let mut counts = vec![0usize; n_dofs];
+        for &d in &dofs_host {
+            counts[d as usize] += 1;
+        }
+        let acc_host = l_out.to_host().unwrap();
+        let tol = if size_of::<F>() == 8 { 1e-12 } else { 1e-5 };
+        for d in 0..n_dofs {
+            let want = counts[d] as f64 * real_vals[d].widen();
+            let got = acc_host[d].widen();
+            assert!((got - want).abs() <= tol * want.abs().max(1.0));
+        }
+
+        // 2. Tetrahedron N1curl p = 2: DofTransform
+        let mut tet: Mesh<F, D3, D3> =
+            with_permuted_vertices(&cube_box(Cell3::Tetrahedron, 2, 1), 0x15b0)
+                .build(client)
+                .unwrap();
+        let n1 = ElementFamily {
+            family: Family::N1curl,
+            degree: 2,
+            variant: Variant::Legendre,
+            map: None,
+        };
+        tet.create_entities(1).unwrap();
+        tet.create_entities(2).unwrap();
+        let tet_space = FunctionSpace::new(&tet, n1, Continuity::Continuous, &[]).unwrap();
+        assert!(tet_space.dofmap(0).dense_transforms);
+        let tet_n = tet_space.index_map().num_local();
+        let tet_vals: Vec<F> = (0..tet_n)
+            .map(|d| F::narrow(1.0 + (d % 13) as f64 / 16.0))
+            .collect();
+        let tet_buf = DeviceBuffer::from_host(client, &tet_vals).unwrap();
+        let base_ev = gather(&tet_space, &tet_buf, 1).unwrap();
+        let mut work_ev = base_ev.deep_clone().unwrap();
+        let (res, plans) = record_plans(|| dof_transform(&tet_space, &mut work_ev));
+        res.unwrap();
+        assert!(!plans.is_empty());
+        assert!(plans.iter().all(|(k, _)| *k == KernelKind::DofTransform));
+        // `deep_clone` kept `base_ev` distinct while `work_ev` was transformed.
+        assert_ne!(
+            base_ev.block(0)[0]
+                .data
+                .to_host()
+                .unwrap()
+                .iter()
+                .map(|x| x.widen().to_bits())
+                .collect::<Vec<_>>(),
+            work_ev.block(0)[0]
+                .data
+                .to_host()
+                .unwrap()
+                .iter()
+                .map(|x| x.widen().to_bits())
+                .collect::<Vec<_>>(),
+            "permuted tet mesh must exercise non-identity dense face transforms"
+        );
+
+        // Error paths: bad parts and length mismatches.
+        assert!(gather(&space, &real_buf, 0).is_err());
+        assert!(gather(&space, &real_buf, 3).is_err());
+        assert!(EvalBench::new(&space, &real_buf, 2, &rule, Op::Value).is_err());
+        let mut short = DeviceBuffer::<F>::zeros(client, 1).unwrap();
+        assert!(accumulate_into(&space, &e_vec, &mut short).is_err());
+    }
+
+    #[test]
+    fn bench_hooks_run_every_m15_family() {
+        let client = test_client();
+        run_all_families::<f32>(&client);
+        if check_precision::<f64>(&client).is_ok() {
+            run_all_families::<f64>(&client);
+        }
+    }
+}
