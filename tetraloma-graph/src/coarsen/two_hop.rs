@@ -59,6 +59,7 @@ fn heaviest_neighbour_kernel(
         let mut e = if eligible { offsets[u_safe] } else { 0u32 };
         let end = if eligible { offsets[u_safe + 1] } else { 0u32 };
         let mut best_w = 0u32;
+        // Typed literal (= UNMATCHED): `#[cube]` treats a const `let mut` initializer as comptime.
         let mut best_gid = 0xffff_ffffu32;
 
         while e < end {
@@ -405,13 +406,30 @@ mod tests {
         true
     }
 
-    fn check(dg: &DeviceGraph, initial: &[u32], w_cap: u32) -> (Vec<u32>, bool) {
+    fn check_with_gids(
+        dg: &DeviceGraph,
+        gids: Option<&[u32]>,
+        initial: &[u32],
+        w_cap: u32,
+    ) -> (Vec<u32>, bool) {
         let host = to_host_graph(dg).unwrap();
         let mut partner = DeviceBuffer::from_host(dg.client(), initial).unwrap();
-        let triggered = two_hop_match(dg, &mut partner, w_cap).unwrap();
+        let (triggered, ref_gids) = match gids {
+            Some(g) => {
+                let dev_g = DeviceBuffer::from_host(dg.client(), g).unwrap();
+                (
+                    two_hop_match_with_gids(dg, &dev_g, &mut partner, w_cap).unwrap(),
+                    g,
+                )
+            }
+            None => (
+                two_hop_match(dg, &mut partner, w_cap).unwrap(),
+                host.global_ids.as_slice(),
+            ),
+        };
         let got = partner.to_host().unwrap();
         let mut want = initial.to_vec();
-        let want_trig = host_two_hop(&host.graph, &host.global_ids, &mut want, w_cap);
+        let want_trig = host_two_hop(&host.graph, ref_gids, &mut want, w_cap);
         assert_eq!((&got, triggered), (&want, want_trig));
         let vwgt = host.graph.vwgt.as_ref().unwrap();
         for (u, &p) in got.iter().enumerate() {
@@ -429,6 +447,10 @@ mod tests {
             }
         }
         (got, triggered)
+    }
+
+    fn check(dg: &DeviceGraph, initial: &[u32], w_cap: u32) -> (Vec<u32>, bool) {
+        check_with_gids(dg, None, initial, w_cap)
     }
 
     fn star_graph(leaves: usize) -> Graph {
@@ -536,7 +558,7 @@ mod tests {
         );
         assert!(trig_m && got_m == [1, 0, 3, 2, U, 6, 5, U, U, 10, 9, U, U]);
 
-        // High weights near 2^31 and w_cap = u32::MAX exercise overflow-free cap arithmetic.
+        // High weights near 2^31 and w_cap = u32::MAX exercise the `w_cap - wa` underflow guard.
         let dg_big = upload(&undirected(
             4,
             &[(0, 1, 1), (0, 2, 1), (0, 3, 1)],
@@ -553,8 +575,9 @@ mod tests {
             assert_eq!(check(&dg_big, &init_b, cap).0, want);
         }
 
-        // Local-vertex permutation with same global_ids produces identical global pairs.
-        let perm = [7_u32, 12, 0, 11, 2, 9, 1, 4, 6, 3, 10, 5, 8];
+        // Local-vertex permutation with gid 5 at local 2 < gid 0 at local 11 pins global-id
+        // tie-breaking (local-index tie-breaking would pick gid 5 on vertex 7's tie).
+        let perm = [7_u32, 12, 5, 11, 2, 9, 1, 4, 6, 3, 10, 0, 8];
         let mut inv = [0_u32; 13];
         for (i, &g) in perm.iter().enumerate() {
             inv[g as usize] = i as u32;
@@ -569,26 +592,35 @@ mod tests {
             .iter()
             .map(|&g| map_p(init_m[g as usize], &inv))
             .collect();
-        let dg_perm = upload(&undirected(13, &pe, Some(pvw), true));
-        let gids = DeviceBuffer::from_host(&client, &perm).unwrap();
-        let mut p_dev = DeviceBuffer::from_host(&client, &p_init).unwrap();
-        assert!(two_hop_match_with_gids(&dg_perm, &gids, &mut p_dev, 10).unwrap());
-        for (u, &p) in p_dev.to_host().unwrap().iter().enumerate() {
+        let (got_perm, trig_perm) = check_with_gids(
+            &upload(&undirected(13, &pe, Some(pvw), true)),
+            Some(&perm),
+            &p_init,
+            10,
+        );
+        assert!(trig_perm);
+        for (u, &p) in got_perm.iter().enumerate() {
             assert_eq!(map_p(p, &perm), got_m[perm[u] as usize]);
         }
 
-        // Vector-size invariance (Scalar vs Widest) and LaunchPlan kind check.
-        let dg_star = upload(&star_graph(600));
-        let init_s: Vec<u32> = [1, 0]
-            .into_iter()
-            .chain(std::iter::repeat_n(U, 599))
+        // Multi-cube (n = 600) out-of-order multi-hub sort, Scalar vs Widest invariance, and plans.
+        let mut mh_edges: Vec<_> = (0_u32..16).map(|h| (h, h + 16, 2)).collect();
+        for u in 32_u32..600 {
+            let h = (u * 7) % 16;
+            mh_edges.push((u, h, 5));
+            mh_edges.push((u, (h + 1) % 16, 1));
+        }
+        let dg_mh = upload(&undirected(600, &mh_edges, None, true));
+        let init_mh: Vec<u32> = (16..32)
+            .chain(0..16)
+            .chain(std::iter::repeat_n(U, 568))
             .collect();
         let (sc, plans) = record_plans(|| {
-            with_vector_size(VectorSizeOverride::Scalar, || check(&dg_star, &init_s, 10))
+            with_vector_size(VectorSizeOverride::Scalar, || check(&dg_mh, &init_mh, 10))
         });
         assert_eq!(
             sc,
-            with_vector_size(VectorSizeOverride::Widest, || check(&dg_star, &init_s, 10))
+            with_vector_size(VectorSizeOverride::Widest, || check(&dg_mh, &init_mh, 10))
         );
         assert!(plans.iter().any(|(k, _)| *k == KernelKind::Scalar));
         assert!(plans.iter().all(|(k, _)| matches!(
@@ -610,6 +642,7 @@ mod tests {
             degree in 0_usize..=6,
             weighted_v in any::<bool>(),
             weighted_e in any::<bool>(),
+            permute_gids in any::<bool>(),
             w_cap in 0_u32..=500,
             pre_match_pairs in 0_usize..=32,
             graph_seed in any::<u64>(),
@@ -619,16 +652,21 @@ mod tests {
             let g = random_graph(n, degree * n / 2, weighted_v, weighted_e, &mut rng);
             let dg = DeviceGraph::from_graph(&client, &g).unwrap();
             let mut init = vec![UNMATCHED; n];
-            if n >= 2 {
-                let mut order: Vec<u32> = (0..n as u32).collect();
-                for i in (1..n).rev() {
-                    order.swap(i, rng.below(i as u64 + 1) as usize);
-                }
-                for &[a, b] in order[..2 * pre_match_pairs.min(n / 2)].as_chunks::<2>().0 {
-                    (init[a as usize], init[b as usize]) = (b, a);
-                }
+            let mut order: Vec<u32> = (0..n as u32).collect();
+            for i in (1..n).rev() {
+                order.swap(i, rng.below(i as u64 + 1) as usize);
             }
-            let _ = check(&dg, &init, w_cap);
+            for &[a, b] in order[..2 * pre_match_pairs.min(n / 2)].as_chunks::<2>().0 {
+                (init[a as usize], init[b as usize]) = (b, a);
+            }
+            let gids = permute_gids.then(|| {
+                let mut g = (0..n as u32).collect::<Vec<_>>();
+                for i in (1..n).rev() {
+                    g.swap(i, rng.below(i as u64 + 1) as usize);
+                }
+                g
+            });
+            let _ = check_with_gids(&dg, gids.as_deref(), &init, w_cap);
         }
     }
 }
