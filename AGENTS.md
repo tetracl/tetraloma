@@ -131,7 +131,10 @@ Project skills (tetraloma's own; not part of the template):
       CubeCL, rule 8, and rule 9: foundation crates — including tetraloma-graph — free of mesh crates, and tetraloma-comm and
       tetraloma-partition free of CubeCL);
       launch shapes and cube counts from `LaunchPlan` (section 22) and the device limits of
-      section 7; reference-cell tables and node orders as in section 20 (Appendix A), with the map direction
+      section 7 (and from M24, `core::arch` SIMD intrinsics quarantined exclusively in
+      `tetraloma-device/src/simd/` with runtime feature detection and `SAFETY` comments, zero
+      external SIMD crates, and centralized `rayon` pool ownership in `tetraloma-device`;
+      ADR-0092); reference-cell tables and node orders as in section 20 (Appendix A), with the map direction
       `internal[map[k]] = file[k]`; tests in f32 and f64 with the tolerances of section 16; no
       host↔device copy on a library path except those section 22 allows; every public item
       added or changed in the thirteen published library crates documented as section 22 requires,
@@ -275,7 +278,7 @@ Stop, say what you found, and wait for the maintainer when:
 
 - the design does not fit, or leaves open, what the task needs;
 - a protected path would change behaviour;
-- a task grows past about 600 changed lines;
+- a task grows past about 600 changed lines (except M24–M26, where ADR-0092 authorizes larger tasks of ~1.5k–3k lines along module boundaries);
 - an acceptance criterion cannot be tested as written;
 - the task's pull request was closed without merging;
 - `gh` is not logged in or not reachable. Do not look at tokens or

@@ -452,7 +452,7 @@ Runs: the benchmark platforms of section 8 (local Mac CPU runtime and Metal, Loc
 
 ## M16: Interpolation and output
 
-Depends on: M15
+Depends on: M15, M26 (ADR-0092)
 Design: 13, 31, 32
 Acceptance:
 - Interpolation from a `DeviceExpression` reproduces every polynomial of the space on affine meshes to 10^−10 in f64 for every family, cell and variant with p ≤ 6.
@@ -476,7 +476,7 @@ Runs: none
 
 ## M17: Sum-factorised evaluation and comparison benchmarks
 
-Depends on: M15
+Depends on: M15, M26 (ADR-0092)
 Design: 8, 30
 Acceptance:
 - The sumfact strategy agrees with the loops strategy to the tolerances of section 16 for every family on quadrilaterals and hexahedra, every applicable `Op` and p = 1–16, in f32 and f64.
@@ -553,7 +553,7 @@ Runs: none
 
 ## M21: Refinement and the device partitioner
 
-Depends on: M20
+Depends on: M20, M26 (ADR-0092)
 Design: 11, 12, 34
 Acceptance:
 - For M7's two graphs at 4, 8 and 64 parts, `DeviceMultilevel`'s weighted imbalance is at most 5%.
@@ -609,3 +609,47 @@ Acceptance:
 
 Out of scope: separators on devices; host threads; symbolic factorisation beyond the fill count of the tests.
 Runs: none
+
+## M24: Native host CPU backend, primitives, topology, graph and MPI threading
+
+Depends on: M15, M20
+Design: 7, 8, 9, 11, 15, 18, 22, 34
+Acceptance:
+- All workspace crates, tests, examples and benchmarks build and pass the standing matrix through tetraloma-device's owned `Client` and `Device` types and checked `CubeclBufferView` interop without breaking GPU backends (ADR-0092).
+- Native `DeviceBuffer` enforces `VECTOR_PAD = 16`, 64-byte alignment, `max_page_size`, stable `AllocationId`, zero-initialized padding, alias-safe `share()`/`deep_clone()`/`write_host()`/`to_host()` semantics, and returns `BackendMismatch` on mixed native/CubeCL inputs and `UnsupportedBackend` on CubeCL-only accessors, wired exhaustively into `ParallelError`, `GraphError` and `GridError` (ADR-0092).
+- The quarantined `tetraloma-device/src/simd/` module passes unit and adversarial cancellation (`a = 1 + 2^-23`, `b = 1 - 2^-23`, `c = -1`), signed-zero, subnormal and masked-lane tests in f32 and f64 with bitwise identical results between `Scalar` and the host's native ISA (NEON on Apple silicon/Grace, AVX2+FMA on CI, AVX-512 on Kathleen) (ADR-0092).
+- Under `TETRALOMA_TEST_DEVICE=native-cpu`, all 16 device primitives of Listing S1b and `tetraloma-parallel` `Scatterer::{forward,reverse}` pass with zero CubeCL launches, exact integer parity, §16 float parity against GPU/CubeCL, and bitwise determinism across 2 runs, 1 vs. 7 chunks and thread counts `1, 2, 4, N` (ADR-0092).
+- Under `TETRALOMA_TEST_DEVICE=native-cpu`, `tetraloma-topology` (entity creation, connectivity, permutation info, matching), `tetraloma-graph` (post-M20 coarsening and quality, matching committed M20 fixtures and wrapping `lowbias32` hashes) and independent `tetraloma` tag operations pass with zero CubeCL launches across thread counts `1, 2, 4, N` (ADR-0092).
+- MPI programs and `tetraloma-mpi-tests` initialise with `Threading::Funneled`, keep MPI calls and `MPI_Abort` off Rayon worker threads, and pass the M24 native foundation, topology and graph MPI targets on 1–4 ranks locally on the Mac CPU (with capped Rayon threads) and under MPICH and Open MPI in CI (ADR-0092).
+- `tetraloma_device::testing` hooks (`with_properties`, `with_vector_size`, `with_kind_vector_size`, `with_quad_tile`, `with_cpu_block_bytes`, `with_cpu_units`, `with_performance_cores`, `record_plans`) resolve on the calling thread and pass on `native-cpu` without relying on Rayon worker thread-locals (ADR-0092).
+
+Out of scope: `tetraloma-geometry` and `tetraloma` boundary/facet submeshes (M25); `tetraloma-function`, 3-platform CPU benchmarks and switching the default CPU backend (M26); SVE beyond 128-bit NEON; any change to GPU kernel bodies.
+Runs: none
+
+## M25: Native SIMD CPU geometry kernels and complete submeshes
+
+Depends on: M24
+Design: 8, 10, 15, 22, 27
+Acceptance:
+- Under `TETRALOMA_TEST_DEVICE=native-cpu`, `EVector`, geometric factors (`X`, `J`, `K`, `det J`, normals and facet normals) for p = 1–8 (pyramids p = 1–3), `sumfact` on quadrilaterals and hexahedra (p = 1–20) and prisms, `equispaced_nodes` and `measure` match host references and GPU backends to §16 tolerances in f32 and f64 with zero CubeCL launches (ADR-0092).
+- Under `TETRALOMA_TEST_DEVICE=native-cpu`, `basis_eval`, Newton `pull_back` (with frozen converged lanes and divergence handling) and `cell_points_factors` match host references and GPU backends to §16 tolerances in f32 and f64 with zero CubeCL launches (ADR-0092).
+- Under `TETRALOMA_TEST_DEVICE=native-cpu`, distributed `Mesh::orient` (parity, propagation and global convergence) and all `tetraloma` submesh operations (`cell_submesh`, `boundary`, `facet_submesh`, `edge_submesh`, including `facet_flags` via native `detj_block`) pass serial, `ThreadComm` and 1–4 rank MPI tests with zero CubeCL launches (ADR-0092).
+- Lane-independent native geometry kernels are bitwise identical across `Scalar` vs. native SIMD width, across 2 runs, across 1 vs. 7 chunks, and across thread counts `1, 2, 4, N` in f32 and f64 (ADR-0092).
+- Distributed I/O (`tetraloma-io` and `read_memory`) passes on `native-cpu` within the `2 × mesh_footprint + 256 MiB` peak RSS bound (ADR-0092).
+
+Out of scope: `tetraloma-function`, 3-platform CPU benchmarks, protected-policy regeneration and switching the default CPU backend (M26); any change to GPU kernel bodies.
+Runs: none
+
+## M26: Native SIMD CPU function kernels, CPU benchmarks and default switchover
+
+Depends on: M25
+Design: 7, 8, 14, 17, 18, 22, 23, 29
+Acceptance:
+- Under `TETRALOMA_TEST_DEVICE=native-cpu`, all M14 and M15 `tetraloma-function` acceptance tests (dofmaps, DG numbering, writer ranks, transpose, `FunctionGather`, `DofTransform`, `FunctionEval`, `FunctionEvalComplex`, `FunctionAccumulate`, `integrate_basis`, `evaluate_at`, `evaluate_facets`, halo/zero-tail, A1–A13) pass in f32 and f64 with zero CubeCL launches, bitwise identical across `Scalar` vs. native SIMD, 2 runs, 1 vs. 7 chunks and thread counts `1, 2, 4, N`, and across 1–4 ranks locally on Mac CPU and 2–16 ranks on two Kathleen nodes (ADR-0092).
+- `docs/perf/data/m26-cpu-*.json` and updated `docs/perf/{vectorization,high-order}.md` record 3-platform native CPU benchmarks (local Mac NEON, one Kathleen socket AVX-512, Locust Grace NEON) alongside a matched contemporary CubeCL CPU comparison and cold-start/test-suite turnaround times (ADR-0092).
+- `tetraloma-device/vector-policy.toml`, `tetraloma-geometry/degree-policy.toml` and `tetraloma-function/degree-policy.toml` hold updated `[Cpu]` native entries verified by independent `tetraloma-bench` tests, while `[Gpu]` sections stay byte-identical, `Interpolate` stays `[[1, "loops"]]` until M16, and frozen CubeCL CPU policy records and checks remain valid for optional `cubecl-cpu` (ADR-0092).
+- After maintainer sign-off on the benchmark report, default `Client::cpu()` switches to the native SIMD backend and `scripts/check-workspace-deps.sh` (with a negative control) verifies that the default workspace test dependency graph contains none of `cubecl-cpu`, `cubecl-llvm`, `llvm-sys`, `pliron-llvm` or `tracel-llvm-bundler` (ADR-0092).
+- A required opt-in `cubecl-cpu` CI job passes `tetraloma-examples` `custom_kernel` and CubeCL CPU strategy/interop tests, while default CI (`cpu`, `vulkan`, `mpi-mpich`, `mpi-openmpi`, `docs`), `scripts/check-user-docs.sh`, local Mac CPU/Metal/MPI, two-node Kathleen MPI and Locust CUDA all pass (ADR-0092).
+
+Out of scope: M16 interpolation; M17 sum-factorised evaluation; M21–M22 device refinement and distributed levels; SVE beyond 128-bit NEON; any change to GPU kernel bodies.
+Runs: local Mac CPU, one Kathleen socket and Locust Grace CPU for 3-platform benchmarks, plus two Kathleen nodes and Locust CUDA at the gate.
