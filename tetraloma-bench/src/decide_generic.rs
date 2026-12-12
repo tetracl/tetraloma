@@ -1307,89 +1307,26 @@ impl EntryContext<'_> {
         };
         let devices: Vec<(&str, &str)> = platforms.iter().map(|p| (p.target, p.backend)).collect();
         let (family, cell, scalar) = (self.family, self.cell, self.scalar);
-        let t = |s: &str, m: usize, k: usize| {
-            times.family_time(devices[m], family, cell, degree, scalar, sizes[k], s)
-        };
-        let selectable: Vec<&'static str> = degree_strategies(self.class)
-            .iter()
-            .copied()
-            .filter(|&s| {
-                !devices.is_empty()
-                    && (0..devices.len()).all(|m| (0..sizes.len()).all(|k| t(s, m, k).is_some()))
-                    && times.first_use_ok(&devices, family, cell, degree, scalar, s)
-            })
-            .collect();
-        let base = ["direct", "loops"]
-            .into_iter()
-            .find(|b| selectable.contains(b));
-        let Some(base) = base else {
-            return DegreePick {
-                degree,
-                source,
-                strategy: "loops",
-                fit: GenericFit::Default,
-                base: "loops",
-                selectable,
-                sizes: sizes.to_vec(),
-                platforms: Vec::new(),
-                reason: "neither direct nor loops is selectable on every platform: loops"
-                    .to_owned(),
-            };
-        };
-        let time = |s: &'static str, m: usize, k: usize| t(s, m, k).expect("selectable");
-        let outcome = generic_rule(
+        let picked = pick_strategy(
             self.rule,
-            base,
-            &selectable,
-            devices.len(),
-            sizes.len(),
-            |s, m, k| Some(time(s, m, k)),
+            degree_strategies(self.class),
+            platforms,
+            sizes,
+            |p, size, s| {
+                times.family_time((p.target, p.backend), family, cell, degree, scalar, size, s)
+            },
+            |s| times.first_use_ok(&devices, family, cell, degree, scalar, s),
         );
-        let per_platform: Vec<StrategyRatio> = platforms
-            .iter()
-            .enumerate()
-            .map(|(m, &platform)| {
-                let g = |s: &&'static str| {
-                    geomean(
-                        &outcome.r[s][m]
-                            .iter()
-                            .flatten()
-                            .copied()
-                            .collect::<Vec<_>>(),
-                    )
-                };
-                let mut best = selectable[0];
-                for s in &selectable[1..] {
-                    if g(s) < g(&best) {
-                        best = s;
-                    }
-                }
-                StrategyRatio {
-                    platform,
-                    best,
-                    r: outcome.r[&outcome.choice][m]
-                        .iter()
-                        .flatten()
-                        .copied()
-                        .fold(0.0, f64::max),
-                }
-            })
-            .collect();
-        let bests: Vec<(Platform, String, f64)> = per_platform
-            .iter()
-            .map(|p| (p.platform, p.best.to_owned(), p.r))
-            .collect();
-        let (fit, reason) = degree_reason(&outcome, base, sizes, devices.len(), time, &bests);
         DegreePick {
             degree,
             source,
-            strategy: outcome.choice,
-            fit,
-            base,
-            selectable,
+            strategy: picked.strategy,
+            fit: picked.fit,
+            base: picked.base,
+            selectable: picked.selectable,
             sizes: sizes.to_vec(),
-            platforms: per_platform,
-            reason,
+            platforms: picked.platforms,
+            reason: picked.reason,
         }
     }
 
@@ -1427,6 +1364,110 @@ impl EntryContext<'_> {
             }
         }
         out
+    }
+}
+
+/// Shared output of [`pick_strategy`] for both M10/M10c geometry and M15 function degree picks.
+pub(crate) struct StrategyPick {
+    pub(crate) strategy: &'static str,
+    pub(crate) fit: GenericFit,
+    pub(crate) waived: bool,
+    pub(crate) base: &'static str,
+    pub(crate) selectable: Vec<&'static str>,
+    pub(crate) platforms: Vec<StrategyRatio>,
+    pub(crate) reason: String,
+}
+
+/// Applies [`generic_rule`] (`rule`) to `candidates` (in simplicity order) across `platforms`
+/// and `sizes`, selecting only strategies timed on every `(platform, size)` that pass
+/// `first_use_ok`. Baseline is `direct`, or `loops` if `direct` is not selectable; with neither,
+/// returns [`GenericFit::Default`] with strategy `"loops"`.
+pub(crate) fn pick_strategy(
+    rule: GenericRule,
+    candidates: &[&'static str],
+    platforms: &[Platform],
+    sizes: &[usize],
+    time: impl Fn(Platform, usize, &'static str) -> Option<f64>,
+    first_use_ok: impl Fn(&'static str) -> bool,
+) -> StrategyPick {
+    let selectable: Vec<&'static str> = candidates
+        .iter()
+        .copied()
+        .filter(|&s| {
+            !platforms.is_empty()
+                && platforms
+                    .iter()
+                    .all(|&p| sizes.iter().all(|&n| time(p, n, s).is_some()))
+                && first_use_ok(s)
+        })
+        .collect();
+    let base = ["direct", "loops"]
+        .into_iter()
+        .find(|b| selectable.contains(b));
+    let Some(base) = base else {
+        return StrategyPick {
+            strategy: "loops",
+            fit: GenericFit::Default,
+            waived: false,
+            base: "loops",
+            selectable,
+            platforms: Vec::new(),
+            reason: "neither direct nor loops is selectable on every platform: loops".to_owned(),
+        };
+    };
+    let t =
+        |s: &'static str, m: usize, k: usize| time(platforms[m], sizes[k], s).expect("selectable");
+    let outcome = generic_rule(
+        rule,
+        base,
+        &selectable,
+        platforms.len(),
+        sizes.len(),
+        |s, m, k| Some(t(s, m, k)),
+    );
+    let per_platform: Vec<StrategyRatio> = platforms
+        .iter()
+        .enumerate()
+        .map(|(m, &platform)| {
+            let g = |s: &&'static str| {
+                geomean(
+                    &outcome.r[s][m]
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                )
+            };
+            let mut best = selectable[0];
+            for s in &selectable[1..] {
+                if g(s) < g(&best) {
+                    best = s;
+                }
+            }
+            StrategyRatio {
+                platform,
+                best,
+                r: outcome.r[&outcome.choice][m]
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .fold(0.0, f64::max),
+            }
+        })
+        .collect();
+    let bests: Vec<(Platform, String, f64)> = per_platform
+        .iter()
+        .map(|p| (p.platform, p.best.to_owned(), p.r))
+        .collect();
+    let (fit, reason) = degree_reason(&outcome, base, sizes, platforms.len(), t, &bests);
+    StrategyPick {
+        strategy: outcome.choice,
+        fit,
+        waived: outcome.waived,
+        base,
+        selectable,
+        platforms: per_platform,
+        reason,
     }
 }
 
