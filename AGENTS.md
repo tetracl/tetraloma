@@ -191,14 +191,14 @@ use your own read-only subagents.
 
 ## Reviewers
 
-Task reviews, plan reviews and both gate passes use Claude Opus at extra-high
+Task reviews, plan reviews and both gate passes use Codex Astra at high
 effort, each reviewer in a fresh read-only context, one per reviewer and
 round, given the brief, the commit, the base branch and the pull request
 description as a file. Start each reviewer using the `rex` skill (see
 Orchestration above), or as a fresh read-only subagent with the same model
 and effort where the `rex` skill is not available.
 
-If Claude Opus cannot be started, use the strongest read-only reviewer
+If Codex Astra cannot be started, use the strongest read-only reviewer
 available and say so in the review comment.
 
 A plan pull request is reviewed with the brief
