@@ -176,7 +176,7 @@ fn commit_matches_kernel(
 }
 
 /// Runs up to [`MAX_MATCHING_ROUNDS`] rounds of deterministic heavy-edge matching on `graph`,
-/// stopping early when a round forms 0 pairs (or fewer than 2 unmatched vertices remain).
+/// stopping early when a round forms 0 pairs.
 pub(crate) fn heavy_edge_match(
     graph: &DeviceGraph,
     w_cap: u32,
@@ -287,7 +287,7 @@ fn heavy_edge_match_with_gids(
         let newly_matched = reduce(&matched_flag, ReduceOp::Sum)?.to_host()?[0] as usize;
         debug_assert_eq!(newly_matched % 2, 0);
         matched += newly_matched;
-        if newly_matched == 0 || num_owned - matched < 2 {
+        if newly_matched == 0 {
             break;
         }
     }
@@ -315,6 +315,7 @@ mod tests {
     };
     use crate::DeviceGraph;
     use crate::coarsen::{UNMATCHED, pair_weight_cap};
+    use crate::quality::tests::{Rng, random_graph, undirected};
     use crate::testing::to_host_graph;
 
     #[cube(launch_unchecked)]
@@ -337,60 +338,6 @@ mod tests {
         }
     }
 
-    fn splitmix(s: &mut u64) -> u64 {
-        *s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = *s;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    fn undirected(n: usize, edges: &[(u32, u32, u32)], vwgt: Option<Vec<u32>>, ew: bool) -> Graph {
-        let mut adj = vec![Vec::new(); n];
-        for &(u, v, w) in edges {
-            adj[u as usize].push((v, w));
-            adj[v as usize].push((u, w));
-        }
-        let (mut xadj, mut adjncy) = (vec![0_u32], Vec::with_capacity(2 * edges.len()));
-        let mut adjwgt = ew.then(|| Vec::with_capacity(2 * edges.len()));
-        for row in adj {
-            for (v, w) in row {
-                adjncy.push(v);
-                if let Some(a) = &mut adjwgt {
-                    a.push(w);
-                }
-            }
-            xadj.push(adjncy.len() as u32);
-        }
-        Graph {
-            xadj,
-            adjncy,
-            vwgt,
-            adjwgt,
-        }
-    }
-
-    fn random_graph(n: usize, m: usize, wv: bool, we: bool, rng: &mut u64) -> Graph {
-        let edges: Vec<_> = if n >= 2 {
-            (0..m)
-                .map(|_| {
-                    let u = (splitmix(rng) % n as u64) as u32;
-                    let r = (splitmix(rng) % (n as u64 - 1)) as u32;
-                    let w = if we {
-                        (splitmix(rng) % 500) as u32 + 1
-                    } else {
-                        1
-                    };
-                    (u, if r >= u { r + 1 } else { r }, w)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let vw = wv.then(|| (0..n).map(|_| (splitmix(rng) % 200) as u32).collect());
-        undirected(n, &edges, vw, we)
-    }
-
     /// Exact host reference of section 34's 8-round heavy-edge matching rule.
     fn host_match(g: &Graph, gids: &[u32], w_cap: u32, seed: u32, level: u32) -> (Vec<u32>, u32) {
         let n = g.num_vertices();
@@ -399,7 +346,7 @@ mod tests {
         if n < 2 || g.adjncy.is_empty() {
             return (partner, 0);
         }
-        let (mut prop, mut matched, mut rounds) = (vec![UNMATCHED; n], 0_usize, 0_u32);
+        let (mut prop, mut rounds) = (vec![UNMATCHED; n], 0_u32);
         for round in 0..MAX_MATCHING_ROUNDS {
             prop.fill(UNMATCHED);
             for u in 0..n {
@@ -434,8 +381,7 @@ mod tests {
                 }
             }
             rounds += 1;
-            matched += formed;
-            if formed == 0 || n - matched < 2 {
+            if formed == 0 {
                 break;
             }
         }
@@ -464,21 +410,31 @@ mod tests {
 
     #[test]
     fn mix_edge_hash_host_equals_device_across_boundaries() {
+        // Golden values computed independently in Python directly from section 34's lowbias32
+        // fold specification (`u_min ^ 0x9e37_79b9`, then `u_max, seed, level, round`).
+        let golden: &[([u32; 5], u32)] = &[
+            ([0, 0, 0, 0, 0], 0x0eaa_7511),
+            ([1, 2, 0, 0, 0], 0x3ec8_cdca),
+            ([1, 2, 0, 0, 1], 0xe881_599a),
+            ([1, 2, 0, 1, 0], 0xb15d_3427),
+            ([1, 2, 1, 0, 0], 0xa131_d753),
+            ([0xdead_beef, 0xcafe_babe, 0x1234_5678, 12, 3], 0x2c3d_7337),
+        ];
+        for &([a, b, s, l, r], want) in golden {
+            assert_eq!(mix_edge_hash(a, b, s, l, r), want);
+        }
+
         let client = test_client();
-        let mut rng = 0x2003_cafe_u64;
-        let mut cases: Vec<[u32; 5]> = vec![
-            [0; 5],
+        let mut rng = Rng(0x2003_cafe);
+        let mut cases: Vec<[u32; 5]> = golden.iter().map(|&(c, _)| c).collect();
+        cases.extend([
             [0, 1, 0, 0, 0],
             [0, u32::MAX, 0, 0, 0],
             [u32::MAX; 5],
             [0x9e37_79b9, 0, 0, 0, 0],
             [0x7fff_ffff, 0x8000_0000, 1, 47, 7],
-            [0xdead_beef, 0xcafe_babe, 0x1234_5678, 12, 3],
-            [1, 2, 0, 0, 1],
-            [1, 2, 0, 1, 0],
-            [1, 2, 1, 0, 0],
-        ];
-        cases.extend((0..256).map(|_| std::array::from_fn(|_| splitmix(&mut rng) as u32)));
+        ]);
+        cases.extend((0..256).map(|_| std::array::from_fn(|_| rng.next_u64() as u32)));
         let flat: Vec<u32> = cases.iter().flatten().copied().collect();
         let inputs = DeviceBuffer::from_host(&client, &flat).unwrap();
         let out = DeviceBuffer::<u32>::uninit(&client, cases.len()).unwrap();
@@ -524,14 +480,32 @@ mod tests {
         );
         assert_eq!(iso, (vec![UNMATCHED; 5], 0, 0));
 
-        // Vertices heavier than W_c stop after round 0 (rounds == 1).
+        // Vertices individually heavier than W_c (12, 15 > 10) and pairs heavier than W_c
+        // (5 + 6 > 10) stop after round 0 (rounds == 1).
         let heavy = undirected(
             4,
             &[(0, 1, 10), (1, 2, 20), (2, 3, 30)],
-            Some(vec![6, 5, 7, 8]),
+            Some(vec![12, 5, 6, 15]),
             true,
         );
         assert_eq!(check(&upload(&heavy), 10, 7, 0), (vec![UNMATCHED; 4], 0, 1));
+
+        // High weights near 2^31 and w_cap = u32::MAX exercise overflow-free cap arithmetic.
+        let dg_big = upload(&undirected(
+            2,
+            &[(0, 1, 5)],
+            Some(vec![1_500_000_000, 600_000_000]),
+            true,
+        ));
+        assert_eq!(check(&dg_big, u32::MAX, 0, 0), (vec![1, 0], 2, 2));
+        assert_eq!(
+            check(&dg_big, 2_099_999_999, 0, 0),
+            (vec![UNMATCHED; 2], 0, 1)
+        );
+        assert_eq!(
+            check(&dg_big, 1_499_999_999, 0, 0),
+            (vec![UNMATCHED; 2], 0, 1)
+        );
 
         // 5-vertex star: hub matches 1 leaf in round 0; round 1 forms 0 pairs -> stops at 2.
         let star = undirected(5, &[(0, 1, 5), (0, 2, 9), (0, 3, 3), (0, 4, 9)], None, true);
@@ -589,7 +563,7 @@ mod tests {
         }
 
         // Multi-cube (n = 513), vector-size invariance and LaunchPlan kind check.
-        let mut rng = 0xbeef_1234_u64;
+        let mut rng = Rng(0xbeef_1234);
         let dg = upload(&random_graph(513, 1500, true, true, &mut rng));
         let w_cap = pair_weight_cap(dg.total_weight(), 2).max(150);
         let ((p_sc, _, r_sc), plans) = record_plans(|| {
@@ -618,10 +592,11 @@ mod tests {
             cap_scale in 0_u32..=500,
             seed in any::<u32>(),
             level in 0_u32..=47,
-            mut graph_seed in any::<u64>(),
+            graph_seed in any::<u64>(),
         ) {
             let client = test_client();
-            let g = random_graph(n, degree * n / 2, weighted_v, weighted_e, &mut graph_seed);
+            let mut rng = Rng(graph_seed);
+            let g = random_graph(n, degree * n / 2, weighted_v, weighted_e, &mut rng);
             let _ = check(&DeviceGraph::from_graph(&client, &g).unwrap(), cap_scale, seed, level);
         }
     }

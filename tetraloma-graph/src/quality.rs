@@ -368,7 +368,7 @@ fn all_reduce_sum_u64(comm: &dyn CommDyn, values: &mut [u64]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use proptest::prelude::*;
     use tetraloma_device::testing::{
         record_plans, with_cpu_block_bytes, with_properties, with_vector_size,
@@ -384,18 +384,26 @@ mod tests {
     };
     use crate::{DeviceGraph, GraphError, Quality};
 
-    struct Rng(u64);
+    pub(crate) struct Rng(pub(crate) u64);
     impl Rng {
-        fn below(&mut self, bound: u64) -> u64 {
+        pub(crate) fn next_u64(&mut self) -> u64 {
             self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
             let mut z = self.0;
             z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
             z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            (z ^ (z >> 31)) % bound
+            z ^ (z >> 31)
+        }
+        pub(crate) fn below(&mut self, bound: u64) -> u64 {
+            self.next_u64() % bound
         }
     }
 
-    fn undirected(n: usize, edges: &[(u32, u32, u32)], vwgt: Option<Vec<u32>>, ew: bool) -> Graph {
+    pub(crate) fn undirected(
+        n: usize,
+        edges: &[(u32, u32, u32)],
+        vwgt: Option<Vec<u32>>,
+        ew: bool,
+    ) -> Graph {
         let mut adj = vec![Vec::new(); n];
         for &(u, v, w) in edges {
             adj[u as usize].push((v, w));
@@ -420,7 +428,7 @@ mod tests {
         }
     }
 
-    fn random_graph(n: usize, m: usize, wv: bool, we: bool, rng: &mut Rng) -> Graph {
+    pub(crate) fn random_graph(n: usize, m: usize, wv: bool, we: bool, rng: &mut Rng) -> Graph {
         let mut edges = Vec::new();
         if n >= 2 {
             for _ in 0..m {
