@@ -6569,3 +6569,1823 @@ Per entry and degree p = 1–10: the strategy of M10's policy (M10's rule; `tetr
 | Gpu | PullBack | Hexahedron | 4 | 7 | M9h | loops | sumfact | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): sumfact 1.16x / 0.99x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.043; worst r 1.10) |
 
 <!-- END GENERATED M10c -->
+
+## M15: function evaluation degree sets (ADR-0087)
+
+M15 extends the candidate-protocol degree sweep (`tetraloma-bench`, binary `function_sweep`, driver
+`scripts/bench/function-sweep.sh`) to `tetraloma-function`'s five kernel families and generates
+`tetraloma-function/degree-policy.toml` with `cargo run -p tetraloma-bench --bin function_report`
+using M10c's generic decision rule (admission at 1.1× over the baseline by the geometric mean over
+the class's platforms at each rule size, bound r ≤ 1.25, simplest within 1.03×, 30 s first-use
+compile bound; ADR-0056, ADR-0058, ADR-0065) and the deterministic M15 degree-range rule
+(ADR-0087). `Interpolate` stays at default `[[1, "loops"]]` until M16;
+`tetraloma-device/vector-policy.toml` and `tetraloma-geometry/degree-policy.toml` stay unchanged.
+
+- **Protocol:** `FunctionGather`, `FunctionEval`, `FunctionEvalComplex` and `FunctionAccumulate`
+  on all 7 cell types at p ∈ {1, 4, 8} (pyramids p ∈ {1, 3}; scalar continuous `Lagrange`,
+  `Nodal(Gll)` on non-pyramids and `Nodal(Equispaced)` on pyramids, `Op::Value`, Gauss rule of
+  degree 2p); `DofTransform` on `Tetrahedron` at p ∈ {2, 4, 8} (continuous `N1curl`). Candidate
+  sets: `direct` (p ≤ 4) and `loops` on `Cpu` (and on `Gpu` for `FunctionGather`); `direct`
+  (p ≤ 4), `loops` and `shared` on `Gpu` for `DofTransform`; `direct` (p ≤ 4), `loops`, `shared`
+  and `cooperative` on `Gpu` for `FunctionEval` and `FunctionEvalComplex`; `loops` alone for
+  `FunctionAccumulate`. Sizes: 10^6 quadrature points interleaved on `Cpu`, 10^6 and 10^7 on
+  `Gpu`; 5 timed runs (≥ 20 ms batched each) after warm-up accuracy check and calibration;
+  `CUDA_CACHE_DISABLE=1` on Locust CUDA.
+
+### Conditions (M15)
+
+All five primary benchmark platforms ran from a clean detached worktree pinned at T7b's commit
+`e37e90c` (`e37e90cf1edb6b6b7b788a04e3fa335d82e64ab1`); no fallback target was needed.
+
+| Target | Backend, class | Device | Run (UTC) | Wall time | Records | Conditions |
+| --- | --- | --- | --- | ---: | ---: | --- |
+| macmini | cpu, Cpu | Apple M6 (6 performance + 6 efficiency cores, 12 threads) | 2026-12-12 13:20–13:23 | 180 s | 254 | local, interleaved, load_width 128 |
+| macmini | metal, Gpu | Apple M6 (f32 only) | 2026-12-12 13:23–13:27 | 215 s | 420 | local, right after CPU run |
+| kathleen | cpu, Cpu | Xeon Gold 6248, 1 socket (20 threads, `numactl --physcpubind=0-19 --membind=0`) | job 690828: 2026-12-12 13:23–13:28 | 294 s (queue 2 s) | 254 | whole node, interleaved, load_width 512 |
+| locust | cuda, Gpu | NVIDIA GH200 480GB | job 20261212132048-2133471: 2026-12-12 13:20–13:28 | 438 s | 840 | `node load: idle` before and after; `CUDA_CACHE_DISABLE=1` |
+| locust | cpu, Cpu | Grace (Neoverse-V2, 72 threads) | job 20261212132848-2145057: 2026-12-12 13:28–13:31 | 151 s | 254 | `node load: idle` before and after; interleaved, load_width 128 |
+
+### Observations (M15)
+
+- **Records and compile times.** All 2,022 records have `status = "ok"` with zero timeouts or
+  errors. Maximum first-use compile time across every platform is 2.78 s (`FunctionGather` on
+  `Hexahedron` p = 4 f64 `direct` on Locust CUDA), well below the 30 s bound (ADR-0056). Maximum
+  warm-up error over tolerance is 0.193 in f32 and 0.0029 in f64.
+- **Policy summary.** On `Cpu`, `direct` wins at low degrees (p ≤ 3 or p ≤ 4) and `loops` takes
+  over above (including all open-ended tails). On `Gpu`, `direct` wins at low degrees (p ≤ 4,
+  pyramids p ≤ 3), `shared` takes over at p ≥ 5 on 2D cells (`Triangle` f32/complex,
+  `Quadrilateral`, and `DofTransform` f64), and `cooperative` takes over at p ≥ 5 on every 3D
+  cell (`Tetrahedron`, `Hexahedron`, `Prism`) for both `FunctionEval` and `FunctionEvalComplex`
+  in both f32 and f64; `Interval`, `Pyramid` (p ≥ 4), and `FunctionAccumulate` use `loops`.
+- **Fallbacks.** Among 332 choices at measured degrees, 13 waive admission (ADR-0065) and 4 need
+  the worst-case fallback — all on `Gpu` f32 where Metal and the GH200 diverge (`FunctionEval`
+  `Hexahedron` p = 4, `FunctionEvalComplex` `Quadrilateral` p = 8, `Hexahedron` p = 4, and
+  `Prism` p = 4).
+- **Transpose (`integrate_basis`).** `FunctionSpace::integrate_basis` selects its strategy from
+  the same `FunctionEval` / `FunctionEvalComplex` policy family as forward `evaluate`, while
+  transpose `cooperative` recomputes per-point geometric push-forwards once per `(k, w)`. Because
+  M15 benchmarks forward `evaluate` (`Op::Value`), transpose `integrate_basis` under `cooperative`
+  on high-degree 3D GPU cells has not been benchmarked separately; revisit if high-degree
+  assembly benchmarks in M17 show overhead.
+
+<!-- BEGIN M15 GENERATED by function_report; do not edit -->
+
+Written by `function_report` from `docs/perf/data/m15-function-*.json` with the M10c generic decision rule (admission 1.1×, bound r ≤ 1.25, simplest within 1.03×, first-use compile bound 30 s; ADR-0056, ADR-0058, ADR-0065) and the M15 deterministic degree-range rule (ADR-0087).
+
+Records:
+
+- kathleen cpu: Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz (commit e37e90c; 254 records)
+- locust cpu: Neoverse-V2 (commit e37e90c; 254 records)
+- locust cuda: NVIDIA GH200 480GB (commit e37e90c; 840 records)
+- macmini cpu: Apple M6 (commit e37e90c; 254 records)
+- macmini metal: Apple M6 (commit e37e90c; 420 records)
+
+### Function degree policy
+
+One row per entry and degree range of `tetraloma-function/degree-policy.toml` (`Interpolate` stays at default `loops` until M16; open-ended tails never select `direct`).
+
+| Family | Cell | Class | Type | Degrees | Strategy | Note |
+| --- | --- | --- | --- | --- | --- | --- |
+| FunctionGather | Interval | Cpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionGather | Interval | Cpu | f32 | 5– | loops | p=8: loops |
+| FunctionGather | Interval | Cpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionGather | Interval | Cpu | f64 | 5– | loops | p=8: loops |
+| FunctionGather | Interval | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionGather | Interval | Gpu | f32 | 5– | loops | p=8: loops |
+| FunctionGather | Interval | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionGather | Interval | Gpu | f64 | 5– | loops | p=8: loops |
+| FunctionGather | Triangle | Cpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionGather | Triangle | Cpu | f32 | 5– | loops | p=8: loops |
+| FunctionGather | Triangle | Cpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionGather | Triangle | Cpu | f64 | 5– | loops | p=8: loops |
+| FunctionGather | Triangle | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionGather | Triangle | Gpu | f32 | 5– | loops | p=8: loops |
+| FunctionGather | Triangle | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionGather | Triangle | Gpu | f64 | 5– | loops | p=8: loops |
+| FunctionGather | Quadrilateral | Cpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionGather | Quadrilateral | Cpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionGather | Quadrilateral | Cpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionGather | Quadrilateral | Cpu | f64 | 5– | loops | p=8: loops |
+| FunctionGather | Quadrilateral | Gpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionGather | Quadrilateral | Gpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionGather | Quadrilateral | Gpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionGather | Quadrilateral | Gpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionGather | Tetrahedron | Cpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionGather | Tetrahedron | Cpu | f32 | 5– | loops | p=8: loops |
+| FunctionGather | Tetrahedron | Cpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionGather | Tetrahedron | Cpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionGather | Tetrahedron | Gpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionGather | Tetrahedron | Gpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionGather | Tetrahedron | Gpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionGather | Tetrahedron | Gpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionGather | Hexahedron | Cpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionGather | Hexahedron | Cpu | f64 | 1–3 | loops | p=1: loops |
+| FunctionGather | Hexahedron | Cpu | f64 | 4–4 | direct | p=4: direct |
+| FunctionGather | Hexahedron | Cpu | f64 | 5– | loops | p=8: loops |
+| FunctionGather | Hexahedron | Gpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionGather | Hexahedron | Gpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionGather | Hexahedron | Gpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionGather | Hexahedron | Gpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionGather | Prism | Cpu | f32 | 1–3 | loops | p=1: loops |
+| FunctionGather | Prism | Cpu | f32 | 4–4 | direct | p=4: direct |
+| FunctionGather | Prism | Cpu | f32 | 5– | loops | p=8: loops |
+| FunctionGather | Prism | Cpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionGather | Prism | Cpu | f64 | 5– | loops | p=8: loops |
+| FunctionGather | Prism | Gpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionGather | Prism | Gpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionGather | Prism | Gpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionGather | Prism | Gpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionGather | Pyramid | Cpu | f32 | 1–3 | direct | p=1: direct, p=3: direct |
+| FunctionGather | Pyramid | Cpu | f32 | 4– | loops | open-ended tail (direct not allowed) |
+| FunctionGather | Pyramid | Cpu | f64 | 1–3 | direct | p=1: direct, p=3: direct |
+| FunctionGather | Pyramid | Cpu | f64 | 4– | loops | open-ended tail (direct not allowed) |
+| FunctionGather | Pyramid | Gpu | f32 | 1–2 | direct | p=1: direct |
+| FunctionGather | Pyramid | Gpu | f32 | 3– | loops | p=3: loops |
+| FunctionGather | Pyramid | Gpu | f64 | 1–2 | direct | p=1: direct |
+| FunctionGather | Pyramid | Gpu | f64 | 3– | loops | p=3: loops |
+| DofTransform | Tetrahedron | Cpu | f32 | 1–4 | direct | p=2: direct, p=4: direct |
+| DofTransform | Tetrahedron | Cpu | f32 | 5– | loops | p=8: loops |
+| DofTransform | Tetrahedron | Cpu | f64 | 1–4 | direct | p=2: direct, p=4: direct |
+| DofTransform | Tetrahedron | Cpu | f64 | 5– | loops | p=8: loops |
+| DofTransform | Tetrahedron | Gpu | f32 | 1–4 | direct | p=2: direct, p=4: direct |
+| DofTransform | Tetrahedron | Gpu | f32 | 5– | loops | p=8: loops |
+| DofTransform | Tetrahedron | Gpu | f64 | 1–4 | direct | p=2: direct, p=4: direct |
+| DofTransform | Tetrahedron | Gpu | f64 | 5– | shared | p=8: shared |
+| FunctionEval | Interval | Cpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Interval | Cpu | f32 | 5– | loops | p=8: loops |
+| FunctionEval | Interval | Cpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Interval | Cpu | f64 | 5– | loops | p=8: loops |
+| FunctionEval | Interval | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Interval | Gpu | f32 | 5– | loops | p=8: loops |
+| FunctionEval | Interval | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Interval | Gpu | f64 | 5– | loops | p=8: loops |
+| FunctionEval | Triangle | Cpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionEval | Triangle | Cpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEval | Triangle | Cpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionEval | Triangle | Cpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEval | Triangle | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Triangle | Gpu | f32 | 5– | shared | p=8: shared |
+| FunctionEval | Triangle | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Triangle | Gpu | f64 | 5– | loops | p=8: loops |
+| FunctionEval | Quadrilateral | Cpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionEval | Quadrilateral | Cpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEval | Quadrilateral | Cpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionEval | Quadrilateral | Cpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEval | Quadrilateral | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Quadrilateral | Gpu | f32 | 5– | shared | p=8: shared |
+| FunctionEval | Quadrilateral | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Quadrilateral | Gpu | f64 | 5– | shared | p=8: shared |
+| FunctionEval | Tetrahedron | Cpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionEval | Tetrahedron | Cpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEval | Tetrahedron | Cpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionEval | Tetrahedron | Cpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEval | Tetrahedron | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Tetrahedron | Gpu | f32 | 5– | cooperative | p=8: cooperative |
+| FunctionEval | Tetrahedron | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Tetrahedron | Gpu | f64 | 5– | cooperative | p=8: cooperative |
+| FunctionEval | Hexahedron | Cpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionEval | Hexahedron | Cpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEval | Hexahedron | Cpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionEval | Hexahedron | Cpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEval | Hexahedron | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Hexahedron | Gpu | f32 | 5– | cooperative | p=8: cooperative |
+| FunctionEval | Hexahedron | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Hexahedron | Gpu | f64 | 5– | cooperative | p=8: cooperative |
+| FunctionEval | Prism | Cpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Prism | Cpu | f32 | 5– | loops | p=8: loops |
+| FunctionEval | Prism | Cpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionEval | Prism | Cpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEval | Prism | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Prism | Gpu | f32 | 5– | cooperative | p=8: cooperative |
+| FunctionEval | Prism | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEval | Prism | Gpu | f64 | 5– | cooperative | p=8: cooperative |
+| FunctionEval | Pyramid | Cpu | f32 | 1–2 | direct | p=1: direct |
+| FunctionEval | Pyramid | Cpu | f32 | 3– | loops | p=3: loops |
+| FunctionEval | Pyramid | Cpu | f64 | 1–2 | direct | p=1: direct |
+| FunctionEval | Pyramid | Cpu | f64 | 3– | loops | p=3: loops |
+| FunctionEval | Pyramid | Gpu | f32 | 1–3 | direct | p=1: direct, p=3: direct |
+| FunctionEval | Pyramid | Gpu | f32 | 4– | loops | open-ended tail (direct not allowed) |
+| FunctionEval | Pyramid | Gpu | f64 | 1–3 | direct | p=1: direct, p=3: direct |
+| FunctionEval | Pyramid | Gpu | f64 | 4– | loops | open-ended tail (direct not allowed) |
+| FunctionEvalComplex | Interval | Cpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Interval | Cpu | f32 | 5– | loops | p=8: loops |
+| FunctionEvalComplex | Interval | Cpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Interval | Cpu | f64 | 5– | loops | p=8: loops |
+| FunctionEvalComplex | Interval | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Interval | Gpu | f32 | 5– | loops | p=8: loops |
+| FunctionEvalComplex | Interval | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Interval | Gpu | f64 | 5– | loops | p=8: loops |
+| FunctionEvalComplex | Triangle | Cpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionEvalComplex | Triangle | Cpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEvalComplex | Triangle | Cpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionEvalComplex | Triangle | Cpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEvalComplex | Triangle | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Triangle | Gpu | f32 | 5– | shared | p=8: shared |
+| FunctionEvalComplex | Triangle | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Triangle | Gpu | f64 | 5– | shared | p=8: shared |
+| FunctionEvalComplex | Quadrilateral | Cpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionEvalComplex | Quadrilateral | Cpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEvalComplex | Quadrilateral | Cpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionEvalComplex | Quadrilateral | Cpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEvalComplex | Quadrilateral | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Quadrilateral | Gpu | f32 | 5– | loops | p=8: loops |
+| FunctionEvalComplex | Quadrilateral | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Quadrilateral | Gpu | f64 | 5– | shared | p=8: shared |
+| FunctionEvalComplex | Tetrahedron | Cpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionEvalComplex | Tetrahedron | Cpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEvalComplex | Tetrahedron | Cpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionEvalComplex | Tetrahedron | Cpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEvalComplex | Tetrahedron | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Tetrahedron | Gpu | f32 | 5– | cooperative | p=8: cooperative |
+| FunctionEvalComplex | Tetrahedron | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Tetrahedron | Gpu | f64 | 5– | cooperative | p=8: cooperative |
+| FunctionEvalComplex | Hexahedron | Cpu | f32 | 1–3 | direct | p=1: direct |
+| FunctionEvalComplex | Hexahedron | Cpu | f32 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEvalComplex | Hexahedron | Cpu | f64 | 1–3 | direct | p=1: direct |
+| FunctionEvalComplex | Hexahedron | Cpu | f64 | 4– | loops | p=4: loops, p=8: loops |
+| FunctionEvalComplex | Hexahedron | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Hexahedron | Gpu | f32 | 5– | cooperative | p=8: cooperative |
+| FunctionEvalComplex | Hexahedron | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Hexahedron | Gpu | f64 | 5– | cooperative | p=8: cooperative |
+| FunctionEvalComplex | Prism | Cpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Prism | Cpu | f32 | 5– | loops | p=8: loops |
+| FunctionEvalComplex | Prism | Cpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Prism | Cpu | f64 | 5– | loops | p=8: loops |
+| FunctionEvalComplex | Prism | Gpu | f32 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Prism | Gpu | f32 | 5– | cooperative | p=8: cooperative |
+| FunctionEvalComplex | Prism | Gpu | f64 | 1–4 | direct | p=1: direct, p=4: direct |
+| FunctionEvalComplex | Prism | Gpu | f64 | 5– | cooperative | p=8: cooperative |
+| FunctionEvalComplex | Pyramid | Cpu | f32 | 1–2 | direct | p=1: direct |
+| FunctionEvalComplex | Pyramid | Cpu | f32 | 3– | loops | p=3: loops |
+| FunctionEvalComplex | Pyramid | Cpu | f64 | 1–2 | direct | p=1: direct |
+| FunctionEvalComplex | Pyramid | Cpu | f64 | 3– | loops | p=3: loops |
+| FunctionEvalComplex | Pyramid | Gpu | f32 | 1–3 | direct | p=1: direct, p=3: direct |
+| FunctionEvalComplex | Pyramid | Gpu | f32 | 4– | loops | open-ended tail (direct not allowed) |
+| FunctionEvalComplex | Pyramid | Gpu | f64 | 1–3 | direct | p=1: direct, p=3: direct |
+| FunctionEvalComplex | Pyramid | Gpu | f64 | 4– | loops | open-ended tail (direct not allowed) |
+| FunctionAccumulate | Interval | Cpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Interval | Cpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Interval | Gpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Interval | Gpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Triangle | Cpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Triangle | Cpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Triangle | Gpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Triangle | Gpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Quadrilateral | Cpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Quadrilateral | Cpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Quadrilateral | Gpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Quadrilateral | Gpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Tetrahedron | Cpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Tetrahedron | Cpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Tetrahedron | Gpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Tetrahedron | Gpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Hexahedron | Cpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Hexahedron | Cpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Hexahedron | Gpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Hexahedron | Gpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Prism | Cpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Prism | Cpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Prism | Gpu | f32 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Prism | Gpu | f64 | 1– | loops | p=1: loops, p=4: loops, p=8: loops |
+| FunctionAccumulate | Pyramid | Cpu | f32 | 1– | loops | p=1: loops, p=3: loops |
+| FunctionAccumulate | Pyramid | Cpu | f64 | 1– | loops | p=1: loops, p=3: loops |
+| FunctionAccumulate | Pyramid | Gpu | f32 | 1– | loops | p=1: loops, p=3: loops |
+| FunctionAccumulate | Pyramid | Gpu | f64 | 1– | loops | p=1: loops, p=3: loops |
+| Interpolate | Interval | Cpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Interval | Cpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Interval | Gpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Interval | Gpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Triangle | Cpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Triangle | Cpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Triangle | Gpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Triangle | Gpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Quadrilateral | Cpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Quadrilateral | Cpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Quadrilateral | Gpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Quadrilateral | Gpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Tetrahedron | Cpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Tetrahedron | Cpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Tetrahedron | Gpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Tetrahedron | Gpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Hexahedron | Cpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Hexahedron | Cpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Hexahedron | Gpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Hexahedron | Gpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Prism | Cpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Prism | Cpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Prism | Gpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Prism | Gpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Pyramid | Cpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Pyramid | Cpu | f64 | 1– | loops | default until M16 |
+| Interpolate | Pyramid | Gpu | f32 | 1– | loops | default until M16 |
+| Interpolate | Pyramid | Gpu | f64 | 1– | loops | default until M16 |
+
+### Choices at measured degrees
+
+Per entry, measured degree and platform of its class: the platform's best selectable strategy, the generic choice, its worst r across rule sizes, cost in ns per quadrature point (`10^6` on Cpu; `10^6 / 10^7` on Gpu), maximum first-use compile time in seconds, reason, and fallback cause. 13 waived choices (ADR-0065); 4 of 332 choices need the fallback; 0 take the default `loops`; 0 voted with missing class platforms.
+
+| class | family | cell | bytes | p | target backend | best | choice | r | ns/pt | first use s | reason | cause |
+| --- | --- | --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | --- | --- |
+| Cpu | FunctionGather | Interval | 4 | 1 | macmini cpu | loops | direct | 1.03 | 0.18 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 4 | 1 | locust cpu | loops | direct | 1.07 | 0.06 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.18 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 4 | 4 | macmini cpu | direct | direct | 1.00 | 0.22 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 4 | 4 | locust cpu | direct | direct | 1.00 | 0.05 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 4 | 4 | kathleen cpu | direct | direct | 1.00 | 0.14 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.20 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.12 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 0.18 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 8 | 1 | macmini cpu | loops | direct | 1.02 | 0.18 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 8 | 1 | locust cpu | direct | direct | 1.00 | 0.06 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 8 | 1 | kathleen cpu | loops | direct | 1.24 | 0.19 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 8 | 4 | macmini cpu | direct | direct | 1.00 | 0.22 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 8 | 4 | locust cpu | direct | direct | 1.00 | 0.12 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 8 | 4 | kathleen cpu | direct | direct | 1.00 | 0.15 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.13 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.12 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Interval | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 0.16 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 4 | 1 | macmini cpu | loops | direct | 1.05 | 0.19 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 4 | 1 | locust cpu | loops | direct | 1.03 | 0.12 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.18 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 4 | 4 | macmini cpu | loops | direct | 1.02 | 0.10 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 4 | 4 | locust cpu | loops | direct | 1.03 | 0.12 | 0.04 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 4 | 4 | kathleen cpu | direct | direct | 1.00 | 0.13 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.15 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.18 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 0.39 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 8 | 1 | macmini cpu | loops | direct | 1.02 | 0.19 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 8 | 1 | locust cpu | loops | direct | 1.02 | 0.05 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.13 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 8 | 4 | macmini cpu | direct | direct | 1.00 | 0.08 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 8 | 4 | locust cpu | loops | direct | 1.01 | 0.11 | 0.04 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 8 | 4 | kathleen cpu | direct | direct | 1.00 | 0.08 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.12 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.12 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Triangle | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 0.17 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 4 | 1 | macmini cpu | loops | direct | 1.01 | 0.22 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.05 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.12 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 4 | 4 | macmini cpu | direct | loops | 1.10 | 0.14 | 0.01 | loops 1.10x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.043; worst r 1.10) | – |
+| Cpu | FunctionGather | Quadrilateral | 4 | 4 | locust cpu | loops | loops | 1.00 | 0.10 | 0.01 | loops 1.10x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.043; worst r 1.10) | – |
+| Cpu | FunctionGather | Quadrilateral | 4 | 4 | kathleen cpu | direct | loops | 1.03 | 0.24 | 0.02 | loops 1.10x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.043; worst r 1.10) | – |
+| Cpu | FunctionGather | Quadrilateral | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.25 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.43 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 0.70 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.22 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 8 | 1 | locust cpu | direct | direct | 1.00 | 0.11 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.16 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 8 | 4 | macmini cpu | direct | direct | 1.00 | 0.18 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 8 | 4 | locust cpu | direct | direct | 1.00 | 0.05 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 8 | 4 | kathleen cpu | loops | direct | 1.09 | 0.11 | 0.08 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.21 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.18 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Quadrilateral | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 0.55 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.08 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 4 | 1 | locust cpu | loops | direct | 1.01 | 0.11 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.07 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 4 | 4 | macmini cpu | loops | direct | 1.08 | 0.15 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 4 | 4 | locust cpu | direct | direct | 1.00 | 0.11 | 0.07 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 4 | 4 | kathleen cpu | direct | direct | 1.00 | 0.26 | 0.10 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.15 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.17 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 0.46 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.08 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 8 | 1 | locust cpu | loops | direct | 1.01 | 0.11 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.09 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 8 | 4 | macmini cpu | direct | loops | 1.04 | 0.09 | 0.01 | loops 1.13x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.013; worst r 1.04) | – |
+| Cpu | FunctionGather | Tetrahedron | 8 | 4 | locust cpu | loops | loops | 1.00 | 0.06 | 0.01 | loops 1.13x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.013; worst r 1.04) | – |
+| Cpu | FunctionGather | Tetrahedron | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 0.13 | 0.02 | loops 1.13x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.013; worst r 1.04) | – |
+| Cpu | FunctionGather | Tetrahedron | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.17 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.18 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Tetrahedron | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 0.36 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Hexahedron | 4 | 1 | macmini cpu | direct | loops | 1.03 | 0.20 | 0.01 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 1.04x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.045; worst r 1.11) | – |
+| Cpu | FunctionGather | Hexahedron | 4 | 1 | locust cpu | loops | loops | 1.00 | 0.06 | 0.02 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 1.04x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.045; worst r 1.11) | – |
+| Cpu | FunctionGather | Hexahedron | 4 | 1 | kathleen cpu | direct | loops | 1.11 | 0.17 | 0.02 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 1.04x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.045; worst r 1.11) | – |
+| Cpu | FunctionGather | Hexahedron | 4 | 4 | macmini cpu | loops | loops | 1.00 | 0.36 | 0.01 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 1.10x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.022; worst r 1.07) | – |
+| Cpu | FunctionGather | Hexahedron | 4 | 4 | locust cpu | loops | loops | 1.00 | 0.36 | 0.01 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 1.10x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.022; worst r 1.07) | – |
+| Cpu | FunctionGather | Hexahedron | 4 | 4 | kathleen cpu | direct | loops | 1.07 | 0.99 | 0.02 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 1.10x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.022; worst r 1.07) | – |
+| Cpu | FunctionGather | Hexahedron | 4 | 8 | macmini cpu | loops | loops | 1.00 | 1.06 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Hexahedron | 4 | 8 | locust cpu | loops | loops | 1.00 | 1.02 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Hexahedron | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 2.06 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Hexahedron | 8 | 1 | macmini cpu | direct | loops | 1.07 | 0.22 | 0.01 | loops 1.25x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.023; worst r 1.07) | – |
+| Cpu | FunctionGather | Hexahedron | 8 | 1 | locust cpu | loops | loops | 1.00 | 0.07 | 0.01 | loops 1.25x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.023; worst r 1.07) | – |
+| Cpu | FunctionGather | Hexahedron | 8 | 1 | kathleen cpu | loops | loops | 1.00 | 0.15 | 0.02 | loops 1.25x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.023; worst r 1.07) | – |
+| Cpu | FunctionGather | Hexahedron | 8 | 4 | macmini cpu | loops | direct | 1.08 | 0.57 | 0.14 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Hexahedron | 8 | 4 | locust cpu | loops | direct | 1.17 | 0.25 | 0.30 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Hexahedron | 8 | 4 | kathleen cpu | loops | direct | 1.01 | 0.66 | 0.44 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Hexahedron | 8 | 8 | macmini cpu | loops | loops | 1.00 | 1.30 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Hexahedron | 8 | 8 | locust cpu | loops | loops | 1.00 | 1.17 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Hexahedron | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 2.64 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 4 | 1 | macmini cpu | loops | loops | 1.00 | 0.11 | 0.01 | loops 1.19x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.025; worst r 1.08) | – |
+| Cpu | FunctionGather | Prism | 4 | 1 | locust cpu | loops | loops | 1.00 | 0.05 | 0.02 | loops 1.19x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.025; worst r 1.08) | – |
+| Cpu | FunctionGather | Prism | 4 | 1 | kathleen cpu | direct | loops | 1.08 | 0.15 | 0.02 | loops 1.19x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.025; worst r 1.08) | – |
+| Cpu | FunctionGather | Prism | 4 | 4 | macmini cpu | direct | direct | 1.00 | 0.95 | 0.07 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 4 | 4 | locust cpu | loops | direct | 1.01 | 0.45 | 0.17 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 4 | 4 | kathleen cpu | loops | direct | 1.01 | 1.30 | 0.24 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.41 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.53 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 1.17 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.10 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 8 | 1 | locust cpu | loops | direct | 1.03 | 0.05 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.10 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 8 | 4 | macmini cpu | loops | direct | 1.04 | 0.65 | 0.07 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 8 | 4 | locust cpu | loops | direct | 1.02 | 0.25 | 0.16 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 8 | 4 | kathleen cpu | loops | direct | 1.08 | 0.69 | 0.23 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.78 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.63 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Prism | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 1.51 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 4 | 1 | macmini cpu | loops | direct | 1.13 | 0.11 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 4 | 1 | locust cpu | loops | direct | 1.12 | 0.05 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.11 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 4 | 3 | macmini cpu | direct | direct | 1.00 | 0.14 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 4 | 3 | locust cpu | loops | direct | 1.06 | 0.11 | 0.07 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 4 | 3 | kathleen cpu | direct | direct | 1.00 | 0.24 | 0.09 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.10 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 8 | 1 | locust cpu | loops | direct | 1.06 | 0.05 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 8 | 1 | kathleen cpu | loops | direct | 1.01 | 0.09 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 8 | 3 | macmini cpu | direct | direct | 1.00 | 0.08 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 8 | 3 | locust cpu | direct | direct | 1.00 | 0.06 | 0.06 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionGather | Pyramid | 8 | 3 | kathleen cpu | loops | direct | 1.17 | 0.15 | 0.09 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 4 | 2 | macmini cpu | direct | direct | 1.00 | 0.07 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 4 | 2 | locust cpu | direct | direct | 1.00 | 0.05 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 4 | 2 | kathleen cpu | direct | direct | 1.00 | 0.11 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 4 | 4 | macmini cpu | direct | direct | 1.00 | 0.94 | 0.06 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 4 | 4 | locust cpu | direct | direct | 1.00 | 1.09 | 0.11 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 4 | 4 | kathleen cpu | direct | direct | 1.00 | 2.51 | 0.15 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 4 | 8 | macmini cpu | loops | loops | 1.00 | 35.7 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 4 | 8 | locust cpu | loops | loops | 1.00 | 36.0 | 0.05 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 81.2 | 0.06 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 8 | 2 | macmini cpu | direct | direct | 1.00 | 0.08 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 8 | 2 | locust cpu | direct | direct | 1.00 | 0.05 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 8 | 2 | kathleen cpu | direct | direct | 1.00 | 0.09 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 8 | 4 | macmini cpu | direct | direct | 1.00 | 0.63 | 0.06 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 8 | 4 | locust cpu | direct | direct | 1.00 | 0.56 | 0.11 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 8 | 4 | kathleen cpu | loops | direct | 1.01 | 1.52 | 0.15 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 8 | 8 | macmini cpu | loops | loops | 1.00 | 20.2 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 8 | 8 | locust cpu | loops | loops | 1.00 | 12.9 | 0.05 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | DofTransform | Tetrahedron | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 40.3 | 0.06 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.22 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.11 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.22 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 4 | 4 | macmini cpu | direct | direct | 1.00 | 0.29 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 4 | 4 | locust cpu | direct | direct | 1.00 | 0.07 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 4 | 4 | kathleen cpu | direct | direct | 1.00 | 0.48 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.72 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.17 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 0.67 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.22 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 8 | 1 | locust cpu | loops | direct | 1.05 | 0.12 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.24 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 8 | 4 | macmini cpu | direct | direct | 1.00 | 0.31 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 8 | 4 | locust cpu | loops | direct | 1.00 | 0.11 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 8 | 4 | kathleen cpu | direct | direct | 1.00 | 0.43 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.69 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.12 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Interval | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 0.99 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.22 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.06 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.33 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 4 | 4 | macmini cpu | loops | loops | 1.00 | 1.01 | 0.01 | loops 1.21x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Triangle | 4 | 4 | locust cpu | loops | loops | 1.00 | 0.69 | 0.02 | loops 1.21x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Triangle | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 1.45 | 0.03 | loops 1.21x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Triangle | 4 | 8 | macmini cpu | loops | loops | 1.00 | 5.57 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 4 | 8 | locust cpu | loops | loops | 1.00 | 6.55 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 13.7 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.23 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 8 | 1 | locust cpu | loops | direct | 1.09 | 0.13 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.33 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 8 | 4 | macmini cpu | loops | loops | 1.00 | 1.16 | 0.01 | loops 1.22x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Triangle | 8 | 4 | locust cpu | loops | loops | 1.00 | 0.36 | 0.02 | loops 1.22x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Triangle | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 0.78 | 0.03 | loops 1.22x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Triangle | 8 | 8 | macmini cpu | loops | loops | 1.00 | 3.90 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 8 | 8 | locust cpu | loops | loops | 1.00 | 3.29 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Triangle | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 6.83 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.28 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.11 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.35 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 4 | 4 | macmini cpu | loops | loops | 1.00 | 1.55 | 0.01 | loops 1.43x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Quadrilateral | 4 | 4 | locust cpu | loops | loops | 1.00 | 1.09 | 0.02 | loops 1.43x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Quadrilateral | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 2.42 | 0.03 | loops 1.43x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Quadrilateral | 4 | 8 | macmini cpu | loops | loops | 1.00 | 12.3 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 4 | 8 | locust cpu | loops | loops | 1.00 | 12.8 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 27.0 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.28 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 8 | 1 | locust cpu | loops | direct | 1.08 | 0.12 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.41 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 8 | 4 | macmini cpu | loops | loops | 1.00 | 1.85 | 0.01 | loops 1.41x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Quadrilateral | 8 | 4 | locust cpu | loops | loops | 1.00 | 0.56 | 0.02 | loops 1.41x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Quadrilateral | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 1.35 | 0.03 | loops 1.41x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Quadrilateral | 8 | 8 | macmini cpu | loops | loops | 1.00 | 7.88 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 8 | 8 | locust cpu | loops | loops | 1.00 | 6.40 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Quadrilateral | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 13.4 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.25 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.10 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.25 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 4 | 4 | macmini cpu | loops | loops | 1.00 | 5.71 | 0.01 | loops 1.52x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Tetrahedron | 4 | 4 | locust cpu | loops | loops | 1.00 | 7.69 | 0.02 | loops 1.52x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Tetrahedron | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 14.8 | 0.03 | loops 1.52x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Tetrahedron | 4 | 8 | macmini cpu | loops | loops | 1.00 | 82.3 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 4 | 8 | locust cpu | loops | loops | 1.00 | 87.4 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 171 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.28 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 8 | 1 | locust cpu | direct | direct | 1.00 | 0.06 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.31 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 8 | 4 | macmini cpu | loops | loops | 1.00 | 3.44 | 0.01 | loops 1.51x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Tetrahedron | 8 | 4 | locust cpu | loops | loops | 1.00 | 3.85 | 0.02 | loops 1.51x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Tetrahedron | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 7.59 | 0.03 | loops 1.51x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Tetrahedron | 8 | 8 | macmini cpu | loops | loops | 1.00 | 82.5 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 8 | 8 | locust cpu | loops | loops | 1.00 | 91.1 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Tetrahedron | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 166 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.54 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.12 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 4 | 1 | kathleen cpu | loops | direct | 1.09 | 0.61 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 4 | 4 | macmini cpu | loops | loops | 1.00 | 30.6 | 0.01 | loops 1.58x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Hexahedron | 4 | 4 | locust cpu | loops | loops | 1.00 | 31.1 | 0.02 | loops 1.58x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Hexahedron | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 67.7 | 0.03 | loops 1.58x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Hexahedron | 4 | 8 | macmini cpu | loops | loops | 1.00 | 512 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 4 | 8 | locust cpu | loops | loops | 1.00 | 482 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 776 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.57 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 8 | 1 | locust cpu | direct | direct | 1.00 | 0.11 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 8 | 1 | kathleen cpu | loops | direct | 1.11 | 0.90 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 8 | 4 | macmini cpu | loops | loops | 1.00 | 16.8 | 0.01 | loops 1.59x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Hexahedron | 8 | 4 | locust cpu | loops | loops | 1.00 | 15.7 | 0.02 | loops 1.59x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Hexahedron | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 33.7 | 0.03 | loops 1.59x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Hexahedron | 8 | 8 | macmini cpu | loops | loops | 1.00 | 543 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 8 | 8 | locust cpu | loops | loops | 1.00 | 539 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Hexahedron | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 781 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.36 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.12 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 4 | 1 | kathleen cpu | loops | direct | 1.03 | 0.46 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 4 | 4 | macmini cpu | direct | direct | 1.00 | 56.8 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 4 | 4 | locust cpu | loops | direct | 1.14 | 51.7 | 0.07 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 4 | 4 | kathleen cpu | loops | direct | 1.16 | 122 | 0.10 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 4 | 8 | macmini cpu | loops | loops | 1.00 | 260 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 4 | 8 | locust cpu | loops | loops | 1.00 | 246 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 432 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.44 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 8 | 1 | locust cpu | loops | direct | 1.03 | 0.11 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.49 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 8 | 4 | macmini cpu | loops | loops | 1.00 | 30.5 | 0.01 | loops 1.11x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Prism | 8 | 4 | locust cpu | loops | loops | 1.00 | 23.2 | 0.02 | loops 1.11x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Prism | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 47.0 | 0.03 | loops 1.11x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Prism | 8 | 8 | macmini cpu | loops | loops | 1.00 | 281 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 8 | 8 | locust cpu | loops | loops | 1.00 | 282 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Prism | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 433 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Pyramid | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.29 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Pyramid | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.08 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Pyramid | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.35 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Pyramid | 4 | 3 | macmini cpu | loops | loops | 1.00 | 2.87 | 0.01 | loops 1.42x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Pyramid | 4 | 3 | locust cpu | loops | loops | 1.00 | 3.20 | 0.02 | loops 1.42x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Pyramid | 4 | 3 | kathleen cpu | loops | loops | 1.00 | 6.70 | 0.03 | loops 1.42x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Pyramid | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.38 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Pyramid | 8 | 1 | locust cpu | loops | direct | 1.16 | 0.13 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Pyramid | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.40 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEval | Pyramid | 8 | 3 | macmini cpu | loops | loops | 1.00 | 2.23 | 0.01 | loops 1.47x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Pyramid | 8 | 3 | locust cpu | loops | loops | 1.00 | 1.65 | 0.02 | loops 1.47x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEval | Pyramid | 8 | 3 | kathleen cpu | loops | loops | 1.00 | 3.36 | 0.03 | loops 1.47x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Interval | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.34 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 4 | 1 | locust cpu | loops | direct | 1.00 | 0.11 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.52 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 4 | 4 | macmini cpu | direct | direct | 1.00 | 0.60 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 4 | 4 | locust cpu | direct | direct | 1.00 | 0.12 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 4 | 4 | kathleen cpu | direct | direct | 1.00 | 0.79 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 4 | 8 | macmini cpu | loops | loops | 1.00 | 1.27 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.35 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 1.43 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.43 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 8 | 1 | locust cpu | loops | direct | 1.02 | 0.12 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.55 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 8 | 4 | macmini cpu | direct | direct | 1.00 | 0.62 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 8 | 4 | locust cpu | direct | direct | 1.00 | 0.11 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 8 | 4 | kathleen cpu | direct | direct | 1.00 | 0.79 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 8 | 8 | macmini cpu | loops | loops | 1.00 | 1.31 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.19 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Interval | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 1.28 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.38 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 1 | locust cpu | loops | direct | 1.03 | 0.12 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.62 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 4 | macmini cpu | loops | loops | 1.00 | 1.89 | 0.01 | loops 1.17x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 4 | locust cpu | loops | loops | 1.00 | 1.36 | 0.02 | loops 1.17x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 2.70 | 0.03 | loops 1.17x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 8 | macmini cpu | loops | loops | 1.00 | 11.3 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 8 | locust cpu | loops | loops | 1.00 | 13.3 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 25.4 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.46 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 1 | locust cpu | loops | direct | 1.04 | 0.11 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.71 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 4 | macmini cpu | loops | loops | 1.00 | 2.22 | 0.01 | loops 1.16x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 4 | locust cpu | loops | loops | 1.00 | 0.69 | 0.02 | loops 1.16x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 1.52 | 0.03 | loops 1.16x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 8 | macmini cpu | loops | loops | 1.00 | 6.94 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 8 | locust cpu | loops | loops | 1.00 | 6.67 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 12.8 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.48 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.10 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.68 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 4 | macmini cpu | loops | loops | 1.00 | 3.02 | 0.01 | loops 1.27x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 4 | locust cpu | loops | loops | 1.00 | 2.21 | 0.02 | loops 1.27x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 4.59 | 0.03 | loops 1.27x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 8 | macmini cpu | loops | loops | 1.00 | 23.6 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 8 | locust cpu | loops | loops | 1.00 | 25.9 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 53.3 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.52 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 1 | locust cpu | direct | direct | 1.00 | 0.10 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.71 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 4 | macmini cpu | loops | loops | 1.00 | 3.81 | 0.01 | loops 1.24x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 4 | locust cpu | loops | loops | 1.00 | 1.13 | 0.02 | loops 1.24x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 2.63 | 0.03 | loops 1.24x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 8 | macmini cpu | loops | loops | 1.00 | 15.5 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 8 | locust cpu | loops | loops | 1.00 | 13.0 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 27.3 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.50 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.13 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.53 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 4 | macmini cpu | loops | loops | 1.00 | 12.1 | 0.01 | loops 1.23x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 4 | locust cpu | loops | loops | 1.00 | 15.9 | 0.02 | loops 1.23x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 29.8 | 0.03 | loops 1.23x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 8 | macmini cpu | loops | loops | 1.00 | 167 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 8 | locust cpu | loops | loops | 1.00 | 176 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 344 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.49 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 1 | locust cpu | direct | direct | 1.00 | 0.09 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.75 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 4 | macmini cpu | loops | loops | 1.00 | 6.85 | 0.01 | loops 1.29x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 4 | locust cpu | loops | loops | 1.00 | 7.83 | 0.02 | loops 1.29x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 16.1 | 0.03 | loops 1.29x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 8 | macmini cpu | loops | loops | 1.00 | 167 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 8 | locust cpu | loops | loops | 1.00 | 182 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 358 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.87 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.17 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 1.09 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 4 | macmini cpu | loops | loops | 1.00 | 63.3 | 0.01 | loops 1.28x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 4 | locust cpu | loops | loops | 1.00 | 65.4 | 0.02 | loops 1.28x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 139 | 0.03 | loops 1.28x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 8 | macmini cpu | loops | loops | 1.00 | 1088 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 8 | locust cpu | loops | loops | 1.00 | 1022 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 1579 | 0.00 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.91 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 1 | locust cpu | direct | direct | 1.00 | 0.18 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 1.33 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 4 | macmini cpu | loops | loops | 1.00 | 54.3 | 0.01 | loops 1.24x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 4 | locust cpu | loops | loops | 1.00 | 39.3 | 0.02 | loops 1.24x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 70.0 | 0.03 | loops 1.24x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 8 | macmini cpu | loops | loops | 1.00 | 1077 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 8 | locust cpu | loops | loops | 1.00 | 1109 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 1558 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.70 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.14 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 4 | 1 | kathleen cpu | loops | direct | 1.01 | 0.94 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 4 | 4 | macmini cpu | loops | direct | 1.03 | 129 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 4 | 4 | locust cpu | loops | direct | 1.06 | 97.0 | 0.06 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 4 | 4 | kathleen cpu | loops | direct | 1.07 | 222 | 0.10 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 4 | 8 | macmini cpu | loops | loops | 1.00 | 554 | 0.00 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 4 | 8 | locust cpu | loops | loops | 1.00 | 534 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 880 | 0.06 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.85 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 8 | 1 | locust cpu | direct | direct | 1.00 | 0.12 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 1.02 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 8 | 4 | macmini cpu | loops | direct | 1.14 | 69.0 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 8 | 4 | locust cpu | loops | direct | 1.07 | 49.1 | 0.06 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 8 | 4 | kathleen cpu | loops | direct | 1.07 | 127 | 0.12 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 8 | 8 | macmini cpu | loops | loops | 1.00 | 561 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 8 | 8 | locust cpu | loops | loops | 1.00 | 600 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Prism | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 881 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 1 | macmini cpu | direct | direct | 1.00 | 0.65 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 1 | locust cpu | direct | direct | 1.00 | 0.18 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 1 | kathleen cpu | direct | direct | 1.00 | 0.67 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 3 | macmini cpu | loops | loops | 1.00 | 5.88 | 0.01 | loops 1.34x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 3 | locust cpu | loops | loops | 1.00 | 6.52 | 0.02 | loops 1.34x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 3 | kathleen cpu | loops | loops | 1.00 | 13.1 | 0.03 | loops 1.34x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 1 | macmini cpu | direct | direct | 1.00 | 0.64 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 1 | locust cpu | direct | direct | 1.00 | 0.09 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 1 | kathleen cpu | direct | direct | 1.00 | 0.90 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 3 | macmini cpu | loops | loops | 1.00 | 4.39 | 0.01 | loops 1.35x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 3 | locust cpu | loops | loops | 1.00 | 3.29 | 0.02 | loops 1.35x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 3 | kathleen cpu | loops | loops | 1.00 | 6.46 | 0.03 | loops 1.35x over direct at 10^6 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Cpu | FunctionAccumulate | Interval | 4 | 1 | macmini cpu | loops | loops | 1.00 | 0.27 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 4 | 1 | locust cpu | loops | loops | 1.00 | 0.17 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 4 | 1 | kathleen cpu | loops | loops | 1.00 | 0.28 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 4 | 4 | macmini cpu | loops | loops | 1.00 | 0.32 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 4 | 4 | locust cpu | loops | loops | 1.00 | 0.17 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 0.33 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.35 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.15 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 0.34 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 8 | 1 | macmini cpu | loops | loops | 1.00 | 0.27 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 8 | 1 | locust cpu | loops | loops | 1.00 | 0.16 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 8 | 1 | kathleen cpu | loops | loops | 1.00 | 0.31 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 8 | 4 | macmini cpu | loops | loops | 1.00 | 0.30 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 8 | 4 | locust cpu | loops | loops | 1.00 | 0.15 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 0.34 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.38 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.16 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Interval | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 0.35 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 4 | 1 | macmini cpu | loops | loops | 1.00 | 0.18 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 4 | 1 | locust cpu | loops | loops | 1.00 | 0.12 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 4 | 1 | kathleen cpu | loops | loops | 1.00 | 0.19 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 4 | 4 | macmini cpu | loops | loops | 1.00 | 0.18 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 4 | 4 | locust cpu | loops | loops | 1.00 | 0.14 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 0.22 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.19 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.06 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 0.21 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 8 | 1 | macmini cpu | loops | loops | 1.00 | 0.18 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 8 | 1 | locust cpu | loops | loops | 1.00 | 0.06 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 8 | 1 | kathleen cpu | loops | loops | 1.00 | 0.20 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 8 | 4 | macmini cpu | loops | loops | 1.00 | 0.17 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 8 | 4 | locust cpu | loops | loops | 1.00 | 0.12 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 0.21 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.18 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.15 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Triangle | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 0.21 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 1 | macmini cpu | loops | loops | 1.00 | 0.25 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 1 | locust cpu | loops | loops | 1.00 | 0.15 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 1 | kathleen cpu | loops | loops | 1.00 | 0.26 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 4 | macmini cpu | loops | loops | 1.00 | 0.35 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 4 | locust cpu | loops | loops | 1.00 | 0.16 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 0.39 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.37 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.21 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 0.36 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 1 | macmini cpu | loops | loops | 1.00 | 0.24 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 1 | locust cpu | loops | loops | 1.00 | 0.15 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 1 | kathleen cpu | loops | loops | 1.00 | 0.26 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 4 | macmini cpu | loops | loops | 1.00 | 0.38 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 4 | locust cpu | loops | loops | 1.00 | 0.16 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 0.31 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.35 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.20 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 0.36 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 1 | macmini cpu | loops | loops | 1.00 | 0.17 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 1 | locust cpu | loops | loops | 1.00 | 0.15 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 1 | kathleen cpu | loops | loops | 1.00 | 0.26 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 4 | macmini cpu | loops | loops | 1.00 | 0.10 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 4 | locust cpu | loops | loops | 1.00 | 0.07 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 0.18 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.09 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.11 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 0.12 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 1 | macmini cpu | loops | loops | 1.00 | 0.11 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 1 | locust cpu | loops | loops | 1.00 | 0.10 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 1 | kathleen cpu | loops | loops | 1.00 | 0.16 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 4 | macmini cpu | loops | loops | 1.00 | 0.10 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 4 | locust cpu | loops | loops | 1.00 | 0.10 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 0.16 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.08 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.04 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 0.10 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 1 | macmini cpu | loops | loops | 1.00 | 0.24 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 1 | locust cpu | loops | loops | 1.00 | 0.06 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 1 | kathleen cpu | loops | loops | 1.00 | 0.25 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 4 | macmini cpu | loops | loops | 1.00 | 0.31 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 4 | locust cpu | loops | loops | 1.00 | 0.19 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 0.38 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.36 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.23 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 0.34 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 1 | macmini cpu | loops | loops | 1.00 | 0.24 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 1 | locust cpu | loops | loops | 1.00 | 0.15 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 1 | kathleen cpu | loops | loops | 1.00 | 0.27 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 4 | macmini cpu | loops | loops | 1.00 | 0.29 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 4 | locust cpu | loops | loops | 1.00 | 0.21 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 0.32 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.43 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.15 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 0.36 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 4 | 1 | macmini cpu | loops | loops | 1.00 | 0.19 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 4 | 1 | locust cpu | loops | loops | 1.00 | 0.11 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 4 | 1 | kathleen cpu | loops | loops | 1.00 | 0.19 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 4 | 4 | macmini cpu | loops | loops | 1.00 | 0.21 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 4 | 4 | locust cpu | loops | loops | 1.00 | 0.15 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 4 | 4 | kathleen cpu | loops | loops | 1.00 | 0.25 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 4 | 8 | macmini cpu | loops | loops | 1.00 | 0.20 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 4 | 8 | locust cpu | loops | loops | 1.00 | 0.17 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 4 | 8 | kathleen cpu | loops | loops | 1.00 | 0.21 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 8 | 1 | macmini cpu | loops | loops | 1.00 | 0.17 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 8 | 1 | locust cpu | loops | loops | 1.00 | 0.14 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 8 | 1 | kathleen cpu | loops | loops | 1.00 | 0.19 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 8 | 4 | macmini cpu | loops | loops | 1.00 | 0.29 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 8 | 4 | locust cpu | loops | loops | 1.00 | 0.05 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 8 | 4 | kathleen cpu | loops | loops | 1.00 | 0.22 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 8 | 8 | macmini cpu | loops | loops | 1.00 | 0.19 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 8 | 8 | locust cpu | loops | loops | 1.00 | 0.18 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Prism | 8 | 8 | kathleen cpu | loops | loops | 1.00 | 0.20 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 1 | macmini cpu | loops | loops | 1.00 | 0.14 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 1 | locust cpu | loops | loops | 1.00 | 0.09 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 1 | kathleen cpu | loops | loops | 1.00 | 0.21 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 3 | macmini cpu | loops | loops | 1.00 | 0.16 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 3 | locust cpu | loops | loops | 1.00 | 0.17 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 3 | kathleen cpu | loops | loops | 1.00 | 0.22 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 1 | macmini cpu | loops | loops | 1.00 | 0.14 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 1 | locust cpu | loops | loops | 1.00 | 0.10 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 1 | kathleen cpu | loops | loops | 1.00 | 0.20 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 3 | macmini cpu | loops | loops | 1.00 | 0.14 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 3 | locust cpu | loops | loops | 1.00 | 0.06 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 3 | kathleen cpu | loops | loops | 1.00 | 0.18 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 | – |
+| Gpu | FunctionGather | Interval | 4 | 1 | macmini metal | loops | direct | 1.05 | 0.21 / 0.08 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Interval | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Interval | 4 | 4 | macmini metal | direct | direct | 1.00 | 0.20 / 0.09 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Interval | 4 | 4 | locust cuda | loops | direct | 1.05 | 0.02 / 0.01 | 0.07 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Interval | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.22 / 0.09 | 0.00 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Interval | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Interval | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.04 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Interval | 8 | 4 | locust cuda | loops | direct | 1.02 | 0.02 / 0.01 | 0.08 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Interval | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Triangle | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.19 / 0.06 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Triangle | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.00 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Triangle | 4 | 4 | macmini metal | direct | direct | 1.00 | 0.19 / 0.06 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Triangle | 4 | 4 | locust cuda | loops | direct | 1.14 | 0.02 / 0.01 | 0.19 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Triangle | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.21 / 0.07 | 0.00 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Triangle | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.04 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Triangle | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.06 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Triangle | 8 | 4 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.22 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Triangle | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.04 / 0.01 | 0.05 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Quadrilateral | 4 | 1 | macmini metal | loops | direct | 1.01 | 0.19 / 0.08 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Quadrilateral | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.06 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Quadrilateral | 4 | 4 | macmini metal | direct | loops | 1.02 | 0.22 / 0.10 | 0.01 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 0.99x / 1.14x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.006; worst r 1.02) | – |
+| Gpu | FunctionGather | Quadrilateral | 4 | 4 | locust cuda | loops | loops | 1.00 | 0.03 / 0.01 | 0.03 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 0.99x / 1.14x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.006; worst r 1.02) | – |
+| Gpu | FunctionGather | Quadrilateral | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.21 / 0.13 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Quadrilateral | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.05 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Quadrilateral | 8 | 1 | locust cuda | loops | direct | 1.03 | 0.02 / 0.01 | 0.06 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Quadrilateral | 8 | 4 | locust cuda | loops | loops | 1.00 | 0.03 / 0.01 | 0.03 | loops 1.19x / 1.18x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionGather | Quadrilateral | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.06 / 0.01 | 0.05 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Tetrahedron | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.18 / 0.05 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Tetrahedron | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.00 | 0.06 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Tetrahedron | 4 | 4 | macmini metal | direct | loops | 1.01 | 0.20 / 0.04 | 0.01 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 0.99x / 1.34x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.008; worst r 1.02) | – |
+| Gpu | FunctionGather | Tetrahedron | 4 | 4 | locust cuda | loops | loops | 1.02 | 0.03 / 0.00 | 0.03 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 0.99x / 1.34x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.008; worst r 1.02) | – |
+| Gpu | FunctionGather | Tetrahedron | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.22 / 0.04 | 0.00 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Tetrahedron | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.08 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Tetrahedron | 8 | 1 | locust cuda | loops | direct | 1.02 | 0.02 / 0.00 | 0.06 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Tetrahedron | 8 | 4 | locust cuda | loops | loops | 1.15 | 0.04 / 0.00 | 0.03 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 0.87x / 1.46x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.071; worst r 1.15) | – |
+| Gpu | FunctionGather | Tetrahedron | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.10 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Hexahedron | 4 | 1 | macmini metal | direct | direct | 1.05 | 0.21 / 0.08 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Hexahedron | 4 | 1 | locust cuda | loops | direct | 1.07 | 0.02 / 0.01 | 0.11 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Hexahedron | 4 | 4 | macmini metal | direct | loops | 1.01 | 0.21 / 0.12 | 0.01 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 1.04x / 1.42x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.003; worst r 1.01) | – |
+| Gpu | FunctionGather | Hexahedron | 4 | 4 | locust cuda | loops | loops | 1.00 | 0.07 / 0.01 | 0.04 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 1.04x / 1.42x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.003; worst r 1.01) | – |
+| Gpu | FunctionGather | Hexahedron | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.43 / 0.15 | 0.00 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Hexahedron | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.32 / 0.06 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Hexahedron | 8 | 1 | locust cuda | loops | direct | 1.08 | 0.02 / 0.01 | 0.12 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Hexahedron | 8 | 4 | locust cuda | loops | loops | 1.00 | 0.07 / 0.01 | 0.03 | loops 1.23x / 1.28x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionGather | Hexahedron | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.33 / 0.06 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Prism | 4 | 1 | macmini metal | direct | direct | 1.01 | 0.18 / 0.06 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Prism | 4 | 1 | locust cuda | direct | direct | 1.01 | 0.02 / 0.00 | 0.08 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Prism | 4 | 4 | macmini metal | direct | loops | 1.01 | 0.20 / 0.07 | 0.01 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 1.01x / 1.46x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.002; worst r 1.01) | – |
+| Gpu | FunctionGather | Prism | 4 | 4 | locust cuda | loops | loops | 1.00 | 0.05 / 0.01 | 0.03 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 1.01x / 1.46x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.002; worst r 1.01) | – |
+| Gpu | FunctionGather | Prism | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.25 / 0.08 | 0.00 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Prism | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.17 / 0.03 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Prism | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.10 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Prism | 8 | 4 | locust cuda | loops | loops | 1.00 | 0.05 / 0.01 | 0.03 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 1.02x / 1.94x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionGather | Prism | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.18 / 0.03 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Pyramid | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.18 / 0.05 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Pyramid | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.00 | 0.07 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Pyramid | 4 | 3 | macmini metal | direct | loops | 1.12 | 0.20 / 0.05 | 0.00 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 0.94x / 1.18x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.033; worst r 1.12) | – |
+| Gpu | FunctionGather | Pyramid | 4 | 3 | locust cuda | loops | loops | 1.01 | 0.03 / 0.00 | 0.03 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 0.94x / 1.18x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.033; worst r 1.12) | – |
+| Gpu | FunctionGather | Pyramid | 8 | 1 | locust cuda | loops | direct | 1.02 | 0.02 / 0.00 | 0.08 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionGather | Pyramid | 8 | 3 | locust cuda | loops | loops | 1.02 | 0.03 / 0.00 | 0.03 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): loops 0.98x / 1.71x over direct at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.010; worst r 1.02) | – |
+| Gpu | DofTransform | Tetrahedron | 4 | 2 | macmini metal | direct | direct | 1.00 | 0.32 / 0.04 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | DofTransform | Tetrahedron | 4 | 2 | locust cuda | direct | direct | 1.00 | 0.02 / 0.00 | 0.06 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | DofTransform | Tetrahedron | 4 | 4 | macmini metal | direct | direct | 1.00 | 0.34 / 0.06 | 0.07 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | DofTransform | Tetrahedron | 4 | 4 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.24 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | DofTransform | Tetrahedron | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.88 / 0.15 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | DofTransform | Tetrahedron | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.66 / 0.07 | 0.14 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | DofTransform | Tetrahedron | 8 | 2 | locust cuda | direct | direct | 1.00 | 0.02 / 0.00 | 0.08 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | DofTransform | Tetrahedron | 8 | 4 | locust cuda | shared | direct | 1.19 | 0.06 / 0.01 | 0.30 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | DofTransform | Tetrahedron | 8 | 8 | locust cuda | shared | shared | 1.00 | 0.92 / 0.09 | 0.14 | shared 1.15x / 1.19x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEval | Interval | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.20 / 0.07 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Interval | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Interval | 4 | 4 | macmini metal | direct | direct | 1.00 | 0.20 / 0.07 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Interval | 4 | 4 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Interval | 4 | 8 | macmini metal | loops | loops | 1.01 | 0.22 / 0.08 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Interval | 4 | 8 | locust cuda | shared | loops | 1.07 | 0.03 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Interval | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Interval | 8 | 4 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Interval | 8 | 8 | locust cuda | shared | loops | 1.06 | 0.03 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Triangle | 4 | 1 | macmini metal | loops | direct | 1.06 | 0.22 / 0.07 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Triangle | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.00 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Triangle | 4 | 4 | macmini metal | direct | direct | 1.00 | 0.23 / 0.07 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Triangle | 4 | 4 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Triangle | 4 | 8 | macmini metal | shared | shared | 1.06 | 0.48 / 0.51 | 0.01 | shared 1.10x / 1.18x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.015; worst r 1.06) | – |
+| Gpu | FunctionEval | Triangle | 4 | 8 | locust cuda | shared | shared | 1.00 | 0.13 / 0.02 | 0.03 | shared 1.10x / 1.18x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.015; worst r 1.06) | – |
+| Gpu | FunctionEval | Triangle | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Triangle | 8 | 4 | locust cuda | direct | direct | 1.00 | 0.05 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Triangle | 8 | 8 | locust cuda | shared | loops | 1.15 | 0.27 / 0.05 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Quadrilateral | 4 | 1 | macmini metal | direct | direct | 1.01 | 0.20 / 0.07 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Quadrilateral | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Quadrilateral | 4 | 4 | macmini metal | direct | direct | 1.00 | 0.24 / 0.08 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Quadrilateral | 4 | 4 | locust cuda | direct | direct | 1.01 | 0.04 / 0.01 | 0.04 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Quadrilateral | 4 | 8 | macmini metal | shared | shared | 1.12 | 1.30 / 1.07 | 0.01 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): shared 0.87x / 1.36x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.073; worst r 1.18) | – |
+| Gpu | FunctionEval | Quadrilateral | 4 | 8 | locust cuda | shared | shared | 1.18 | 0.32 / 0.04 | 0.05 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): shared 0.87x / 1.36x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.073; worst r 1.18) | – |
+| Gpu | FunctionEval | Quadrilateral | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Quadrilateral | 8 | 4 | locust cuda | direct | direct | 1.00 | 0.05 / 0.02 | 0.04 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Quadrilateral | 8 | 8 | locust cuda | shared | shared | 1.00 | 0.46 / 0.21 | 0.03 | shared 1.21x / 1.18x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEval | Tetrahedron | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.21 / 0.06 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Tetrahedron | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.00 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Tetrahedron | 4 | 4 | macmini metal | direct | direct | 1.00 | 0.30 / 0.10 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Tetrahedron | 4 | 4 | locust cuda | direct | direct | 1.00 | 0.10 / 0.02 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Tetrahedron | 4 | 8 | macmini metal | cooperative | cooperative | 1.12 | 3.21 / 2.57 | 0.02 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): cooperative 3.57x / 0.89x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.058; worst r 1.12) | – |
+| Gpu | FunctionEval | Tetrahedron | 4 | 8 | locust cuda | cooperative | cooperative | 1.12 | 1.11 / 0.83 | 0.05 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): cooperative 3.57x / 0.89x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.058; worst r 1.12) | – |
+| Gpu | FunctionEval | Tetrahedron | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Tetrahedron | 8 | 4 | locust cuda | direct | direct | 1.00 | 0.13 / 0.03 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Tetrahedron | 8 | 8 | locust cuda | cooperative | cooperative | 1.00 | 1.54 / 0.89 | 0.03 | cooperative 10.29x / 1.77x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEval | Hexahedron | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.21 / 0.07 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Hexahedron | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Hexahedron | 4 | 4 | macmini metal | cooperative | direct | 1.48 | 2.22 / 3.07 | 0.08 | worst case r = 1.48: no admitted strategy within 1.25 on every platform and size; the smallest worst case | largest r 1.48 on macmini metal (its best: cooperative); the platforms' bests conflict (macmini metal best cooperative; locust cuda best direct), and no candidate is within 1.25 on all of them |
+| Gpu | FunctionEval | Hexahedron | 4 | 4 | locust cuda | direct | direct | 1.00 | 0.32 / 0.09 | 0.24 | worst case r = 1.48: no admitted strategy within 1.25 on every platform and size; the smallest worst case | largest r 1.48 on macmini metal (its best: cooperative); the platforms' bests conflict (macmini metal best cooperative; locust cuda best direct), and no candidate is within 1.25 on all of them |
+| Gpu | FunctionEval | Hexahedron | 4 | 8 | macmini metal | cooperative | cooperative | 1.00 | 9.96 / 10.7 | 0.02 | cooperative 7.89x / 1.58x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEval | Hexahedron | 4 | 8 | locust cuda | cooperative | cooperative | 1.00 | 5.01 / 3.31 | 0.04 | cooperative 7.89x / 1.58x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEval | Hexahedron | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Hexahedron | 8 | 4 | locust cuda | direct | direct | 1.06 | 0.79 / 0.24 | 0.24 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Hexahedron | 8 | 8 | locust cuda | cooperative | cooperative | 1.00 | 5.22 / 3.38 | 0.04 | cooperative 13.15x / 4.55x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEval | Prism | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.22 / 0.07 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Prism | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Prism | 4 | 4 | macmini metal | loops | direct | 1.20 | 0.76 / 1.37 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Prism | 4 | 4 | locust cuda | direct | direct | 1.11 | 0.38 / 0.08 | 0.12 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Prism | 4 | 8 | macmini metal | cooperative | cooperative | 1.00 | 6.33 / 5.31 | 0.01 | cooperative 6.46x / 1.68x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEval | Prism | 4 | 8 | locust cuda | cooperative | cooperative | 1.00 | 2.75 / 1.79 | 0.03 | cooperative 6.46x / 1.68x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEval | Prism | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Prism | 8 | 4 | locust cuda | direct | direct | 1.00 | 0.23 / 0.11 | 0.12 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Prism | 8 | 8 | locust cuda | cooperative | cooperative | 1.00 | 2.92 / 1.99 | 0.03 | cooperative 11.88x / 2.12x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEval | Pyramid | 4 | 1 | macmini metal | direct | direct | 1.01 | 0.20 / 0.06 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Pyramid | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Pyramid | 4 | 3 | macmini metal | direct | direct | 1.00 | 0.25 / 0.09 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Pyramid | 4 | 3 | locust cuda | direct | direct | 1.02 | 0.05 / 0.02 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Pyramid | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.02 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEval | Pyramid | 8 | 3 | locust cuda | direct | direct | 1.00 | 0.06 / 0.02 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Interval | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.25 / 0.12 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Interval | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Interval | 4 | 4 | macmini metal | direct | direct | 1.00 | 0.24 / 0.13 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Interval | 4 | 4 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Interval | 4 | 8 | macmini metal | loops | loops | 1.04 | 0.30 / 0.14 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Interval | 4 | 8 | locust cuda | shared | loops | 1.14 | 0.04 / 0.01 | 0.05 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Interval | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Interval | 8 | 4 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Interval | 8 | 8 | locust cuda | shared | loops | 1.14 | 0.04 / 0.02 | 0.05 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.23 / 0.11 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 4 | macmini metal | direct | direct | 1.00 | 0.25 / 0.12 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 4 | locust cuda | direct | direct | 1.00 | 0.05 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 8 | macmini metal | shared | shared | 1.00 | 1.29 / 1.30 | 0.01 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): shared 1.00x / 1.28x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 8 | locust cuda | shared | shared | 1.00 | 0.33 / 0.05 | 0.05 | no admitted strategy within 1.25, so the bound and the choice apply to all selectable strategies (ADR-0065): shared 1.00x / 1.28x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Triangle | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Triangle | 8 | 4 | locust cuda | direct | direct | 1.00 | 0.04 / 0.02 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Triangle | 8 | 8 | locust cuda | shared | shared | 1.00 | 0.53 / 0.22 | 0.03 | shared 1.15x / 1.29x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 1 | macmini metal | direct | direct | 1.01 | 0.25 / 0.13 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 4 | macmini metal | direct | direct | 1.00 | 0.33 / 0.14 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 4 | locust cuda | direct | direct | 1.00 | 0.05 / 0.02 | 0.04 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 8 | macmini metal | shared | loops | 1.41 | 2.22 / 3.96 | 0.01 | worst case r = 1.41: no admitted strategy within 1.25 on every platform and size; the smallest worst case | largest r 1.41 on macmini metal (its best: shared); every platform's best is shared, but no candidate is within 1.25 for every type and size |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 8 | locust cuda | shared | loops | 1.34 | 0.65 / 0.30 | 0.04 | worst case r = 1.41: no admitted strategy within 1.25 on every platform and size; the smallest worst case | largest r 1.41 on macmini metal (its best: shared); every platform's best is shared, but no candidate is within 1.25 for every type and size |
+| Gpu | FunctionEvalComplex | Quadrilateral | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Quadrilateral | 8 | 4 | locust cuda | direct | direct | 1.00 | 0.06 / 0.03 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Quadrilateral | 8 | 8 | locust cuda | shared | shared | 1.00 | 0.91 / 0.43 | 0.03 | shared 1.97x / 1.22x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.21 / 0.10 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 4 | macmini metal | direct | direct | 1.00 | 0.40 / 0.20 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 4 | locust cuda | direct | direct | 1.00 | 0.15 / 0.03 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 8 | macmini metal | cooperative | cooperative | 1.00 | 6.08 / 5.43 | 0.02 | cooperative 4.82x / 1.42x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 8 | locust cuda | cooperative | cooperative | 1.00 | 2.89 / 1.64 | 0.04 | cooperative 4.82x / 1.42x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Tetrahedron | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Tetrahedron | 8 | 4 | locust cuda | direct | direct | 1.00 | 0.19 / 0.05 | 0.07 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Tetrahedron | 8 | 8 | locust cuda | cooperative | cooperative | 1.00 | 3.09 / 1.80 | 0.05 | cooperative 11.16x / 1.90x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.24 / 0.13 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 4 | macmini metal | cooperative | direct | 1.63 | 4.29 / 6.86 | 0.08 | worst case r = 1.63: no admitted strategy within 1.25 on every platform and size; the smallest worst case | largest r 1.63 on macmini metal (its best: cooperative); the platforms' bests conflict (macmini metal best cooperative; locust cuda best direct), and no candidate is within 1.25 on all of them |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 4 | locust cuda | direct | direct | 1.00 | 0.53 / 0.16 | 0.24 | worst case r = 1.63: no admitted strategy within 1.25 on every platform and size; the smallest worst case | largest r 1.63 on macmini metal (its best: cooperative); the platforms' bests conflict (macmini metal best cooperative; locust cuda best direct), and no candidate is within 1.25 on all of them |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 8 | macmini metal | cooperative | cooperative | 1.00 | 23.0 / 26.0 | 0.02 | cooperative 7.25x / 2.15x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 8 | locust cuda | cooperative | cooperative | 1.00 | 10.2 / 6.55 | 0.04 | cooperative 7.25x / 2.15x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Hexahedron | 8 | 1 | locust cuda | direct | direct | 1.02 | 0.04 / 0.01 | 0.03 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Hexahedron | 8 | 4 | locust cuda | direct | direct | 1.21 | 1.87 / 1.10 | 0.24 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Hexahedron | 8 | 8 | locust cuda | cooperative | cooperative | 1.00 | 10.4 / 6.76 | 0.03 | cooperative 14.04x / 4.87x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Prism | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.23 / 0.11 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Prism | 4 | 1 | locust cuda | direct | direct | 1.15 | 0.04 / 0.01 | 0.04 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Prism | 4 | 4 | macmini metal | direct | direct | 1.00 | 2.33 / 2.98 | 0.05 | worst case r = 1.54: no admitted strategy within 1.25 on every platform and size; the smallest worst case | largest r 1.54 on locust cuda (its best: loops); the platforms' bests conflict (macmini metal best direct; locust cuda best loops), and no candidate is within 1.25 on all of them |
+| Gpu | FunctionEvalComplex | Prism | 4 | 4 | locust cuda | loops | direct | 1.54 | 1.37 / 0.24 | 0.12 | worst case r = 1.54: no admitted strategy within 1.25 on every platform and size; the smallest worst case | largest r 1.54 on locust cuda (its best: loops); the platforms' bests conflict (macmini metal best direct; locust cuda best loops), and no candidate is within 1.25 on all of them |
+| Gpu | FunctionEvalComplex | Prism | 4 | 8 | macmini metal | cooperative | cooperative | 1.00 | 13.4 / 12.4 | 0.01 | cooperative 6.51x / 1.65x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Prism | 4 | 8 | locust cuda | cooperative | cooperative | 1.00 | 5.41 / 3.55 | 0.03 | cooperative 6.51x / 1.65x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Prism | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.04 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Prism | 8 | 4 | locust cuda | direct | direct | 1.00 | 0.34 / 0.11 | 0.13 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Prism | 8 | 8 | locust cuda | cooperative | cooperative | 1.00 | 5.62 / 3.97 | 0.05 | cooperative 13.11x / 4.63x over loops at 10^6 / 10^7 (geometric mean over the platforms); the simplest within 3% of the smallest geometric mean of r (1.000; worst r 1.00) | – |
+| Gpu | FunctionEvalComplex | Pyramid | 4 | 1 | macmini metal | direct | direct | 1.00 | 0.22 / 0.11 | 0.01 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Pyramid | 4 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Pyramid | 4 | 3 | macmini metal | direct | direct | 1.00 | 0.35 / 0.15 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Pyramid | 4 | 3 | locust cuda | direct | direct | 1.00 | 0.08 / 0.02 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Pyramid | 8 | 1 | locust cuda | direct | direct | 1.00 | 0.03 / 0.01 | 0.02 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionEvalComplex | Pyramid | 8 | 3 | locust cuda | direct | direct | 1.00 | 0.10 / 0.04 | 0.05 | direct: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Interval | 4 | 1 | macmini metal | loops | loops | 1.00 | 0.39 / 0.14 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Interval | 4 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Interval | 4 | 4 | macmini metal | loops | loops | 1.00 | 0.40 / 0.18 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Interval | 4 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Interval | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.40 / 0.19 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Interval | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Interval | 8 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Interval | 8 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Interval | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Triangle | 4 | 1 | macmini metal | loops | loops | 1.00 | 0.35 / 0.09 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Triangle | 4 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.00 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Triangle | 4 | 4 | macmini metal | loops | loops | 1.00 | 0.35 / 0.10 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Triangle | 4 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Triangle | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.34 / 0.10 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Triangle | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Triangle | 8 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Triangle | 8 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Triangle | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 1 | macmini metal | loops | loops | 1.00 | 0.37 / 0.13 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 4 | macmini metal | loops | loops | 1.00 | 0.39 / 0.16 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.40 / 0.19 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.03 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Quadrilateral | 8 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Quadrilateral | 8 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Quadrilateral | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 1 | macmini metal | loops | loops | 1.00 | 0.34 / 0.08 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 4 | macmini metal | loops | loops | 1.00 | 0.33 / 0.05 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.00 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.35 / 0.05 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.02 / 0.00 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Tetrahedron | 8 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Tetrahedron | 8 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.00 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Tetrahedron | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.02 / 0.00 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 1 | macmini metal | loops | loops | 1.00 | 0.38 / 0.11 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 4 | macmini metal | loops | loops | 1.00 | 0.40 / 0.15 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.41 / 0.18 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.03 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Hexahedron | 8 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Hexahedron | 8 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Hexahedron | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.03 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Prism | 4 | 1 | macmini metal | loops | loops | 1.00 | 0.35 / 0.09 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Prism | 4 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Prism | 4 | 4 | macmini metal | loops | loops | 1.00 | 0.34 / 0.10 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Prism | 4 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.04 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Prism | 4 | 8 | macmini metal | loops | loops | 1.00 | 0.32 / 0.10 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Prism | 4 | 8 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Prism | 8 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Prism | 8 | 4 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Prism | 8 | 8 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.03 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Pyramid | 4 | 1 | macmini metal | loops | loops | 1.00 | 0.34 / 0.09 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Pyramid | 4 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Pyramid | 4 | 3 | macmini metal | loops | loops | 1.00 | 0.32 / 0.07 | 0.01 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Pyramid | 4 | 3 | locust cuda | loops | loops | 1.00 | 0.02 / 0.00 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Pyramid | 8 | 1 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+| Gpu | FunctionAccumulate | Pyramid | 8 | 3 | locust cuda | loops | loops | 1.00 | 0.02 / 0.01 | 0.02 | loops: no strategy at least 10% faster by the geometric mean over the platforms at 10^6 and 10^7 | – |
+
+### Cost per candidate
+
+Cost in ns per quadrature point (`10^6` on Cpu; `10^6 / 10^7` on Gpu) for every timed candidate strategy (`–` where not a candidate, not timed, or fell back to `loops`).
+
+| class | family | cell | bytes | p | target backend | direct | loops | shared | cooperative | choice |
+| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |
+| Cpu | FunctionGather | Interval | 4 | 1 | macmini cpu | 0.18 | 0.18 | – | – | direct |
+| Cpu | FunctionGather | Interval | 4 | 1 | locust cpu | 0.06 | 0.05 | – | – | direct |
+| Cpu | FunctionGather | Interval | 4 | 1 | kathleen cpu | 0.18 | 0.18 | – | – | direct |
+| Cpu | FunctionGather | Interval | 4 | 4 | macmini cpu | 0.22 | 0.22 | – | – | direct |
+| Cpu | FunctionGather | Interval | 4 | 4 | locust cpu | 0.05 | 0.07 | – | – | direct |
+| Cpu | FunctionGather | Interval | 4 | 4 | kathleen cpu | 0.14 | 0.19 | – | – | direct |
+| Cpu | FunctionGather | Interval | 4 | 8 | macmini cpu | – | 0.20 | – | – | loops |
+| Cpu | FunctionGather | Interval | 4 | 8 | locust cpu | – | 0.12 | – | – | loops |
+| Cpu | FunctionGather | Interval | 4 | 8 | kathleen cpu | – | 0.18 | – | – | loops |
+| Cpu | FunctionGather | Interval | 8 | 1 | macmini cpu | 0.18 | 0.17 | – | – | direct |
+| Cpu | FunctionGather | Interval | 8 | 1 | locust cpu | 0.06 | 0.07 | – | – | direct |
+| Cpu | FunctionGather | Interval | 8 | 1 | kathleen cpu | 0.19 | 0.16 | – | – | direct |
+| Cpu | FunctionGather | Interval | 8 | 4 | macmini cpu | 0.22 | 0.22 | – | – | direct |
+| Cpu | FunctionGather | Interval | 8 | 4 | locust cpu | 0.12 | 0.12 | – | – | direct |
+| Cpu | FunctionGather | Interval | 8 | 4 | kathleen cpu | 0.15 | 0.17 | – | – | direct |
+| Cpu | FunctionGather | Interval | 8 | 8 | macmini cpu | – | 0.13 | – | – | loops |
+| Cpu | FunctionGather | Interval | 8 | 8 | locust cpu | – | 0.12 | – | – | loops |
+| Cpu | FunctionGather | Interval | 8 | 8 | kathleen cpu | – | 0.16 | – | – | loops |
+| Cpu | FunctionGather | Triangle | 4 | 1 | macmini cpu | 0.19 | 0.18 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 4 | 1 | locust cpu | 0.12 | 0.11 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 4 | 1 | kathleen cpu | 0.18 | 0.18 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 4 | 4 | macmini cpu | 0.10 | 0.09 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 4 | 4 | locust cpu | 0.12 | 0.12 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 4 | 4 | kathleen cpu | 0.13 | 0.15 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 4 | 8 | macmini cpu | – | 0.15 | – | – | loops |
+| Cpu | FunctionGather | Triangle | 4 | 8 | locust cpu | – | 0.18 | – | – | loops |
+| Cpu | FunctionGather | Triangle | 4 | 8 | kathleen cpu | – | 0.39 | – | – | loops |
+| Cpu | FunctionGather | Triangle | 8 | 1 | macmini cpu | 0.19 | 0.19 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 8 | 1 | locust cpu | 0.05 | 0.05 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 8 | 1 | kathleen cpu | 0.13 | 0.13 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 8 | 4 | macmini cpu | 0.08 | 0.09 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 8 | 4 | locust cpu | 0.11 | 0.11 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 8 | 4 | kathleen cpu | 0.08 | 0.09 | – | – | direct |
+| Cpu | FunctionGather | Triangle | 8 | 8 | macmini cpu | – | 0.12 | – | – | loops |
+| Cpu | FunctionGather | Triangle | 8 | 8 | locust cpu | – | 0.12 | – | – | loops |
+| Cpu | FunctionGather | Triangle | 8 | 8 | kathleen cpu | – | 0.17 | – | – | loops |
+| Cpu | FunctionGather | Quadrilateral | 4 | 1 | macmini cpu | 0.22 | 0.22 | – | – | direct |
+| Cpu | FunctionGather | Quadrilateral | 4 | 1 | locust cpu | 0.05 | 0.06 | – | – | direct |
+| Cpu | FunctionGather | Quadrilateral | 4 | 1 | kathleen cpu | 0.12 | 0.17 | – | – | direct |
+| Cpu | FunctionGather | Quadrilateral | 4 | 4 | macmini cpu | 0.13 | 0.14 | – | – | loops |
+| Cpu | FunctionGather | Quadrilateral | 4 | 4 | locust cpu | 0.15 | 0.10 | – | – | loops |
+| Cpu | FunctionGather | Quadrilateral | 4 | 4 | kathleen cpu | 0.24 | 0.24 | – | – | loops |
+| Cpu | FunctionGather | Quadrilateral | 4 | 8 | macmini cpu | – | 0.25 | – | – | loops |
+| Cpu | FunctionGather | Quadrilateral | 4 | 8 | locust cpu | – | 0.43 | – | – | loops |
+| Cpu | FunctionGather | Quadrilateral | 4 | 8 | kathleen cpu | – | 0.70 | – | – | loops |
+| Cpu | FunctionGather | Quadrilateral | 8 | 1 | macmini cpu | 0.22 | 0.23 | – | – | direct |
+| Cpu | FunctionGather | Quadrilateral | 8 | 1 | locust cpu | 0.11 | 0.12 | – | – | direct |
+| Cpu | FunctionGather | Quadrilateral | 8 | 1 | kathleen cpu | 0.16 | 0.17 | – | – | direct |
+| Cpu | FunctionGather | Quadrilateral | 8 | 4 | macmini cpu | 0.18 | 0.18 | – | – | direct |
+| Cpu | FunctionGather | Quadrilateral | 8 | 4 | locust cpu | 0.05 | 0.06 | – | – | direct |
+| Cpu | FunctionGather | Quadrilateral | 8 | 4 | kathleen cpu | 0.11 | 0.10 | – | – | direct |
+| Cpu | FunctionGather | Quadrilateral | 8 | 8 | macmini cpu | – | 0.21 | – | – | loops |
+| Cpu | FunctionGather | Quadrilateral | 8 | 8 | locust cpu | – | 0.18 | – | – | loops |
+| Cpu | FunctionGather | Quadrilateral | 8 | 8 | kathleen cpu | – | 0.55 | – | – | loops |
+| Cpu | FunctionGather | Tetrahedron | 4 | 1 | macmini cpu | 0.08 | 0.09 | – | – | direct |
+| Cpu | FunctionGather | Tetrahedron | 4 | 1 | locust cpu | 0.11 | 0.11 | – | – | direct |
+| Cpu | FunctionGather | Tetrahedron | 4 | 1 | kathleen cpu | 0.07 | 0.09 | – | – | direct |
+| Cpu | FunctionGather | Tetrahedron | 4 | 4 | macmini cpu | 0.15 | 0.14 | – | – | direct |
+| Cpu | FunctionGather | Tetrahedron | 4 | 4 | locust cpu | 0.11 | 0.12 | – | – | direct |
+| Cpu | FunctionGather | Tetrahedron | 4 | 4 | kathleen cpu | 0.26 | 0.32 | – | – | direct |
+| Cpu | FunctionGather | Tetrahedron | 4 | 8 | macmini cpu | – | 0.15 | – | – | loops |
+| Cpu | FunctionGather | Tetrahedron | 4 | 8 | locust cpu | – | 0.17 | – | – | loops |
+| Cpu | FunctionGather | Tetrahedron | 4 | 8 | kathleen cpu | – | 0.46 | – | – | loops |
+| Cpu | FunctionGather | Tetrahedron | 8 | 1 | macmini cpu | 0.08 | 0.08 | – | – | direct |
+| Cpu | FunctionGather | Tetrahedron | 8 | 1 | locust cpu | 0.11 | 0.11 | – | – | direct |
+| Cpu | FunctionGather | Tetrahedron | 8 | 1 | kathleen cpu | 0.09 | 0.09 | – | – | direct |
+| Cpu | FunctionGather | Tetrahedron | 8 | 4 | macmini cpu | 0.09 | 0.09 | – | – | loops |
+| Cpu | FunctionGather | Tetrahedron | 8 | 4 | locust cpu | 0.08 | 0.06 | – | – | loops |
+| Cpu | FunctionGather | Tetrahedron | 8 | 4 | kathleen cpu | 0.15 | 0.13 | – | – | loops |
+| Cpu | FunctionGather | Tetrahedron | 8 | 8 | macmini cpu | – | 0.17 | – | – | loops |
+| Cpu | FunctionGather | Tetrahedron | 8 | 8 | locust cpu | – | 0.18 | – | – | loops |
+| Cpu | FunctionGather | Tetrahedron | 8 | 8 | kathleen cpu | – | 0.36 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 4 | 1 | macmini cpu | 0.19 | 0.20 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 4 | 1 | locust cpu | 0.08 | 0.06 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 4 | 1 | kathleen cpu | 0.15 | 0.17 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 4 | 4 | macmini cpu | 0.36 | 0.36 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 4 | 4 | locust cpu | 0.51 | 0.36 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 4 | 4 | kathleen cpu | 0.93 | 0.99 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 4 | 8 | macmini cpu | – | 1.06 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 4 | 8 | locust cpu | – | 1.02 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 4 | 8 | kathleen cpu | – | 2.06 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 8 | 1 | macmini cpu | 0.20 | 0.22 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 8 | 1 | locust cpu | 0.12 | 0.07 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 8 | 1 | kathleen cpu | 0.19 | 0.15 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 8 | 4 | macmini cpu | 0.57 | 0.52 | – | – | direct |
+| Cpu | FunctionGather | Hexahedron | 8 | 4 | locust cpu | 0.25 | 0.22 | – | – | direct |
+| Cpu | FunctionGather | Hexahedron | 8 | 4 | kathleen cpu | 0.66 | 0.66 | – | – | direct |
+| Cpu | FunctionGather | Hexahedron | 8 | 8 | macmini cpu | – | 1.30 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 8 | 8 | locust cpu | – | 1.17 | – | – | loops |
+| Cpu | FunctionGather | Hexahedron | 8 | 8 | kathleen cpu | – | 2.64 | – | – | loops |
+| Cpu | FunctionGather | Prism | 4 | 1 | macmini cpu | 0.11 | 0.11 | – | – | loops |
+| Cpu | FunctionGather | Prism | 4 | 1 | locust cpu | 0.08 | 0.05 | – | – | loops |
+| Cpu | FunctionGather | Prism | 4 | 1 | kathleen cpu | 0.14 | 0.15 | – | – | loops |
+| Cpu | FunctionGather | Prism | 4 | 4 | macmini cpu | 0.95 | 0.97 | – | – | direct |
+| Cpu | FunctionGather | Prism | 4 | 4 | locust cpu | 0.45 | 0.44 | – | – | direct |
+| Cpu | FunctionGather | Prism | 4 | 4 | kathleen cpu | 1.30 | 1.29 | – | – | direct |
+| Cpu | FunctionGather | Prism | 4 | 8 | macmini cpu | – | 0.41 | – | – | loops |
+| Cpu | FunctionGather | Prism | 4 | 8 | locust cpu | – | 0.53 | – | – | loops |
+| Cpu | FunctionGather | Prism | 4 | 8 | kathleen cpu | – | 1.17 | – | – | loops |
+| Cpu | FunctionGather | Prism | 8 | 1 | macmini cpu | 0.10 | 0.11 | – | – | direct |
+| Cpu | FunctionGather | Prism | 8 | 1 | locust cpu | 0.05 | 0.05 | – | – | direct |
+| Cpu | FunctionGather | Prism | 8 | 1 | kathleen cpu | 0.10 | 0.10 | – | – | direct |
+| Cpu | FunctionGather | Prism | 8 | 4 | macmini cpu | 0.65 | 0.63 | – | – | direct |
+| Cpu | FunctionGather | Prism | 8 | 4 | locust cpu | 0.25 | 0.25 | – | – | direct |
+| Cpu | FunctionGather | Prism | 8 | 4 | kathleen cpu | 0.69 | 0.64 | – | – | direct |
+| Cpu | FunctionGather | Prism | 8 | 8 | macmini cpu | – | 0.78 | – | – | loops |
+| Cpu | FunctionGather | Prism | 8 | 8 | locust cpu | – | 0.63 | – | – | loops |
+| Cpu | FunctionGather | Prism | 8 | 8 | kathleen cpu | – | 1.51 | – | – | loops |
+| Cpu | FunctionGather | Pyramid | 4 | 1 | macmini cpu | 0.11 | 0.10 | – | – | direct |
+| Cpu | FunctionGather | Pyramid | 4 | 1 | locust cpu | 0.05 | 0.04 | – | – | direct |
+| Cpu | FunctionGather | Pyramid | 4 | 1 | kathleen cpu | 0.11 | 0.18 | – | – | direct |
+| Cpu | FunctionGather | Pyramid | 4 | 3 | macmini cpu | 0.14 | 0.16 | – | – | direct |
+| Cpu | FunctionGather | Pyramid | 4 | 3 | locust cpu | 0.11 | 0.10 | – | – | direct |
+| Cpu | FunctionGather | Pyramid | 4 | 3 | kathleen cpu | 0.24 | 0.24 | – | – | direct |
+| Cpu | FunctionGather | Pyramid | 8 | 1 | macmini cpu | 0.10 | 0.10 | – | – | direct |
+| Cpu | FunctionGather | Pyramid | 8 | 1 | locust cpu | 0.05 | 0.05 | – | – | direct |
+| Cpu | FunctionGather | Pyramid | 8 | 1 | kathleen cpu | 0.09 | 0.09 | – | – | direct |
+| Cpu | FunctionGather | Pyramid | 8 | 3 | macmini cpu | 0.08 | 0.09 | – | – | direct |
+| Cpu | FunctionGather | Pyramid | 8 | 3 | locust cpu | 0.06 | 0.06 | – | – | direct |
+| Cpu | FunctionGather | Pyramid | 8 | 3 | kathleen cpu | 0.15 | 0.13 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 4 | 2 | macmini cpu | 0.07 | 0.10 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 4 | 2 | locust cpu | 0.05 | 0.28 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 4 | 2 | kathleen cpu | 0.11 | 0.21 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 4 | 4 | macmini cpu | 0.94 | 1.55 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 4 | 4 | locust cpu | 1.09 | 1.20 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 4 | 4 | kathleen cpu | 2.51 | 3.05 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 4 | 8 | macmini cpu | – | 35.7 | – | – | loops |
+| Cpu | DofTransform | Tetrahedron | 4 | 8 | locust cpu | – | 36.0 | – | – | loops |
+| Cpu | DofTransform | Tetrahedron | 4 | 8 | kathleen cpu | – | 81.2 | – | – | loops |
+| Cpu | DofTransform | Tetrahedron | 8 | 2 | macmini cpu | 0.08 | 0.11 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 8 | 2 | locust cpu | 0.05 | 0.13 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 8 | 2 | kathleen cpu | 0.09 | 0.14 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 8 | 4 | macmini cpu | 0.63 | 0.98 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 8 | 4 | locust cpu | 0.56 | 0.62 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 8 | 4 | kathleen cpu | 1.52 | 1.51 | – | – | direct |
+| Cpu | DofTransform | Tetrahedron | 8 | 8 | macmini cpu | – | 20.2 | – | – | loops |
+| Cpu | DofTransform | Tetrahedron | 8 | 8 | locust cpu | – | 12.9 | – | – | loops |
+| Cpu | DofTransform | Tetrahedron | 8 | 8 | kathleen cpu | – | 40.3 | – | – | loops |
+| Cpu | FunctionEval | Interval | 4 | 1 | macmini cpu | 0.22 | 0.29 | – | – | direct |
+| Cpu | FunctionEval | Interval | 4 | 1 | locust cpu | 0.11 | 0.11 | – | – | direct |
+| Cpu | FunctionEval | Interval | 4 | 1 | kathleen cpu | 0.22 | 0.30 | – | – | direct |
+| Cpu | FunctionEval | Interval | 4 | 4 | macmini cpu | 0.29 | 0.43 | – | – | direct |
+| Cpu | FunctionEval | Interval | 4 | 4 | locust cpu | 0.07 | 0.09 | – | – | direct |
+| Cpu | FunctionEval | Interval | 4 | 4 | kathleen cpu | 0.48 | 0.54 | – | – | direct |
+| Cpu | FunctionEval | Interval | 4 | 8 | macmini cpu | – | 0.72 | – | – | loops |
+| Cpu | FunctionEval | Interval | 4 | 8 | locust cpu | – | 0.17 | – | – | loops |
+| Cpu | FunctionEval | Interval | 4 | 8 | kathleen cpu | – | 0.67 | – | – | loops |
+| Cpu | FunctionEval | Interval | 8 | 1 | macmini cpu | 0.22 | 0.30 | – | – | direct |
+| Cpu | FunctionEval | Interval | 8 | 1 | locust cpu | 0.12 | 0.12 | – | – | direct |
+| Cpu | FunctionEval | Interval | 8 | 1 | kathleen cpu | 0.24 | 0.31 | – | – | direct |
+| Cpu | FunctionEval | Interval | 8 | 4 | macmini cpu | 0.31 | 0.41 | – | – | direct |
+| Cpu | FunctionEval | Interval | 8 | 4 | locust cpu | 0.11 | 0.11 | – | – | direct |
+| Cpu | FunctionEval | Interval | 8 | 4 | kathleen cpu | 0.43 | 0.60 | – | – | direct |
+| Cpu | FunctionEval | Interval | 8 | 8 | macmini cpu | – | 0.69 | – | – | loops |
+| Cpu | FunctionEval | Interval | 8 | 8 | locust cpu | – | 0.12 | – | – | loops |
+| Cpu | FunctionEval | Interval | 8 | 8 | kathleen cpu | – | 0.99 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 4 | 1 | macmini cpu | 0.22 | 0.31 | – | – | direct |
+| Cpu | FunctionEval | Triangle | 4 | 1 | locust cpu | 0.06 | 0.08 | – | – | direct |
+| Cpu | FunctionEval | Triangle | 4 | 1 | kathleen cpu | 0.33 | 0.46 | – | – | direct |
+| Cpu | FunctionEval | Triangle | 4 | 4 | macmini cpu | 1.12 | 1.01 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 4 | 4 | locust cpu | 0.82 | 0.69 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 4 | 4 | kathleen cpu | 1.94 | 1.45 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 4 | 8 | macmini cpu | – | 5.57 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 4 | 8 | locust cpu | – | 6.55 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 4 | 8 | kathleen cpu | – | 13.7 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 8 | 1 | macmini cpu | 0.23 | 0.34 | – | – | direct |
+| Cpu | FunctionEval | Triangle | 8 | 1 | locust cpu | 0.13 | 0.12 | – | – | direct |
+| Cpu | FunctionEval | Triangle | 8 | 1 | kathleen cpu | 0.33 | 0.45 | – | – | direct |
+| Cpu | FunctionEval | Triangle | 8 | 4 | macmini cpu | 1.35 | 1.16 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 8 | 4 | locust cpu | 0.42 | 0.36 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 8 | 4 | kathleen cpu | 1.05 | 0.78 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 8 | 8 | macmini cpu | – | 3.90 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 8 | 8 | locust cpu | – | 3.29 | – | – | loops |
+| Cpu | FunctionEval | Triangle | 8 | 8 | kathleen cpu | – | 6.83 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 4 | 1 | macmini cpu | 0.28 | 0.37 | – | – | direct |
+| Cpu | FunctionEval | Quadrilateral | 4 | 1 | locust cpu | 0.11 | 0.11 | – | – | direct |
+| Cpu | FunctionEval | Quadrilateral | 4 | 1 | kathleen cpu | 0.35 | 0.51 | – | – | direct |
+| Cpu | FunctionEval | Quadrilateral | 4 | 4 | macmini cpu | 2.23 | 1.55 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 4 | 4 | locust cpu | 1.51 | 1.09 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 4 | 4 | kathleen cpu | 3.57 | 2.42 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 4 | 8 | macmini cpu | – | 12.3 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 4 | 8 | locust cpu | – | 12.8 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 4 | 8 | kathleen cpu | – | 27.0 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 8 | 1 | macmini cpu | 0.28 | 0.35 | – | – | direct |
+| Cpu | FunctionEval | Quadrilateral | 8 | 1 | locust cpu | 0.12 | 0.11 | – | – | direct |
+| Cpu | FunctionEval | Quadrilateral | 8 | 1 | kathleen cpu | 0.41 | 0.48 | – | – | direct |
+| Cpu | FunctionEval | Quadrilateral | 8 | 4 | macmini cpu | 2.65 | 1.85 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 8 | 4 | locust cpu | 0.78 | 0.56 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 8 | 4 | kathleen cpu | 1.90 | 1.35 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 8 | 8 | macmini cpu | – | 7.88 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 8 | 8 | locust cpu | – | 6.40 | – | – | loops |
+| Cpu | FunctionEval | Quadrilateral | 8 | 8 | kathleen cpu | – | 13.4 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 4 | 1 | macmini cpu | 0.25 | 0.37 | – | – | direct |
+| Cpu | FunctionEval | Tetrahedron | 4 | 1 | locust cpu | 0.10 | 0.12 | – | – | direct |
+| Cpu | FunctionEval | Tetrahedron | 4 | 1 | kathleen cpu | 0.25 | 0.35 | – | – | direct |
+| Cpu | FunctionEval | Tetrahedron | 4 | 4 | macmini cpu | 9.83 | 5.71 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 4 | 4 | locust cpu | 11.2 | 7.69 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 4 | 4 | kathleen cpu | 20.6 | 14.8 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 4 | 8 | macmini cpu | – | 82.3 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 4 | 8 | locust cpu | – | 87.4 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 4 | 8 | kathleen cpu | – | 171 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 8 | 1 | macmini cpu | 0.28 | 0.35 | – | – | direct |
+| Cpu | FunctionEval | Tetrahedron | 8 | 1 | locust cpu | 0.06 | 0.07 | – | – | direct |
+| Cpu | FunctionEval | Tetrahedron | 8 | 1 | kathleen cpu | 0.31 | 0.37 | – | – | direct |
+| Cpu | FunctionEval | Tetrahedron | 8 | 4 | macmini cpu | 5.71 | 3.44 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 8 | 4 | locust cpu | 5.70 | 3.85 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 8 | 4 | kathleen cpu | 10.7 | 7.59 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 8 | 8 | macmini cpu | – | 82.5 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 8 | 8 | locust cpu | – | 91.1 | – | – | loops |
+| Cpu | FunctionEval | Tetrahedron | 8 | 8 | kathleen cpu | – | 166 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 4 | 1 | macmini cpu | 0.54 | 0.64 | – | – | direct |
+| Cpu | FunctionEval | Hexahedron | 4 | 1 | locust cpu | 0.12 | 0.15 | – | – | direct |
+| Cpu | FunctionEval | Hexahedron | 4 | 1 | kathleen cpu | 0.61 | 0.56 | – | – | direct |
+| Cpu | FunctionEval | Hexahedron | 4 | 4 | macmini cpu | 58.0 | 30.6 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 4 | 4 | locust cpu | 49.4 | 31.1 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 4 | 4 | kathleen cpu | 88.2 | 67.7 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 4 | 8 | macmini cpu | – | 512 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 4 | 8 | locust cpu | – | 482 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 4 | 8 | kathleen cpu | – | 776 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 8 | 1 | macmini cpu | 0.57 | 0.64 | – | – | direct |
+| Cpu | FunctionEval | Hexahedron | 8 | 1 | locust cpu | 0.11 | 0.11 | – | – | direct |
+| Cpu | FunctionEval | Hexahedron | 8 | 1 | kathleen cpu | 0.90 | 0.82 | – | – | direct |
+| Cpu | FunctionEval | Hexahedron | 8 | 4 | macmini cpu | 31.7 | 16.8 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 8 | 4 | locust cpu | 25.0 | 15.7 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 8 | 4 | kathleen cpu | 44.7 | 33.7 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 8 | 8 | macmini cpu | – | 543 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 8 | 8 | locust cpu | – | 539 | – | – | loops |
+| Cpu | FunctionEval | Hexahedron | 8 | 8 | kathleen cpu | – | 781 | – | – | loops |
+| Cpu | FunctionEval | Prism | 4 | 1 | macmini cpu | 0.36 | 0.50 | – | – | direct |
+| Cpu | FunctionEval | Prism | 4 | 1 | locust cpu | 0.12 | 0.14 | – | – | direct |
+| Cpu | FunctionEval | Prism | 4 | 1 | kathleen cpu | 0.46 | 0.45 | – | – | direct |
+| Cpu | FunctionEval | Prism | 4 | 4 | macmini cpu | 56.8 | 66.8 | – | – | direct |
+| Cpu | FunctionEval | Prism | 4 | 4 | locust cpu | 51.7 | 45.5 | – | – | direct |
+| Cpu | FunctionEval | Prism | 4 | 4 | kathleen cpu | 122 | 105 | – | – | direct |
+| Cpu | FunctionEval | Prism | 4 | 8 | macmini cpu | – | 260 | – | – | loops |
+| Cpu | FunctionEval | Prism | 4 | 8 | locust cpu | – | 246 | – | – | loops |
+| Cpu | FunctionEval | Prism | 4 | 8 | kathleen cpu | – | 432 | – | – | loops |
+| Cpu | FunctionEval | Prism | 8 | 1 | macmini cpu | 0.44 | 0.54 | – | – | direct |
+| Cpu | FunctionEval | Prism | 8 | 1 | locust cpu | 0.11 | 0.11 | – | – | direct |
+| Cpu | FunctionEval | Prism | 8 | 1 | kathleen cpu | 0.49 | 0.56 | – | – | direct |
+| Cpu | FunctionEval | Prism | 8 | 4 | macmini cpu | 31.8 | 30.5 | – | – | loops |
+| Cpu | FunctionEval | Prism | 8 | 4 | locust cpu | 26.2 | 23.2 | – | – | loops |
+| Cpu | FunctionEval | Prism | 8 | 4 | kathleen cpu | 55.2 | 47.0 | – | – | loops |
+| Cpu | FunctionEval | Prism | 8 | 8 | macmini cpu | – | 281 | – | – | loops |
+| Cpu | FunctionEval | Prism | 8 | 8 | locust cpu | – | 282 | – | – | loops |
+| Cpu | FunctionEval | Prism | 8 | 8 | kathleen cpu | – | 433 | – | – | loops |
+| Cpu | FunctionEval | Pyramid | 4 | 1 | macmini cpu | 0.29 | 0.44 | – | – | direct |
+| Cpu | FunctionEval | Pyramid | 4 | 1 | locust cpu | 0.08 | 0.10 | – | – | direct |
+| Cpu | FunctionEval | Pyramid | 4 | 1 | kathleen cpu | 0.35 | 0.61 | – | – | direct |
+| Cpu | FunctionEval | Pyramid | 4 | 3 | macmini cpu | 4.18 | 2.87 | – | – | loops |
+| Cpu | FunctionEval | Pyramid | 4 | 3 | locust cpu | 4.41 | 3.20 | – | – | loops |
+| Cpu | FunctionEval | Pyramid | 4 | 3 | kathleen cpu | 9.60 | 6.70 | – | – | loops |
+| Cpu | FunctionEval | Pyramid | 8 | 1 | macmini cpu | 0.38 | 0.48 | – | – | direct |
+| Cpu | FunctionEval | Pyramid | 8 | 1 | locust cpu | 0.13 | 0.11 | – | – | direct |
+| Cpu | FunctionEval | Pyramid | 8 | 1 | kathleen cpu | 0.40 | 0.52 | – | – | direct |
+| Cpu | FunctionEval | Pyramid | 8 | 3 | macmini cpu | 3.58 | 2.23 | – | – | loops |
+| Cpu | FunctionEval | Pyramid | 8 | 3 | locust cpu | 2.27 | 1.65 | – | – | loops |
+| Cpu | FunctionEval | Pyramid | 8 | 3 | kathleen cpu | 4.80 | 3.36 | – | – | loops |
+| Cpu | FunctionEvalComplex | Interval | 4 | 1 | macmini cpu | 0.34 | 0.56 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 4 | 1 | locust cpu | 0.11 | 0.11 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 4 | 1 | kathleen cpu | 0.52 | 0.69 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 4 | 4 | macmini cpu | 0.60 | 0.86 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 4 | 4 | locust cpu | 0.12 | 0.16 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 4 | 4 | kathleen cpu | 0.79 | 0.86 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 4 | 8 | macmini cpu | – | 1.27 | – | – | loops |
+| Cpu | FunctionEvalComplex | Interval | 4 | 8 | locust cpu | – | 0.35 | – | – | loops |
+| Cpu | FunctionEvalComplex | Interval | 4 | 8 | kathleen cpu | – | 1.43 | – | – | loops |
+| Cpu | FunctionEvalComplex | Interval | 8 | 1 | macmini cpu | 0.43 | 0.64 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 8 | 1 | locust cpu | 0.12 | 0.11 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 8 | 1 | kathleen cpu | 0.55 | 0.77 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 8 | 4 | macmini cpu | 0.62 | 0.87 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 8 | 4 | locust cpu | 0.11 | 0.13 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 8 | 4 | kathleen cpu | 0.79 | 1.02 | – | – | direct |
+| Cpu | FunctionEvalComplex | Interval | 8 | 8 | macmini cpu | – | 1.31 | – | – | loops |
+| Cpu | FunctionEvalComplex | Interval | 8 | 8 | locust cpu | – | 0.19 | – | – | loops |
+| Cpu | FunctionEvalComplex | Interval | 8 | 8 | kathleen cpu | – | 1.28 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 1 | macmini cpu | 0.38 | 0.63 | – | – | direct |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 1 | locust cpu | 0.12 | 0.11 | – | – | direct |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 1 | kathleen cpu | 0.62 | 0.89 | – | – | direct |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 4 | macmini cpu | 2.15 | 1.89 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 4 | locust cpu | 1.45 | 1.36 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 4 | kathleen cpu | 3.53 | 2.70 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 8 | macmini cpu | – | 11.3 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 8 | locust cpu | – | 13.3 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 4 | 8 | kathleen cpu | – | 25.4 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 1 | macmini cpu | 0.46 | 0.70 | – | – | direct |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 1 | locust cpu | 0.11 | 0.11 | – | – | direct |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 1 | kathleen cpu | 0.71 | 0.80 | – | – | direct |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 4 | macmini cpu | 2.51 | 2.22 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 4 | locust cpu | 0.74 | 0.69 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 4 | kathleen cpu | 1.94 | 1.52 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 8 | macmini cpu | – | 6.94 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 8 | locust cpu | – | 6.67 | – | – | loops |
+| Cpu | FunctionEvalComplex | Triangle | 8 | 8 | kathleen cpu | – | 12.8 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 1 | macmini cpu | 0.48 | 0.75 | – | – | direct |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 1 | locust cpu | 0.10 | 0.13 | – | – | direct |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 1 | kathleen cpu | 0.68 | 0.92 | – | – | direct |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 4 | macmini cpu | 3.71 | 3.02 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 4 | locust cpu | 2.70 | 2.21 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 4 | kathleen cpu | 6.21 | 4.59 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 8 | macmini cpu | – | 23.6 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 8 | locust cpu | – | 25.9 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 4 | 8 | kathleen cpu | – | 53.3 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 1 | macmini cpu | 0.52 | 0.80 | – | – | direct |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 1 | locust cpu | 0.10 | 0.12 | – | – | direct |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 1 | kathleen cpu | 0.71 | 0.97 | – | – | direct |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 4 | macmini cpu | 4.52 | 3.81 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 4 | locust cpu | 1.38 | 1.13 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 4 | kathleen cpu | 3.44 | 2.63 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 8 | macmini cpu | – | 15.5 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 8 | locust cpu | – | 13.0 | – | – | loops |
+| Cpu | FunctionEvalComplex | Quadrilateral | 8 | 8 | kathleen cpu | – | 27.3 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 1 | macmini cpu | 0.50 | 0.79 | – | – | direct |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 1 | locust cpu | 0.13 | 0.22 | – | – | direct |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 1 | kathleen cpu | 0.53 | 0.68 | – | – | direct |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 4 | macmini cpu | 14.9 | 12.1 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 4 | locust cpu | 19.7 | 15.9 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 4 | kathleen cpu | 36.1 | 29.8 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 8 | macmini cpu | – | 167 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 8 | locust cpu | – | 176 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 4 | 8 | kathleen cpu | – | 344 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 1 | macmini cpu | 0.49 | 0.75 | – | – | direct |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 1 | locust cpu | 0.09 | 0.11 | – | – | direct |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 1 | kathleen cpu | 0.75 | 0.81 | – | – | direct |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 4 | macmini cpu | 9.59 | 6.85 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 4 | locust cpu | 9.99 | 7.83 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 4 | kathleen cpu | 19.4 | 16.1 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 8 | macmini cpu | – | 167 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 8 | locust cpu | – | 182 | – | – | loops |
+| Cpu | FunctionEvalComplex | Tetrahedron | 8 | 8 | kathleen cpu | – | 358 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 1 | macmini cpu | 0.87 | 1.26 | – | – | direct |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 1 | locust cpu | 0.17 | 0.26 | – | – | direct |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 1 | kathleen cpu | 1.09 | 1.19 | – | – | direct |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 4 | macmini cpu | 90.5 | 63.3 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 4 | locust cpu | 83.9 | 65.4 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 4 | kathleen cpu | 157 | 139 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 8 | macmini cpu | – | 1088 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 8 | locust cpu | – | 1022 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 4 | 8 | kathleen cpu | – | 1579 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 1 | macmini cpu | 0.91 | 1.21 | – | – | direct |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 1 | locust cpu | 0.18 | 0.19 | – | – | direct |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 1 | kathleen cpu | 1.33 | 1.51 | – | – | direct |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 4 | macmini cpu | 68.5 | 54.3 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 4 | locust cpu | 52.1 | 39.3 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 4 | kathleen cpu | 79.0 | 70.0 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 8 | macmini cpu | – | 1077 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 8 | locust cpu | – | 1109 | – | – | loops |
+| Cpu | FunctionEvalComplex | Hexahedron | 8 | 8 | kathleen cpu | – | 1558 | – | – | loops |
+| Cpu | FunctionEvalComplex | Prism | 4 | 1 | macmini cpu | 0.70 | 1.02 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 4 | 1 | locust cpu | 0.14 | 0.21 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 4 | 1 | kathleen cpu | 0.94 | 0.92 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 4 | 4 | macmini cpu | 129 | 125 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 4 | 4 | locust cpu | 97.0 | 91.4 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 4 | 4 | kathleen cpu | 222 | 207 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 4 | 8 | macmini cpu | – | 554 | – | – | loops |
+| Cpu | FunctionEvalComplex | Prism | 4 | 8 | locust cpu | – | 534 | – | – | loops |
+| Cpu | FunctionEvalComplex | Prism | 4 | 8 | kathleen cpu | – | 880 | – | – | loops |
+| Cpu | FunctionEvalComplex | Prism | 8 | 1 | macmini cpu | 0.85 | 1.00 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 8 | 1 | locust cpu | 0.12 | 0.15 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 8 | 1 | kathleen cpu | 1.02 | 1.04 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 8 | 4 | macmini cpu | 69.0 | 60.7 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 8 | 4 | locust cpu | 49.1 | 46.0 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 8 | 4 | kathleen cpu | 127 | 119 | – | – | direct |
+| Cpu | FunctionEvalComplex | Prism | 8 | 8 | macmini cpu | – | 561 | – | – | loops |
+| Cpu | FunctionEvalComplex | Prism | 8 | 8 | locust cpu | – | 600 | – | – | loops |
+| Cpu | FunctionEvalComplex | Prism | 8 | 8 | kathleen cpu | – | 881 | – | – | loops |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 1 | macmini cpu | 0.65 | 0.94 | – | – | direct |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 1 | locust cpu | 0.18 | 0.23 | – | – | direct |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 1 | kathleen cpu | 0.67 | 0.76 | – | – | direct |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 3 | macmini cpu | 8.32 | 5.88 | – | – | loops |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 3 | locust cpu | 7.75 | 6.52 | – | – | loops |
+| Cpu | FunctionEvalComplex | Pyramid | 4 | 3 | kathleen cpu | 18.5 | 13.1 | – | – | loops |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 1 | macmini cpu | 0.64 | 0.90 | – | – | direct |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 1 | locust cpu | 0.09 | 0.13 | – | – | direct |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 1 | kathleen cpu | 0.90 | 0.97 | – | – | direct |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 3 | macmini cpu | 5.97 | 4.39 | – | – | loops |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 3 | locust cpu | 3.99 | 3.29 | – | – | loops |
+| Cpu | FunctionEvalComplex | Pyramid | 8 | 3 | kathleen cpu | 9.58 | 6.46 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 4 | 1 | macmini cpu | – | 0.27 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 4 | 1 | locust cpu | – | 0.17 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 4 | 1 | kathleen cpu | – | 0.28 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 4 | 4 | macmini cpu | – | 0.32 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 4 | 4 | locust cpu | – | 0.17 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 4 | 4 | kathleen cpu | – | 0.33 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 4 | 8 | macmini cpu | – | 0.35 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 4 | 8 | locust cpu | – | 0.15 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 4 | 8 | kathleen cpu | – | 0.34 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 8 | 1 | macmini cpu | – | 0.27 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 8 | 1 | locust cpu | – | 0.16 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 8 | 1 | kathleen cpu | – | 0.31 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 8 | 4 | macmini cpu | – | 0.30 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 8 | 4 | locust cpu | – | 0.15 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 8 | 4 | kathleen cpu | – | 0.34 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 8 | 8 | macmini cpu | – | 0.38 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 8 | 8 | locust cpu | – | 0.16 | – | – | loops |
+| Cpu | FunctionAccumulate | Interval | 8 | 8 | kathleen cpu | – | 0.35 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 4 | 1 | macmini cpu | – | 0.18 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 4 | 1 | locust cpu | – | 0.12 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 4 | 1 | kathleen cpu | – | 0.19 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 4 | 4 | macmini cpu | – | 0.18 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 4 | 4 | locust cpu | – | 0.14 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 4 | 4 | kathleen cpu | – | 0.22 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 4 | 8 | macmini cpu | – | 0.19 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 4 | 8 | locust cpu | – | 0.06 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 4 | 8 | kathleen cpu | – | 0.21 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 8 | 1 | macmini cpu | – | 0.18 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 8 | 1 | locust cpu | – | 0.06 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 8 | 1 | kathleen cpu | – | 0.20 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 8 | 4 | macmini cpu | – | 0.17 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 8 | 4 | locust cpu | – | 0.12 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 8 | 4 | kathleen cpu | – | 0.21 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 8 | 8 | macmini cpu | – | 0.18 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 8 | 8 | locust cpu | – | 0.15 | – | – | loops |
+| Cpu | FunctionAccumulate | Triangle | 8 | 8 | kathleen cpu | – | 0.21 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 1 | macmini cpu | – | 0.25 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 1 | locust cpu | – | 0.15 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 1 | kathleen cpu | – | 0.26 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 4 | macmini cpu | – | 0.35 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 4 | locust cpu | – | 0.16 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 4 | kathleen cpu | – | 0.39 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 8 | macmini cpu | – | 0.37 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 8 | locust cpu | – | 0.21 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 4 | 8 | kathleen cpu | – | 0.36 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 1 | macmini cpu | – | 0.24 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 1 | locust cpu | – | 0.15 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 1 | kathleen cpu | – | 0.26 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 4 | macmini cpu | – | 0.38 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 4 | locust cpu | – | 0.16 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 4 | kathleen cpu | – | 0.31 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 8 | macmini cpu | – | 0.35 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 8 | locust cpu | – | 0.20 | – | – | loops |
+| Cpu | FunctionAccumulate | Quadrilateral | 8 | 8 | kathleen cpu | – | 0.36 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 1 | macmini cpu | – | 0.17 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 1 | locust cpu | – | 0.15 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 1 | kathleen cpu | – | 0.26 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 4 | macmini cpu | – | 0.10 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 4 | locust cpu | – | 0.07 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 4 | kathleen cpu | – | 0.18 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 8 | macmini cpu | – | 0.09 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 8 | locust cpu | – | 0.11 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 4 | 8 | kathleen cpu | – | 0.12 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 1 | macmini cpu | – | 0.11 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 1 | locust cpu | – | 0.10 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 1 | kathleen cpu | – | 0.16 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 4 | macmini cpu | – | 0.10 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 4 | locust cpu | – | 0.10 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 4 | kathleen cpu | – | 0.16 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 8 | macmini cpu | – | 0.08 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 8 | locust cpu | – | 0.04 | – | – | loops |
+| Cpu | FunctionAccumulate | Tetrahedron | 8 | 8 | kathleen cpu | – | 0.10 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 1 | macmini cpu | – | 0.24 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 1 | locust cpu | – | 0.06 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 1 | kathleen cpu | – | 0.25 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 4 | macmini cpu | – | 0.31 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 4 | locust cpu | – | 0.19 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 4 | kathleen cpu | – | 0.38 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 8 | macmini cpu | – | 0.36 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 8 | locust cpu | – | 0.23 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 4 | 8 | kathleen cpu | – | 0.34 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 1 | macmini cpu | – | 0.24 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 1 | locust cpu | – | 0.15 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 1 | kathleen cpu | – | 0.27 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 4 | macmini cpu | – | 0.29 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 4 | locust cpu | – | 0.21 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 4 | kathleen cpu | – | 0.32 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 8 | macmini cpu | – | 0.43 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 8 | locust cpu | – | 0.15 | – | – | loops |
+| Cpu | FunctionAccumulate | Hexahedron | 8 | 8 | kathleen cpu | – | 0.36 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 4 | 1 | macmini cpu | – | 0.19 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 4 | 1 | locust cpu | – | 0.11 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 4 | 1 | kathleen cpu | – | 0.19 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 4 | 4 | macmini cpu | – | 0.21 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 4 | 4 | locust cpu | – | 0.15 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 4 | 4 | kathleen cpu | – | 0.25 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 4 | 8 | macmini cpu | – | 0.20 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 4 | 8 | locust cpu | – | 0.17 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 4 | 8 | kathleen cpu | – | 0.21 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 8 | 1 | macmini cpu | – | 0.17 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 8 | 1 | locust cpu | – | 0.14 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 8 | 1 | kathleen cpu | – | 0.19 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 8 | 4 | macmini cpu | – | 0.29 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 8 | 4 | locust cpu | – | 0.05 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 8 | 4 | kathleen cpu | – | 0.22 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 8 | 8 | macmini cpu | – | 0.19 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 8 | 8 | locust cpu | – | 0.18 | – | – | loops |
+| Cpu | FunctionAccumulate | Prism | 8 | 8 | kathleen cpu | – | 0.20 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 1 | macmini cpu | – | 0.14 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 1 | locust cpu | – | 0.09 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 1 | kathleen cpu | – | 0.21 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 3 | macmini cpu | – | 0.16 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 3 | locust cpu | – | 0.17 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 4 | 3 | kathleen cpu | – | 0.22 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 1 | macmini cpu | – | 0.14 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 1 | locust cpu | – | 0.10 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 1 | kathleen cpu | – | 0.20 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 3 | macmini cpu | – | 0.14 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 3 | locust cpu | – | 0.06 | – | – | loops |
+| Cpu | FunctionAccumulate | Pyramid | 8 | 3 | kathleen cpu | – | 0.18 | – | – | loops |
+| Gpu | FunctionGather | Interval | 4 | 1 | macmini metal | 0.21 / 0.08 | 0.20 / 0.08 | – | – | direct |
+| Gpu | FunctionGather | Interval | 4 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | – | – | direct |
+| Gpu | FunctionGather | Interval | 4 | 4 | macmini metal | 0.20 / 0.09 | 0.21 / 0.09 | – | – | direct |
+| Gpu | FunctionGather | Interval | 4 | 4 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | – | – | direct |
+| Gpu | FunctionGather | Interval | 4 | 8 | macmini metal | – | 0.22 / 0.09 | – | – | loops |
+| Gpu | FunctionGather | Interval | 4 | 8 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Interval | 8 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | – | – | direct |
+| Gpu | FunctionGather | Interval | 8 | 4 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | – | – | direct |
+| Gpu | FunctionGather | Interval | 8 | 8 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Triangle | 4 | 1 | macmini metal | 0.19 / 0.06 | 0.21 / 0.06 | – | – | direct |
+| Gpu | FunctionGather | Triangle | 4 | 1 | locust cuda | 0.02 / 0.00 | 0.02 / 0.00 | – | – | direct |
+| Gpu | FunctionGather | Triangle | 4 | 4 | macmini metal | 0.19 / 0.06 | 0.24 / 0.06 | – | – | direct |
+| Gpu | FunctionGather | Triangle | 4 | 4 | locust cuda | 0.02 / 0.01 | 0.03 / 0.00 | – | – | direct |
+| Gpu | FunctionGather | Triangle | 4 | 8 | macmini metal | – | 0.21 / 0.07 | – | – | loops |
+| Gpu | FunctionGather | Triangle | 4 | 8 | locust cuda | – | 0.04 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Triangle | 8 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | – | – | direct |
+| Gpu | FunctionGather | Triangle | 8 | 4 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | – | – | direct |
+| Gpu | FunctionGather | Triangle | 8 | 8 | locust cuda | – | 0.04 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Quadrilateral | 4 | 1 | macmini metal | 0.19 / 0.08 | 0.19 / 0.08 | – | – | direct |
+| Gpu | FunctionGather | Quadrilateral | 4 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | – | – | direct |
+| Gpu | FunctionGather | Quadrilateral | 4 | 4 | macmini metal | 0.22 / 0.10 | 0.22 / 0.10 | – | – | loops |
+| Gpu | FunctionGather | Quadrilateral | 4 | 4 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Quadrilateral | 4 | 8 | macmini metal | – | 0.21 / 0.13 | – | – | loops |
+| Gpu | FunctionGather | Quadrilateral | 4 | 8 | locust cuda | – | 0.05 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Quadrilateral | 8 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | – | – | direct |
+| Gpu | FunctionGather | Quadrilateral | 8 | 4 | locust cuda | 0.04 / 0.02 | 0.03 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Quadrilateral | 8 | 8 | locust cuda | – | 0.06 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Tetrahedron | 4 | 1 | macmini metal | 0.18 / 0.05 | 0.20 / 0.05 | – | – | direct |
+| Gpu | FunctionGather | Tetrahedron | 4 | 1 | locust cuda | 0.02 / 0.00 | 0.02 / 0.00 | – | – | direct |
+| Gpu | FunctionGather | Tetrahedron | 4 | 4 | macmini metal | 0.20 / 0.04 | 0.20 / 0.04 | – | – | loops |
+| Gpu | FunctionGather | Tetrahedron | 4 | 4 | locust cuda | 0.03 / 0.01 | 0.03 / 0.00 | – | – | loops |
+| Gpu | FunctionGather | Tetrahedron | 4 | 8 | macmini metal | – | 0.22 / 0.04 | – | – | loops |
+| Gpu | FunctionGather | Tetrahedron | 4 | 8 | locust cuda | – | 0.08 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Tetrahedron | 8 | 1 | locust cuda | 0.02 / 0.00 | 0.02 / 0.00 | – | – | direct |
+| Gpu | FunctionGather | Tetrahedron | 8 | 4 | locust cuda | 0.03 / 0.01 | 0.04 / 0.00 | – | – | loops |
+| Gpu | FunctionGather | Tetrahedron | 8 | 8 | locust cuda | – | 0.10 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Hexahedron | 4 | 1 | macmini metal | 0.21 / 0.08 | 0.22 / 0.08 | – | – | direct |
+| Gpu | FunctionGather | Hexahedron | 4 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | – | – | direct |
+| Gpu | FunctionGather | Hexahedron | 4 | 4 | macmini metal | 0.21 / 0.12 | 0.21 / 0.12 | – | – | loops |
+| Gpu | FunctionGather | Hexahedron | 4 | 4 | locust cuda | 0.07 / 0.02 | 0.07 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Hexahedron | 4 | 8 | macmini metal | – | 0.43 / 0.15 | – | – | loops |
+| Gpu | FunctionGather | Hexahedron | 4 | 8 | locust cuda | – | 0.32 / 0.06 | – | – | loops |
+| Gpu | FunctionGather | Hexahedron | 8 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | – | – | direct |
+| Gpu | FunctionGather | Hexahedron | 8 | 4 | locust cuda | 0.09 / 0.02 | 0.07 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Hexahedron | 8 | 8 | locust cuda | – | 0.33 / 0.06 | – | – | loops |
+| Gpu | FunctionGather | Prism | 4 | 1 | macmini metal | 0.18 / 0.06 | 0.19 / 0.06 | – | – | direct |
+| Gpu | FunctionGather | Prism | 4 | 1 | locust cuda | 0.02 / 0.00 | 0.02 / 0.00 | – | – | direct |
+| Gpu | FunctionGather | Prism | 4 | 4 | macmini metal | 0.20 / 0.07 | 0.20 / 0.07 | – | – | loops |
+| Gpu | FunctionGather | Prism | 4 | 4 | locust cuda | 0.05 / 0.02 | 0.05 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Prism | 4 | 8 | macmini metal | – | 0.25 / 0.08 | – | – | loops |
+| Gpu | FunctionGather | Prism | 4 | 8 | locust cuda | – | 0.17 / 0.03 | – | – | loops |
+| Gpu | FunctionGather | Prism | 8 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | – | – | direct |
+| Gpu | FunctionGather | Prism | 8 | 4 | locust cuda | 0.05 / 0.02 | 0.05 / 0.01 | – | – | loops |
+| Gpu | FunctionGather | Prism | 8 | 8 | locust cuda | – | 0.18 / 0.03 | – | – | loops |
+| Gpu | FunctionGather | Pyramid | 4 | 1 | macmini metal | 0.18 / 0.05 | 0.21 / 0.06 | – | – | direct |
+| Gpu | FunctionGather | Pyramid | 4 | 1 | locust cuda | 0.02 / 0.00 | 0.02 / 0.00 | – | – | direct |
+| Gpu | FunctionGather | Pyramid | 4 | 3 | macmini metal | 0.18 / 0.05 | 0.20 / 0.05 | – | – | loops |
+| Gpu | FunctionGather | Pyramid | 4 | 3 | locust cuda | 0.03 / 0.01 | 0.03 / 0.00 | – | – | loops |
+| Gpu | FunctionGather | Pyramid | 8 | 1 | locust cuda | 0.02 / 0.00 | 0.02 / 0.00 | – | – | direct |
+| Gpu | FunctionGather | Pyramid | 8 | 3 | locust cuda | 0.03 / 0.01 | 0.03 / 0.00 | – | – | loops |
+| Gpu | DofTransform | Tetrahedron | 4 | 2 | macmini metal | 0.32 / 0.04 | 0.33 / 0.04 | 0.33 / 0.04 | – | direct |
+| Gpu | DofTransform | Tetrahedron | 4 | 2 | locust cuda | 0.02 / 0.00 | 0.02 / 0.00 | 0.02 / 0.00 | – | direct |
+| Gpu | DofTransform | Tetrahedron | 4 | 4 | macmini metal | 0.34 / 0.06 | 0.37 / 0.08 | 0.37 / 0.08 | – | direct |
+| Gpu | DofTransform | Tetrahedron | 4 | 4 | locust cuda | 0.03 / 0.01 | 0.05 / 0.01 | 0.04 / 0.01 | – | direct |
+| Gpu | DofTransform | Tetrahedron | 4 | 8 | macmini metal | – | 0.88 / 0.15 | – | – | loops |
+| Gpu | DofTransform | Tetrahedron | 4 | 8 | locust cuda | – | 0.66 / 0.07 | 0.42 / 0.04 | – | loops |
+| Gpu | DofTransform | Tetrahedron | 8 | 2 | locust cuda | 0.02 / 0.00 | 0.03 / 0.00 | 0.02 / 0.00 | – | direct |
+| Gpu | DofTransform | Tetrahedron | 8 | 4 | locust cuda | 0.06 / 0.01 | 0.07 / 0.01 | 0.06 / 0.01 | – | direct |
+| Gpu | DofTransform | Tetrahedron | 8 | 8 | locust cuda | – | 1.06 / 0.11 | 0.92 / 0.09 | – | shared |
+| Gpu | FunctionEval | Interval | 4 | 1 | macmini metal | 0.20 / 0.07 | 0.21 / 0.07 | 0.22 / 0.07 | 0.22 / 0.07 | direct |
+| Gpu | FunctionEval | Interval | 4 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | direct |
+| Gpu | FunctionEval | Interval | 4 | 4 | macmini metal | 0.20 / 0.07 | 0.20 / 0.07 | 0.22 / 0.07 | 0.28 / 0.13 | direct |
+| Gpu | FunctionEval | Interval | 4 | 4 | locust cuda | 0.02 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.04 / 0.02 | direct |
+| Gpu | FunctionEval | Interval | 4 | 8 | macmini metal | – | 0.22 / 0.08 | 0.22 / 0.08 | 0.41 / 0.25 | loops |
+| Gpu | FunctionEval | Interval | 4 | 8 | locust cuda | – | 0.03 / 0.01 | 0.03 / 0.01 | 0.06 / 0.03 | loops |
+| Gpu | FunctionEval | Interval | 8 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | direct |
+| Gpu | FunctionEval | Interval | 8 | 4 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.04 / 0.02 | direct |
+| Gpu | FunctionEval | Interval | 8 | 8 | locust cuda | – | 0.03 / 0.01 | 0.03 / 0.01 | 0.08 / 0.05 | loops |
+| Gpu | FunctionEval | Triangle | 4 | 1 | macmini metal | 0.22 / 0.07 | 0.20 / 0.07 | 0.23 / 0.07 | 0.22 / 0.07 | direct |
+| Gpu | FunctionEval | Triangle | 4 | 1 | locust cuda | 0.02 / 0.00 | 0.03 / 0.01 | 0.02 / 0.01 | 0.03 / 0.01 | direct |
+| Gpu | FunctionEval | Triangle | 4 | 4 | macmini metal | 0.23 / 0.07 | 0.27 / 0.09 | 0.26 / 0.10 | 0.41 / 0.25 | direct |
+| Gpu | FunctionEval | Triangle | 4 | 4 | locust cuda | 0.03 / 0.01 | 0.05 / 0.01 | 0.04 / 0.01 | 0.07 / 0.03 | direct |
+| Gpu | FunctionEval | Triangle | 4 | 8 | macmini metal | – | 0.45 / 0.58 | 0.48 / 0.51 | 1.51 / 1.31 | shared |
+| Gpu | FunctionEval | Triangle | 4 | 8 | locust cuda | – | 0.16 / 0.03 | 0.13 / 0.02 | 0.24 / 0.29 | shared |
+| Gpu | FunctionEval | Triangle | 8 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | 0.02 / 0.01 | 0.03 / 0.01 | direct |
+| Gpu | FunctionEval | Triangle | 8 | 4 | locust cuda | 0.05 / 0.01 | 0.05 / 0.01 | 0.05 / 0.02 | 0.09 / 0.06 | direct |
+| Gpu | FunctionEval | Triangle | 8 | 8 | locust cuda | – | 0.27 / 0.05 | 0.28 / 0.05 | 0.38 / 0.34 | loops |
+| Gpu | FunctionEval | Quadrilateral | 4 | 1 | macmini metal | 0.20 / 0.07 | 0.22 / 0.07 | 0.23 / 0.07 | 0.27 / 0.12 | direct |
+| Gpu | FunctionEval | Quadrilateral | 4 | 1 | locust cuda | 0.02 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | direct |
+| Gpu | FunctionEval | Quadrilateral | 4 | 4 | macmini metal | 0.24 / 0.08 | 0.33 / 0.13 | 0.32 / 0.15 | 0.72 / 0.55 | direct |
+| Gpu | FunctionEval | Quadrilateral | 4 | 4 | locust cuda | 0.04 / 0.01 | 0.05 / 0.02 | 0.04 / 0.01 | 0.12 / 0.10 | direct |
+| Gpu | FunctionEval | Quadrilateral | 4 | 8 | macmini metal | – | 1.15 / 1.41 | 1.30 / 1.07 | 1.80 / 1.63 | shared |
+| Gpu | FunctionEval | Quadrilateral | 4 | 8 | locust cuda | – | 0.27 / 0.06 | 0.32 / 0.04 | 0.35 / 0.30 | shared |
+| Gpu | FunctionEval | Quadrilateral | 8 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.04 / 0.02 | direct |
+| Gpu | FunctionEval | Quadrilateral | 8 | 4 | locust cuda | 0.05 / 0.02 | 0.07 / 0.03 | 0.06 / 0.04 | 0.21 / 0.18 | direct |
+| Gpu | FunctionEval | Quadrilateral | 8 | 8 | locust cuda | – | 0.56 / 0.25 | 0.46 / 0.21 | 0.54 / 0.50 | shared |
+| Gpu | FunctionEval | Tetrahedron | 4 | 1 | macmini metal | 0.21 / 0.06 | 0.22 / 0.06 | 0.22 / 0.06 | 0.27 / 0.11 | direct |
+| Gpu | FunctionEval | Tetrahedron | 4 | 1 | locust cuda | 0.02 / 0.00 | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | direct |
+| Gpu | FunctionEval | Tetrahedron | 4 | 4 | macmini metal | 0.30 / 0.10 | 0.40 / 0.36 | 0.42 / 0.24 | 1.54 / 1.29 | direct |
+| Gpu | FunctionEval | Tetrahedron | 4 | 4 | locust cuda | 0.10 / 0.02 | 0.20 / 0.03 | 0.26 / 0.03 | 0.31 / 0.26 | direct |
+| Gpu | FunctionEval | Tetrahedron | 4 | 8 | macmini metal | – | 7.21 / 2.29 | – | 3.21 / 2.57 | cooperative |
+| Gpu | FunctionEval | Tetrahedron | 4 | 8 | locust cuda | – | 6.28 / 0.74 | – | 1.11 / 0.83 | cooperative |
+| Gpu | FunctionEval | Tetrahedron | 8 | 1 | locust cuda | 0.02 / 0.01 | 0.02 / 0.01 | 0.02 / 0.01 | 0.04 / 0.02 | direct |
+| Gpu | FunctionEval | Tetrahedron | 8 | 4 | locust cuda | 0.13 / 0.03 | 0.33 / 0.05 | 0.32 / 0.04 | 0.36 / 0.31 | direct |
+| Gpu | FunctionEval | Tetrahedron | 8 | 8 | locust cuda | – | 15.9 / 1.58 | – | 1.54 / 0.89 | cooperative |
+| Gpu | FunctionEval | Hexahedron | 4 | 1 | macmini metal | 0.21 / 0.07 | 0.22 / 0.07 | 0.25 / 0.07 | 0.38 / 0.23 | direct |
+| Gpu | FunctionEval | Hexahedron | 4 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.05 / 0.03 | direct |
+| Gpu | FunctionEval | Hexahedron | 4 | 4 | macmini metal | 2.22 / 3.07 | 2.15 / 3.07 | – | 2.34 / 2.07 | direct |
+| Gpu | FunctionEval | Hexahedron | 4 | 4 | locust cuda | 0.32 / 0.09 | 0.79 / 0.14 | 0.70 / 0.09 | 0.69 / 0.63 | direct |
+| Gpu | FunctionEval | Hexahedron | 4 | 8 | macmini metal | – | 68.4 / 19.3 | – | 9.96 / 10.7 | cooperative |
+| Gpu | FunctionEval | Hexahedron | 4 | 8 | locust cuda | – | 45.4 / 4.55 | – | 5.01 / 3.31 | cooperative |
+| Gpu | FunctionEval | Hexahedron | 8 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.07 / 0.05 | direct |
+| Gpu | FunctionEval | Hexahedron | 8 | 4 | locust cuda | 0.79 / 0.24 | 1.50 / 0.51 | 1.04 / 0.31 | 0.75 / 0.69 | direct |
+| Gpu | FunctionEval | Hexahedron | 8 | 8 | locust cuda | – | 68.6 / 15.4 | – | 5.22 / 3.38 | cooperative |
+| Gpu | FunctionEval | Prism | 4 | 1 | macmini metal | 0.22 / 0.07 | 0.23 / 0.07 | 0.24 / 0.07 | 0.28 / 0.12 | direct |
+| Gpu | FunctionEval | Prism | 4 | 1 | locust cuda | 0.02 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.04 / 0.02 | direct |
+| Gpu | FunctionEval | Prism | 4 | 4 | macmini metal | 0.76 / 1.37 | 0.84 / 1.14 | – | 1.70 / 1.62 | direct |
+| Gpu | FunctionEval | Prism | 4 | 4 | locust cuda | 0.38 / 0.08 | 0.72 / 0.07 | 0.39 / 0.05 | 0.46 / 0.29 | direct |
+| Gpu | FunctionEval | Prism | 4 | 8 | macmini metal | – | 31.3 / 10.7 | – | 6.33 / 5.31 | cooperative |
+| Gpu | FunctionEval | Prism | 4 | 8 | locust cuda | – | 23.2 / 2.50 | – | 2.75 / 1.79 | cooperative |
+| Gpu | FunctionEval | Prism | 8 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.05 / 0.02 | direct |
+| Gpu | FunctionEval | Prism | 8 | 4 | locust cuda | 0.23 / 0.11 | 0.75 / 0.14 | 0.56 / 0.18 | 0.51 / 0.48 | direct |
+| Gpu | FunctionEval | Prism | 8 | 8 | locust cuda | – | 34.8 / 4.22 | – | 2.92 / 1.99 | cooperative |
+| Gpu | FunctionEval | Pyramid | 4 | 1 | macmini metal | 0.20 / 0.06 | 0.23 / 0.07 | 0.20 / 0.07 | 0.29 / 0.12 | direct |
+| Gpu | FunctionEval | Pyramid | 4 | 1 | locust cuda | 0.02 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.04 / 0.02 | direct |
+| Gpu | FunctionEval | Pyramid | 4 | 3 | macmini metal | 0.25 / 0.09 | 0.35 / 0.29 | 0.37 / 0.38 | 0.71 / 0.55 | direct |
+| Gpu | FunctionEval | Pyramid | 4 | 3 | locust cuda | 0.05 / 0.02 | 0.10 / 0.02 | 0.07 / 0.02 | 0.11 / 0.08 | direct |
+| Gpu | FunctionEval | Pyramid | 8 | 1 | locust cuda | 0.02 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.05 / 0.02 | direct |
+| Gpu | FunctionEval | Pyramid | 8 | 3 | locust cuda | 0.06 / 0.02 | 0.15 / 0.03 | 0.11 / 0.03 | 0.23 / 0.20 | direct |
+| Gpu | FunctionEvalComplex | Interval | 4 | 1 | macmini metal | 0.25 / 0.12 | 0.25 / 0.13 | 0.25 / 0.13 | 0.28 / 0.13 | direct |
+| Gpu | FunctionEvalComplex | Interval | 4 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.04 / 0.01 | direct |
+| Gpu | FunctionEvalComplex | Interval | 4 | 4 | macmini metal | 0.24 / 0.13 | 0.25 / 0.13 | 0.26 / 0.13 | 0.38 / 0.21 | direct |
+| Gpu | FunctionEvalComplex | Interval | 4 | 4 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.06 / 0.03 | direct |
+| Gpu | FunctionEvalComplex | Interval | 4 | 8 | macmini metal | – | 0.30 / 0.14 | 0.31 / 0.14 | 0.65 / 0.46 | loops |
+| Gpu | FunctionEvalComplex | Interval | 4 | 8 | locust cuda | – | 0.04 / 0.01 | 0.04 / 0.01 | 0.09 / 0.06 | loops |
+| Gpu | FunctionEvalComplex | Interval | 8 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.02 | direct |
+| Gpu | FunctionEvalComplex | Interval | 8 | 4 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.06 / 0.04 | direct |
+| Gpu | FunctionEvalComplex | Interval | 8 | 8 | locust cuda | – | 0.04 / 0.02 | 0.04 / 0.02 | 0.12 / 0.10 | loops |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 1 | macmini metal | 0.23 / 0.11 | 0.24 / 0.11 | 0.23 / 0.11 | 0.26 / 0.11 | direct |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 1 | locust cuda | 0.03 / 0.01 | 0.04 / 0.01 | 0.03 / 0.01 | 0.04 / 0.02 | direct |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 4 | macmini metal | 0.25 / 0.12 | 0.45 / 0.27 | 0.49 / 0.29 | 0.63 / 0.45 | direct |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 4 | locust cuda | 0.05 / 0.01 | 0.07 / 0.02 | 0.07 / 0.02 | 0.11 / 0.07 | direct |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 8 | macmini metal | – | 1.29 / 1.64 | 1.29 / 1.30 | 2.77 / 2.53 | shared |
+| Gpu | FunctionEvalComplex | Triangle | 4 | 8 | locust cuda | – | 0.33 / 0.07 | 0.33 / 0.05 | 0.61 / 0.57 | shared |
+| Gpu | FunctionEvalComplex | Triangle | 8 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.04 / 0.01 | 0.04 / 0.02 | direct |
+| Gpu | FunctionEvalComplex | Triangle | 8 | 4 | locust cuda | 0.04 / 0.02 | 0.08 / 0.06 | 0.07 / 0.06 | 0.16 / 0.12 | direct |
+| Gpu | FunctionEvalComplex | Triangle | 8 | 8 | locust cuda | – | 0.61 / 0.28 | 0.53 / 0.22 | 0.71 / 0.67 | shared |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 1 | macmini metal | 0.25 / 0.13 | 0.25 / 0.13 | 0.25 / 0.13 | 0.37 / 0.19 | direct |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.04 / 0.02 | direct |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 4 | macmini metal | 0.33 / 0.14 | 0.75 / 0.69 | 0.75 / 0.69 | 1.24 / 1.04 | direct |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 4 | locust cuda | 0.05 / 0.02 | 0.08 / 0.04 | 0.07 / 0.05 | 0.22 / 0.19 | direct |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 8 | macmini metal | – | 2.22 / 3.96 | 2.80 / 2.81 | 3.50 / 3.26 | loops |
+| Gpu | FunctionEvalComplex | Quadrilateral | 4 | 8 | locust cuda | – | 0.65 / 0.30 | 0.62 / 0.23 | 0.93 / 0.87 | loops |
+| Gpu | FunctionEvalComplex | Quadrilateral | 8 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.05 / 0.03 | direct |
+| Gpu | FunctionEvalComplex | Quadrilateral | 8 | 4 | locust cuda | 0.06 / 0.03 | 0.14 / 0.11 | 0.12 / 0.10 | 0.38 / 0.35 | direct |
+| Gpu | FunctionEvalComplex | Quadrilateral | 8 | 8 | locust cuda | – | 1.78 / 0.53 | 0.91 / 0.43 | 1.05 / 0.99 | shared |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 1 | macmini metal | 0.21 / 0.10 | 0.24 / 0.11 | 0.24 / 0.11 | 0.36 / 0.18 | direct |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.05 / 0.02 | direct |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 4 | macmini metal | 0.40 / 0.20 | 0.81 / 0.99 | 0.87 / 0.74 | 2.84 / 2.52 | direct |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 4 | locust cuda | 0.15 / 0.03 | 0.30 / 0.06 | 0.51 / 0.05 | 0.58 / 0.50 | direct |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 8 | macmini metal | – | 20.6 / 8.85 | – | 6.08 / 5.43 | cooperative |
+| Gpu | FunctionEvalComplex | Tetrahedron | 4 | 8 | locust cuda | – | 19.8 / 2.03 | – | 2.89 / 1.64 | cooperative |
+| Gpu | FunctionEvalComplex | Tetrahedron | 8 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.06 / 0.03 | direct |
+| Gpu | FunctionEvalComplex | Tetrahedron | 8 | 4 | locust cuda | 0.19 / 0.05 | 0.61 / 0.13 | 0.68 / 0.09 | 0.69 / 0.60 | direct |
+| Gpu | FunctionEvalComplex | Tetrahedron | 8 | 8 | locust cuda | – | 34.4 / 3.42 | – | 3.09 / 1.80 | cooperative |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 1 | macmini metal | 0.24 / 0.13 | 0.27 / 0.13 | 0.28 / 0.13 | 0.59 / 0.41 | direct |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 1 | locust cuda | 0.03 / 0.01 | 0.04 / 0.01 | 0.03 / 0.01 | 0.07 / 0.05 | direct |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 4 | macmini metal | 4.29 / 6.86 | 4.18 / 6.89 | – | 4.62 / 4.22 | direct |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 4 | locust cuda | 0.53 / 0.16 | 2.08 / 0.66 | 1.39 / 0.40 | 1.34 / 1.24 | direct |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 8 | macmini metal | – | 139 / 38.7 | – | 23.0 / 26.0 | cooperative |
+| Gpu | FunctionEvalComplex | Hexahedron | 4 | 8 | locust cuda | – | 88.5 / 20.4 | – | 10.2 / 6.55 | cooperative |
+| Gpu | FunctionEvalComplex | Hexahedron | 8 | 1 | locust cuda | 0.04 / 0.01 | 0.04 / 0.02 | 0.04 / 0.02 | 0.11 / 0.09 | direct |
+| Gpu | FunctionEvalComplex | Hexahedron | 8 | 4 | locust cuda | 1.87 / 1.10 | 4.21 / 1.07 | 2.02 / 1.20 | 1.55 / 1.35 | direct |
+| Gpu | FunctionEvalComplex | Hexahedron | 8 | 8 | locust cuda | – | 146 / 32.9 | – | 10.4 / 6.76 | cooperative |
+| Gpu | FunctionEvalComplex | Prism | 4 | 1 | macmini metal | 0.23 / 0.11 | 0.25 / 0.12 | 0.25 / 0.12 | 0.37 / 0.21 | direct |
+| Gpu | FunctionEvalComplex | Prism | 4 | 1 | locust cuda | 0.04 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.05 / 0.03 | direct |
+| Gpu | FunctionEvalComplex | Prism | 4 | 4 | macmini metal | 2.33 / 2.98 | 2.53 / 3.56 | – | 3.24 / 3.15 | direct |
+| Gpu | FunctionEvalComplex | Prism | 4 | 4 | locust cuda | 1.37 / 0.24 | 1.44 / 0.17 | 0.91 / 0.13 | 0.89 / 0.83 | direct |
+| Gpu | FunctionEvalComplex | Prism | 4 | 8 | macmini metal | – | 67.5 / 21.5 | – | 13.4 / 12.4 | cooperative |
+| Gpu | FunctionEvalComplex | Prism | 4 | 8 | locust cuda | – | 45.5 / 5.61 | – | 5.41 / 3.55 | cooperative |
+| Gpu | FunctionEvalComplex | Prism | 8 | 1 | locust cuda | 0.03 / 0.01 | 0.04 / 0.01 | 0.04 / 0.01 | 0.06 / 0.04 | direct |
+| Gpu | FunctionEvalComplex | Prism | 8 | 4 | locust cuda | 0.34 / 0.11 | 2.15 / 0.67 | 1.27 / 0.49 | 0.99 / 0.93 | direct |
+| Gpu | FunctionEvalComplex | Prism | 8 | 8 | locust cuda | – | 73.7 / 18.4 | – | 5.62 / 3.97 | cooperative |
+| Gpu | FunctionEvalComplex | Pyramid | 4 | 1 | macmini metal | 0.22 / 0.11 | 0.24 / 0.11 | 0.24 / 0.11 | 0.39 / 0.21 | direct |
+| Gpu | FunctionEvalComplex | Pyramid | 4 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.05 / 0.03 | direct |
+| Gpu | FunctionEvalComplex | Pyramid | 4 | 3 | macmini metal | 0.35 / 0.15 | 0.90 / 0.84 | 0.90 / 0.84 | 1.22 / 1.05 | direct |
+| Gpu | FunctionEvalComplex | Pyramid | 4 | 3 | locust cuda | 0.08 / 0.02 | 0.16 / 0.04 | 0.14 / 0.03 | 0.25 / 0.22 | direct |
+| Gpu | FunctionEvalComplex | Pyramid | 8 | 1 | locust cuda | 0.03 / 0.01 | 0.03 / 0.01 | 0.03 / 0.01 | 0.06 / 0.04 | direct |
+| Gpu | FunctionEvalComplex | Pyramid | 8 | 3 | locust cuda | 0.10 / 0.04 | 0.37 / 0.17 | 0.29 / 0.14 | 0.43 / 0.39 | direct |
+| Gpu | FunctionAccumulate | Interval | 4 | 1 | macmini metal | – | 0.39 / 0.14 | – | – | loops |
+| Gpu | FunctionAccumulate | Interval | 4 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Interval | 4 | 4 | macmini metal | – | 0.40 / 0.18 | – | – | loops |
+| Gpu | FunctionAccumulate | Interval | 4 | 4 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Interval | 4 | 8 | macmini metal | – | 0.40 / 0.19 | – | – | loops |
+| Gpu | FunctionAccumulate | Interval | 4 | 8 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Interval | 8 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Interval | 8 | 4 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Interval | 8 | 8 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Triangle | 4 | 1 | macmini metal | – | 0.35 / 0.09 | – | – | loops |
+| Gpu | FunctionAccumulate | Triangle | 4 | 1 | locust cuda | – | 0.02 / 0.00 | – | – | loops |
+| Gpu | FunctionAccumulate | Triangle | 4 | 4 | macmini metal | – | 0.35 / 0.10 | – | – | loops |
+| Gpu | FunctionAccumulate | Triangle | 4 | 4 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Triangle | 4 | 8 | macmini metal | – | 0.34 / 0.10 | – | – | loops |
+| Gpu | FunctionAccumulate | Triangle | 4 | 8 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Triangle | 8 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Triangle | 8 | 4 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Triangle | 8 | 8 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 1 | macmini metal | – | 0.37 / 0.13 | – | – | loops |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 4 | macmini metal | – | 0.39 / 0.16 | – | – | loops |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 4 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 8 | macmini metal | – | 0.40 / 0.19 | – | – | loops |
+| Gpu | FunctionAccumulate | Quadrilateral | 4 | 8 | locust cuda | – | 0.03 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Quadrilateral | 8 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Quadrilateral | 8 | 4 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Quadrilateral | 8 | 8 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 1 | macmini metal | – | 0.34 / 0.08 | – | – | loops |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 4 | macmini metal | – | 0.33 / 0.05 | – | – | loops |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 4 | locust cuda | – | 0.02 / 0.00 | – | – | loops |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 8 | macmini metal | – | 0.35 / 0.05 | – | – | loops |
+| Gpu | FunctionAccumulate | Tetrahedron | 4 | 8 | locust cuda | – | 0.02 / 0.00 | – | – | loops |
+| Gpu | FunctionAccumulate | Tetrahedron | 8 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Tetrahedron | 8 | 4 | locust cuda | – | 0.02 / 0.00 | – | – | loops |
+| Gpu | FunctionAccumulate | Tetrahedron | 8 | 8 | locust cuda | – | 0.02 / 0.00 | – | – | loops |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 1 | macmini metal | – | 0.38 / 0.11 | – | – | loops |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 4 | macmini metal | – | 0.40 / 0.15 | – | – | loops |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 4 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 8 | macmini metal | – | 0.41 / 0.18 | – | – | loops |
+| Gpu | FunctionAccumulate | Hexahedron | 4 | 8 | locust cuda | – | 0.03 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Hexahedron | 8 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Hexahedron | 8 | 4 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Hexahedron | 8 | 8 | locust cuda | – | 0.03 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Prism | 4 | 1 | macmini metal | – | 0.35 / 0.09 | – | – | loops |
+| Gpu | FunctionAccumulate | Prism | 4 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Prism | 4 | 4 | macmini metal | – | 0.34 / 0.10 | – | – | loops |
+| Gpu | FunctionAccumulate | Prism | 4 | 4 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Prism | 4 | 8 | macmini metal | – | 0.32 / 0.10 | – | – | loops |
+| Gpu | FunctionAccumulate | Prism | 4 | 8 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Prism | 8 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Prism | 8 | 4 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Prism | 8 | 8 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Pyramid | 4 | 1 | macmini metal | – | 0.34 / 0.09 | – | – | loops |
+| Gpu | FunctionAccumulate | Pyramid | 4 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Pyramid | 4 | 3 | macmini metal | – | 0.32 / 0.07 | – | – | loops |
+| Gpu | FunctionAccumulate | Pyramid | 4 | 3 | locust cuda | – | 0.02 / 0.00 | – | – | loops |
+| Gpu | FunctionAccumulate | Pyramid | 8 | 1 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+| Gpu | FunctionAccumulate | Pyramid | 8 | 3 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
+
+<!-- END M15 GENERATED -->

@@ -1,42 +1,44 @@
 # Degree policy of tetraloma-function (docs/design.md, "Grid functions and their evaluation";
-# ADR-0071, ADR-0087).
+# ADR-0058, ADR-0065, ADR-0071, ADR-0087).
 #
 # Per device class (Cpu or Gpu) and kernel family, per cell type and scalar size in bytes: the
 # strategy of each degree range, as [first degree, strategy] pairs with ascending first degrees,
 # starting at 1; the last range is open-ended. Families: FunctionGather, DofTransform
-# (Tetrahedron only), FunctionEval, FunctionEvalComplex, FunctionAccumulate and Interpolate.
-# Interim all-loops policy until M15.T8 commits the 5-platform benchmark records (Interpolate
-# stays at default [[1, "loops"]] until M16).
+# (Tetrahedron only), FunctionEval, FunctionEvalComplex, FunctionAccumulate and Interpolate
+# (default [[1, "loops"]] until M16). Strategies: direct, loops, sumfact, shared, cooperative.
+# Written by `cargo run -p tetraloma-bench --bin function_report` from the M15 records
+# (docs/perf/data/m15-function-*.json) with the M10c generic decision rule and M15 degree-range
+# rule of docs/perf/high-order.md; do not edit by hand.
 
 [Cpu.FunctionGather]
-Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Triangle = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Hexahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Prism = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Pyramid = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+Interval = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
+Triangle = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
+Quadrilateral = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
+Tetrahedron = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Hexahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"], [4, "direct"], [5, "loops"]] }
+Prism = { 4 = [[1, "loops"], [4, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
+Pyramid = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
 
 [Cpu.DofTransform]
-Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+Tetrahedron = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
 
 [Cpu.FunctionEval]
-Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Triangle = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Hexahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Prism = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Pyramid = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+Interval = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
+Triangle = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Quadrilateral = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Tetrahedron = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Hexahedron = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Prism = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Pyramid = { 4 = [[1, "direct"], [3, "loops"]], 8 = [[1, "direct"], [3, "loops"]] }
 
 [Cpu.FunctionEvalComplex]
-Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Triangle = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Hexahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Prism = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Pyramid = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+Interval = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
+Triangle = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Quadrilateral = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Tetrahedron = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Hexahedron = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Prism = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
+Pyramid = { 4 = [[1, "direct"], [3, "loops"]], 8 = [[1, "direct"], [3, "loops"]] }
 
 [Cpu.FunctionAccumulate]
 Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
@@ -57,34 +59,34 @@ Prism = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 Pyramid = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 
 [Gpu.FunctionGather]
-Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Triangle = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Hexahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Prism = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Pyramid = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+Interval = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
+Triangle = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
+Quadrilateral = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Tetrahedron = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Hexahedron = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Prism = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
+Pyramid = { 4 = [[1, "direct"], [3, "loops"]], 8 = [[1, "direct"], [3, "loops"]] }
 
 [Gpu.DofTransform]
-Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+Tetrahedron = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "shared"]] }
 
 [Gpu.FunctionEval]
-Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Triangle = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Hexahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Prism = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Pyramid = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+Interval = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
+Triangle = { 4 = [[1, "direct"], [5, "shared"]], 8 = [[1, "direct"], [5, "loops"]] }
+Quadrilateral = { 4 = [[1, "direct"], [5, "shared"]], 8 = [[1, "direct"], [5, "shared"]] }
+Tetrahedron = { 4 = [[1, "direct"], [5, "cooperative"]], 8 = [[1, "direct"], [5, "cooperative"]] }
+Hexahedron = { 4 = [[1, "direct"], [5, "cooperative"]], 8 = [[1, "direct"], [5, "cooperative"]] }
+Prism = { 4 = [[1, "direct"], [5, "cooperative"]], 8 = [[1, "direct"], [5, "cooperative"]] }
+Pyramid = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
 
 [Gpu.FunctionEvalComplex]
-Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Triangle = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Hexahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Prism = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Pyramid = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+Interval = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "loops"]] }
+Triangle = { 4 = [[1, "direct"], [5, "shared"]], 8 = [[1, "direct"], [5, "shared"]] }
+Quadrilateral = { 4 = [[1, "direct"], [5, "loops"]], 8 = [[1, "direct"], [5, "shared"]] }
+Tetrahedron = { 4 = [[1, "direct"], [5, "cooperative"]], 8 = [[1, "direct"], [5, "cooperative"]] }
+Hexahedron = { 4 = [[1, "direct"], [5, "cooperative"]], 8 = [[1, "direct"], [5, "cooperative"]] }
+Prism = { 4 = [[1, "direct"], [5, "cooperative"]], 8 = [[1, "direct"], [5, "cooperative"]] }
+Pyramid = { 4 = [[1, "direct"], [4, "loops"]], 8 = [[1, "direct"], [4, "loops"]] }
 
 [Gpu.FunctionAccumulate]
 Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }

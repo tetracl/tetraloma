@@ -381,7 +381,6 @@ fn row_cells(line: &str) -> Option<Vec<&str>> {
 /// (`p = 1, 4, 8`; pyramids `1, 3`; `DofTransform` `2, 4, 8`), keeps `Interpolate` at `[[1, "loops"]]`,
 /// and matches `docs/perf/high-order.md`'s M15 generated section.
 #[test]
-#[ignore = "pending M15.T8"]
 fn function_degree_policy_matches_generic_rule() {
     let records = load_m15_records();
     let policy = parse_policy();
