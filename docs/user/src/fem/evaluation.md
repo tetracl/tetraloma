@@ -1,6 +1,7 @@
 # Evaluating grid functions
 
-Grid functions store degree-of-freedom coefficients on the compute device, while finite-element
+Grid functions store degree-of-freedom coefficients on the compute device (see
+[Function spaces](function-spaces.md)), while finite-element
 codes also need values and derivatives at quadrature points or per-cell points, together with
 read-only views of existing buffers such as the mesh coordinates. The crate
 [`tetraloma-function`](../api/tetraloma_function/index.html) provides the operators, tiled point
@@ -128,6 +129,13 @@ terms across interior facets — call `evaluate_facets(&facet_rule, op)` with a
 [`FunctionFields`](../api/tetraloma/struct.FunctionFields.html) holds $\sum_f n_f$ points per cell
 in facet-major order, matching the offsets reported by
 [`FacetPointSet`](../api/tetraloma/struct.FacetPointSet.html).
+
+Each kernel stage (`FunctionGather`, `DofTransform`, `FunctionEval`, `FunctionEvalComplex` and
+`FunctionAccumulate`) selects its execution strategy (`direct`, `loops`, `shared` or `cooperative`)
+automatically from `tetraloma-function`'s built-in degree policy according to the device class,
+kernel family, cell type, scalar size and polynomial degree (`FunctionAccumulate` always uses
+`loops`). Set `TETRALOMA_FUNCTION_STRATEGY` to override the policy globally or per kernel family
+when debugging or profiling (see [Performance settings](../devices.md#performance-settings)).
 
 ```rust
 use tetraloma::prelude::*;

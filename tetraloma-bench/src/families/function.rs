@@ -37,7 +37,9 @@ use super::degree::{
     MAX_CALL_S, MAX_COMPILE_S, box_cells, max_degree, points_per_cell, sample, stopped_status,
 };
 use super::mesh::nearest_side;
-use crate::protocol::{CANDIDATE_SIZES, calls_per_run, is_cpu, median, profile, sync};
+use crate::protocol::{
+    CANDIDATE_SIZES, MAX_CALLS_PER_RUN, MIN_RUN, calls_per_run, is_cpu, median, profile, sync,
+};
 use crate::record::{FunctionRecord, Scalar};
 
 /// Threshold in `(cells * points_per_cell * dim)` below which `FunctionEval` /
@@ -1208,11 +1210,11 @@ fn measure_into(
             check.error, check.tolerance
         ));
     }
-    let calibration = timed_call(client, work)?.as_secs_f64();
-    out.calibration_s = calibration;
-    out.median_s = calibration;
+    let first = timed_call(client, work)?.as_secs_f64();
+    out.calibration_s = first;
+    out.median_s = first;
     out.calls_per_run = 1;
-    out.compile_s = (warmup - calibration).max(0.0);
+    out.compile_s = (warmup - first).max(0.0);
     if options.launch_only {
         return Ok(());
     }
@@ -1220,10 +1222,14 @@ fn measure_into(
         out.status = "too slow to compile".to_owned();
         return Ok(());
     }
-    if cpu && calibration > MAX_CALL_S {
+    if cpu && first > MAX_CALL_S {
         out.status = "too slow".to_owned();
         return Ok(());
     }
+    let calibration = calibrate_steady(first, |k| timed_run(client, work, k))?;
+    out.calibration_s = calibration;
+    out.median_s = calibration;
+    out.compile_s = (warmup - calibration).max(0.0);
     let calls = calls_per_run(Duration::from_secs_f64(calibration));
     out.calls_per_run = calls;
     for _ in 0..runs {
@@ -1234,6 +1240,28 @@ fn measure_into(
         out.compile_s = (warmup - out.median_s).max(0.0);
     }
     Ok(())
+}
+
+/// Refines a single post-check calibration call (`first`, in seconds) into a steady-state per-call
+/// estimate so `calls_per_run(calibration)` produces timed runs near [`MIN_RUN`] (ADR-0018) even
+/// when the first post-check call hits cold caches or idle CPU clocks.
+fn calibrate_steady<E>(
+    first: f64,
+    mut run_batch: impl FnMut(usize) -> Result<f64, E>,
+) -> Result<f64, E> {
+    let min_run_s = MIN_RUN.as_secs_f64();
+    let mut calibration = first;
+    if calibration < 5.0 * min_run_s {
+        for _ in 0..4 {
+            let k = calls_per_run(Duration::from_secs_f64(calibration)).max(2);
+            let steady = run_batch(k)?;
+            calibration = calibration.min(steady);
+            if steady * k as f64 >= min_run_s * 0.9 || k >= MAX_CALLS_PER_RUN {
+                break;
+            }
+        }
+    }
+    Ok(calibration)
 }
 
 fn timed_run(client: &Client, work: &mut Work<'_>, calls: usize) -> Result<f64, String> {
@@ -1822,5 +1850,36 @@ mod tests {
             samp_dev_c.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
             flat_c.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn calibrate_steady_recovers_from_cold_post_check_spike() {
+        // Cold first call (7.72 ms) vs steady-state 46.8 us (165x faster): should converge to
+        // steady state so calls_per_run produces ~20 ms runs.
+        let mut batches = Vec::new();
+        let cal = calibrate_steady::<()>(7.72e-3, |k| {
+            batches.push(k);
+            Ok(46.8e-6)
+        })
+        .unwrap();
+        assert!((cal - 46.8e-6).abs() < 1e-12);
+        let k = calls_per_run(Duration::from_secs_f64(cal));
+        assert!(k as f64 * 46.8e-6 >= MIN_RUN.as_secs_f64());
+        assert_eq!(batches, vec![3, k]);
+
+        // Slightly cold 21.4 ms call vs 14.2 ms steady state still gets refined to k = 2.
+        let cal2 = calibrate_steady::<()>(21.4e-3, |_| Ok(14.2e-3)).unwrap();
+        assert!((cal2 - 14.2e-3).abs() < 1e-12);
+        assert_eq!(calls_per_run(Duration::from_secs_f64(cal2)), 2);
+
+        // Slow calls (>= 5 * MIN_RUN = 100 ms) skip extra calibration batches.
+        let mut ran = false;
+        let cal3 = calibrate_steady::<()>(0.15, |_| {
+            ran = true;
+            Ok(0.15)
+        })
+        .unwrap();
+        assert!(!ran);
+        assert!((cal3 - 0.15).abs() < 1e-12);
     }
 }
