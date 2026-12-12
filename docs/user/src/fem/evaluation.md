@@ -133,10 +133,9 @@ in facet-major order, matching the offsets reported by
 Each kernel stage (`FunctionGather`, `DofTransform`, `FunctionEval`, `FunctionEvalComplex` and
 `FunctionAccumulate`) selects its execution strategy (`direct`, `loops`, `shared` or `cooperative`)
 automatically from `tetraloma-function`'s built-in degree policy according to the device class,
-cell type, scalar size and polynomial degree — using `direct` at low degrees, `loops` at higher
-degrees on CPUs, and `shared` (2D cells) or `cooperative` (3D cells at $p \ge 5$) on GPUs. Set
-`TETRALOMA_FUNCTION_STRATEGY` to override the policy globally or per kernel family when debugging
-or profiling (see [Performance settings](../devices.md#performance-settings)).
+kernel family, cell type, scalar size and polynomial degree (`FunctionAccumulate` always uses
+`loops`). Set `TETRALOMA_FUNCTION_STRATEGY` to override the policy globally or per kernel family
+when debugging or profiling (see [Performance settings](../devices.md#performance-settings)).
 
 ```rust
 use tetraloma::prelude::*;
