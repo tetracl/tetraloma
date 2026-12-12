@@ -212,29 +212,30 @@ pub struct FunctionOptions {
     pub stopped_after: Option<f64>,
 }
 
-/// Runs `f` with `family` forced to `name` (`policy` or a strategy name) and returns the strategy
+/// Runs `f` with `family` forced to `name` (one of `STRATEGIES`) and returns the strategy
 /// actually chosen for `family`.
 fn under_strategy<R>(
     family: FunctionStrategyFamily,
     name: &str,
     f: impl FnOnce() -> R,
 ) -> (R, &'static str) {
-    let forced = Strategy::ALL.into_iter().find(|s| s.name() == name);
-    let override_val = forced.map_or(StrategyOverride::Policy, StrategyOverride::Fixed);
-    let (result, ran) = record_strategies(|| with_strategy(family, override_val, f));
+    let forced = Strategy::ALL
+        .into_iter()
+        .find(|s| s.name() == name)
+        .unwrap_or_else(|| panic!("unknown strategy {name}"));
+    let (result, ran) =
+        record_strategies(|| with_strategy(family, StrategyOverride::Fixed(forced), f));
     let chosen = ran
         .into_iter()
         .rev()
         .find(|(f, _)| *f == family)
         .map(|(_, s)| s)
-        .or_else(|| {
-            if family == FunctionStrategyFamily::FunctionAccumulate {
-                Some(Strategy::Loops)
-            } else {
-                forced
-            }
+        .unwrap_or(if family == FunctionStrategyFamily::FunctionAccumulate {
+            Strategy::Loops
+        } else {
+            forced
         });
-    (result, chosen.map_or("loops", Strategy::name))
+    (result, chosen.name())
 }
 
 fn fallback_strategy_ran(family: FunctionFamily, requested: &str) -> &'static str {
@@ -563,8 +564,8 @@ impl PointCtx<'_> {
         for &fam in families {
             let fam_records = match fam {
                 FunctionFamily::FunctionGather => {
+                    let client = self.client;
                     let space_r = &space;
-                    let buf_r = &real_buf;
                     let real_h = &real_host;
                     let dofs_h = dofs_host.clone();
                     let signs_h = signs_host.clone();
@@ -572,23 +573,46 @@ impl PointCtx<'_> {
                         fam,
                         move || {
                             let sampled_cells = sample(num_cells);
+                            // Rotate coefficient values in `reset` so recycled pool memory from
+                            // an earlier strategy can never pass the bitwise warm-up check.
+                            struct GatherInput<F: Real> {
+                                epoch: usize,
+                                host: Vec<f64>,
+                                device: Option<DeviceBuffer<F>>,
+                            }
+                            let state = Rc::new(RefCell::new(GatherInput::<F> {
+                                epoch: 0,
+                                host: Vec::new(),
+                                device: None,
+                            }));
+                            let (st1, st2, st3) = (state.clone(), state.clone(), state);
                             Ok(Work {
                                 shape,
-                                reset: Box::new(|| Ok(())),
+                                reset: Box::new(move || {
+                                    let mut s = st1.borrow_mut();
+                                    s.epoch += 1;
+                                    let shift = 0.125 * s.epoch as f64;
+                                    s.host = real_h.iter().map(|&v| v + shift).collect();
+                                    s.device = Some(upload_coeffs::<F>(client, &s.host)?);
+                                    Ok(())
+                                }),
                                 prepare: Box::new(|| Ok(())),
                                 run: Box::new(move || {
-                                    let ev = gather(space_r, buf_r, 1).map_err(err_str)?;
+                                    let s = st2.borrow();
+                                    let buf = s.device.as_ref().ok_or("no gather input buffer")?;
+                                    let ev = gather(space_r, buf, 1).map_err(err_str)?;
                                     Ok(Box::new(ev))
                                 }),
                                 check: Box::new(move |out| {
                                     let ev = downcast::<BenchEVector<F>>(out)?;
+                                    let s = st3.borrow();
                                     check_gather::<F>(
                                         ev.block(0),
                                         &sampled_cells,
                                         dim,
                                         &dofs_h,
                                         signs_h.as_deref(),
-                                        real_h,
+                                        &s.host,
                                     )
                                 }),
                             })
@@ -1604,13 +1628,19 @@ mod tests {
         let _guard = crate::device_test_lock();
         let client = tetraloma_testing::test_client();
         let machine = Machine::new(&client);
+        let has_f64 = check_precision::<f64>(&client).is_ok();
+        let scalars = if has_f64 {
+            vec![Scalar::F32, Scalar::F64]
+        } else {
+            vec![Scalar::F32]
+        };
         let base_opts = FunctionOptions {
             target: "test".to_owned(),
             run_id: "smoke".to_owned(),
             families: FunctionFamily::ALL.to_vec(),
             cells: vec![CellType::Triangle, CellType::Tetrahedron],
             degrees: Some(vec![1, 2]),
-            scalars: vec![Scalar::F32],
+            scalars: scalars.clone(),
             sizes: vec![200],
             strategies: None,
             skip: Vec::new(),
@@ -1630,24 +1660,26 @@ mod tests {
         };
         let tri_records = function_sweep(&client, &machine, &tri_opts, &mut |_| ()).unwrap();
         assert!(!tri_records.is_empty());
-        for f in [
-            FunctionFamily::FunctionGather,
-            FunctionFamily::FunctionEval,
-            FunctionFamily::FunctionEvalComplex,
-            FunctionFamily::FunctionAccumulate,
-        ] {
-            let want_cands = function_candidates(machine.class, f, 1);
-            let got: Vec<_> = tri_records
-                .iter()
-                .filter(|r| r.family == f.name())
-                .collect();
-            assert_eq!(got.len(), want_cands.len(), "{f:?}");
-            for r in got {
-                assert_eq!(r.status, "ok", "{r:?}");
-                assert_eq!(r.times_s.len(), 2);
-                assert_eq!(r.interleaved, is_cpu(machine.class));
-                assert!(r.median_s > 0.0);
-                assert_eq!(r.strategy_ran, r.strategy);
+        for &sc in &scalars {
+            for f in [
+                FunctionFamily::FunctionGather,
+                FunctionFamily::FunctionEval,
+                FunctionFamily::FunctionEvalComplex,
+                FunctionFamily::FunctionAccumulate,
+            ] {
+                let want_cands = function_candidates(machine.class, f, 1);
+                let got: Vec<_> = tri_records
+                    .iter()
+                    .filter(|r| r.family == f.name() && r.scalar == sc)
+                    .collect();
+                assert_eq!(got.len(), want_cands.len(), "{f:?} {sc:?}");
+                for r in got {
+                    assert_eq!(r.status, "ok", "{r:?}");
+                    assert_eq!(r.times_s.len(), 2);
+                    assert_eq!(r.interleaved, is_cpu(machine.class));
+                    assert!(r.median_s > 0.0);
+                    assert_eq!(r.strategy_ran, r.strategy);
+                }
             }
         }
         assert!(
@@ -1678,7 +1710,7 @@ mod tests {
                 .all(|r| r.status == "too slow to compile (process stopped after 60 s)")
         );
 
-        // DofTransform on Tetrahedron p=2.
+        // DofTransform on Tetrahedron p=2 (f32 and f64 where supported).
         let tet_opts = FunctionOptions {
             families: vec![FunctionFamily::DofTransform],
             cells: vec![CellType::Tetrahedron],
@@ -1687,7 +1719,7 @@ mod tests {
         };
         let tet_records = function_sweep(&client, &machine, &tet_opts, &mut |_| ()).unwrap();
         let want_dof = function_candidates(machine.class, FunctionFamily::DofTransform, 2);
-        assert_eq!(tet_records.len(), want_dof.len());
+        assert_eq!(tet_records.len(), want_dof.len() * scalars.len());
         for r in &tet_records {
             assert_eq!(r.status, "ok", "{r:?}");
             assert_eq!(r.family, "DofTransform");
@@ -1704,6 +1736,7 @@ mod tests {
         for (cell, degree, side) in [
             (CellType::Triangle, 1u32, 2usize),
             (CellType::Pyramid, 1, 2),
+            (CellType::Pyramid, 3, 1),
             (CellType::Hexahedron, 4, 2),
             (CellType::Hexahedron, 8, 1),
         ] {

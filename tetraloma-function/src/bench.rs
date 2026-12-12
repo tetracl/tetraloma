@@ -631,6 +631,91 @@ mod tests {
             }
         }
 
+        // FunctionEval with geometric factors: Op::Grad exercises precomputed `pinv`, N1curl
+        // Op::Curl on `tet` exercises `jac` + `detj` + `DofTransform`, and a lifted 3D surface
+        // L2Piola Op::Value exercises codimension-1 `detj` + `flags`.
+        let eval_grad = EvalBench::new(&space, &real_buf, 1, &rule, Op::Grad).unwrap();
+        let mut out_grad = eval_grad.alloc_zeroed_output().unwrap();
+        let (res, plans) = record_plans(|| eval_grad.run_into(&mut out_grad));
+        res.unwrap();
+        assert!(!plans.is_empty());
+        assert!(plans.iter().all(|(k, _)| *k == KernelKind::FunctionEval));
+        let want_grad = gf_real
+            .evaluate(&rule, Op::Grad)
+            .unwrap()
+            .to_host_cell_major(0)
+            .unwrap();
+        let got_grad = out_grad.to_host_cell_major(0).unwrap();
+        assert_eq!(got_grad.len(), want_grad.len());
+        for (g, w) in got_grad.iter().zip(&want_grad) {
+            if bw {
+                assert_eq!(g.widen().to_bits(), w.widen().to_bits());
+            } else {
+                assert!((g.widen() - w.widen()).abs() <= tol * w.widen().abs().max(1.0));
+            }
+        }
+
+        let tet_rule = QuadRule::for_grid(&tet, 4).unwrap();
+        let eval_curl = EvalBench::new(&tet_space, &tet_buf, 1, &tet_rule, Op::Curl).unwrap();
+        let mut out_curl = eval_curl.alloc_zeroed_output().unwrap();
+        let (res, plans) = record_plans(|| eval_curl.run_into(&mut out_curl));
+        res.unwrap();
+        assert!(!plans.is_empty());
+        assert!(plans.iter().all(|(k, _)| *k == KernelKind::FunctionEval));
+        let gf_tet = GridFunction::<_, F>::from_coefficients(&tet_space, tet_buf.share()).unwrap();
+        let want_curl = gf_tet
+            .evaluate(&tet_rule, Op::Curl)
+            .unwrap()
+            .to_host_cell_major(0)
+            .unwrap();
+        let got_curl = out_curl.to_host_cell_major(0).unwrap();
+        assert_eq!(got_curl.len(), want_curl.len());
+        for (g, w) in got_curl.iter().zip(&want_curl) {
+            if bw {
+                assert_eq!(g.widen().to_bits(), w.widen().to_bits());
+            } else {
+                assert!((g.widen() - w.widen()).abs() <= tol * w.widen().abs().max(1.0));
+            }
+        }
+
+        let surf_host = square_box(Cell2::Triangle, 2, 1)
+            .mapped(3, |x| vec![x[0], x[1], 0.25 * (x[0] + 2.0 * x[1])]);
+        let surf: Mesh<F, D2, D3> = surf_host.build(client).unwrap();
+        let l2 = ElementFamily {
+            family: Family::Lagrange,
+            degree: 1,
+            variant: Variant::Nodal(NodeFamily::Gll),
+            map: Some(tetraloma_element::MapType::L2Piola),
+        };
+        let surf_space = FunctionSpace::new(&surf, l2, Continuity::Discontinuous, &[]).unwrap();
+        let surf_rule = QuadRule::for_grid(&surf, 2).unwrap();
+        let surf_vals: Vec<F> = (0..surf_space.index_map().num_local())
+            .map(|d| F::narrow(1.0 + (d % 11) as f64 / 16.0))
+            .collect();
+        let surf_buf = DeviceBuffer::from_host(client, &surf_vals).unwrap();
+        let eval_surf = EvalBench::new(&surf_space, &surf_buf, 1, &surf_rule, Op::Value).unwrap();
+        let mut out_surf = eval_surf.alloc_zeroed_output().unwrap();
+        let (res, plans) = record_plans(|| eval_surf.run_into(&mut out_surf));
+        res.unwrap();
+        assert!(!plans.is_empty());
+        assert!(plans.iter().all(|(k, _)| *k == KernelKind::FunctionEval));
+        let gf_surf =
+            GridFunction::<_, F>::from_coefficients(&surf_space, surf_buf.share()).unwrap();
+        let want_surf = gf_surf
+            .evaluate(&surf_rule, Op::Value)
+            .unwrap()
+            .to_host_cell_major(0)
+            .unwrap();
+        let got_surf = out_surf.to_host_cell_major(0).unwrap();
+        assert_eq!(got_surf.len(), want_surf.len());
+        for (g, w) in got_surf.iter().zip(&want_surf) {
+            if bw {
+                assert_eq!(g.widen().to_bits(), w.widen().to_bits());
+            } else {
+                assert!((g.widen() - w.widen()).abs() <= tol * w.widen().abs().max(1.0));
+            }
+        }
+
         // Error paths: bad parts and length mismatches.
         assert!(gather(&space, &real_buf, 0).is_err());
         assert!(gather(&space, &real_buf, 3).is_err());

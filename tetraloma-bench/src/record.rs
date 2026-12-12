@@ -1476,7 +1476,7 @@ pub struct FunctionRecord {
     pub degree: u32,
     /// The scalar type (`f32` or `f64`).
     pub scalar: Scalar,
-    /// The requested strategy, or `policy`.
+    /// The requested strategy, one of [`STRATEGIES`].
     pub strategy: String,
     /// The strategy that ran (`record_strategies`): the requested one or its fallback `loops`.
     pub strategy_ran: String,
