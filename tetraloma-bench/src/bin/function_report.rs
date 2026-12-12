@@ -20,7 +20,7 @@ use std::process::ExitCode;
 
 use tetraloma_bench::decide_function::{decide_function, render_m15_high_order, splice_m15};
 use tetraloma_bench::decide_generic::GenericFit;
-use tetraloma_bench::record::load_m15_dir;
+use tetraloma_bench::record::{FunctionRecord, load_m15_dir};
 
 const USAGE: &str = "usage: function_report [--data DIR] [--policy FILE] [--report FILE] [--check]";
 
@@ -72,8 +72,46 @@ impl Args {
     }
 }
 
+fn warn_record_conditions(records: &[FunctionRecord]) {
+    for r in records {
+        if r.status != "ok" || r.launch_only {
+            continue;
+        }
+        let at = format!(
+            "{} {} {} {} p={} {} {}",
+            r.target,
+            r.backend,
+            r.family,
+            r.cell,
+            r.degree,
+            r.scalar.name(),
+            r.strategy
+        );
+        if r.profile != "release" {
+            eprintln!("function_report: warning {at}: profile is '{}'", r.profile);
+        }
+        if r.target == "locust" {
+            match r.node_load.as_ref() {
+                Some(nl) if nl.before == "idle" && nl.after == "idle" => {}
+                Some(nl) => eprintln!(
+                    "function_report: warning {at}: Locust node_load ({}, {})",
+                    nl.before, nl.after
+                ),
+                None => eprintln!("function_report: warning {at}: missing Locust node_load"),
+            }
+            if r.backend == "cuda" && r.kernel_cache != "disabled" {
+                eprintln!(
+                    "function_report: warning {at}: CUDA kernel_cache is '{}'",
+                    r.kernel_cache
+                );
+            }
+        }
+    }
+}
+
 fn run(args: &Args) -> Result<(), String> {
     let records = load_m15_dir(&args.data)?;
+    warn_record_conditions(&records);
     let decision = decide_function(&records);
     let policy = decision.to_toml();
     let old_report = match std::fs::read_to_string(&args.report) {
@@ -85,7 +123,9 @@ fn run(args: &Args) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", args.report.display()))?;
 
     let mut stale = Vec::new();
-    for (path, text) in [(&args.policy, &policy), (&args.report, &report)] {
+    // Write the report before the protected policy file so a report write failure does not leave
+    // the policy updated ahead of the report.
+    for (path, text) in [(&args.report, &report), (&args.policy, &policy)] {
         let current = std::fs::read_to_string(path).ok();
         if current.as_deref() == Some(text.as_str()) {
             continue;
@@ -101,6 +141,18 @@ fn run(args: &Args) -> Result<(), String> {
     for e in &decision.entries {
         let at = format!("{:?} {} {} {}", e.class, e.family, e.cell, e.scalar.name());
         for k in &e.picks {
+            if !k.platforms.is_empty() && !k.missing_platforms.is_empty() {
+                let miss: Vec<String> = k
+                    .missing_platforms
+                    .iter()
+                    .map(|p| format!("{} {}", p.target, p.backend))
+                    .collect();
+                eprintln!(
+                    "function_report: M15 missing platforms {at} p={}: {}",
+                    k.degree,
+                    miss.join(", ")
+                );
+            }
             match &k.fit {
                 GenericFit::Fallback { worst, cause } => eprintln!(
                     "function_report: M15 fallback {at} p={}: {} (worst r {worst:.2}; {cause})",
