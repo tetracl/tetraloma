@@ -1455,8 +1455,7 @@ pub const FUNCTION_FAMILIES: [&str; 5] = [
 /// One measured (or launched) configuration of the M15 function-evaluation sweep.
 ///
 /// Names follow `function_sweep`: `family` one of [`FUNCTION_FAMILIES`], `cell` one of
-/// [`CELL_NAMES`], `scalar` `f32` or `f64`, `strategy` one of [`STRATEGIES`] or `policy`, and
-/// `strategy_ran` one of [`STRATEGIES`].
+/// [`CELL_NAMES`], `scalar` `f32` or `f64`, and `strategy` / `strategy_ran` one of [`STRATEGIES`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct FunctionRecord {
     /// CubeCL runtime as `TETRALOMA_TEST_DEVICE` names it: `cpu`, `metal`, `cuda`, ...
@@ -1605,7 +1604,9 @@ impl FunctionRecord {
             scalar: o.parsed("scalar", |s| {
                 Scalar::named(s).filter(|&sc| sc != Scalar::U32)
             })?,
-            strategy: o.parsed("strategy", strategy_named)?,
+            strategy: o.parsed("strategy", |s| {
+                STRATEGIES.contains(&s).then(|| s.to_owned())
+            })?,
             strategy_ran: o.parsed("strategy_ran", |s| {
                 STRATEGIES.contains(&s).then(|| s.to_owned())
             })?,
@@ -2268,6 +2269,11 @@ mod tests {
                 "device_class",
                 json!("CpuSimd128"),
                 "field device_class: unknown value 'CpuSimd128'",
+            ),
+            (
+                "strategy",
+                json!("policy"),
+                "field strategy: unknown value 'policy'",
             ),
             (
                 "strategy_ran",

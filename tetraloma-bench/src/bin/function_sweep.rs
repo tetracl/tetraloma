@@ -178,7 +178,7 @@ impl Args {
                 "--strategies" => {
                     parsed.strategies = Some(list(&flag, &value()?, |v| {
                         let v = v.to_lowercase();
-                        (STRATEGIES.contains(&v.as_str()) || v == "policy").then_some(v)
+                        STRATEGIES.contains(&v.as_str()).then_some(v)
                     })?)
                 }
                 "--skip" => {
@@ -462,6 +462,7 @@ mod tests {
             &["--degrees", "9"],
             &["--types", "u32"],
             &["--strategies", "fast"],
+            &["--strategies", "policy"],
             &["--skip", "functioneval"],
             &["--skip", "functioneval:policy"],
             &["--resume"],

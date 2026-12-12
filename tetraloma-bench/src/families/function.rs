@@ -22,7 +22,7 @@ use tetraloma_device::{
     DeviceClass, KernelKind, VectorPolicy, VectorSizeOverride, check_precision,
 };
 use tetraloma_dims::CellType;
-use tetraloma_element::{BaseTransformation, Element, Generator};
+use tetraloma_element::{BaseTransformation, Element, Generator, MapType};
 use tetraloma_function::bench::{BenchEVector, EvalBench, accumulate_into, dof_transform, gather};
 use tetraloma_function::testing::{
     FunctionStrategyFamily, Strategy, StrategyOverride, record_strategies, with_strategy,
@@ -262,7 +262,7 @@ pub fn function_sweep(
     if let Some(strategies) = &options.strategies
         && let Some(bad) = strategies
             .iter()
-            .find(|s| s.as_str() != "policy" && !Strategy::ALL.iter().any(|t| t.name() == *s))
+            .find(|s| !Strategy::ALL.iter().any(|t| t.name() == *s))
     {
         return Err(format!("unknown strategy {bad}"));
     }
@@ -1392,6 +1392,8 @@ fn sampled_fields<F: Real>(
     Ok(out)
 }
 
+/// Host `f64` reference for sampled cells of `MapType::Identity` `Op::Value` evaluation
+/// (scalar continuous Lagrange), avoiding full-mesh host evaluation above [`FULL_REF_OPS`].
 fn sampled_identity_reference<F: Real>(
     el: &Element,
     points: &[f64],
@@ -1401,6 +1403,12 @@ fn sampled_identity_reference<F: Real>(
     coeffs_host: &[f64],
     parts: usize,
 ) -> Result<Vec<f64>, String> {
+    if el.map_type() != MapType::Identity {
+        return Err(format!(
+            "sampled_identity_reference requires MapType::Identity, got {:?}",
+            el.map_type()
+        ));
+    }
     let tab = el.tabulate(points, 0).map_err(err_str)?;
     let (dim, nq) = (el.dim(), tab.num_points);
     let mut out = Vec::with_capacity(cells.len() * nq * parts);
@@ -1693,18 +1701,23 @@ mod tests {
     fn sampled_identity_reference_matches_full_reference_evaluate() {
         let _guard = crate::device_test_lock();
         let client = tetraloma_testing::test_client();
-        for cell in [CellType::Triangle, CellType::Pyramid] {
-            let ef = lagrange_element(cell, 1);
-            let host = build_host_box(cell, 2);
+        for (cell, degree, side) in [
+            (CellType::Triangle, 1u32, 2usize),
+            (CellType::Pyramid, 1, 2),
+            (CellType::Hexahedron, 4, 2),
+            (CellType::Hexahedron, 8, 1),
+        ] {
+            let ef = lagrange_element(cell, degree);
+            let host = build_host_box(cell, side);
             if cell == CellType::Triangle {
-                check_sampled_ref::<f32, D2>(&client, &host, ef);
+                check_sampled_ref::<f32, D2>(&client, &host, ef, degree);
                 if check_precision::<f64>(&client).is_ok() {
-                    check_sampled_ref::<f64, D2>(&client, &host, ef);
+                    check_sampled_ref::<f64, D2>(&client, &host, ef, degree);
                 }
             } else {
-                check_sampled_ref::<f32, D3>(&client, &host, ef);
+                check_sampled_ref::<f32, D3>(&client, &host, ef, degree);
                 if check_precision::<f64>(&client).is_ok() {
-                    check_sampled_ref::<f64, D3>(&client, &host, ef);
+                    check_sampled_ref::<f64, D3>(&client, &host, ef, degree);
                 }
             }
         }
@@ -1714,6 +1727,7 @@ mod tests {
         client: &Client,
         host: &tetraloma_testing::HostMesh,
         ef: ElementFamily,
+        degree: u32,
     ) where
         F: Real + FieldScalar<Real = F>,
         Complex<F>: FieldScalar<Real = F>,
@@ -1723,7 +1737,7 @@ mod tests {
         mesh.create_entities_for(&ef, Continuity::Continuous)
             .unwrap();
         let space = FunctionSpace::new(&mesh, ef, Continuity::Continuous, &[]).unwrap();
-        let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+        let rule = QuadRule::for_grid(&mesh, 2 * degree).unwrap();
         let td_cell = mesh.cell_blocks()[0].cell;
         let pts = rule.get(td_cell).unwrap().points();
         let num_cells = mesh.cell_blocks()[0].index_map.num_local();
@@ -1732,7 +1746,7 @@ mod tests {
         let el = &space.dofmap(0).element;
         let all_cells: Vec<usize> = (0..num_cells).collect();
 
-        // Real
+        // Real: sampled_identity_reference == reference_evaluate and sampled_fields == to_host_cell_major.
         let r_host = deterministic_coeffs(num_dofs, 1);
         let r_buf = upload_coeffs::<F>(client, &r_host).unwrap();
         let gf_r = GridFunction::<_, F>::from_coefficients(&space, r_buf).unwrap();
@@ -1741,8 +1755,20 @@ mod tests {
             sampled_identity_reference::<F>(el, pts, &all_cells, &dofs_host, None, &r_host, 1)
                 .unwrap();
         assert!(rel_err(&samp_r, &full_r) <= 1e-14);
+        let dev_r = gf_r.evaluate(&rule, Op::Value).unwrap();
+        let flat_r: Vec<f64> = dev_r
+            .to_host_cell_major(0)
+            .unwrap()
+            .into_iter()
+            .map(Real::widen)
+            .collect();
+        let samp_dev_r = sampled_fields(&dev_r, 0, &all_cells).unwrap();
+        assert_eq!(
+            samp_dev_r.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            flat_r.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
 
-        // Complex
+        // Complex: same checks for 2-part interleaved fields.
         let c_host = deterministic_coeffs(num_dofs, 2);
         let c_buf = upload_coeffs::<F>(client, &c_host).unwrap();
         let gf_c = GridFunction::<_, Complex<F>>::from_coefficients(&space, c_buf).unwrap();
@@ -1751,5 +1777,17 @@ mod tests {
             sampled_identity_reference::<F>(el, pts, &all_cells, &dofs_host, None, &c_host, 2)
                 .unwrap();
         assert!(rel_err(&samp_c, &full_c) <= 1e-14);
+        let dev_c = gf_c.evaluate(&rule, Op::Value).unwrap();
+        let flat_c: Vec<f64> = dev_c
+            .to_host_cell_major(0)
+            .unwrap()
+            .into_iter()
+            .map(Real::widen)
+            .collect();
+        let samp_dev_c = sampled_fields(&dev_c, 0, &all_cells).unwrap();
+        assert_eq!(
+            samp_dev_c.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            flat_c.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
     }
 }

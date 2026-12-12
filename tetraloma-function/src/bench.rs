@@ -364,11 +364,89 @@ mod tests {
         DeviceBuffer, FieldScalar, KernelKind, Real, VECTOR_PAD, check_precision,
         testing::record_plans,
     };
-    use tetraloma_element::{Family, Variant};
-    use tetraloma_testing::{cube_box, square_box, test_client, with_permuted_vertices};
+    use tetraloma_dims::CellType;
+    use tetraloma_element::{BaseTransformation, Element, Family, Generator, Variant};
+    use tetraloma_testing::{
+        bitwise_device, cube_box, square_box, test_client, with_permuted_vertices,
+    };
 
     use super::*;
     use crate::{Continuity, ElementFamily, GridFunction};
+
+    fn host_forward_dof_transform<F: Real>(
+        el: &Element,
+        perm_info: &[u32],
+        base: &[F],
+        num_cells: usize,
+    ) -> Vec<f64> {
+        let k_face = el.entity_dofs(2, 0).len();
+        let bt_s = el.base_transformation(CellType::Triangle, Generator::Reflection);
+        let bt_r = el.base_transformation(CellType::Triangle, Generator::Rotation);
+        let mul = |bt: &BaseTransformation, m: &[f64]| -> Vec<f64> {
+            let mut out = vec![0.0; k_face * k_face];
+            match bt {
+                BaseTransformation::SignedPermutation { perm, negate } => {
+                    for i in 0..k_face {
+                        let (src, s) = (perm[i] as usize, if negate[i] { -1.0 } else { 1.0 });
+                        for j in 0..k_face {
+                            out[i * k_face + j] = s * m[src * k_face + j];
+                        }
+                    }
+                }
+                BaseTransformation::Dense { matrix, .. } => {
+                    for i in 0..k_face {
+                        for j in 0..k_face {
+                            out[i * k_face + j] = (0..k_face)
+                                .map(|l| matrix[i * k_face + l] * m[l * k_face + j])
+                                .sum();
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let mut mats = Vec::with_capacity(8);
+        for field in 0..8u32 {
+            let (rot, refl) = (field & 3, (field >> 2) & 1 != 0);
+            let mut m: Vec<f64> = (0..k_face * k_face)
+                .map(|idx| {
+                    if idx / k_face == idx % k_face {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            if rot < 3 {
+                if refl && let Some(bs) = bt_s {
+                    m = mul(bs, &m);
+                }
+                if let Some(br) = bt_r {
+                    for _ in 0..rot {
+                        m = mul(br, &m);
+                    }
+                }
+            }
+            mats.push(m);
+        }
+        let stride = num_cells.next_multiple_of(VECTOR_PAD);
+        let mut out: Vec<f64> = base.iter().map(|x| x.widen()).collect();
+        let face_slots: Vec<&[usize]> = (0..4).map(|f| el.entity_dofs(2, f)).collect();
+        let mut tmp = vec![0.0f64; k_face];
+        for (c, &info) in perm_info.iter().enumerate().take(num_cells) {
+            for (f, slots) in face_slots.iter().enumerate() {
+                let orient = ((info >> (6 + 3 * f as u32)) & 7) as usize;
+                let mat = &mats[orient];
+                for (i, &s) in slots.iter().enumerate() {
+                    tmp[i] = out[s * stride + c];
+                }
+                for (i, &s) in slots.iter().enumerate() {
+                    out[s * stride + c] = (0..k_face).map(|j| mat[i * k_face + j] * tmp[j]).sum();
+                }
+            }
+        }
+        out
+    }
 
     fn run_all_families<F>(client: &Client)
     where
@@ -413,6 +491,9 @@ mod tests {
             }
         }
 
+        let tol = if size_of::<F>() == 8 { 1e-12 } else { 1e-5 };
+        let bw = bitwise_device();
+
         // FunctionEval (real)
         let eval_real = EvalBench::new(&space, &real_buf, 1, &rule, Op::Value).unwrap();
         let mut out_real = eval_real.alloc_zeroed_output().unwrap();
@@ -429,7 +510,11 @@ mod tests {
         let got_real = out_real.to_host_cell_major(0).unwrap();
         assert_eq!(got_real.len(), want_real.len());
         for (g, w) in got_real.iter().zip(&want_real) {
-            assert!((g.widen() - w.widen()).abs() <= 1e-5 * w.widen().abs().max(1.0));
+            if bw {
+                assert_eq!(g.widen().to_bits(), w.widen().to_bits());
+            } else {
+                assert!((g.widen() - w.widen()).abs() <= tol * w.widen().abs().max(1.0));
+            }
         }
 
         // FunctionEvalComplex (complex)
@@ -457,7 +542,11 @@ mod tests {
         let got_cx = out_cx.to_host_cell_major(0).unwrap();
         assert_eq!(got_cx.len(), want_cx.len());
         for (g, w) in got_cx.iter().zip(&want_cx) {
-            assert!((g.widen() - w.widen()).abs() <= 1e-5 * w.widen().abs().max(1.0));
+            if bw {
+                assert_eq!(g.widen().to_bits(), w.widen().to_bits());
+            } else {
+                assert!((g.widen() - w.widen()).abs() <= tol * w.widen().abs().max(1.0));
+            }
         }
 
         // FunctionAccumulate
@@ -475,7 +564,6 @@ mod tests {
             counts[d as usize] += 1;
         }
         let acc_host = l_out.to_host().unwrap();
-        let tol = if size_of::<F>() == 8 { 1e-12 } else { 1e-5 };
         for d in 0..n_dofs {
             let want = counts[d] as f64 * real_vals[d].widen();
             let got = acc_host[d].widen();
@@ -508,24 +596,40 @@ mod tests {
         res.unwrap();
         assert!(!plans.is_empty());
         assert!(plans.iter().all(|(k, _)| *k == KernelKind::DofTransform));
-        // `deep_clone` kept `base_ev` distinct while `work_ev` was transformed.
+        let base_host = base_ev.block(0)[0].data.to_host().unwrap();
+        let work_host = work_ev.block(0)[0].data.to_host().unwrap();
+        let num_tet = tet.cell_blocks()[0].index_map.num_local();
+        let perm_host = tet.permutation_info(0).unwrap().to_host().unwrap();
+        let want_tet = host_forward_dof_transform(
+            &tet_space.dofmap(0).element,
+            &perm_host,
+            &base_host,
+            num_tet,
+        );
+        // `deep_clone` kept `base_ev` distinct while `work_ev` matches forward `M_c`.
         assert_ne!(
-            base_ev.block(0)[0]
-                .data
-                .to_host()
-                .unwrap()
+            base_host
                 .iter()
                 .map(|x| x.widen().to_bits())
                 .collect::<Vec<_>>(),
-            work_ev.block(0)[0]
-                .data
-                .to_host()
-                .unwrap()
+            work_host
                 .iter()
                 .map(|x| x.widen().to_bits())
                 .collect::<Vec<_>>(),
             "permuted tet mesh must exercise non-identity dense face transforms"
         );
+        let tet_stride = num_tet.next_multiple_of(VECTOR_PAD);
+        for k in 0..tet_space.dofmap(0).element.dim() {
+            for c in 0..num_tet {
+                let idx = k * tet_stride + c;
+                let g = work_host[idx].widen();
+                let w = want_tet[idx];
+                assert!(
+                    (g - w).abs() <= tol * w.abs().max(1.0),
+                    "DofTransform mismatch at k={k} c={c}: got {g}, want {w}"
+                );
+            }
+        }
 
         // Error paths: bad parts and length mismatches.
         assert!(gather(&space, &real_buf, 0).is_err());
