@@ -9,14 +9,14 @@ use tetraloma_device::{
 use tetraloma_dims::{CellType, Dim, TopoDim};
 use tetraloma_element::{Family, MapType};
 use tetraloma_geometry::{
-    DeviceGrid, FacetQuadRule, PointSet, QuadChunk, QuadRule, chunk_pairs_raw, detj_block,
+    DeviceGrid, FacetQuadRule, PointSet, QuadChunk, QuadRule, chunk_pairs_raw, coop, detj_block,
     jacobians_block, policy::Strategy, pseudo_inverse_block, shared_mem,
 };
 use tetraloma_topology::{GridError, Result};
 
 use crate::dof_transform::{TransformDirection, apply_dof_transform};
 use crate::kernels::gather_to_evector;
-use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose_supported};
+use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose};
 use crate::util::{check_parts, fit_u32};
 use crate::{FunctionFields, FunctionSpace, Op, Source};
 
@@ -128,6 +128,20 @@ impl EvalLayout {
             | EvalMode::CovariantCurl3d
             | EvalMode::ContravariantValue
             | EvalMode::ContravariantDiv => self.tdim,
+        }
+    }
+
+    /// Reference components reduced per `(q, w)` in the forward `cooperative` strategy.
+    const fn ref_sum_comps(self) -> usize {
+        match self.mode {
+            EvalMode::IdentityValue
+            | EvalMode::L2PiolaValue
+            | EvalMode::CovariantCurl2d
+            | EvalMode::ContravariantDiv => 1,
+            EvalMode::IdentityGrad | EvalMode::CovariantValue | EvalMode::ContravariantValue => {
+                self.tdim
+            }
+            EvalMode::CovariantCurl3d => 3,
         }
     }
 }
@@ -959,6 +973,405 @@ fn function_eval_shared_kernel<F: Float, N: Size>(
     );
 }
 
+#[cube]
+#[allow(clippy::too_many_arguments)]
+fn load_mat_if_needed<F: Float, N: Size>(
+    mat: &[Vector<F, N>],
+    mat_tile: usize,
+    nq: usize,
+    q: usize,
+    vpt: usize,
+    lane: usize,
+    #[comptime] needs_mat: bool,
+    #[comptime] mat_len: usize,
+) -> Array<Vector<F, N>> {
+    if comptime!(needs_mat) {
+        load_mat::<F, N>(mat, mat_tile, nq, q, vpt, lane, mat_len)
+    } else {
+        Array::<Vector<F, N>>::new(1usize)
+    }
+}
+
+#[cube]
+#[allow(clippy::too_many_arguments)]
+fn load_det_s_if_needed<F: Float, N: Size>(
+    detj: &[Vector<F, N>],
+    flip_bit: Vector<u32, N>,
+    detj_tile: usize,
+    nq: usize,
+    q: usize,
+    vpt: usize,
+    lane: usize,
+    #[comptime] needs_detj: bool,
+    #[comptime] surface_signed: bool,
+) -> Vector<F, N> {
+    if comptime!(needs_detj) {
+        load_det_s::<F, N>(detj, flip_bit, detj_tile, nq, q, vpt, lane, surface_signed)
+    } else {
+        Vector::<F, N>::broadcast(F::from_int(0))
+    }
+}
+
+/// Computes one leaf (`k = first, first + g.leaves, ... < dim_u`) of the forward `cooperative`
+/// contraction into `leaf`, initialised from `k = first` (C16-safe; C27-safe clamping of `k` and
+/// `tab`).
+#[cube]
+#[allow(clippy::too_many_arguments)]
+fn eval_coop_leaf<F: Float, N: Size>(
+    e_chunk: &[Vector<F, N>],
+    tab: &[F],
+    e_col: usize,
+    e_k_step: usize,
+    q_safe: usize,
+    d_stride: usize,
+    dim_u: usize,
+    last_k: u32,
+    last_tab: u32,
+    first: usize,
+    leaf: &mut Array<Vector<F, N>>,
+    #[comptime] l: EvalLayout,
+    #[comptime] g: coop::Group,
+) {
+    let td = comptime!(l.tdim);
+    match comptime!(l.mode) {
+        EvalMode::IdentityValue | EvalMode::L2PiolaValue => {
+            let q_base = q_safe * dim_u;
+            leaf[0] = e_chunk[first * e_k_step + e_col]
+                * Vector::<F, N>::broadcast(tab_at::<F>(tab, q_base + first, last_tab));
+            let mut k = first + g.leaves;
+            while k < dim_u {
+                let ks = min(k as u32, last_k) as usize;
+                leaf[0] += e_chunk[ks * e_k_step + e_col]
+                    * Vector::<F, N>::broadcast(tab_at::<F>(tab, q_base + ks, last_tab));
+                k += g.leaves;
+            }
+        }
+        EvalMode::IdentityGrad => {
+            let q_base = q_safe * dim_u;
+            let e0 = e_chunk[first * e_k_step + e_col];
+            #[unroll]
+            for t in 0..td {
+                leaf[t] = e0
+                    * Vector::<F, N>::broadcast(tab_at::<F>(
+                        tab,
+                        (1 + t) * d_stride + q_base + first,
+                        last_tab,
+                    ));
+            }
+            let mut k = first + g.leaves;
+            while k < dim_u {
+                let ks = min(k as u32, last_k) as usize;
+                let ek = e_chunk[ks * e_k_step + e_col];
+                #[unroll]
+                for t in 0..td {
+                    leaf[t] += ek
+                        * Vector::<F, N>::broadcast(tab_at::<F>(
+                            tab,
+                            (1 + t) * d_stride + q_base + ks,
+                            last_tab,
+                        ));
+                }
+                k += g.leaves;
+            }
+        }
+        EvalMode::CovariantValue | EvalMode::ContravariantValue => {
+            let q_base = q_safe * dim_u * td;
+            let e0 = e_chunk[first * e_k_step + e_col];
+            let t0 = q_base + first * td;
+            #[unroll]
+            for t in 0..td {
+                leaf[t] = e0 * Vector::<F, N>::broadcast(tab_at::<F>(tab, t0 + t, last_tab));
+            }
+            let mut k = first + g.leaves;
+            while k < dim_u {
+                let ks = min(k as u32, last_k) as usize;
+                let ek = e_chunk[ks * e_k_step + e_col];
+                let tk = q_base + ks * td;
+                #[unroll]
+                for t in 0..td {
+                    leaf[t] += ek * Vector::<F, N>::broadcast(tab_at::<F>(tab, tk + t, last_tab));
+                }
+                k += g.leaves;
+            }
+        }
+        EvalMode::CovariantCurl2d => {
+            let q_off = q_safe * dim_u * 2usize;
+            let d1 = d_stride + q_off;
+            let d2 = 2usize * d_stride + q_off;
+            let k2 = first * 2usize;
+            let w0 =
+                tab_at::<F>(tab, d1 + k2 + 1usize, last_tab) - tab_at::<F>(tab, d2 + k2, last_tab);
+            leaf[0] = e_chunk[first * e_k_step + e_col] * Vector::<F, N>::broadcast(w0);
+            let mut k = first + g.leaves;
+            while k < dim_u {
+                let ks = min(k as u32, last_k) as usize;
+                let k2 = ks * 2usize;
+                let wk = tab_at::<F>(tab, d1 + k2 + 1usize, last_tab)
+                    - tab_at::<F>(tab, d2 + k2, last_tab);
+                leaf[0] += e_chunk[ks * e_k_step + e_col] * Vector::<F, N>::broadcast(wk);
+                k += g.leaves;
+            }
+        }
+        EvalMode::CovariantCurl3d => {
+            let q_off = q_safe * dim_u * 3usize;
+            let d1 = d_stride + q_off;
+            let d2 = 2usize * d_stride + q_off;
+            let d3 = 3usize * d_stride + q_off;
+            let e0 = e_chunk[first * e_k_step + e_col];
+            let k3 = first * 3usize;
+            leaf[0] = e0
+                * Vector::<F, N>::broadcast(
+                    tab_at::<F>(tab, d2 + k3 + 2usize, last_tab)
+                        - tab_at::<F>(tab, d3 + k3 + 1usize, last_tab),
+                );
+            leaf[1] = e0
+                * Vector::<F, N>::broadcast(
+                    tab_at::<F>(tab, d3 + k3, last_tab)
+                        - tab_at::<F>(tab, d1 + k3 + 2usize, last_tab),
+                );
+            leaf[2] = e0
+                * Vector::<F, N>::broadcast(
+                    tab_at::<F>(tab, d1 + k3 + 1usize, last_tab)
+                        - tab_at::<F>(tab, d2 + k3, last_tab),
+                );
+            let mut k = first + g.leaves;
+            while k < dim_u {
+                let ks = min(k as u32, last_k) as usize;
+                let ek = e_chunk[ks * e_k_step + e_col];
+                let k3 = ks * 3usize;
+                leaf[0] += ek
+                    * Vector::<F, N>::broadcast(
+                        tab_at::<F>(tab, d2 + k3 + 2usize, last_tab)
+                            - tab_at::<F>(tab, d3 + k3 + 1usize, last_tab),
+                    );
+                leaf[1] += ek
+                    * Vector::<F, N>::broadcast(
+                        tab_at::<F>(tab, d3 + k3, last_tab)
+                            - tab_at::<F>(tab, d1 + k3 + 2usize, last_tab),
+                    );
+                leaf[2] += ek
+                    * Vector::<F, N>::broadcast(
+                        tab_at::<F>(tab, d1 + k3 + 1usize, last_tab)
+                            - tab_at::<F>(tab, d2 + k3, last_tab),
+                    );
+                k += g.leaves;
+            }
+        }
+        EvalMode::ContravariantDiv => {
+            let q_base = q_safe * dim_u * td;
+            let t0 = q_base + first * td;
+            let mut w0 = tab_at::<F>(tab, d_stride + t0, last_tab);
+            #[unroll]
+            for t in 1..td {
+                w0 += tab_at::<F>(tab, (1 + t) * d_stride + t0 + t, last_tab);
+            }
+            leaf[0] = e_chunk[first * e_k_step + e_col] * Vector::<F, N>::broadcast(w0);
+            let mut k = first + g.leaves;
+            while k < dim_u {
+                let ks = min(k as u32, last_k) as usize;
+                let tk = q_base + ks * td;
+                let mut wk = tab_at::<F>(tab, d_stride + tk, last_tab);
+                #[unroll]
+                for t in 1..td {
+                    wk += tab_at::<F>(tab, (1 + t) * d_stride + tk + t, last_tab);
+                }
+                leaf[0] += e_chunk[ks * e_k_step + e_col] * Vector::<F, N>::broadcast(wk);
+                k += g.leaves;
+            }
+        }
+    }
+}
+
+/// Pairwise reduction of unit `u`'s `g.leaves / g.units` leaves over basis functions `0..dim_u`.
+#[cube]
+#[allow(clippy::too_many_arguments)]
+fn eval_coop_unit_sum<F: Float, N: Size>(
+    e_chunk: &[Vector<F, N>],
+    tab: &[F],
+    e_col: usize,
+    e_k_step: usize,
+    q_safe: usize,
+    d_stride: usize,
+    dim_u: usize,
+    last_k: u32,
+    last_tab: u32,
+    u: usize,
+    #[comptime] l: EvalLayout,
+    #[comptime] g: coop::Group,
+) -> Array<Vector<F, N>> {
+    let comps = comptime!(l.ref_sum_comps());
+    let per_unit = comptime!(g.leaves / g.units);
+    let mut stack = Array::<Vector<F, N>>::new(comptime!(coop::stack_levels(g) * comps));
+    let mut leaf = Array::<Vector<F, N>>::new(comps);
+    for i in 0..per_unit {
+        let first = u * per_unit + i;
+        eval_coop_leaf::<F, N>(
+            e_chunk, tab, e_col, e_k_step, q_safe, d_stride, dim_u, last_k, last_tab, first,
+            &mut leaf, l, g,
+        );
+        coop::unit_tree::<F, N>(&mut stack, &mut leaf, i, comps);
+    }
+    coop::unit_partial::<F, N>(&stack, comps, g)
+}
+
+/// `cooperative` strategy kernel for `FunctionEval` (`parts = 1`) and `FunctionEvalComplex`
+/// (`parts = 2`): fixed-leaf pairwise reduction over basis functions `0..dim` via
+/// [`tetraloma_geometry::coop`]. At most 6 buffers.
+#[cube(launch_unchecked)]
+#[allow(clippy::too_many_arguments)]
+fn function_eval_cooperative_kernel<F: Float, N: Size>(
+    e_chunk: &[Vector<F, N>],
+    tab: &[F],
+    mat: &[Vector<F, N>],
+    detj: &[Vector<F, N>],
+    flags: &[u32],
+    out: &mut [Vector<F, N>],
+    e_offset: u32,
+    e_stride: u32,
+    mat_first_tile: u32,
+    detj_first_tile: u32,
+    out_first_tile: u32,
+    first_cell: u32,
+    last_cell: u32,
+    last_tab: u32,
+    dim: u32,
+    num_points: u32,
+    block_size: u32,
+    num_vectors: u32,
+    items_per_unit: u32,
+    #[comptime] l: EvalLayout,
+    #[comptime] g: coop::Group,
+) {
+    let vpt = comptime!(l.tile) / N::value();
+    let td = comptime!(l.tdim);
+    let gd = comptime!(l.gdim);
+    let parts = comptime!(l.parts);
+    let op_vs = comptime!(l.mode.op_val_size(l.gdim));
+    let ref_vs = comptime!(l.ref_vs());
+    let comps = comptime!(l.ref_sum_comps());
+    let mat_len = comptime!(l.tdim * l.gdim);
+    let needs_mat = comptime!(l.mode.needs_jac() || l.mode.needs_pinv());
+    let needs_detj = comptime!(l.mode.needs_detj());
+    let surface_signed = comptime!(l.surface_signed());
+
+    let dim_u = dim as usize;
+    let last_k = dim - 1u32;
+    let nq = num_points as usize;
+    let last_q = num_points - 1u32;
+    let bs_u = block_size as usize;
+    let width = bs_u * parts;
+    let last_w = (width as u32) - 1u32;
+    let out_comps = bs_u * op_vs * parts;
+    let e_off = e_offset as usize;
+    let e_str = e_stride as usize;
+    let e_k_step = width * e_str;
+    let d_stride = nq * dim_u * ref_vs;
+
+    let (slot, u) = coop::position(g);
+    let num_vectors_u = num_vectors as usize;
+    let last_v = num_vectors_u - 1usize;
+    let items = items_per_unit as usize;
+    let first = (CUBE_POS * g.slots + slot) * items;
+    // Uniform loop trip count across all slots of a cube when `g.units > 1` so every unit reaches
+    // every `sync_cube` inside `coop::group_sum`.
+    let mut from = CUBE_POS * g.slots * items;
+    if comptime!(g.units == 1) {
+        from = first;
+    }
+    let count = min(items, num_vectors_u - min(from, num_vectors_u));
+
+    for it in 0..count {
+        let v_raw = first + it;
+        let active = v_raw < num_vectors_u;
+        let v = min(v_raw, last_v);
+        let store = active && u == 0usize;
+        // `v - (v / vpt) * vpt` avoids CubeCL's `x % 1` folding bug (C3).
+        let local_tile = v / vpt;
+        let lane = v - local_tile * vpt;
+        let out_tile = out_first_tile as usize + local_tile;
+        let mat_tile = mat_first_tile as usize + local_tile;
+        let detj_tile = detj_first_tile as usize + local_tile;
+        let flip_bit = if comptime!(surface_signed) {
+            load_flip_bit::<N>(flags, first_cell, last_cell, v)
+        } else {
+            Vector::<u32, N>::broadcast(0u32)
+        };
+
+        for q in 0..nq {
+            let q_safe = min(q as u32, last_q) as usize;
+            let out_base = (out_tile * nq + q_safe) * out_comps;
+            let m = load_mat_if_needed::<F, N>(
+                mat, mat_tile, nq, q_safe, vpt, lane, needs_mat, mat_len,
+            );
+            let det_s = load_det_s_if_needed::<F, N>(
+                detj,
+                flip_bit,
+                detj_tile,
+                nq,
+                q_safe,
+                vpt,
+                lane,
+                needs_detj,
+                surface_signed,
+            );
+            for w in 0..width {
+                let w_safe = min(w as u32, last_w) as usize;
+                let e_col = w_safe * e_str + e_off + v;
+                let part = eval_coop_unit_sum::<F, N>(
+                    e_chunk, tab, e_col, e_k_step, q_safe, d_stride, dim_u, last_k, last_tab, u, l,
+                    g,
+                );
+                let total = coop::group_sum::<F, N>(&part, u, comps, g);
+                match comptime!(l.mode) {
+                    EvalMode::IdentityValue => {
+                        if store {
+                            out[(out_base + w_safe) * vpt + lane] = total[0];
+                        }
+                    }
+                    EvalMode::L2PiolaValue
+                    | EvalMode::CovariantCurl2d
+                    | EvalMode::ContravariantDiv => {
+                        if store {
+                            out[(out_base + w_safe) * vpt + lane] = total[0] / det_s;
+                        }
+                    }
+                    EvalMode::IdentityGrad | EvalMode::CovariantValue => {
+                        let o_bc_part = if comptime!(parts == 1) {
+                            out_base + w_safe * gd
+                        } else {
+                            out_base + (w_safe >> 1) * (gd * 2usize) + (w_safe & 1usize)
+                        };
+                        apply_kt_store::<F, N>(
+                            &m, &total, out, o_bc_part, vpt, lane, store, td, gd, parts,
+                        );
+                    }
+                    EvalMode::CovariantCurl3d => {
+                        let o_bc_part = if comptime!(parts == 1) {
+                            out_base + w_safe * 3usize
+                        } else {
+                            out_base + (w_safe >> 1) * 6usize + (w_safe & 1usize)
+                        };
+                        apply_j_div_det_store::<F, N>(
+                            &m, &total, det_s, out, o_bc_part, vpt, lane, store, 3usize, 3usize,
+                            parts,
+                        );
+                    }
+                    EvalMode::ContravariantValue => {
+                        let o_bc_part = if comptime!(parts == 1) {
+                            out_base + w_safe * gd
+                        } else {
+                            out_base + (w_safe >> 1) * (gd * 2usize) + (w_safe & 1usize)
+                        };
+                        apply_j_div_det_store::<F, N>(
+                            &m, &total, det_s, out, o_bc_part, vpt, lane, store, td, gd, parts,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn effective_map_type<G: DeviceGrid>(space: &FunctionSpace<'_, G>) -> MapType {
     if let Some(m) = space.family().map {
         return m;
@@ -1070,8 +1483,8 @@ pub(crate) fn validate_values_chunks<F: Real>(
     )
 }
 
-/// Launches `FunctionEval` / `FunctionEvalComplex` (`direct`, `loops`, or `shared`) over one
-/// cell block.
+/// Launches `FunctionEval` / `FunctionEvalComplex` (`direct`, `loops`, `shared`, or
+/// `cooperative`) over one cell block.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_block<F: Real>(
     client: &Client,
@@ -1200,17 +1613,9 @@ pub(crate) fn eval_block<F: Real>(
             KernelKind::FunctionEvalComplex,
         )
     };
-    // T6b adds `Cooperative`; restrict supported strategies to `Direct | Loops | Shared` so
-    // `Cooperative` falls back to and records `Loops` truthfully until then.
-    let strategy = choose_supported(
-        client,
-        family,
-        cell,
-        degree,
-        size_of::<F>(),
-        || Ok(Some(want_tab)),
-        |s| matches!(s, Strategy::Direct | Strategy::Loops | Strategy::Shared),
-    )?;
+    let strategy = choose(client, family, cell, degree, size_of::<F>(), || {
+        Ok(Some(want_tab))
+    })?;
 
     let dummy_f = if !needs_mat || !needs_detj {
         Some(DeviceBuffer::<F>::uninit(client, 1)?)
@@ -1278,16 +1683,33 @@ pub(crate) fn eval_block<F: Real>(
             _ => (dummy_f.as_ref().unwrap(), 0u32),
         };
 
-        let (plan, shared_cap) = match strategy {
-            Strategy::Shared => shared_mem::plan(
-                client,
-                kernel_kind,
-                r.padded_cells,
-                size_of::<F>(),
-                tile,
-                live,
-                want_tab,
-            )?,
+        let (plan, shared_cap, group) = match strategy {
+            Strategy::Shared => {
+                let (p, cap) = shared_mem::plan(
+                    client,
+                    kernel_kind,
+                    r.padded_cells,
+                    size_of::<F>(),
+                    tile,
+                    live,
+                    want_tab,
+                )?;
+                (p, cap, coop::Group::NONE)
+            }
+            Strategy::Cooperative => {
+                let comps = layout.ref_sum_comps();
+                let (p, g) = coop::plan(
+                    client,
+                    kernel_kind,
+                    r.padded_cells,
+                    size_of::<F>(),
+                    tile,
+                    live + coop::tree_live(comps),
+                    dim,
+                    comps,
+                )?;
+                (p, 0, g)
+            }
             _ => (
                 LaunchPlan::elementwise(
                     client,
@@ -1298,6 +1720,7 @@ pub(crate) fn eval_block<F: Real>(
                     live,
                 )?,
                 0,
+                coop::Group::NONE,
             ),
         };
         let n = plan.vector_size;
@@ -1382,6 +1805,43 @@ pub(crate) fn eval_block<F: Real>(
                         plan.items_per_unit,
                         layout,
                         shared_cap,
+                    );
+                }
+            }
+            Strategy::Cooperative => {
+                // SAFETY: as above; `coop::plan` checked shared memory (`group.shared_len()`
+                // vectors per cube) and ensured `group.units` divides `group.leaves <= dim`. Every
+                // unit in a cube runs the same `count`, `nq` and `width` trip counts so `sync_cube`
+                // inside `coop::group_sum` is reached uniformly; inactive slots clamp `v` to
+                // `num_vectors - 1`, `k` clamps to `dim - 1`, `tab` reads clamp to `last_tab`, and
+                // only `u == 0 && active` writes to `out`.
+                unsafe {
+                    function_eval_cooperative_kernel::launch_unchecked::<F>(
+                        client,
+                        plan.cube_count,
+                        plan.cube_dim,
+                        n,
+                        e_ch.data.vector_arg(n),
+                        tab.arg(),
+                        mat_buf.vector_arg(n),
+                        detj_buf.vector_arg(n),
+                        flags_buf.arg(),
+                        out_ch.data.vector_arg(n),
+                        e_offset,
+                        e_stride,
+                        mat_first_tile,
+                        detj_first_tile,
+                        out_first_tile,
+                        first_cell,
+                        last_cell,
+                        last_tab,
+                        dim_u32,
+                        nq_u32,
+                        bs_u32,
+                        num_vectors,
+                        plan.items_per_unit,
+                        layout,
+                        group,
                     );
                 }
             }
@@ -1576,12 +2036,14 @@ mod tests {
     };
     use tetraloma_device::{
         DeviceBuffer, FieldScalar, KernelKind, Real, VECTOR_PAD, VectorSizeOverride,
-        testing::{record_plans, with_kind_vector_size, with_properties, with_quad_tile},
+        testing::{
+            record_plans, with_kind_vector_size, with_properties, with_quad_tile, with_vector_size,
+        },
     };
     use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
     use tetraloma_element::{Family, MapType, Variant};
     use tetraloma_geometry::{
-        QuadChunk, alloc_chunks, chunk_cells,
+        QuadChunk, alloc_chunks, chunk_cells, coop,
         policy::{Strategy, StrategyOverride},
     };
     use tetraloma_testing::{
@@ -1631,14 +2093,27 @@ mod tests {
         }
     }
 
+    fn assert_slices_close<F: Real>(label: &str, got: &[F], want: &[F]) {
+        let g: Vec<f64> = got.iter().map(|v| v.widen()).collect();
+        let w: Vec<f64> = want.iter().map(|v| v.widen()).collect();
+        assert_close_f64(label, &g, &w, tol_for::<F>());
+    }
+
     fn assert_slices_match<F: Real>(label: &str, got: &[F], want: &[F]) {
         assert_eq!(got.len(), want.len(), "{label}: length mismatch");
         if bitwise_device() {
             assert_eq!(bits(got), bits(want), "{label}: bitwise mismatch");
         } else {
-            let g: Vec<f64> = got.iter().map(|v| v.widen()).collect();
-            let w: Vec<f64> = want.iter().map(|v| v.widen()).collect();
-            assert_close_f64(label, &g, &w, tol_for::<F>());
+            assert_slices_close(label, got, want);
+        }
+    }
+
+    fn assert_strategy_vs_loops<F: Real>(label: &str, strategy: Strategy, got: &[F], want: &[F]) {
+        if strategy == Strategy::Cooperative {
+            // Fixed-leaf pairwise reduction sums in a different order than `Loops`.
+            assert_slices_close(label, got, want);
+        } else {
+            assert_slices_match(label, got, want);
         }
     }
 
@@ -1936,9 +2411,10 @@ mod tests {
             ));
         }
 
-        // Strategy dispatch and fallbacks: `Direct` (p <= 4) and `Shared` (when `tab` fits) run
-        // and match `Loops`; `Direct` at p = 5, `Shared` under tiny `max_shared_memory_size`, and
-        // unimplemented `Cooperative` (until T6b) fall back to and record `Strategy::Loops`.
+        // Strategy dispatch and fallbacks: `Direct` (p <= 4), `Shared` (when `tab` fits), and
+        // `Cooperative` (when `coop::fits`) run and agree with `Loops`; `Direct` at p = 5,
+        // `Shared` under tiny `max_shared_memory_size`, `Cooperative` under tiny GPU shared
+        // memory, and `SumFactorised` fall back to and record `Strategy::Loops`.
         {
             let u_ok = GridFunction::<_, F>::from_coefficients(
                 &sp_m2,
@@ -1972,10 +2448,16 @@ mod tests {
                         .unwrap()
                 },
             );
+            let want_coop = if coop::fits(client, size_of::<F>()) {
+                Strategy::Cooperative
+            } else {
+                Strategy::Loops
+            };
             for (forced, expected) in [
                 (Strategy::Direct, Strategy::Direct),
                 (Strategy::Shared, Strategy::Shared),
-                (Strategy::Cooperative, Strategy::Loops),
+                (Strategy::Cooperative, want_coop),
+                (Strategy::SumFactorised, Strategy::Loops),
             ] {
                 let ov = StrategyOverride::Fixed(forced);
                 let ((hr, hc), ran) = hook::recording(|| {
@@ -2012,8 +2494,102 @@ mod tests {
                     ],
                     "forced {forced:?} expected {expected:?}"
                 );
-                assert_slices_match(&format!("eval real {forced:?} vs Loops"), &hr, &loops_r);
-                assert_slices_match(&format!("eval cx {forced:?} vs Loops"), &hc, &loops_c);
+                assert_strategy_vs_loops(
+                    &format!("eval real {forced:?} vs Loops"),
+                    expected,
+                    &hr,
+                    &loops_r,
+                );
+                assert_strategy_vs_loops(
+                    &format!("eval cx {forced:?} vs Loops"),
+                    expected,
+                    &hc,
+                    &loops_c,
+                );
+            }
+
+            // `Cooperative` on GPU-class properties falls back to `Loops` when shared memory is 0
+            // or 1 byte short of one component per cube unit, and runs `Cooperative` at the exact
+            // byte boundary `coop_need`.
+            {
+                let orig = client.properties();
+                let own = 1u32
+                    << orig
+                        .hardware
+                        .max_units_per_cube
+                        .min(orig.hardware.max_cube_dim.0)
+                        .ilog2();
+                let cube = own.min(8);
+                let max_vec = orig.hardware.max_vector_size.clamp(1, VECTOR_PAD);
+                let coop_need = (cube as usize) * max_vec * size_of::<F>();
+                let boundary_cases = [
+                    (0usize, Strategy::Loops),
+                    (coop_need - 1, Strategy::Loops),
+                    (
+                        coop_need.min(orig.hardware.max_shared_memory_size),
+                        if coop_need <= orig.hardware.max_shared_memory_size {
+                            Strategy::Cooperative
+                        } else {
+                            Strategy::Loops
+                        },
+                    ),
+                ];
+                for (limit, expected) in boundary_cases {
+                    let mut props = orig.clone();
+                    props.hardware.num_cpu_cores = None;
+                    props.hardware.max_units_per_cube = cube;
+                    props.hardware.max_cube_dim.0 = cube;
+                    props.hardware.max_shared_memory_size = limit;
+                    let ov = StrategyOverride::Fixed(Strategy::Cooperative);
+                    let ((hr, hc), ran) = hook::recording(|| {
+                        with_properties(props, || {
+                            hook::with(FunctionStrategyFamily::FunctionEval, ov, || {
+                                hook::with(FunctionStrategyFamily::FunctionEvalComplex, ov, || {
+                                    (
+                                        u_ok.evaluate(&r2, Op::Value)
+                                            .unwrap()
+                                            .to_host_cell_major(0)
+                                            .unwrap(),
+                                        u_cx.evaluate(&r2, Op::Value)
+                                            .unwrap()
+                                            .to_host_cell_major(0)
+                                            .unwrap(),
+                                    )
+                                })
+                            })
+                        })
+                    });
+                    let eval_ran: Vec<_> = ran
+                        .into_iter()
+                        .filter(|(f, _)| {
+                            matches!(
+                                f,
+                                FunctionStrategyFamily::FunctionEval
+                                    | FunctionStrategyFamily::FunctionEvalComplex
+                            )
+                        })
+                        .collect();
+                    assert_eq!(
+                        eval_ran,
+                        vec![
+                            (FunctionStrategyFamily::FunctionEval, expected),
+                            (FunctionStrategyFamily::FunctionEvalComplex, expected),
+                        ],
+                        "cooperative boundary at limit={limit}"
+                    );
+                    assert_strategy_vs_loops(
+                        &format!("eval coop boundary real limit={limit}"),
+                        expected,
+                        &hr,
+                        &loops_r,
+                    );
+                    assert_strategy_vs_loops(
+                        &format!("eval coop boundary cx limit={limit}"),
+                        expected,
+                        &hc,
+                        &loops_c,
+                    );
+                }
             }
 
             // `Shared` falls back to `Loops` when `max_shared_memory_size` is 0 or 1 byte short,
@@ -2568,13 +3144,15 @@ mod tests {
                                 },
                             )
                         });
-                        assert_slices_match(
+                        assert_strategy_vs_loops(
                             &format!("2D real {strategy:?} vs Loops {op:?}"),
+                            strategy,
                             ref_r.as_ref().unwrap(),
                             &lr,
                         );
-                        assert_slices_match(
+                        assert_strategy_vs_loops(
                             &format!("2D cx {strategy:?} vs Loops {op:?}"),
+                            strategy,
                             ref_c.as_ref().unwrap(),
                             &lc,
                         );
@@ -2698,13 +3276,15 @@ mod tests {
                                 || uc.evaluate(&r2, op).unwrap().to_host_cell_major(0).unwrap(),
                             )
                         });
-                        assert_slices_match(
+                        assert_strategy_vs_loops(
                             &format!("{tag} {strategy:?} vs Loops real"),
+                            strategy,
                             rr.as_ref().unwrap(),
                             &lr,
                         );
-                        assert_slices_match(
+                        assert_strategy_vs_loops(
                             &format!("{tag} {strategy:?} vs Loops cx"),
+                            strategy,
                             rc.as_ref().unwrap(),
                             &lc,
                         );
@@ -2770,8 +3350,9 @@ mod tests {
                         },
                     )
                 });
-                assert_slices_match(
+                assert_strategy_vs_loops(
                     &format!("tet curl {strategy:?} vs Loops cx"),
+                    strategy,
                     ref_c.as_ref().unwrap(),
                     &lc,
                 );
@@ -2835,8 +3416,9 @@ mod tests {
                             },
                         )
                     });
-                    assert_slices_match(
+                    assert_strategy_vs_loops(
                         &format!("surf RT {strategy:?} vs Loops {op:?}"),
+                        strategy,
                         ref_r.as_ref().unwrap(),
                         &lr,
                     );
@@ -3026,6 +3608,311 @@ mod tests {
         run_strategy_vector_size_invariance::<f32>(&client, Strategy::Shared);
         if supports::<f64>(&client) {
             run_strategy_vector_size_invariance::<f64>(&client, Strategy::Shared);
+        }
+    }
+
+    /// Section 8 & 16 vector-size invariance for `FunctionEval` (`PARTS = 1`) and
+    /// `FunctionEvalComplex` (`PARTS = 2`) under `cooperative` at lengths `0, 1, 15, 16, 17`,
+    /// `10^6 + 3` (`p = 1–2`) and `16k + 3` (`p = 3`, multi-chunk).
+    #[test]
+    fn function_eval_cooperative_vector_size_invariance() {
+        let client = test_client();
+        run_strategy_vector_size_invariance::<f32>(&client, Strategy::Cooperative);
+        if supports::<f64>(&client) {
+            run_strategy_vector_size_invariance::<f64>(&client, Strategy::Cooperative);
+        }
+    }
+
+    /// Forward `cooperative` invariance across `units_per_group ∈ {1, 2, 4, 8}` (capped by the
+    /// device's cube unit limit for C21 safety), multi-slot cubes with inactive trailing slots,
+    /// and multi-round `group_sum` (`g.round == 1 < comps == 3`), real and complex.
+    #[test]
+    fn function_eval_cooperative_units_per_group_invariance() {
+        fn run<F: Real + FieldScalar<Real = F>>(client: &Client)
+        where
+            Complex<F>: FieldScalar<Real = F>,
+        {
+            let orig = client.properties();
+            let own = 1u32
+                << orig
+                    .hardware
+                    .max_units_per_cube
+                    .min(orig.hardware.max_cube_dim.0)
+                    .ilog2();
+            // Curved 3D tetrahedra (17 cells): Lagrange p = 2 has dim = 10 (L = 8 leaves),
+            // N1curl p = 2 has dim = 20 (L = 16 leaves, exercising dense transforms too).
+            let tet = build_mesh_with_entities::<F, D3, D3>(
+                cube_box(Cell3::Tetrahedron, 2, 2)
+                    .perturbed(0.03)
+                    .first_cells(17),
+                client,
+            );
+            let rule = QuadRule::for_grid(&tet, 2).unwrap();
+            let sp_lag = FunctionSpace::new(
+                &tet,
+                ef(Family::Lagrange, 2, Variant::Nodal(NodeFamily::Gll), None),
+                Continuity::Continuous,
+                &[2],
+            )
+            .unwrap();
+            let sp_n1 = FunctionSpace::new(
+                &tet,
+                ef(Family::N1curl, 2, Variant::Legendre, None),
+                Continuity::Continuous,
+                &[],
+            )
+            .unwrap();
+            let u_lag_r = GridFunction::<_, F>::from_coefficients(
+                &sp_lag,
+                DeviceBuffer::from_host(client, &det_vec(sp_lag.index_map().num_local() * 2, 601))
+                    .unwrap(),
+            )
+            .unwrap();
+            let u_lag_c = GridFunction::<_, Complex<F>>::from_coefficients(
+                &sp_lag,
+                DeviceBuffer::from_host(client, &det_vec(sp_lag.index_map().num_local() * 4, 602))
+                    .unwrap(),
+            )
+            .unwrap();
+            let u_n1_c = GridFunction::<_, Complex<F>>::from_coefficients(
+                &sp_n1,
+                DeviceBuffer::from_host(client, &det_vec(sp_n1.index_map().num_local() * 2, 603))
+                    .unwrap(),
+            )
+            .unwrap();
+
+            let run_cfg = |cube: u32,
+                           limit_shared: Option<(usize, usize)>,
+                           vec_ov: VectorSizeOverride,
+                           want_upg: u32,
+                           multi_slot_cells: Option<usize>,
+                           kind: KernelKind,
+                           f: &dyn Fn() -> Vec<F>| {
+                let fam = if kind == KernelKind::FunctionEval {
+                    FunctionStrategyFamily::FunctionEval
+                } else {
+                    FunctionStrategyFamily::FunctionEvalComplex
+                };
+                let mut props = orig.clone();
+                props.hardware.num_cpu_cores = None;
+                props.hardware.max_units_per_cube = cube;
+                props.hardware.max_cube_dim.0 = cube;
+                if let Some((lim, max_vec)) = limit_shared {
+                    props.hardware.max_vector_size = max_vec.min(orig.hardware.max_vector_size);
+                    props.hardware.max_shared_memory_size =
+                        lim.min(orig.hardware.max_shared_memory_size);
+                }
+                let ((out, plans), ran) = with_properties(props, || {
+                    with_vector_size(vec_ov, || {
+                        hook::recording(|| {
+                            hook::with(fam, StrategyOverride::Fixed(Strategy::Cooperative), || {
+                                record_plans(f)
+                            })
+                        })
+                    })
+                });
+                assert!(
+                    ran.contains(&(fam, Strategy::Cooperative)),
+                    "cube={cube} {vec_ov:?}: {ran:?}"
+                );
+                let matching: Vec<_> = plans.iter().filter(|(k, _)| *k == kind).collect();
+                assert!(!matching.is_empty(), "no {kind:?} plan for cube={cube}");
+                for (_, p) in &matching {
+                    assert_eq!(p.units_per_group, want_upg, "cube={cube} {vec_ov:?}");
+                    if let Some((lim, _)) = limit_shared {
+                        let per_comp =
+                            (p.cube_dim.num_elems() as usize) * p.vector_size * size_of::<F>();
+                        let round = (lim / per_comp).min(3);
+                        assert!(
+                            round < 3,
+                            "expected multi-round group_sum (round < 3), got round={round} for {p:?}"
+                        );
+                    }
+                    if let Some(active_cells) = multi_slot_cells {
+                        let slots = (p.cube_dim.num_elems() / p.units_per_group) as usize;
+                        assert!(slots >= 2, "expected multi-slot cube: {p:?}");
+                        let actual_vecs = active_cells / p.vector_size;
+                        assert_ne!(
+                            actual_vecs % slots,
+                            0,
+                            "expected trailing inactive slot(s) in cube: actual_vecs={actual_vecs}, slots={slots}, {p:?}"
+                        );
+                    }
+                }
+                out
+            };
+
+            type CaseFn<'a, F> = Box<dyn Fn() -> Vec<F> + 'a>;
+            let cases: [(&str, KernelKind, CaseFn<'_, F>); 4] = [
+                (
+                    "tet lag2 Value real",
+                    KernelKind::FunctionEval,
+                    Box::new(|| {
+                        u_lag_r
+                            .evaluate(&rule, Op::Value)
+                            .unwrap()
+                            .to_host_cell_major(0)
+                            .unwrap()
+                    }),
+                ),
+                (
+                    "tet lag2 Grad real",
+                    KernelKind::FunctionEval,
+                    Box::new(|| {
+                        u_lag_r
+                            .evaluate(&rule, Op::Grad)
+                            .unwrap()
+                            .to_host_cell_major(0)
+                            .unwrap()
+                    }),
+                ),
+                (
+                    "tet lag2 Grad cx",
+                    KernelKind::FunctionEvalComplex,
+                    Box::new(|| {
+                        u_lag_c
+                            .evaluate(&rule, Op::Grad)
+                            .unwrap()
+                            .to_host_cell_major(0)
+                            .unwrap()
+                    }),
+                ),
+                (
+                    "tet n1curl2 Curl cx",
+                    KernelKind::FunctionEvalComplex,
+                    Box::new(|| {
+                        u_n1_c
+                            .evaluate(&rule, Op::Curl)
+                            .unwrap()
+                            .to_host_cell_major(0)
+                            .unwrap()
+                    }),
+                ),
+            ];
+            let unit_list: Vec<u32> = [1u32, 2, 4, 8].into_iter().filter(|&u| u <= own).collect();
+            for (tag, kind, eval_fn) in &cases {
+                let fam = if *kind == KernelKind::FunctionEval {
+                    FunctionStrategyFamily::FunctionEval
+                } else {
+                    FunctionStrategyFamily::FunctionEvalComplex
+                };
+                let loops = hook::with(fam, StrategyOverride::Fixed(Strategy::Loops), eval_fn);
+                let one = run_cfg(1, None, VectorSizeOverride::Scalar, 1, None, *kind, eval_fn);
+                assert_slices_close(&format!("{tag} coop u=1 vs Loops"), &one, &loops);
+                for &u in &unit_list {
+                    for vec_ov in [VectorSizeOverride::Scalar, VectorSizeOverride::Widest] {
+                        let got = run_cfg(u, None, vec_ov, u, None, *kind, eval_fn);
+                        assert_slices_match(&format!("{tag} u={u} {vec_ov:?}"), &got, &one);
+                    }
+                }
+            }
+
+            // Multi-round `group_sum` (`g.round == 1 < comps == 3`) on 3D `Op::Grad` when shared
+            // memory fits exactly one component per cube unit at the forced vector size `chosen_n`.
+            assert!(
+                own >= 2,
+                "expected at least 2 cube units for multi-round group_sum check (own={own})"
+            );
+            {
+                let cube = own.min(8);
+                let chosen_n = (*vector_sizes(client, size_of::<F>()).last().unwrap())
+                    .min(orig.hardware.max_vector_size);
+                let one_comp = (cube as usize) * chosen_n * size_of::<F>();
+                assert!(
+                    one_comp <= orig.hardware.max_shared_memory_size,
+                    "one_comp={one_comp} exceeds max_shared_memory_size={}",
+                    orig.hardware.max_shared_memory_size
+                );
+                let grad_fn = || {
+                    with_quad_tile(16, || {
+                        u_lag_r
+                            .evaluate(&rule, Op::Grad)
+                            .unwrap()
+                            .to_host_cell_major(0)
+                            .unwrap()
+                    })
+                };
+                let ref1 = run_cfg(
+                    1,
+                    None,
+                    VectorSizeOverride::Scalar,
+                    1,
+                    None,
+                    KernelKind::FunctionEval,
+                    &grad_fn,
+                );
+                let multi_round = run_cfg(
+                    cube,
+                    Some((one_comp, chosen_n)),
+                    VectorSizeOverride::Fixed(chosen_n),
+                    cube,
+                    None,
+                    KernelKind::FunctionEval,
+                    &grad_fn,
+                );
+                assert_slices_match("eval multi-round group_sum", &multi_round, &ref1);
+            }
+
+            // Multi-slot cube (`g.slots >= 2`) with trailing inactive slots (`5` cells at `tile = 1`
+            // and `Scalar` gives kernel `num_vectors = 5`, while `cube_dim = own.min(8) >= 4` and
+            // P1 interval `dim = 2` gives `leaves = 2`, `slots ∈ {2, 4}`, `5 % slots == 1 != 0`).
+            assert!(
+                own >= 4,
+                "expected at least 4 cube units for multi-slot check (own={own})"
+            );
+            {
+                let int5 = build_mesh_with_entities::<F, D1, D1>(interval_box(5, 1), client);
+                let r1 = QuadRule::for_grid(&int5, 2).unwrap();
+                let sp1 = FunctionSpace::new(
+                    &int5,
+                    ef(
+                        Family::Lagrange,
+                        1,
+                        Variant::Nodal(NodeFamily::Equispaced),
+                        None,
+                    ),
+                    Continuity::Continuous,
+                    &[],
+                )
+                .unwrap();
+                let u1 = GridFunction::<_, F>::from_coefficients(
+                    &sp1,
+                    DeviceBuffer::from_host(client, &det_vec(sp1.index_map().num_local(), 611))
+                        .unwrap(),
+                )
+                .unwrap();
+                let eval1 = || {
+                    with_quad_tile(1, || {
+                        let fields = u1.evaluate(&r1, Op::Grad).unwrap();
+                        assert_eq!(fields.tile(), 1, "expected tile = 1 for multi-slot check");
+                        fields.to_host_cell_major(0).unwrap()
+                    })
+                };
+                let ref1 = run_cfg(
+                    1,
+                    None,
+                    VectorSizeOverride::Scalar,
+                    1,
+                    None,
+                    KernelKind::FunctionEval,
+                    &eval1,
+                );
+                let multi_slot = run_cfg(
+                    own.min(8),
+                    None,
+                    VectorSizeOverride::Scalar,
+                    2,
+                    Some(5),
+                    KernelKind::FunctionEval,
+                    &eval1,
+                );
+                assert_slices_match("eval multi-slot trailing inactive", &multi_slot, &ref1);
+            }
+        }
+        let client = test_client();
+        run::<f32>(&client);
+        if supports::<f64>(&client) {
+            run::<f64>(&client);
         }
     }
 }

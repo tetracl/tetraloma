@@ -653,8 +653,12 @@ fn complex_evaluate_matches_real_and_imag_bitwise() {
             client,
         );
         let tet = build_with_entities::<F, D3, D3>(cube_box(Cell3::Tetrahedron, 1, 1), client);
-        // T2 enables under `Loops`; T6b extends this slice to all four M15 strategies.
-        for s in [Strategy::Loops] {
+        for s in [
+            Strategy::Direct,
+            Strategy::Loops,
+            Strategy::Shared,
+            Strategy::Cooperative,
+        ] {
             for bs in [&[][..], &[2][..]] {
                 for op in [Op::Value, Op::Grad] {
                     check_complex_case(

@@ -140,7 +140,6 @@ fn check_a12_case<F, T>(
 /// `Widest` on the CPU runtime (and within section 16 tolerances on GPUs) for every M15 strategy,
 /// real and complex, including tetrahedral dense transforms.
 #[test]
-#[ignore = "pending M15.T6b"]
 fn evaluation_bitwise_across_chunks_and_vector_sizes() {
     fn run<F: Real + FieldScalar<Real = F>>(client: &Client)
     where
@@ -298,7 +297,6 @@ where
 /// every cell type except pyramids (`p = 1..=3`), and with `direct` for `p = 1..=4` (pyramids
 /// `1..=3`), across `Lagrange`, `N1curl` and `RaviartThomas`, real and complex.
 #[test]
-#[ignore = "pending M15.T6b"]
 fn strategies_agree_across_degrees_and_cells() {
     fn run<F: Real + FieldScalar<Real = F>>(client: &Client)
     where
