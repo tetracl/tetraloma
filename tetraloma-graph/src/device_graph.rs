@@ -68,18 +68,14 @@ pub struct Quality {
 /// [Distributed meshes]: https://tetracl.github.io/tetraloma/tutorials/distributed.html#partitioners
 /// [Host–device transfers]: https://tetracl.github.io/tetraloma/devices.html#hostdevice-transfers
 pub struct DeviceGraph {
-    #[allow(dead_code)] // Used by `quality` and coarsening kernels in subsequent tasks.
     client: Client,
-    #[allow(dead_code)]
     comm: Rc<dyn CommDyn>,
     index_map: IndexMap,
     offsets: DeviceBuffer<u32>,
     edges: DeviceBuffer<u32>,
     vwgt: DeviceBuffer<u32>,
     global_ids: DeviceBuffer<u32>,
-    #[allow(dead_code)]
     total_weight: u64,
-    #[allow(dead_code)]
     num_edges: usize,
 }
 
@@ -204,15 +200,69 @@ impl DeviceGraph {
         &self.index_map
     }
 
-    /// Edge cut and part weights of `parts` (one part per local vertex), summed over the ranks.
-    #[doc(hidden)]
-    pub fn quality(&self, _parts: &DeviceBuffer<u32>, _nparts: usize) -> Result<Quality> {
-        unimplemented!("pending M20.T2")
+    // Design: "Multilevel partitioning on devices", Quality & Limits; ADR-0086, ADR-0090.
+    /// Edge cut and part weights of `parts` (one part id in `0..nparts` per local vertex), summed
+    /// over the ranks. Collective.
+    ///
+    /// Computes the cut weight across owned rows on the device (counting each undirected cut edge
+    /// once) and sums each part's owned vertex weights. `parts` must live on the same device
+    /// client as `self`. This call blocks to read back the range-check maximum, per-cube cut
+    /// partials and per-part weights; empty graphs return zero edge cut and `vec![0; nparts]`
+    /// without launching device kernels. See [Distributed meshes], [Host–device transfers] and
+    /// [Glossary].
+    ///
+    /// # Errors
+    ///
+    /// - [`GraphError::LengthMismatch`] if `parts.len() != self.index_map().num_local()`, or if
+    ///   `nparts == 0` (`expected: 1, found: 0`).
+    /// - [`GraphError::TooLarge`] if `nparts > 4096` or a launch size exceeds device limits.
+    /// - [`GraphError::IndexOutOfRange`] if any entry of `parts` is `>= nparts`.
+    /// - [`GraphError::AllocationTooLarge`], [`GraphError::Server`] or
+    ///   [`GraphError::RemoteFailure`] on device or collective failure.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma_device::DeviceBuffer;
+    /// use tetraloma_graph::{DeviceGraph, GraphError, Quality};
+    /// use tetraloma_partition::Graph;
+    ///
+    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// # let client = tetraloma_testing_base::test_client();
+    /// // Path 0 - 1 - 2 with vertex weights [3, 5, 2] and edge weights 4 and 7.
+    /// let g = Graph {
+    ///     xadj: vec![0, 1, 3, 4],
+    ///     adjncy: vec![1, 0, 2, 1],
+    ///     vwgt: Some(vec![3, 5, 2]),
+    ///     adjwgt: Some(vec![4, 4, 7, 7]),
+    /// };
+    /// let dg = DeviceGraph::from_graph(&client, &g)?;
+    /// let parts = DeviceBuffer::from_host(&client, &[0_u32, 1, 1])?;
+    /// assert_eq!(
+    ///     dg.quality(&parts, 2)?,
+    ///     Quality { edge_cut: 4, part_weights: vec![3, 7] }
+    /// );
+    /// # Ok::<(), GraphError>(())
+    /// ```
+    ///
+    /// [Distributed meshes]: https://tetracl.github.io/tetraloma/tutorials/distributed.html#partitioners
+    /// [Host–device transfers]: https://tetracl.github.io/tetraloma/devices.html#hostdevice-transfers
+    /// [Glossary]: https://tetracl.github.io/tetraloma/glossary.html
+    pub fn quality(&self, parts: &DeviceBuffer<u32>, nparts: usize) -> Result<Quality> {
+        crate::quality::quality(self, parts, nparts)
     }
 }
 
-#[allow(dead_code)] // Read by `testing` (feature-gated) and by `quality`/coarsening in later tasks.
+#[allow(dead_code)] // Read by `testing` (feature-gated) and by coarsening in later tasks.
 impl DeviceGraph {
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
+    pub(crate) fn comm(&self) -> &dyn CommDyn {
+        self.comm.as_ref()
+    }
+
     pub(crate) fn offsets(&self) -> &DeviceBuffer<u32> {
         &self.offsets
     }
@@ -227,6 +277,14 @@ impl DeviceGraph {
 
     pub(crate) fn global_ids(&self) -> &DeviceBuffer<u32> {
         &self.global_ids
+    }
+
+    pub(crate) fn num_edges(&self) -> usize {
+        self.num_edges
+    }
+
+    pub(crate) fn total_weight(&self) -> u64 {
+        self.total_weight
     }
 }
 
