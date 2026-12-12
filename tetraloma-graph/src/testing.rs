@@ -4,9 +4,9 @@
 //!
 //! This module is not part of the stable API and is exempt from semantic versioning.
 
-use tetraloma_device::DeviceBuffer;
 use tetraloma_partition::Graph;
 
+pub use crate::coarsen::CoarseLevel;
 use crate::{DeviceGraph, GraphError, Result};
 
 /// A host read-back of a [`DeviceGraph`] together with each row's global vertex id.
@@ -16,16 +16,6 @@ pub struct HostGraph {
     pub global_ids: Vec<u32>,
     /// Single-process CSR graph read from the device.
     pub graph: Graph,
-}
-
-/// One coarsening level produced on the device.
-pub struct CoarseLevel {
-    /// The coarsened graph on the device.
-    pub graph: DeviceGraph,
-    /// Map from each fine owned vertex to its coarse vertex index.
-    pub fine_to_coarse: DeviceBuffer<u32>,
-    /// Pair-weight cap applied while matching this level.
-    pub pair_weight_cap: u32,
 }
 
 /// Reads a single-process [`DeviceGraph`] back to the host.
@@ -76,18 +66,13 @@ pub fn pair_weight_cap(total_weight: u64, nparts: usize) -> u32 {
 }
 
 /// Coarsens `g` by one level for `nparts` parts using `seed` and level index `level`.
-pub fn coarsen_level(
-    _g: &DeviceGraph,
-    _nparts: usize,
-    _seed: u32,
-    _level: u32,
-) -> Result<CoarseLevel> {
-    unimplemented!("pending M20.T5b")
+pub fn coarsen_level(g: &DeviceGraph, nparts: usize, seed: u32, level: u32) -> Result<CoarseLevel> {
+    crate::coarsen::coarsen_level(g, nparts, seed, level)
 }
 
 /// Coarsens `g` to a full multilevel hierarchy for `nparts` parts using `seed`.
-pub fn coarsen_hierarchy(_g: &DeviceGraph, _nparts: usize, _seed: u32) -> Result<Vec<CoarseLevel>> {
-    unimplemented!("pending M20.T5b")
+pub fn coarsen_hierarchy(g: &DeviceGraph, nparts: usize, seed: u32) -> Result<Vec<CoarseLevel>> {
+    crate::coarsen::coarsen_hierarchy(g, nparts, seed)
 }
 
 #[cfg(test)]
@@ -96,7 +81,9 @@ mod tests {
     use tetraloma_testing_base::test_client;
 
     use crate::DeviceGraph;
-    use crate::testing::{HostGraph, pair_weight_cap, to_host_graph};
+    use crate::testing::{
+        HostGraph, coarsen_hierarchy, coarsen_level, pair_weight_cap, to_host_graph,
+    };
 
     #[test]
     fn pair_weight_cap_matches_section_34_formula() {
@@ -153,5 +140,39 @@ mod tests {
         assert_eq!(host_u.graph.adjncy, vec![1, 0]);
         assert_eq!(host_u.graph.vwgt, Some(vec![1, 1]));
         assert_eq!(host_u.graph.adjwgt, Some(vec![1, 1]));
+    }
+
+    #[test]
+    fn coarsen_level_and_hierarchy_match_invariants() {
+        let client = test_client();
+        let g = crate::coarsen::tests::weighted_grid(48, 48);
+        let dg = DeviceGraph::from_graph(&client, &g).unwrap();
+
+        let l0 = coarsen_level(&dg, 8, 5, 0).unwrap();
+        let levels = coarsen_hierarchy(&dg, 8, 5).unwrap();
+        assert!(levels.len() >= 2);
+        assert_eq!(l0.pair_weight_cap, pair_weight_cap(dg.total_weight(), 8));
+        assert_eq!(
+            to_host_graph(&l0.graph).unwrap(),
+            to_host_graph(&levels[0].graph).unwrap()
+        );
+        assert_eq!(
+            l0.fine_to_coarse.to_host().unwrap(),
+            levels[0].fine_to_coarse.to_host().unwrap()
+        );
+
+        let mut rng = crate::coarsen::tests::Rng(0x5b01);
+        let (mut prev, mut prev_max_w) = (&dg, 7_u32);
+        for (i, lvl) in levels.iter().enumerate() {
+            (_, prev_max_w) =
+                crate::coarsen::tests::assert_level_invariants(prev, prev_max_w, lvl, &mut rng);
+            let n_c = lvl.graph.index_map().num_owned();
+            assert!(if i + 1 < levels.len() {
+                n_c > 1024
+            } else {
+                n_c <= 1024
+            });
+            prev = &lvl.graph;
+        }
     }
 }
