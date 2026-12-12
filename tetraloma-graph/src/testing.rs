@@ -71,8 +71,8 @@ pub fn to_host_graph(g: &DeviceGraph) -> Result<HostGraph> {
 }
 
 /// Pair-weight cap `W_c` for total vertex weight `total_weight` and `nparts` parts.
-pub fn pair_weight_cap(_total_weight: u64, _nparts: usize) -> u32 {
-    unimplemented!("pending M20.T3")
+pub fn pair_weight_cap(total_weight: u64, nparts: usize) -> u32 {
+    crate::coarsen::pair_weight_cap(total_weight, nparts)
 }
 
 /// Coarsens `g` by one level for `nparts` parts using `seed` and level index `level`.
@@ -96,7 +96,27 @@ mod tests {
     use tetraloma_testing_base::test_client;
 
     use crate::DeviceGraph;
-    use crate::testing::{HostGraph, to_host_graph};
+    use crate::testing::{HostGraph, pair_weight_cap, to_host_graph};
+
+    #[test]
+    fn pair_weight_cap_matches_section_34_formula() {
+        // n_c = max(64 * nparts, 1024), W_c = ceil(3 * W / (2 * n_c)).
+        assert_eq!(pair_weight_cap(0, 1), 0);
+        assert_eq!(pair_weight_cap(0, 64), 0);
+        // For nparts <= 16, n_c = 1024 -> 2 * n_c = 2048.
+        assert_eq!(pair_weight_cap(1, 1), 1);
+        assert_eq!(pair_weight_cap(682, 8), 1); // 3 * 682 = 2046 <= 2048
+        assert_eq!(pair_weight_cap(683, 8), 2); // 3 * 683 = 2049 > 2048
+        assert_eq!(pair_weight_cap(2048, 16), 3);
+        // For nparts = 17, n_c = 1088 -> 2 * n_c = 2176.
+        assert_eq!(pair_weight_cap(725, 17), 1); // 3 * 725 = 2175 <= 2176
+        assert_eq!(pair_weight_cap(726, 17), 2); // 3 * 726 = 2178 > 2176
+        // Max nparts = 4096 -> n_c = 262_144, 2 * n_c = 524_288.
+        assert_eq!(pair_weight_cap(i32::MAX as u64, 4096), 12_288);
+        assert_eq!(pair_weight_cap(i32::MAX as u64, 8), 3_145_728);
+        // Very large total_weight saturates cleanly to u32::MAX without overflow.
+        assert_eq!(pair_weight_cap(u64::MAX, 1), u32::MAX);
+    }
 
     #[test]
     fn to_host_graph_round_trips_device_graph() {

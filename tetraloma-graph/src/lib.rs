@@ -39,6 +39,7 @@
 //! [Distributed meshes]: https://tetracl.github.io/tetraloma/tutorials/distributed.html#partitioners
 //! [Host–device transfers]: https://tetracl.github.io/tetraloma/devices.html#hostdevice-transfers
 
+mod coarsen;
 mod device_graph;
 mod error;
 mod quality;
