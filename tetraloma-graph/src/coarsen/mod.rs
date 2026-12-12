@@ -3,6 +3,8 @@
 
 #[allow(dead_code)] // Wired into `coarsen_level` and `coarsen_hierarchy` in M20.T5b.
 pub(crate) mod matching;
+#[allow(dead_code)] // Wired into `coarsen_level` and `coarsen_hierarchy` in M20.T5b.
+pub(crate) mod two_hop;
 
 /// Sentinel value in `partner` and `proposal` buffers indicating an unmatched vertex.
 pub(crate) const UNMATCHED: u32 = u32::MAX;
