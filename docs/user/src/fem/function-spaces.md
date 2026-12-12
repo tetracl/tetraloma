@@ -4,7 +4,9 @@ A function space pairs a mesh with a finite-element family and a continuity choi
 degrees of freedom to the mesh's vertices, edges, faces and cells so fields can be represented,
 exchanged across ranks and evaluated on the compute device. The crate
 [`tetraloma-function`](../api/tetraloma_function/index.html) defines these types and `tetraloma`
-re-exports them at its root and in `tetraloma::prelude`.
+re-exports them at its root and in `tetraloma::prelude`. See
+[Evaluating grid functions](evaluation.md) for evaluating values and derivatives at quadrature
+points or per-cell points and for integrating fields against the basis.
 
 ## Element families and continuity
 
@@ -254,6 +256,11 @@ coordinate space directly as a `FunctionSpace` without copying any coordinate do
   (otherwise `FunctionSpace::geometry` returns `GridError::SpaceMismatch`). An empty mesh with zero
   cell blocks uses degree-1 equispaced Lagrange with block shape `&[GD::N]`.
 
+Wrap a geometry space in
+[`GridFunctionRef`](../api/tetraloma/struct.GridFunctionRef.html)`::geometry` to evaluate the mesh
+coordinates or their derivatives without copying (see
+[Geometry views and complex functions](evaluation.md#geometry-views-and-complex-functions)).
+
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -317,7 +324,9 @@ either real (`f32`, `f64`, with `T::PARTS = 1`) or complex (`num_complex::Comple
   [`Scatterer`](../api/tetraloma/struct.Scatterer.html) instances so repeated exchanges perform no
   extra index uploads, and complex exchanges agree bitwise with separate exchanges of their real and
   imaginary parts. See [Halo exchange](../tutorials/halo-exchange.md) for how distributed scatterers
-  work across ranks.
+  work across ranks, and [Evaluating grid functions](evaluation.md) for evaluating a `GridFunction`
+  on the device or assembling load vectors with
+  [`FunctionSpace`](../api/tetraloma/struct.FunctionSpace.html)`::integrate_basis`.
 
 ```rust
 use num_complex::Complex;
