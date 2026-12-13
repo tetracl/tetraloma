@@ -218,9 +218,8 @@ impl DeviceGraph {
     /// - [`GraphError::TooLarge`] if `nparts > 4096` or a launch size exceeds device limits.
     /// - [`GraphError::IndexOutOfRange`] if any entry of `parts` is `>= nparts`.
     /// - [`GraphError::AllocationTooLarge`], [`GraphError::Server`] (including
-    ///   [`ServerError::ForeignHandle`](tetraloma_device::ServerError::ForeignHandle) if `parts`
-    ///   lives on a different device client) or [`GraphError::RemoteFailure`] on device or
-    ///   collective failure.
+    ///   `ServerError::ForeignHandle` if `parts` lives on a different device client) or
+    ///   [`GraphError::RemoteFailure`] on device or collective failure.
     ///
     /// # Example
     ///
