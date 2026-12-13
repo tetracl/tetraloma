@@ -13,9 +13,10 @@ allowed-tools: Bash(cargo fmt *) Bash(cargo clippy *) Bash(cargo test *) Bash(sc
 3. Run, stopping at the first failure:
     1. `cargo fmt --all -- --check` locally on the M6. If it fails, run `cargo fmt --all` and
        include the result in the commit.
-    2. When `scripts/remote-dev.sh --check` succeeds (routine CPU offload to `a4000`, ADR-0093),
-       offload clippy and CPU tests to `a4000` (falling back to the local Mac when `a4000` is
-       unconfigured or unreachable, or when testing macOS-specific paths):
+    2. When hosted CI runs on the repository and `scripts/remote-dev.sh --check` succeeds
+       (routine CPU offload to `a4000`, ADR-0093), offload clippy and CPU tests to `a4000`
+       (falling back to the local Mac when hosted CI is unavailable, `a4000` is unconfigured or
+       unreachable, or when testing macOS-specific paths):
        - `scripts/remote-dev.sh -- cargo clippy -p <crate> --all-targets -- -D warnings`
          (local fallback: `cargo clippy -p <crate> --all-targets -- -D warnings`).
        - `scripts/remote-dev.sh -- scripts/test-cpu.sh -p <crate>` (or `--device native-cpu -- cargo test -p <crate>`
