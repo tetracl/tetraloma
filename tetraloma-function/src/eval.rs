@@ -1416,14 +1416,23 @@ fn validate_chunks_impl<F: Real>(
         }
         if !ch.first_cell.is_multiple_of(tile) {
             return Err(meta_err(
-                ch.first_cell.next_multiple_of(tile),
+                ch.first_cell
+                    .checked_next_multiple_of(tile)
+                    .unwrap_or(num_cells),
                 ch.first_cell,
             ));
+        }
+        let remaining = num_cells - seen;
+        if ch.num_cells > remaining {
+            return Err(meta_err(remaining, ch.num_cells));
         }
         let is_last = ci + 1 == chunks.len();
         if !is_last && (ch.num_cells == 0 || !ch.num_cells.is_multiple_of(tile)) {
             return Err(meta_err(
-                ch.num_cells.max(1).next_multiple_of(tile),
+                ch.num_cells
+                    .max(1)
+                    .checked_next_multiple_of(tile)
+                    .unwrap_or(remaining),
                 ch.num_cells,
             ));
         }
@@ -1439,7 +1448,7 @@ fn validate_chunks_impl<F: Real>(
             });
         }
         fit_u32(expected)?;
-        seen = seen.checked_add(ch.num_cells).ok_or(GridError::TooLarge)?;
+        seen += ch.num_cells;
     }
     if seen != num_cells {
         return Err(GridError::LengthMismatch {
@@ -3914,5 +3923,51 @@ mod tests {
         if supports::<f64>(&client) {
             run::<f64>(&client);
         }
+    }
+
+    #[test]
+    fn validate_values_chunks_rejects_usize_max_without_panic() {
+        let client = test_client();
+        let tile = 4usize;
+        // Non-final chunk with `num_cells = usize::MAX` must return `LengthMismatch` rather than
+        // panicking in `next_multiple_of`.
+        let bad_non_final = vec![
+            QuadChunk {
+                first_cell: 0,
+                num_cells: usize::MAX,
+                data: DeviceBuffer::<f32>::zeros(&client, tile).unwrap(),
+            },
+            QuadChunk {
+                first_cell: tile,
+                num_cells: 1,
+                data: DeviceBuffer::<f32>::zeros(&client, tile).unwrap(),
+            },
+        ];
+        assert!(matches!(
+            super::validate_values_chunks(&bad_non_final, tile + 1, 1, tile),
+            Err(GridError::LengthMismatch {
+                expected: 5,
+                found: usize::MAX
+            })
+        ));
+        assert!(matches!(
+            super::validate_eval_chunks(&bad_non_final, tile + 1, 1, tile, tile, "bad"),
+            Err(GridError::SpaceMismatch("bad"))
+        ));
+
+        // Final chunk with `num_cells = usize::MAX` must return `LengthMismatch` (section 29),
+        // not `TooLarge`.
+        let bad_final = vec![QuadChunk {
+            first_cell: 0,
+            num_cells: usize::MAX,
+            data: DeviceBuffer::<f32>::zeros(&client, tile).unwrap(),
+        }];
+        assert!(matches!(
+            super::validate_values_chunks(&bad_final, 3, 1, tile),
+            Err(GridError::LengthMismatch {
+                expected: 3,
+                found: usize::MAX
+            })
+        ));
     }
 }

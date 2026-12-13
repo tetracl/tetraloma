@@ -12,6 +12,7 @@ use tetraloma_geometry::{
     ChunkRange, DeviceGrid, PointSet, QuadChunk, QuadRule, alloc_chunks, chunk_cells, coop,
     detj_block, jacobians_block, policy::Strategy, pseudo_inverse_block, shared_mem,
 };
+use tetraloma_parallel::{Scatterer, agree};
 use tetraloma_topology::{GridError, Result};
 
 use crate::dof_transform::{TransformDirection, apply_block_dof_transform};
@@ -21,7 +22,9 @@ use crate::eval::{
 };
 use crate::kernels::accumulate_owned_block_into;
 use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose};
-use crate::util::{check_parts, fit_u32, reverse_add, zero_ghosts};
+use crate::util::{
+    check_parts, fit_u32, reverse_add_agreed, scalar_plan, sync_buffer, zero_ghosts,
+};
 use crate::{FunctionFields, FunctionSpace, Op};
 
 /// Whether `integrate_basis` needs `detj_block` for `layout`:
@@ -1304,6 +1307,34 @@ fn owned_chunk_ranges<F: Real>(
     ranges
 }
 
+/// Replicates the last owned cell (`num_cells - 1`) across the trailing `num_cells..padded`
+/// padding lanes of every `[k][w]` row in an E-vector chunk so every padding lane is defined and
+/// matches across vector sizes (1 buffer; C16/C27-safe).
+#[cube(launch_unchecked)]
+fn pad_evector_tail_kernel<F: Float>(
+    e_chunk: &mut [F],
+    padded: u32,
+    num_cells: u32,
+    tail: u32,
+    total_pad: u32,
+    items_per_unit: u32,
+) {
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    let tail_u = tail as usize;
+    let padded_u = padded as usize;
+    let last_u = (num_cells - 1u32) as usize;
+    let num_cells_u = num_cells as usize;
+    for it in 0..items_per_unit as usize {
+        let idx = first + it;
+        if idx < total_pad as usize {
+            let row = idx / tail_u;
+            let t = idx % tail_u;
+            let base = row * padded_u;
+            e_chunk[base + num_cells_u + t] = e_chunk[base + last_u];
+        }
+    }
+}
+
 /// Launches the transpose `FunctionEval` / `FunctionEvalComplex` (`direct`, `loops`, `shared`, or
 /// `cooperative`) over owned cells `0..num_owned` of one cell block, filling `e_chunks`.
 #[allow(clippy::too_many_arguments)]
@@ -1698,16 +1729,58 @@ pub(crate) fn integrate_block<F: Real>(
             }
         }
     }
+
+    // Populate trailing `ch.num_cells..padded` lanes (both partial-tile ghost/junk slots and
+    // uninitialised `VECTOR_PAD` tail slots) with copies of `ch.num_cells - 1` so downstream
+    // `DofTransform` and raw-chunk checks never observe undefined or ghost-dependent data.
+    for ch in e_chunks.iter_mut() {
+        if ch.num_cells == 0 {
+            continue;
+        }
+        let padded = ch
+            .num_cells
+            .checked_next_multiple_of(VECTOR_PAD)
+            .ok_or(GridError::TooLarge)?;
+        let tail = padded - ch.num_cells;
+        if tail == 0 {
+            continue;
+        }
+        let total_pad = e_per_cell.checked_mul(tail).ok_or(GridError::TooLarge)?;
+        let padded_u32 = fit_u32(padded)?;
+        let num_cells_u32 = fit_u32(ch.num_cells)?;
+        let tail_u32 = fit_u32(tail)?;
+        let total_pad_u32 = fit_u32(total_pad)?;
+        let plan = scalar_plan(client, total_pad, size_of::<F>())?;
+        debug_assert_bindings(client, 1);
+        // SAFETY: `validate_eval_chunks` enforced `ch.data.len() == padded * e_per_cell` and
+        // `fit_u32`; `0 < ch.num_cells < padded` gives `tail >= 1`, disjoint source
+        // (`ch.num_cells - 1`) and destination (`ch.num_cells..padded`) columns, and a bijective
+        // `(row, t)` destination for every active `idx < total_pad`.
+        unsafe {
+            pad_evector_tail_kernel::launch_unchecked::<F>(
+                client,
+                plan.cube_count,
+                plan.cube_dim,
+                ch.data.arg(),
+                padded_u32,
+                num_cells_u32,
+                tail_u32,
+                total_pad_u32,
+                plan.items_per_unit,
+            );
+        }
+    }
     Ok(())
 }
 
-/// Shared driver for [`FunctionSpace::integrate_basis`] over a per-cell-type [`PointSet`] lookup.
-fn integrate_basis_points<'p, G: DeviceGrid>(
-    space: &FunctionSpace<'_, G>,
+/// Rank-local phase of [`integrate_basis_points`]: validation, owned-cell integration, dense DOF
+/// transforms, local accumulation into `l_vec`, and scatterer construction.
+fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
+    space: &'s FunctionSpace<'_, G>,
     point_sets: impl Fn(<G::TD as TopoDim>::Cell) -> Result<&'p PointSet<G::F, G::TD>>,
     values: &FunctionFields<G::F>,
     op: Op,
-) -> Result<DeviceBuffer<G::F>> {
+) -> Result<(DeviceBuffer<G::F>, &'s Scatterer, usize)> {
     let grid = space.grid();
     let client = grid.client();
     let (td, gd) = (<G::TD as Dim>::N, <G::GD as Dim>::N);
@@ -1881,12 +1954,35 @@ fn integrate_basis_points<'p, G: DeviceGrid>(
         accumulate_owned_block_into(space, b, &e_chunks, parts, &mut l_vec)?;
     }
 
-    // Collective reverse scatter (ghosts -> owners, Add) and ghost zeroing: always runs even if a
-    // rank owns zero cells so all ranks stay in sync.
     let scatterer = space.scatterer(parts)?;
-    reverse_add(scatterer, &mut l_vec)?;
+    Ok((l_vec, scatterer, width))
+}
+
+/// Shared driver for [`FunctionSpace::integrate_basis`] over a per-cell-type [`PointSet`] lookup.
+fn integrate_basis_points<'p, G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    point_sets: impl Fn(<G::TD as TopoDim>::Cell) -> Result<&'p PointSet<G::F, G::TD>>,
+    values: &FunctionFields<G::F>,
+    op: Op,
+) -> Result<DeviceBuffer<G::F>> {
+    let comm = space.grid().comm();
+    // Agree on rank-local validation, integration, allocation and scatterer construction errors
+    // before entering the collective reverse scatter (design section 7 / ADR-0026).
+    let local = integrate_basis_points_local(space, point_sets, values, op);
+    let (mut l_vec, scatterer, width) = agree(comm, local)?;
+
+    // Collective reverse scatter (ghosts -> owners, Add) with agreed pre-exchange preparation and
+    // agreed post-exchange completion, followed by agreed ghost zeroing (checking buffer-attached
+    // launch errors via `sync_buffer` before agreeing on multi-rank runs).
+    reverse_add_agreed(scatterer, comm, &mut l_vec)?;
     let im = space.index_map();
-    zero_ghosts(&mut l_vec, im.num_owned(), im.num_ghosts(), width)?;
+    let post = zero_ghosts(&mut l_vec, im.num_owned(), im.num_ghosts(), width).and_then(|()| {
+        if comm.size() > 1 {
+            sync_buffer(&l_vec)?;
+        }
+        Ok(())
+    });
+    agree(comm, post)?;
     Ok(l_vec)
 }
 
@@ -3275,15 +3371,26 @@ mod tests {
                     "{label}: expected cooperative units_per_group > 1 on GPU for nq={num_points}: {plans:?}"
                 );
             }
-            // Compare only active cells `0..ch.num_cells` (exclude uninitialised VECTOR_PAD tail).
+            // Verify the full padded E-vector (including last-cell VECTOR_PAD tail copies, G6).
             let mut got = Vec::new();
             let width = block_size * layout.parts;
             for ch in &e_chunks {
                 let raw = ch.data.to_host().unwrap();
                 let padded = ch.num_cells.next_multiple_of(VECTOR_PAD);
-                for r in 0..dim * width {
-                    got.extend_from_slice(&raw[r * padded..r * padded + ch.num_cells]);
+                if ch.num_cells > 0 {
+                    for r in 0..dim * width {
+                        let last_val = raw[r * padded + (ch.num_cells - 1)];
+                        for c in ch.num_cells..padded {
+                            assert_eq!(
+                                raw[r * padded + c].widen().to_bits(),
+                                last_val.widen().to_bits(),
+                                "{label} {strategy:?} N={n}: padding cell {c} != last cell {} in row {r}",
+                                ch.num_cells - 1
+                            );
+                        }
+                    }
                 }
+                got.extend_from_slice(&raw);
             }
             if let Some(ref want) = ref_host {
                 assert_slices_match(&format!("{label} {strategy:?} N={n}"), &got, want);
@@ -4144,6 +4251,475 @@ mod tests {
                 );
                 assert_slices_match("integrate multi-slot trailing inactive", &multi_slot, &ref1);
             }
+        }
+        let client = test_client();
+        run::<f32>(&client);
+        if supports::<f64>(&client) {
+            run::<f64>(&client);
+        }
+    }
+
+    /// M15 gate G1: rank-local validation and allocation errors in `integrate_basis` agree across
+    /// ranks (`RemoteFailure` on unaffected ranks per section 7 / ADR-0026) instead of deadlocking
+    /// before collective reverse addition.
+    #[test]
+    fn integrate_basis_agrees_on_single_rank_error() {
+        let p1 = ef(
+            Family::Lagrange,
+            1,
+            Variant::Nodal(NodeFamily::Equispaced),
+            None,
+        );
+        let build_p1 = |host: &tetraloma_testing::HostMesh,
+                        client: &Client,
+                        comm: &ThreadComm|
+         -> Mesh<f32, D2, D2, ThreadComm> {
+            let mut ch = host.chunk(comm.rank(), comm.size());
+            ch.tags.clear();
+            ch.tag_names.clear();
+            ch.builder::<f32, D2, D2>(client)
+                .unwrap()
+                .ghosts(GhostMode::SharedFacet)
+                .build_on(comm.clone())
+                .unwrap()
+        };
+
+        // Drain queued kernels before a rank worker exits on an error path (C17).
+        let drain = |client: &Client| {
+            let mut done = client.sync();
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            while done.as_mut().poll(&mut cx).is_pending() {
+                std::thread::yield_now();
+            }
+        };
+
+        // Case A: rank 1 passes malformed chunk metadata while rank 0 passes valid inputs.
+        let host = square_box(Cell2::Triangle, 4, 1);
+        let errs_meta = ThreadComm::run(2, |comm| {
+            let client = test_client();
+            let mesh = build_p1(&host, &client, &comm);
+            let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[]).unwrap();
+            let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+            let mut vals = FunctionFields::uninit(&mesh, &rule, 1).unwrap();
+            fill_fields_det(&mut vals, 901);
+            if comm.rank() == 1 {
+                vals.block_mut(0)[0].num_cells = usize::MAX;
+            }
+            let err = space.integrate_basis(&rule, &vals, Op::Value).err();
+            drain(&client);
+            err
+        });
+        assert!(matches!(
+            errs_meta[0],
+            Some(GridError::RemoteFailure { rank: 1 })
+        ));
+        assert!(matches!(
+            errs_meta[1],
+            Some(GridError::LengthMismatch { .. })
+        ));
+
+        // Case B: rank 1 hits `AllocationTooLarge` under a tighter `max_page_size`.
+        let errs_alloc = ThreadComm::run(2, |comm| {
+            let client = test_client();
+            let mesh = build_p1(&host, &client, &comm);
+            let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[]).unwrap();
+            let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+            let mut vals = FunctionFields::uninit(&mesh, &rule, 1).unwrap();
+            fill_fields_det(&mut vals, 902);
+            let err = if comm.rank() == 1 {
+                let mut props = client.properties().clone();
+                props.memory.max_page_size = 64;
+                with_properties(props, || {
+                    space.integrate_basis(&rule, &vals, Op::Value).err()
+                })
+            } else {
+                space.integrate_basis(&rule, &vals, Op::Value).err()
+            };
+            drain(&client);
+            err
+        });
+        assert!(matches!(
+            errs_alloc[0],
+            Some(GridError::RemoteFailure { rank: 1 })
+        ));
+        assert!(matches!(
+            errs_alloc[1],
+            Some(GridError::AllocationTooLarge { .. })
+        ));
+
+        // Case C (R1-1): `l_vec`, `w_tab`, `detj`, `e_chunks` and `Scatterer::new` index tables
+        // all fit on the failing rank while `Scatterer::reverse`'s lazy `Buffers<f32>::all`
+        // buffer (`(targets + sent) * width`) exceeds `max_page_size`; `reverse_agreed` must agree
+        // before `neighbour_all_to_all_v_bytes`.
+        let mut sq_host = square_box(Cell2::Triangle, 8, 1);
+        let orig = sq_host.blocks[0].cells.clone();
+        sq_host.blocks[0].cells = (0..3)
+            .flat_map(|rem| {
+                orig.as_chunks::<3>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .filter(move |(c, _)| c % 3 == rem)
+                    .flat_map(|(_, tri)| tri.iter().copied())
+            })
+            .collect();
+        let case_c = ThreadComm::run(3, |comm| {
+            let client = test_client();
+            let rank = comm.rank();
+            let mesh = build_p1(&sq_host, &client, &comm);
+            let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[]).unwrap();
+            let rule = QuadRule::for_grid(&mesh, 1).unwrap();
+            let mut vals = FunctionFields::uninit(&mesh, &rule, 1).unwrap();
+            fill_fields_det(&mut vals, 903);
+            let im = space.index_map();
+            let (_, _, send_idx) = im.send_lists();
+            let mut seen = vec![false; im.num_owned()];
+            let targets = send_idx
+                .iter()
+                .filter(|&&i| {
+                    let first = !seen[i as usize];
+                    seen[i as usize] = true;
+                    first
+                })
+                .count();
+            let sent = send_idx.len();
+            let all_bytes = tetraloma_device::pad_len(targets + sent).unwrap() * size_of::<f32>();
+            let l_bytes = tetraloma_device::pad_len(im.num_local()).unwrap() * size_of::<f32>();
+            let fits_others = all_bytes > l_bytes
+                && all_bytes > VECTOR_PAD * 3 * size_of::<f32>()
+                && all_bytes > tetraloma_device::pad_len((targets + 1).max(sent)).unwrap() * 4;
+            let fail_rank = comm.min(if fits_others { rank as u64 } else { u64::MAX });
+            assert_ne!(fail_rank, u64::MAX, "no rank dominated by Buffers::all");
+            let err = if rank as u64 == fail_rank {
+                let mut props = client.properties().clone();
+                props.memory.max_page_size = (all_bytes - 1) as u64;
+                with_properties(props, || {
+                    space.integrate_basis(&rule, &vals, Op::Value).err()
+                })
+            } else {
+                space.integrate_basis(&rule, &vals, Op::Value).err()
+            };
+            drain(&client);
+            (fail_rank as usize, all_bytes, err)
+        });
+        let (fail_rank, expected_bytes) = (case_c[0].0, case_c[case_c[0].0].1);
+        for (r, (_, _, err)) in case_c.iter().enumerate() {
+            if r == fail_rank {
+                assert!(matches!(
+                    err,
+                    Some(GridError::AllocationTooLarge { bytes, max })
+                        if *bytes == expected_bytes && *max == (expected_bytes - 1) as u64
+                ));
+            } else {
+                assert!(matches!(
+                    err,
+                    Some(GridError::RemoteFailure { rank }) if *rank == fail_rank
+                ));
+            }
+        }
+
+        // Case D (R2-5): post-exchange single-rank error (completing `neighbour_all_to_all_v_bytes`
+        // on all ranks and returning an error on rank 1 only) agrees via `reverse_agreed` so rank
+        // 0 receives `RemoteFailure { rank: 1 }` instead of deadlocking.
+        #[derive(Clone)]
+        struct FailAfterExchange {
+            inner: ThreadComm,
+            armed: std::rc::Rc<std::cell::Cell<bool>>,
+        }
+        impl CommDyn for FailAfterExchange {
+            fn rank(&self) -> usize {
+                self.inner.rank()
+            }
+            fn size(&self) -> usize {
+                self.inner.size()
+            }
+            fn barrier(&self) {
+                self.inner.barrier();
+            }
+            fn all_reduce_bytes(
+                &self,
+                buf: &mut [u8],
+                dtype: tetraloma_parallel::DType,
+                op: tetraloma_parallel::ReduceOp,
+            ) {
+                self.inner.all_reduce_bytes(buf, dtype, op);
+            }
+            fn exscan_bytes(
+                &self,
+                buf: &mut [u8],
+                dtype: tetraloma_parallel::DType,
+                op: tetraloma_parallel::ReduceOp,
+            ) {
+                self.inner.exscan_bytes(buf, dtype, op);
+            }
+            fn all_to_all_v_bytes(
+                &self,
+                send: &[u8],
+                send_counts: &[usize],
+                recv: &mut [u8],
+                recv_counts: &[usize],
+                dtype: tetraloma_parallel::DType,
+            ) -> std::result::Result<(), tetraloma_parallel::CommError> {
+                self.inner
+                    .all_to_all_v_bytes(send, send_counts, recv, recv_counts, dtype)
+            }
+            fn neighbour_all_to_all_v_bytes(
+                &self,
+                nb: &tetraloma_parallel::Neighbourhood,
+                send: &[u8],
+                send_counts: &[usize],
+                recv: &mut [u8],
+                recv_counts: &[usize],
+                dtype: tetraloma_parallel::DType,
+            ) -> std::result::Result<(), tetraloma_parallel::CommError> {
+                self.inner.neighbour_all_to_all_v_bytes(
+                    nb,
+                    send,
+                    send_counts,
+                    recv,
+                    recv_counts,
+                    dtype,
+                )?;
+                if self.armed.get() && self.inner.rank() == 1 {
+                    return Err(tetraloma_parallel::CommError::TooLarge);
+                }
+                Ok(())
+            }
+            fn duplicate(&self) -> std::rc::Rc<dyn CommDyn> {
+                std::rc::Rc::new(self.clone())
+            }
+        }
+        let errs_post = ThreadComm::run(2, |inner| {
+            let client = test_client();
+            let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let comm = FailAfterExchange {
+                inner,
+                armed: armed.clone(),
+            };
+            let mut ch = host.chunk(comm.rank(), comm.size());
+            ch.tags.clear();
+            ch.tag_names.clear();
+            let mesh = ch
+                .builder::<f32, D2, D2>(&client)
+                .unwrap()
+                .ghosts(GhostMode::SharedFacet)
+                .build_on(comm.clone())
+                .unwrap();
+            let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[]).unwrap();
+            let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+            let mut vals = FunctionFields::uninit(&mesh, &rule, 1).unwrap();
+            fill_fields_det(&mut vals, 904);
+            armed.set(true);
+            let err = space.integrate_basis(&rule, &vals, Op::Value).err();
+            drain(&client);
+            err
+        });
+        assert!(matches!(
+            errs_post[0],
+            Some(GridError::RemoteFailure { rank: 1 })
+        ));
+        assert!(matches!(errs_post[1], Some(GridError::TooLarge)));
+    }
+
+    /// M15 gate G6 (R1-5): raw E-vector tail padding when `tile < VECTOR_PAD` (`tile = 4`), with
+    /// `num_owned` non-multiple of `VECTOR_PAD` (`49` owned split across `[32, 17]` + `8` poisoned
+    /// ghosts), verifying every padding lane `17..32` (both the `17..20` partial quadrature tile
+    /// and the `20..32` `VECTOR_PAD` tail) equals cell `16` bitwise across all offered vector
+    /// sizes, and remains consistent after dense `DofTransform(M_cᵀ)` on 3D `N1curl` `p = 2`.
+    #[test]
+    fn integrate_block_pads_partial_tile_and_vector_pad_tail_from_last_owned_cell() {
+        fn run<F: Real>(client: &Client) {
+            let tile = 4usize;
+            let sizes: Vec<usize> = vector_sizes(client, size_of::<F>())
+                .into_iter()
+                .filter(|&n| n <= tile)
+                .collect();
+            let fill_poison = |fields: &mut FunctionFields<F>,
+                               num_owned: usize,
+                               num_local: usize,
+                               per_cell: usize,
+                               seed: u64| {
+                let padded = num_local.next_multiple_of(tile);
+                let mut host = vec![F::narrow(0.0); padded * per_cell];
+                let det = det_vec::<F>(num_owned * per_cell, seed);
+                for c in 0..padded {
+                    for p in 0..per_cell {
+                        let idx = ((c / tile) * per_cell + p) * tile + (c % tile);
+                        host[idx] = if c < num_owned {
+                            det[c * per_cell + p]
+                        } else {
+                            F::narrow(999.0 + c as f64)
+                        };
+                    }
+                }
+                fields.block_mut(0)[0].data.write_host(&host).unwrap();
+            };
+            let check_tail = |ch: &QuadChunk<F>, rows: usize, label: &str| {
+                let host = ch.data.to_host().unwrap();
+                let padded = ch.num_cells.next_multiple_of(VECTOR_PAD);
+                for r in 0..rows {
+                    let last = host[r * padded + (ch.num_cells - 1)].widen().to_bits();
+                    for c in ch.num_cells..padded {
+                        assert_eq!(
+                            host[r * padded + c].widen().to_bits(),
+                            last,
+                            "{label}: row={r} pad cell={c} != {}",
+                            ch.num_cells - 1
+                        );
+                    }
+                }
+            };
+
+            // Part 1: 49 owned triangles split across chunks [32, 17] + 8 poisoned ghosts.
+            let (num_owned, num_local) = (49usize, 57usize);
+            let mesh = build_mesh_with_entities::<F, D2, D2>(
+                square_box(Cell2::Triangle, 6, 1).first_cells(num_local),
+                client,
+            );
+            let p1 = ef(
+                Family::Lagrange,
+                1,
+                Variant::Nodal(NodeFamily::Equispaced),
+                None,
+            );
+            let sp = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[]).unwrap();
+            let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+            let ps = rule.get(Cell2::Triangle).unwrap();
+            let (nq, dim) = (ps.len(), sp.dofmap(0).element.dim());
+            let w_tab = ps
+                .tabulate_element_weighted(&sp.dofmap(0).element, 0)
+                .unwrap();
+            let (vals, detj) = with_quad_tile(tile, || {
+                let mut v = FunctionFields::<F>::uninit(&mesh, &rule, 1).unwrap();
+                fill_poison(&mut v, num_owned, num_local, nq, 0x606);
+                (v, tetraloma_geometry::detj_block(&mesh, 0, ps).unwrap())
+            });
+            let layout = EvalLayout {
+                tdim: 2,
+                gdim: 2,
+                tile,
+                parts: 1,
+                mode: EvalMode::IdentityValue,
+            };
+            let mut ref_raw: Option<Vec<F>> = None;
+            for &n in &sizes {
+                let mut e_chunks =
+                    alloc_chunks::<F>(client, num_owned, dim, VECTOR_PAD, 32).unwrap();
+                assert_eq!((e_chunks.len(), e_chunks[1].num_cells), (2, 17));
+                let poison: Vec<F> = (0..e_chunks[1].data.len())
+                    .map(|i| F::narrow(-777.0 - (i % 97) as f64))
+                    .collect();
+                e_chunks[1].data.write_host(&poison).unwrap();
+                with_kind_vector_size(
+                    KernelKind::FunctionEval,
+                    VectorSizeOverride::Fixed(n),
+                    || {
+                        hook::with(
+                            FunctionStrategyFamily::FunctionEval,
+                            StrategyOverride::Fixed(Strategy::Loops),
+                            || {
+                                integrate_block(
+                                    client,
+                                    CellType::Triangle,
+                                    1,
+                                    dim,
+                                    layout,
+                                    1,
+                                    num_owned,
+                                    num_local,
+                                    nq,
+                                    vals.block(0),
+                                    &w_tab,
+                                    None,
+                                    Some(detj.chunks()),
+                                    None,
+                                    &mut e_chunks,
+                                )
+                                .unwrap();
+                            },
+                        );
+                    },
+                );
+                check_tail(&e_chunks[1], dim, &format!("G6 tile=4 N={n}"));
+                let raw: Vec<F> = e_chunks
+                    .iter()
+                    .flat_map(|ch| ch.data.to_host().unwrap())
+                    .collect();
+                if let Some(prev) = &ref_raw {
+                    assert_slices_match(&format!("G6 tile=4 raw N={n}"), &raw, prev);
+                } else {
+                    ref_raw = Some(raw);
+                }
+            }
+
+            // Part 2: 3D tet N1curl p = 2 (dense DofTransform) with 17 owned + 7 poisoned ghosts.
+            let (tet_owned, tet_local) = (17usize, 24usize);
+            let tet = build_mesh_with_entities::<F, D3, D3>(
+                with_permuted_vertices(&cube_box(Cell3::Tetrahedron, 2, 1), 41)
+                    .first_cells(tet_local),
+                client,
+            );
+            let sp3 = FunctionSpace::new(
+                &tet,
+                ef(Family::N1curl, 2, Variant::Legendre, None),
+                Continuity::Continuous,
+                &[],
+            )
+            .unwrap();
+            let r3 = QuadRule::for_grid(&tet, 2).unwrap();
+            let ps3 = r3.get(Cell3::Tetrahedron).unwrap();
+            let (nq3, dim3) = (ps3.len(), sp3.dofmap(0).element.dim());
+            let w_tab3 = ps3
+                .tabulate_element_weighted(&sp3.dofmap(0).element, 0)
+                .unwrap();
+            let (vals3, pinv3, detj3) = with_quad_tile(tile, || {
+                let mut v = FunctionFields::<F>::uninit(&tet, &r3, 3).unwrap();
+                fill_poison(&mut v, tet_owned, tet_local, nq3 * 3, 0x607);
+                (
+                    v,
+                    tetraloma_geometry::pseudo_inverse_block(&tet, 0, ps3).unwrap(),
+                    tetraloma_geometry::detj_block(&tet, 0, ps3).unwrap(),
+                )
+            });
+            let mut e3 = alloc_chunks::<F>(client, tet_owned, dim3, VECTOR_PAD, 32).unwrap();
+            let poison3: Vec<F> = (0..e3[0].data.len())
+                .map(|i| F::narrow(-555.0 - (i % 73) as f64))
+                .collect();
+            e3[0].data.write_host(&poison3).unwrap();
+            integrate_block(
+                client,
+                CellType::Tetrahedron,
+                2,
+                dim3,
+                EvalLayout {
+                    tdim: 3,
+                    gdim: 3,
+                    tile,
+                    parts: 1,
+                    mode: EvalMode::CovariantValue,
+                },
+                1,
+                tet_owned,
+                tet_local,
+                nq3,
+                vals3.block(0),
+                &w_tab3,
+                Some(pinv3.chunks()),
+                Some(detj3.chunks()),
+                None,
+                &mut e3,
+            )
+            .unwrap();
+            check_tail(&e3[0], dim3, "G6 N1curl p=2 pre-transform");
+            super::apply_block_dof_transform(
+                &sp3,
+                0,
+                &mut e3,
+                1,
+                super::TransformDirection::Transpose,
+            )
+            .unwrap();
+            check_tail(&e3[0], dim3, "G6 N1curl p=2 post-transform");
         }
         let client = test_client();
         run::<f32>(&client);
