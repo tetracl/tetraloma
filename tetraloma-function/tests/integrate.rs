@@ -99,6 +99,7 @@ fn check_adjoint<F, T, TD, GD>(
         btv_n2 += bi * bi;
     }
     let scale = lhs.abs() + bu_n2.sqrt() * v_n2.sqrt() + u_n2.sqrt() * btv_n2.sqrt();
+    let tol = if size_of::<F>() == 8 { 1e-12 } else { max_tol };
     if fam.degree == 0 && op == Op::Grad {
         // Constant DG0 basis functions have identically zero gradient: B = 0 and Bᵀ = 0.
         assert_eq!(
@@ -109,8 +110,8 @@ fn check_adjoint<F, T, TD, GD>(
         );
     } else {
         assert!(
-            scale > 0.0 && (lhs - rhs).abs() <= max_tol * scale,
-            "A8 {fam:?} {cont:?} {bshape:?} {op:?} parts={}: lhs={lhs:e} rhs={rhs:e} scale={scale:e} tol={max_tol:e}",
+            scale > 0.0 && (lhs - rhs).abs() <= tol * scale,
+            "A8 {fam:?} {cont:?} {bshape:?} {op:?} parts={}: lhs={lhs:e} rhs={rhs:e} scale={scale:e} tol={tol:e}",
             T::PARTS
         );
     }

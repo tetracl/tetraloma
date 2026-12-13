@@ -958,10 +958,10 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     /// use the signed surface determinant detₛ J while the quadrature measure stays positive
     /// `|det J|`, so the adjoint identity `⟨Bu, v⟩ = ⟨u, Bᵀv⟩` holds across all map types.
     ///
-    /// Collective over the mesh's communicator; every rank must pass valid, consistent `rule`,
-    /// `values`, and `op` (matching [`GridFunction::accumulate_ghosts`](crate::GridFunction::accumulate_ghosts),
-    /// validation is rank-local to avoid an extra all-reduce on the hot path). See
-    /// [Integrating against the basis].
+    /// Collective over the mesh's communicator; every rank must pass consistent `rule`, `values`,
+    /// and `op`. Local validation and allocation errors agree across ranks before the reverse halo
+    /// exchange so an error on one rank returns [`GridError::RemoteFailure`] on the other ranks
+    /// instead of deadlocking. See [Integrating against the basis].
     ///
     /// # Errors
     ///
@@ -972,6 +972,8 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     /// - [`GridError::LengthMismatch`] if `values.components()` is neither `block_size * op_val_size`
     ///   nor `2 * block_size * op_val_size`, if `rule` has a non-empty weightless point set, or if
     ///   `values` has mismatched block/cell/point counts or invalid chunk metadata.
+    /// - [`GridError::RemoteFailure`] if another rank failed during local validation, integration,
+    ///   or allocation.
     /// - [`GridError::TooLarge`] or device/communication errors.
     ///
     /// # Example
