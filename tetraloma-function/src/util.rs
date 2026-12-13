@@ -25,16 +25,22 @@ fn zero_tail_kernel<F: Float>(values: &mut [F], start: u32, count: u32, items_pe
     }
 }
 
-/// Dispatches `Scatterer::reverse(..., ReverseOp::Add)` over sealed `Real` (`f32`/`f64`).
-pub(crate) fn reverse_add<F: Real>(
+fn reverse_add_inner<F: Real>(
     scatterer: &Scatterer,
+    agree_comm: Option<&dyn CommDyn>,
     values: &mut DeviceBuffer<F>,
 ) -> Result<()> {
     let any: &mut dyn Any = values;
     if let Some(buf) = any.downcast_mut::<DeviceBuffer<f32>>() {
-        scatterer.reverse(buf, ReverseOp::Add)?;
+        match agree_comm {
+            Some(comm) => scatterer.reverse_agreed(comm, buf, ReverseOp::Add)?,
+            None => scatterer.reverse(buf, ReverseOp::Add)?,
+        }
     } else if let Some(buf) = any.downcast_mut::<DeviceBuffer<f64>>() {
-        scatterer.reverse(buf, ReverseOp::Add)?;
+        match agree_comm {
+            Some(comm) => scatterer.reverse_agreed(comm, buf, ReverseOp::Add)?,
+            None => scatterer.reverse(buf, ReverseOp::Add)?,
+        }
     } else {
         return Err(GridError::UnsupportedPrecision {
             scalar: std::any::type_name::<F>(),
@@ -44,24 +50,34 @@ pub(crate) fn reverse_add<F: Real>(
     Ok(())
 }
 
+/// Dispatches `Scatterer::reverse(..., ReverseOp::Add)` over sealed `Real` (`f32`/`f64`).
+pub(crate) fn reverse_add<F: Real>(
+    scatterer: &Scatterer,
+    values: &mut DeviceBuffer<F>,
+) -> Result<()> {
+    reverse_add_inner(scatterer, None, values)
+}
+
 /// Dispatches [`Scatterer::reverse_agreed`] (`ReverseOp::Add`) over sealed `Real` (`f32`/`f64`).
 pub(crate) fn reverse_add_agreed<F: Real>(
     scatterer: &Scatterer,
     comm: &dyn CommDyn,
     values: &mut DeviceBuffer<F>,
 ) -> Result<()> {
-    let any: &mut dyn Any = values;
-    if let Some(buf) = any.downcast_mut::<DeviceBuffer<f32>>() {
-        scatterer.reverse_agreed(comm, buf, ReverseOp::Add)?;
-    } else if let Some(buf) = any.downcast_mut::<DeviceBuffer<f64>>() {
-        scatterer.reverse_agreed(comm, buf, ReverseOp::Add)?;
-    } else {
-        return Err(GridError::UnsupportedPrecision {
-            scalar: std::any::type_name::<F>(),
-            device: values.client().name(),
-        });
+    reverse_add_inner(scatterer, Some(comm), values)
+}
+
+/// Drains queued work on `buf`'s client and checks `buf` for any buffer-attached launch failure
+/// without pulling data to the host.
+pub(crate) fn sync_buffer<F: Real>(buf: &DeviceBuffer<F>) -> Result<()> {
+    let mut done = buf.client().sync_buffers([buf.handle()]);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(r) = done.as_mut().poll(&mut cx) {
+            return r.map_err(GridError::from);
+        }
+        std::thread::yield_now();
     }
-    Ok(())
 }
 
 /// Zeroes the ghost tail (`num_owned * width .. (num_owned + num_ghosts) * width`) of `values`

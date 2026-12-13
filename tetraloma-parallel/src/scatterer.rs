@@ -15,6 +15,15 @@ use crate::error::Result;
 use crate::index_map::Exchange;
 use crate::{CommDyn, DType, IndexMap, Neighbourhood, ParallelError, agree};
 
+/// Converts block counts to 32-bit word counts using checked `usize` arithmetic (matching
+/// `exchange_blocks`, without MPI-specific `i32::MAX` bounds for non-MPI transports).
+fn word_counts(counts: &[usize], per_block: usize) -> Result<Vec<usize>> {
+    counts
+        .iter()
+        .map(|&c| c.checked_mul(per_block).ok_or(ParallelError::TooLarge))
+        .collect()
+}
+
 /// Converts block counts to 32-bit word counts and validates individual counts and exclusive
 /// starting displacements against `i32::MAX`, matching `tetraloma_comm::counts::checked_counts`.
 fn checked_word_counts(counts: &[usize], per_block: usize) -> Result<Vec<usize>> {
@@ -79,16 +88,23 @@ impl SharedIndices {
     }
 }
 
-/// Waits for the work queued on `client`.
-fn sync(client: &Client) -> Result<()> {
-    let mut done = client.sync();
+/// Polls a device sync future to completion.
+fn poll_sync(
+    mut done: impl std::future::Future<Output = std::result::Result<(), tetraloma_device::ServerError>>
+    + Unpin,
+) -> Result<()> {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     loop {
-        if let std::task::Poll::Ready(r) = done.as_mut().poll(&mut cx) {
+        if let std::task::Poll::Ready(r) = std::pin::Pin::new(&mut done).poll(&mut cx) {
             return r.map_err(ParallelError::from);
         }
         std::thread::yield_now();
     }
+}
+
+/// Waits for the work queued on `client`.
+fn sync(client: &Client) -> Result<()> {
+    poll_sync(client.sync())
 }
 
 /// Whether two clients drive the same device server (they share its properties).
@@ -435,7 +451,14 @@ impl Scatterer {
         };
         let e = &self.exchange;
         let Some(nb_comm) = e.reverse.comm() else {
-            return maybe_agree(agree_comm, check_args());
+            let local = (|| -> Result<()> {
+                check_args()?;
+                if agree_comm.is_some() {
+                    poll_sync(client.sync_buffers([x.handle()]))?;
+                }
+                Ok(())
+            })();
+            return maybe_agree(agree_comm, local);
         };
 
         // Without targets nobody ghosts this rank's indices: it only sends.
@@ -456,17 +479,19 @@ impl Scatterer {
             step()
         };
 
-        struct Prepared<T: CubeElement> {
-            buffers: Buffers<T>,
+        struct Prepared<T> {
             host_send: Vec<T>,
             send_words: Vec<usize>,
             recv_words: Vec<usize>,
         }
 
+        // Keep `Buffers<T>` outside `maybe_agree` so a remote peer's preparation failure still
+        // returns this rank's taken buffers to `self.buffers`.
+        let mut b_slot: Option<Buffers<T>> = None;
         let prepared = (|| -> Result<Prepared<T>> {
             check_args()?;
             let mut b = self.take_buffers::<T>(&client)?;
-            let prep = (|| -> Result<(Vec<T>, Vec<usize>, Vec<usize>)> {
+            let prep = (|| -> Result<Prepared<T>> {
                 pack(x, &self.indices.recv_idx, self.block, &mut b.ghost)?;
                 let host_send = b.ghost.to_host()?;
                 // On GPUs the targets' own values are packed during the exchange: `x` is read-only
@@ -478,29 +503,43 @@ impl Scatterer {
                     .block
                     .checked_mul(size_of::<T>() / 4)
                     .ok_or(ParallelError::TooLarge)?;
-                let send_words = checked_word_counts(&e.recv_counts, per_block)?;
-                let recv_words = checked_word_counts(&e.send_counts, per_block)?;
-                Ok((host_send, send_words, recv_words))
-            })();
-            match prep {
-                Ok((host_send, send_words, recv_words)) => Ok(Prepared {
-                    buffers: b,
+                let (send_words, recv_words) = if agree_comm.is_some() {
+                    // Check buffer-attached launch errors on `x` (including zero-ghost ranks where
+                    // `pack` returns early) and on GPU `pack_own` outputs before agreement.
+                    poll_sync(client.sync_buffers([x.handle(), b.own.handle(), b.all.handle()]))?;
+                    (
+                        checked_word_counts(&e.recv_counts, per_block)?,
+                        checked_word_counts(&e.send_counts, per_block)?,
+                    )
+                } else {
+                    (
+                        word_counts(&e.recv_counts, per_block)?,
+                        word_counts(&e.send_counts, per_block)?,
+                    )
+                };
+                Ok(Prepared {
                     host_send,
                     send_words,
                     recv_words,
-                }),
-                Err(err) => {
-                    self.put_buffers(b);
-                    Err(err)
-                }
-            }
+                })
+            })();
+            b_slot = Some(b);
+            prep
         })();
         let Prepared {
-            buffers: mut b,
             host_send,
             send_words,
             recv_words,
-        } = maybe_agree(agree_comm, prepared)?;
+        } = match maybe_agree(agree_comm, prepared) {
+            Ok(p) => p,
+            Err(err) => {
+                if let Some(b) = b_slot {
+                    self.put_buffers(b);
+                }
+                return Err(err);
+            }
+        };
+        let mut b = b_slot.expect("prepared Ok populated buffer slot");
 
         let post = (|| -> Result<()> {
             nb_comm.neighbour_all_to_all_v_bytes(
@@ -511,30 +550,32 @@ impl Scatterer {
                 &recv_words,
                 DType::U32,
             )?;
-            if !targets {
-                return Ok(());
-            }
-            if combine && cpu {
-                pack_own(x, &mut b.own, &mut b.all)?;
-            }
-            b.owned.write_host(&b.host_owned)?;
-            step()?;
-            let values = match op {
-                ReverseOp::Insert => gather(&b.owned, &self.rev_first)?,
-                ReverseOp::Add | ReverseOp::Min | ReverseOp::Max => {
-                    let reduce = match op {
-                        ReverseOp::Add => ReduceOp::Sum,
-                        ReverseOp::Min => ReduceOp::Min,
-                        _ => ReduceOp::Max,
-                    };
-                    unpack(&b.owned, &self.rev_received, 1, &mut b.all)?;
-                    step()?;
-                    segmented_reduce(&b.all, &self.rev_segments, reduce)?
+            if targets {
+                if combine && cpu {
+                    pack_own(x, &mut b.own, &mut b.all)?;
                 }
-            };
-            step()?;
-            // The targets are distinct: `unpack` writes each target block once.
-            unpack(&values, &self.indices.targets, self.block, x)?;
+                b.owned.write_host(&b.host_owned)?;
+                step()?;
+                let values = match op {
+                    ReverseOp::Insert => gather(&b.owned, &self.rev_first)?,
+                    ReverseOp::Add | ReverseOp::Min | ReverseOp::Max => {
+                        let reduce = match op {
+                            ReverseOp::Add => ReduceOp::Sum,
+                            ReverseOp::Min => ReduceOp::Min,
+                            _ => ReduceOp::Max,
+                        };
+                        unpack(&b.owned, &self.rev_received, 1, &mut b.all)?;
+                        step()?;
+                        segmented_reduce(&b.all, &self.rev_segments, reduce)?
+                    }
+                };
+                step()?;
+                // The targets are distinct: `unpack` writes each target block once.
+                unpack(&values, &self.indices.targets, self.block, x)?;
+            }
+            if agree_comm.is_some() {
+                poll_sync(client.sync_buffers([x.handle()]))?;
+            }
             Ok(())
         })();
         self.put_buffers(b);
@@ -757,12 +798,21 @@ mod tests {
             checked_word_counts(&[half / 2, half / 2, 1], 2),
             Err(ParallelError::MessageTooLarge { count }) if count == 2 * half
         ));
+        // Ordinary `reverse` uses `word_counts` (checked `usize` only) so non-MPI transports are
+        // not rejected at MPI's `i32::MAX` displacement boundary.
+        assert_eq!(word_counts(&[half, half, 1], 1).unwrap(), [half, half, 1]);
+        assert!(matches!(
+            word_counts(&[usize::MAX], 2),
+            Err(ParallelError::TooLarge)
+        ));
     }
 
     #[test]
     fn reverse_agreed_propagates_pre_and_post_exchange_single_rank_errors() {
         // Pre-exchange: rank 1 fails `check_len` (`LengthMismatch`) and `take_buffers`
-        // (`AllocationTooLarge`) before `neighbour_all_to_all_v_bytes`.
+        // (`AllocationTooLarge`) before `neighbour_all_to_all_v_bytes`. On a peer-only failure,
+        // rank 0 must return its cached `Buffers<f32>` to `sc.buffers` so a subsequent retry
+        // reuses the cache.
         let pre_len = ThreadComm::run(2, |comm| {
             let client = test_client();
             let other = 1 - comm.rank();
@@ -771,19 +821,31 @@ mod tests {
             let sc = map.scatterer(&client, 1).unwrap();
             let len = if comm.rank() == 1 { 3 } else { 2 };
             let mut x = DeviceBuffer::<f32>::zeros(&client, len).unwrap();
-            sc.reverse_agreed(&comm, &mut x, ReverseOp::Add).err()
+            let err = sc.reverse_agreed(&comm, &mut x, ReverseOp::Add).err();
+            let cached_after_err = sc.buffers.borrow().len();
+            let mut ok_x = DeviceBuffer::<f32>::from_host(&client, &[1.0, 2.0]).unwrap();
+            sc.reverse_agreed(&comm, &mut ok_x, ReverseOp::Add).unwrap();
+            let retry_vals = ok_x.to_host().unwrap();
+            let _ = sync(&client);
+            (err, cached_after_err, retry_vals)
         });
         assert!(matches!(
-            pre_len[0],
+            pre_len[0].0,
             Some(ParallelError::RemoteFailure { rank: 1 })
         ));
+        assert_eq!(
+            pre_len[0].1, 1,
+            "successful rank must return its cached Buffers<f32> on remote failure"
+        );
         assert!(matches!(
-            pre_len[1],
+            pre_len[1].0,
             Some(ParallelError::LengthMismatch {
                 expected: 2,
                 found: 3
             })
         ));
+        assert_eq!(pre_len[0].2, vec![3.0, 2.0]);
+        assert_eq!(pre_len[1].2, vec![3.0, 2.0]);
 
         let pre_alloc = ThreadComm::run(2, |comm| {
             let client = test_client();
@@ -792,7 +854,7 @@ mod tests {
                 IndexMap::with_ghosts(&comm, 1, vec![other as i64], vec![other as i32]).unwrap();
             let sc = map.scatterer(&client, 1).unwrap();
             let mut x = DeviceBuffer::<f32>::zeros(&client, 2).unwrap();
-            if comm.rank() == 1 {
+            let err = if comm.rank() == 1 {
                 let mut props = client.properties().clone();
                 props.memory.max_page_size = 16;
                 with_properties(props, || {
@@ -800,7 +862,9 @@ mod tests {
                 })
             } else {
                 sc.reverse_agreed(&comm, &mut x, ReverseOp::Add).err()
-            }
+            };
+            let _ = sync(&client);
+            err
         });
         assert!(matches!(
             pre_alloc[0],
@@ -826,7 +890,9 @@ mod tests {
             let sc = map.scatterer(&client, 1).unwrap();
             let mut x = DeviceBuffer::<f32>::zeros(&client, 2).unwrap();
             armed.set(true);
-            sc.reverse_agreed(&comm, &mut x, ReverseOp::Add).err()
+            let err = sc.reverse_agreed(&comm, &mut x, ReverseOp::Add).err();
+            let _ = sync(&client);
+            err
         });
         assert!(matches!(
             post_err[0],

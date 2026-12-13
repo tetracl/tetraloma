@@ -974,7 +974,8 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     ///   nor `2 * block_size * op_val_size`, if `rule` has a non-empty weightless point set, or if
     ///   `values` has mismatched block/cell/point counts or invalid chunk metadata.
     /// - [`GridError::RemoteFailure`] if another rank failed during local validation, integration,
-    ///   or allocation.
+    ///   allocation, reverse-scatter preparation or completion, or ghost zeroing (unaffected ranks
+    ///   report the lowest failing rank).
     /// - [`GridError::TooLarge`] or device/communication errors.
     ///
     /// # Example

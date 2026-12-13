@@ -22,7 +22,9 @@ use crate::eval::{
 };
 use crate::kernels::accumulate_owned_block_into;
 use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose};
-use crate::util::{check_parts, fit_u32, reverse_add_agreed, scalar_plan, zero_ghosts};
+use crate::util::{
+    check_parts, fit_u32, reverse_add_agreed, scalar_plan, sync_buffer, zero_ghosts,
+};
 use crate::{FunctionFields, FunctionSpace, Op};
 
 /// Whether `integrate_basis` needs `detj_block` for `layout`:
@@ -1970,10 +1972,16 @@ fn integrate_basis_points<'p, G: DeviceGrid>(
     let (mut l_vec, scatterer, width) = agree(comm, local)?;
 
     // Collective reverse scatter (ghosts -> owners, Add) with agreed pre-exchange preparation and
-    // agreed post-exchange completion, followed by agreed ghost zeroing.
+    // agreed post-exchange completion, followed by agreed ghost zeroing (checking buffer-attached
+    // launch errors via `sync_buffer` before agreeing on multi-rank runs).
     reverse_add_agreed(scatterer, comm, &mut l_vec)?;
     let im = space.index_map();
-    let post = zero_ghosts(&mut l_vec, im.num_owned(), im.num_ghosts(), width);
+    let post = zero_ghosts(&mut l_vec, im.num_owned(), im.num_ghosts(), width).and_then(|()| {
+        if comm.size() > 1 {
+            sync_buffer(&l_vec)?;
+        }
+        Ok(())
+    });
     agree(comm, post)?;
     Ok(l_vec)
 }
@@ -4276,6 +4284,15 @@ mod tests {
                 .unwrap()
         };
 
+        // Drain queued kernels before a rank worker exits on an error path (C17).
+        let drain = |client: &Client| {
+            let mut done = client.sync();
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            while done.as_mut().poll(&mut cx).is_pending() {
+                std::thread::yield_now();
+            }
+        };
+
         // Case A: rank 1 passes malformed chunk metadata while rank 0 passes valid inputs.
         let host = square_box(Cell2::Triangle, 4, 1);
         let errs_meta = ThreadComm::run(2, |comm| {
@@ -4288,7 +4305,9 @@ mod tests {
             if comm.rank() == 1 {
                 vals.block_mut(0)[0].num_cells = usize::MAX;
             }
-            space.integrate_basis(&rule, &vals, Op::Value).err()
+            let err = space.integrate_basis(&rule, &vals, Op::Value).err();
+            drain(&client);
+            err
         });
         assert!(matches!(
             errs_meta[0],
@@ -4307,7 +4326,7 @@ mod tests {
             let rule = QuadRule::for_grid(&mesh, 2).unwrap();
             let mut vals = FunctionFields::uninit(&mesh, &rule, 1).unwrap();
             fill_fields_det(&mut vals, 902);
-            if comm.rank() == 1 {
+            let err = if comm.rank() == 1 {
                 let mut props = client.properties().clone();
                 props.memory.max_page_size = 64;
                 with_properties(props, || {
@@ -4315,7 +4334,9 @@ mod tests {
                 })
             } else {
                 space.integrate_basis(&rule, &vals, Op::Value).err()
-            }
+            };
+            drain(&client);
+            err
         });
         assert!(matches!(
             errs_alloc[0],
@@ -4328,8 +4349,8 @@ mod tests {
 
         // Case C (R1-1): `l_vec`, `w_tab`, `detj`, `e_chunks` and `Scatterer::new` index tables
         // all fit on the failing rank while `Scatterer::reverse`'s lazy `Buffers<f32>::all`
-        // buffer (`(targets + sent) * width`) exceeds `max_page_size`; preflight must agree before
-        // `neighbour_all_to_all_v_bytes`.
+        // buffer (`(targets + sent) * width`) exceeds `max_page_size`; `reverse_agreed` must agree
+        // before `neighbour_all_to_all_v_bytes`.
         let mut sq_host = square_box(Cell2::Triangle, 8, 1);
         let orig = sq_host.blocks[0].cells.clone();
         sq_host.blocks[0].cells = (0..3)
@@ -4378,6 +4399,7 @@ mod tests {
             } else {
                 space.integrate_basis(&rule, &vals, Op::Value).err()
             };
+            drain(&client);
             (fail_rank as usize, all_bytes, err)
         });
         let (fail_rank, expected_bytes) = (case_c[0].0, case_c[case_c[0].0].1);
@@ -4488,7 +4510,9 @@ mod tests {
             let mut vals = FunctionFields::uninit(&mesh, &rule, 1).unwrap();
             fill_fields_det(&mut vals, 904);
             armed.set(true);
-            space.integrate_basis(&rule, &vals, Op::Value).err()
+            let err = space.integrate_basis(&rule, &vals, Op::Value).err();
+            drain(&client);
+            err
         });
         assert!(matches!(
             errs_post[0],
