@@ -2,33 +2,67 @@
 # Minimum-acceptable hosted CI Vulkan test suite (ADR-0094).
 #
 # Runs a single representative suite under Mesa lavapipe (TETRALOMA_TEST_DEVICE=vulkan)
-# covering every GPU kernel family (device primitives, scatterer, topology, geometry factors &
-# GLL->equispaced, graph coarsening, function spaces/dofmaps/evaluation/integration, mesh
+# covering every GPU kernel family (device primitives, release-only gather/scatter safety checks,
+# foundation 1-4 rank ThreadComm scatterer, topology, geometry factors & GLL->equispaced, graph
+# coarsening & host-checked quality, function spaces/dofmaps/evaluation/integration, mesh
 # construction/submesh/pull-back/orient, and serial book examples) without host-only crates,
-# proptests, multi-rank ThreadComm loops, or full high-degree sweeps.
+# proptests, broader mesh/function multi-rank ThreadComm sweeps, or full high-degree sweeps.
 #
 # Usage:
-#   scripts/ci-vulkan.sh [--list] [cargo test option]...
+#   scripts/ci-vulkan.sh [--list [--default-features]] [cargo test option]...
 #
 # Options:
-#   --list   list matched tests per filter and fail if any filter matches zero tests (no execution)
+#   --list              list matched runnable (non-ignored) test names per filter and fail if any
+#                       filter has zero runnable tests (no execution)
+#   --default-features  with --list only, inspect selection using default features on hosts without
+#                       the Vulkan SDK (for example macOS)
 #
 # Additional arguments (for example `--release`) are forwarded to every `cargo test` invocation.
 set -eu
 set -o pipefail
+export LC_ALL=C
 
 cd "$(dirname "$0")/.."
 
 LIST_ONLY=0
+DEFAULT_FEATURES=0
+IS_RELEASE=0
+EXPECT_PROFILE=0
 CARGO_OPTS=()
 while [ $# -gt 0 ]; do
+    if [ "$EXPECT_PROFILE" -eq 1 ]; then
+        [ "$1" != "release" ] || IS_RELEASE=1
+        EXPECT_PROFILE=0
+        CARGO_OPTS+=("$1")
+        shift
+        continue
+    fi
     case $1 in
         --list)
             LIST_ONLY=1
             shift
             ;;
+        --default-features)
+            DEFAULT_FEATURES=1
+            shift
+            ;;
+        --release | -r)
+            IS_RELEASE=1
+            CARGO_OPTS+=("$1")
+            shift
+            ;;
+        --profile)
+            EXPECT_PROFILE=1
+            CARGO_OPTS+=("$1")
+            shift
+            ;;
+        --profile=release)
+            IS_RELEASE=1
+            CARGO_OPTS+=("$1")
+            shift
+            ;;
         -h | --help)
-            sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -38,6 +72,11 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ "$DEFAULT_FEATURES" -eq 1 ] && [ "$LIST_ONLY" -eq 0 ]; then
+    echo "ci-vulkan.sh: --default-features may only be used with --list" >&2
+    exit 2
+fi
+
 if [ "$LIST_ONLY" -eq 0 ]; then
     if [ -n "${TETRALOMA_TEST_DEVICE:-}" ] && [ "$TETRALOMA_TEST_DEVICE" != "vulkan" ]; then
         echo "ci-vulkan.sh: TETRALOMA_TEST_DEVICE must be 'vulkan' (got '$TETRALOMA_TEST_DEVICE')" >&2
@@ -46,7 +85,23 @@ if [ "$LIST_ONLY" -eq 0 ]; then
     export TETRALOMA_TEST_DEVICE=vulkan
 fi
 
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
 TOTAL_MATCHED=0
+
+# list_runnable <output-file> -- <cargo-test-cmd...> [-- <filter>]
+# Writes sorted non-ignored test names to <output-file>; fails if cargo fails.
+list_runnable() {
+    local out=$1
+    shift
+    local all_raw ign_raw
+    all_raw=$("$@" --list --format terse)
+    ign_raw=$("$@" --ignored --list --format terse)
+    printf '%s\n' "$all_raw" | awk '/: test$/ { sub(/: test$/, ""); print }' | sort >"$TMP/all"
+    printf '%s\n' "$ign_raw" | awk '/: test$/ { sub(/: test$/, ""); print }' | sort >"$TMP/ign"
+    comm -23 "$TMP/all" "$TMP/ign" >"$out"
+}
 
 # run_suite <crate> <vulkan-feature> <target-flag> <target-arg> [filters...]
 # Note: when <target-arg> is "-", <target-flag> is a single flag such as --lib; otherwise two args.
@@ -54,7 +109,7 @@ run_suite() {
     local crate=$1 feat=$2 tflag=$3 targ=$4
     shift 4
     local base_cmd=(cargo test -p "$crate")
-    if [ "$LIST_ONLY" -eq 0 ]; then
+    if [ "$DEFAULT_FEATURES" -eq 0 ]; then
         base_cmd+=(--features "$feat")
     fi
     if [ "${#CARGO_OPTS[@]}" -gt 0 ]; then
@@ -66,26 +121,33 @@ run_suite() {
         base_cmd+=("$tflag" "$targ")
     fi
 
-    # Verify every filter matches at least one test so renamed tests never silently drop coverage.
-    local filter listing count
+    # Verify every filter has at least one runnable (non-ignored) test so renamed or ignored tests
+    # never silently drop Vulkan coverage.
+    local filter count
     if [ $# -eq 0 ]; then
-        listing=$("${base_cmd[@]}" -- --list --format terse)
-        count=$(printf '%s\n' "$listing" | grep -c ': test$' || true)
+        list_runnable "$TMP/run" "${base_cmd[@]}" --
+        count=$(wc -l <"$TMP/run" | tr -d ' ')
         if [ "$count" -eq 0 ]; then
-            echo "ci-vulkan.sh: FAIL: $crate ($tflag $targ) matched 0 tests" >&2
+            echo "ci-vulkan.sh: FAIL: $crate ($tflag $targ) matched 0 runnable tests" >&2
             exit 1
         fi
-        printf 'ci-vulkan.sh: %s (%s): %d test(s)\n' "$crate" "${targ#-}" "$count" >&2
+        if [ "$LIST_ONLY" -eq 1 ]; then
+            sed "s/^/$crate /" "$TMP/run"
+        fi
+        printf 'ci-vulkan.sh: %s (%s): %d runnable test(s)\n' "$crate" "${targ#-}" "$count" >&2
         TOTAL_MATCHED=$((TOTAL_MATCHED + count))
     else
         for filter in "$@"; do
-            listing=$("${base_cmd[@]}" -- "$filter" --list --format terse)
-            count=$(printf '%s\n' "$listing" | grep -c ': test$' || true)
+            list_runnable "$TMP/run" "${base_cmd[@]}" -- "$filter"
+            count=$(wc -l <"$TMP/run" | tr -d ' ')
             if [ "$count" -eq 0 ]; then
-                echo "ci-vulkan.sh: FAIL: $crate filter '$filter' matched 0 tests" >&2
+                echo "ci-vulkan.sh: FAIL: $crate filter '$filter' matched 0 runnable tests" >&2
                 exit 1
             fi
-            printf 'ci-vulkan.sh: %s [%s]: %d test(s)\n' "$crate" "$filter" "$count" >&2
+            if [ "$LIST_ONLY" -eq 1 ]; then
+                sed "s/^/$crate /" "$TMP/run"
+            fi
+            printf 'ci-vulkan.sh: %s [%s]: %d runnable test(s)\n' "$crate" "$filter" "$count" >&2
             TOTAL_MATCHED=$((TOTAL_MATCHED + count))
         done
     fi
@@ -102,16 +164,23 @@ run_suite() {
     fi
 }
 
-# 1. Foundation primitives (10^6 elements) + Scatterer forward/reverse (~6.5 s on lavapipe)
+# 1. Foundation primitives (10^6 elements) + 1-4 rank ThreadComm Scatterer forward/reverse (~6.5 s)
 run_suite tetraloma-foundation-tests tetraloma-testing-base/vulkan --test integration
 
-# 2. Device primitive determinism (all 12 primitives) + buffer limits & f64 capability (~25 s)
-run_suite tetraloma-device tetraloma-testing-base/vulkan --test integration \
-    determinism:: \
-    buffer_limits::
+# 2. Device primitive determinism (all 12 primitives), buffer limits & release-only gather/scatter safety (~25 s)
+DEVICE_FILTERS=(determinism:: buffer_limits::)
+if [ "$IS_RELEASE" -eq 1 ]; then
+    DEVICE_FILTERS+=(
+        primitives_prop::gather_out_of_range_masks_to_zero
+        primitives_prop::scatter_duplicate_is_memory_safe
+    )
+fi
+run_suite tetraloma-device tetraloma-testing-base/vulkan --test integration "${DEVICE_FILTERS[@]}"
 
-# 3. Device graph coarsening (matching, two-hop, contraction, quality, launch plans; ~7.5 s)
+# 3. Device graph coarsening (matching, two-hop, contraction, launch plans) + host-checked quality (~8 s)
 run_suite tetraloma-graph tetraloma-testing-base/vulkan --test integration
+run_suite tetraloma-graph tetraloma-testing-base/vulkan --lib - \
+    quality::tests::quality_empty_isolated_disconnected_and_weighted
 
 # 4. Topology entity creation, connectivity and permutation info (~10 s)
 run_suite tetraloma-topology tetraloma-testing/vulkan --test integration \
@@ -145,4 +214,4 @@ run_suite tetraloma tetraloma-testing/vulkan --test integration \
 # 8. Serial book examples end-to-end (incl. custom_kernel, VTK/Gmsh output; ~6.5 s)
 run_suite tetraloma-examples tetraloma-testing/vulkan --test examples
 
-printf 'ci-vulkan.sh: ok (%d tests across 8 device suites)\n' "$TOTAL_MATCHED" >&2
+printf 'ci-vulkan.sh: ok (%d runnable tests across 8 device suites)\n' "$TOTAL_MATCHED" >&2

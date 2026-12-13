@@ -17,7 +17,7 @@ As M11–M15 and M20 added crates and tests, `vulkan-other` (`cargo test --relea
 - `tetraloma-geometry` (3m 19s) and `tetraloma-device` property tests (2m 36s).
 - `tetraloma-foundation-tests` (6.5 s), `tetraloma-examples` (6.5 s), `tetraloma-graph` (7.5 s), `tetraloma-io` (1.7 s).
 
-Meanwhile, full numerical, high-degree, vector-size invariance, property-test and multi-rank `ThreadComm` coverage already runs on CPU (`ci/cpu`, `cpu-tetraloma-*`), Metal (local Mac), and CUDA (Locust). Software Vulkan in hosted CI exists specifically to catch **SPIR-V / `wgpu` shader compilation, binding-limit (`max_bindings <= 6`), atomic/precision capability, and basic numerical regressions** on every push.
+Meanwhile, full numerical, high-degree, vector-size invariance, property-test and multi-rank `ThreadComm` coverage already runs on CPU (`ci/cpu`, `cpu-tetraloma-*`), Metal (local Mac), and CUDA (Locust). Software Vulkan in hosted CI exists specifically to catch **SPIR-V / `wgpu` shader compilation, adapter binding compatibility, atomic/precision capability, and representative numerical regressions** on every push (while the stricter six-buffer library assertion `debug_assert_bindings` in `tetraloma-device/src/plan.rs` continues to be enforced by debug CI jobs `ci/cpu` and `cpu-tetraloma-*`).
 
 ## Options
 
@@ -26,29 +26,30 @@ Meanwhile, full numerical, high-degree, vector-size invariance, property-test an
 3. **Replace the 10-job Vulkan matrix with a single minimum-acceptable Vulkan CI job (`scripts/ci-vulkan.sh`) (Recommended).**
    - One hosted CI `vulkan` job (`timeout-minutes: 30`, no Python `.venv` install needed) runs `scripts/ci-vulkan.sh --release` under `TETRALOMA_TEST_DEVICE=vulkan` (Mesa lavapipe).
    - Covers every GPU kernel family in ~2–3 minutes of test execution (~8–10 minutes total including build):
-     1. `tetraloma-foundation-tests` (`--test integration`): 10^6 device primitives + `Scatterer::{forward,reverse}`.
-     2. `tetraloma-device` (`--test integration determinism:: buffer_limits::`): all 12 primitive determinism checks + `max_page_size` + `UnsupportedPrecision`.
-     3. `tetraloma-graph` (`--test integration`): device coarsening (`matching`, `two_hop`, `contract`), quality, and launch plans.
+     1. `tetraloma-foundation-tests` (`--test integration`): 10^6 device primitives + the fast 1–4 rank `ThreadComm` `Scatterer::{forward,reverse}` check (~6.5 s total; broader mesh/function multi-rank `ThreadComm` sweeps remain excluded on lavapipe).
+     2. `tetraloma-device` (`--test integration determinism:: buffer_limits::`, plus release-only `primitives_prop::gather_out_of_range_masks_to_zero` and `primitives_prop::scatter_duplicate_is_memory_safe` under `--release`): all 12 primitive determinism checks, `max_page_size`, `UnsupportedPrecision`, and release-only out-of-range gather / duplicate-scatter safety checks.
+     3. `tetraloma-graph` (`--test integration` + `--lib quality::tests::quality_empty_isolated_disconnected_and_weighted`): device coarsening (`matching`, `two_hop`, `contract`), launch plans, and host-reference-checked `quality`.
      4. `tetraloma-topology` (`--test integration`): entity creation, connectivity, and permutation info.
      5. `tetraloma-geometry` (`--test integration factors:: equispaced::`): E-vectors, geometric factors (`X`, `J`, `K`, `det J`, facet normals, `measure`), and GLL→equispaced conversion.
      6. `tetraloma-function` (`--test integration` representative dofmap/eval/eval_at/complex/facets tests + `--lib integrate::tests::integrate_basis_loops_vector_size_invariance`): dofmaps, folded signs, `FunctionGather`, `DofTransform`, `FunctionEval`, `FunctionEvalComplex`, `evaluate_at`, `evaluate_facets`, `integrate_basis`, `FunctionAccumulate`.
      7. `tetraloma` (`--test integration`): `topology_counts::`, `unit_volume::`, `submesh::ball_boundary_normals_point_outward`, `pull_back::recovers_reference_points`, `orient::outward_recovers_flipped_sphere`.
      8. `tetraloma-examples` (`--test examples`): all serial book examples including `custom_kernel` and VTK/Gmsh output.
-   - `scripts/ci-vulkan.sh` verifies via `-- --list --format terse` that every individual filter matches at least one test so renamed tests fail loudly instead of silently dropping Vulkan coverage.
+   - `scripts/ci-vulkan.sh` verifies via `--list` minus `--ignored --list` that every individual filter matches at least one **runnable** (non-ignored) test so renamed or ignored tests fail loudly instead of silently dropping Vulkan coverage. `--list` uses the Vulkan features by default (with an explicit `--default-features` flag for hosts without the Vulkan SDK, such as macOS) and prints the matched test names.
    - `scripts/check-ci-shards.sh` updates its matrix check from 2 shard matrices (`cpu-tetraloma`, `vulkan`) to 1 (`cpu-tetraloma`).
-   - Full GPU numerical, high-degree, vector-size invariance and multi-rank suites remain on Metal (local Mac) and CUDA (Locust), and full CPU suites remain in hosted CI (`cpu`, `cpu-tetraloma-*`, `mpi-*`).
+   - Full GPU numerical, high-degree, vector-size invariance and multi-rank suites remain on Metal (local Mac) and CUDA (Locust), full CPU suites remain in hosted CI (`cpu`, `cpu-tetraloma-*`, `mpi-*`), and full Vulkan workspace runs remain available manually (`TETRALOMA_TEST_DEVICE=vulkan cargo test --workspace --features tetraloma-testing/vulkan`); this qualifies `docs/design.md` §7 (`Precision policy` and `Device primitives`) and §16 for hosted software Vulkan.
 
 ## Recommendation
 
-**Option 3** (presented to the maintainer as Option 2 in session). It eliminates the `vulkan-other` timeout permanently, cuts hosted CI Vulkan cost by >10× (10 jobs → 1 job), and still exercises every GPU kernel family on SPIR-V / Mesa lavapipe on every push with automated non-empty filter verification.
+**Option 3** (presented to the maintainer as Option 2 in session). It eliminates the `vulkan-other` timeout permanently, cuts hosted CI Vulkan cost by >10× (10 jobs → 1 job), and still exercises every GPU kernel family on SPIR-V / Mesa lavapipe on every push with automated non-empty runnable filter verification.
 
 ## Changes if accepted
 
 Each design edit carries the marker `(ADR-0094)`.
 
 - **Design sections (`docs/design.md`):**
-  - **Section 16, `Testing and validation`:** `Hosted CI, Linux x86-64` row notes that software Vulkan runs the representative kernel-coverage suite `scripts/ci-vulkan.sh` on every push while full GPU matrices run on Metal and CUDA `(ADR-0094)`.
-  - **Section 18, `CI matrix`, row `vulkan`:** single job running `scripts/ci-vulkan.sh --release` under Mesa lavapipe covering every GPU kernel family (primitives, scatterer, topology, geometry, graph coarsening, function evaluation/integration, mesh/submesh/pull-back/orient, and serial examples) without host-only crates, proptests, multi-rank `ThreadComm`, or full degree sweeps `(ADR-0094)`.
+  - **Section 7, `Precision policy` and `Device primitives`:** qualify hosted software Vulkan to the representative suite `scripts/ci-vulkan.sh` while full GPU matrices run on Metal and CUDA and full Vulkan workspace runs remain available manually `(ADR-0094)`.
+  - **Section 16, `Testing and validation`:** intro sentence and `Hosted CI, Linux x86-64` row note that software Vulkan runs the representative kernel-coverage suite `scripts/ci-vulkan.sh` on every push while full GPU matrices run on Metal and CUDA `(ADR-0094)`.
+  - **Section 18, `CI matrix`, row `vulkan`:** single job running `scripts/ci-vulkan.sh --release` under Mesa lavapipe covering every GPU kernel family (primitives including release-only gather/scatter safety checks, foundation 1–4 rank `ThreadComm` scatterer, topology, geometry, graph coarsening and host-checked quality, function evaluation/integration, mesh/submesh/pull-back/orient, and serial examples) without host-only crates, proptests, broader mesh/function multi-rank `ThreadComm` sweeps, or full degree sweeps; full GPU matrices run on Metal and CUDA `(ADR-0094)`.
 - **ADRs:**
   - `docs/adr/README.md`: add ADR-0094 row.
 - **Process documents and scripts:**

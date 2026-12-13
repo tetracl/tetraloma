@@ -305,9 +305,11 @@ jobs:
           TETRALOMA_EXAMPLES_PROFILE: debug
 
   # Single minimum-acceptable software Vulkan job (Mesa lavapipe; ADR-0094): verifies SPIR-V/wgpu
-  # compilation, binding limits, atomics and representative correctness across every GPU kernel
-  # family without host-only crates, proptests, multi-rank ThreadComm or full degree sweeps. Full
-  # GPU matrices run on Metal (local Mac) and CUDA (Locust).
+  # compilation, adapter binding compatibility, atomics and representative correctness across every
+  # GPU kernel family (keeping the fast 1-4 rank foundation scatterer check while excluding
+  # host-only crates, proptests, broader mesh/function multi-rank ThreadComm sweeps and full degree
+  # sweeps). The 6-buffer debug assertion (debug_assert_bindings) stays enforced by debug cpu jobs;
+  # full GPU matrices run on Metal (local Mac) and CUDA (Locust).
   vulkan:
     name: vulkan
     runs-on: ubuntu-24.04
