@@ -86,7 +86,9 @@ pub use facet_rule::{FacetPointSet, FacetQuadRule};
 pub use facets::{facet_normals_block, normals_block};
 pub use field::{BlockFields, QuadChunk, QuadField};
 #[doc(hidden)]
-pub use field::{ChunkRange, alloc_chunks, chunk_cells, chunk_pairs_raw};
+pub use field::{
+    ChunkRange, ChunkRanges, ChunkRangesIter, alloc_chunks, chunk_cells, chunk_pairs_raw,
+};
 pub use geometry::Geometry;
 pub use grid::DeviceGrid;
 pub use layout::GeomLayout;

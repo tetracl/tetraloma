@@ -615,15 +615,19 @@ fn validate_evector_chunks<F: Real>(
     Ok(())
 }
 
-fn gather_block_into_inner<G: DeviceGrid>(
+fn buffers_alias<F: Real>(a: &DeviceBuffer<F>, b: &DeviceBuffer<F>) -> bool {
+    let ha = a.handle();
+    let hb = b.handle();
+    ha.service == hb.service && ha.memory.descriptor().id == hb.memory.descriptor().id
+}
+
+fn validate_gather_block<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     b: usize,
     l_vec: &DeviceBuffer<G::F>,
     width: usize,
-    last_dof: u32,
-    chunks: &mut [QuadChunk<G::F>],
+    chunks: &[QuadChunk<G::F>],
 ) -> Result<()> {
-    let client = space.grid().client();
     let num_local_dofs = space.index_map().num_local();
     let cb = &space.grid().cell_blocks()[b];
     let dm = space.dofmap(b);
@@ -641,13 +645,36 @@ fn gather_block_into_inner<G: DeviceGrid>(
         fit_u32(s.data.len())?;
     }
     validate_evector_chunks(chunks, num_cells, dim, width)?;
-    if num_cells == 0 || dim == 0 {
-        return Ok(());
+    for ch in chunks {
+        if buffers_alias(l_vec, &ch.data) {
+            return Err(GridError::SpaceMismatch(
+                "gather output chunk must not alias input coefficients",
+            ));
+        }
     }
-    if num_local_dofs == 0 {
+    if num_cells > 0 && dim > 0 && num_local_dofs == 0 {
         return Err(GridError::SpaceMismatch(
             "non-empty dofmap with zero local DOFs",
         ));
+    }
+    Ok(())
+}
+
+fn launch_gather_block<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    b: usize,
+    l_vec: &DeviceBuffer<G::F>,
+    width: usize,
+    last_dof: u32,
+    chunks: &mut [QuadChunk<G::F>],
+) -> Result<()> {
+    let client = space.grid().client();
+    let cb = &space.grid().cell_blocks()[b];
+    let dm = space.dofmap(b);
+    let num_cells = cb.index_map.num_local();
+    let dim = dm.element.dim();
+    if num_cells == 0 || dim == 0 {
+        return Ok(());
     }
 
     let (signs_buf, signs_stride, has_signs) = match &dm.signs {
@@ -776,7 +803,8 @@ pub(crate) fn gather_block_to_evector<G: DeviceGrid>(
     }
     let (width, last_dof) = validate_gather_lvec(space, l_vec, parts)?;
     let mut chunks = alloc_evector_block(space, b, width)?;
-    gather_block_into_inner(space, b, l_vec, width, last_dof, &mut chunks)?;
+    validate_gather_block(space, b, l_vec, width, &chunks)?;
+    launch_gather_block(space, b, l_vec, width, last_dof, &mut chunks)?;
     Ok(chunks)
 }
 
@@ -796,7 +824,10 @@ pub(crate) fn gather_to_evector_into<G: DeviceGrid>(
         ));
     }
     for b in 0..n_blocks {
-        gather_block_into_inner(space, b, l_vec, width, last_dof, &mut out.blocks[b])?;
+        validate_gather_block(space, b, l_vec, width, &out.blocks[b])?;
+    }
+    for b in 0..n_blocks {
+        launch_gather_block(space, b, l_vec, width, last_dof, &mut out.blocks[b])?;
     }
     Ok(())
 }
@@ -808,6 +839,8 @@ pub(crate) fn gather_to_evector<G: DeviceGrid>(
     l_vec: &DeviceBuffer<G::F>,
     parts: usize,
 ) -> Result<FunctionEVector<G::F>> {
+    // Validate `parts` and `l_vec` before allocating output chunks.
+    validate_gather_lvec(space, l_vec, parts)?;
     let mut out = alloc_evector(space, parts)?;
     gather_to_evector_into(space, l_vec, parts, &mut out)?;
     Ok(out)

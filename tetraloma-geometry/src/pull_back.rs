@@ -1487,15 +1487,12 @@ where
     fit(a_pts_len)?;
     let a_pts = DeviceBuffer::<F>::uninit(client, a_pts_len)?;
 
-    let dummy_flags = if !surface_signed {
-        Some(DeviceBuffer::<u32>::uninit(client, 1)?)
-    } else {
-        None
-    };
+    // Reuse read-only `points.cells()` (non-empty `DeviceBuffer<u32>` of length `num_points >= 1`)
+    // when `!surface_signed` instead of allocating a 1-element dummy buffer per call.
     let flags_buf = if surface_signed {
         &cell_blocks[b].flags
     } else {
-        dummy_flags.as_ref().unwrap()
+        points.cells()
     };
 
     let cap = loops_capacity(degree);

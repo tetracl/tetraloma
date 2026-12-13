@@ -1661,7 +1661,7 @@ pub(crate) fn eval_block<F: Real>(
         .filter(|fl| fl.len() > 0)
         .unwrap_or_else(|| fallback_flags.as_ref().unwrap());
 
-    for r in ranges {
+    for r in &ranges {
         let chunks = r.chunks();
         let e_ch = &e_chunks[chunks[0]];
         let out_ch = &out_chunks[chunks[1]];

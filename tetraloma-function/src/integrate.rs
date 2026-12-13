@@ -1461,7 +1461,7 @@ pub(crate) fn integrate_block<F: Real>(
         .unwrap_or_else(|| fallback_flags.as_ref().unwrap());
 
     let mut prev_e_chunk: Option<usize> = None;
-    for r in ranges {
+    for r in &ranges {
         let chunks = r.chunks();
         if let Some(prev) = prev_e_chunk
             && prev == chunks[0]
