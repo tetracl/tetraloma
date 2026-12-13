@@ -621,11 +621,12 @@ mod foreign_server {
 }
 
 /// Returns a client for an isolated dummy compute server whose service id and device properties
-/// are distinct from every real runtime, for mixed-device error tests.
+/// are distinct from every real runtime, for mixed-device error tests (ADR-0095).
 ///
-/// Supports buffer creation (`DeviceBuffer::from_host` / `uninit`) so callers can pass foreign
-/// handles to another client and verify `ServerError::ForeignHandle` rejection without launching
-/// kernels or depending on a runtime feature.
+/// Only available with the non-stable `testing` feature. Supports buffer creation
+/// (`DeviceBuffer::from_host` / `uninit`) so callers can pass foreign handles to another client
+/// and verify `ServerError::ForeignHandle` rejection without launching kernels or depending on a
+/// runtime feature.
 ///
 /// # Example
 ///

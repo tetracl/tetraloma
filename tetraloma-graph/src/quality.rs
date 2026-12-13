@@ -148,11 +148,14 @@ pub(crate) fn quality(
 ) -> Result<Quality> {
     let comm = graph.comm();
     agree(comm, validate_local(graph, parts, nparts))?;
-    let (local_doubled_cut, mut part_weights) = agree(comm, compute_local(graph, parts, nparts))?;
+    let extra_cap = usize::from(comm.size() > 1);
+    let (local_doubled_cut, mut part_weights) =
+        agree(comm, compute_local(graph, parts, nparts, extra_cap))?;
 
     let doubled_cut = if comm.size() <= 1 {
         local_doubled_cut
     } else {
+        debug_assert!(part_weights.capacity() > nparts);
         part_weights.push(local_doubled_cut);
         all_reduce_sum_u64(comm, &mut part_weights);
         part_weights.pop().unwrap_or(0)
@@ -186,10 +189,13 @@ fn compute_local(
     graph: &DeviceGraph,
     parts: &DeviceBuffer<u32>,
     nparts: usize,
+    extra_cap: usize,
 ) -> Result<(u64, Vec<u64>)> {
     let num_owned = graph.index_map().num_owned();
     if num_owned == 0 {
-        return Ok((0, vec![0; nparts]));
+        let mut weights = Vec::with_capacity(nparts + extra_cap);
+        weights.resize(nparts, 0);
+        return Ok((0, weights));
     }
     // Global u32 atomic accumulation in `compute_part_weights` relies on total owned vertex
     // weight fitting in `i32::MAX` (2^31 - 1, docs/design.md section 34 Limits).
@@ -206,7 +212,14 @@ fn compute_local(
             graph.num_edges(),
         )?
     };
-    let weights = compute_part_weights(graph.client(), parts, graph.vwgt(), num_owned, nparts)?;
+    let weights = compute_part_weights_with_extra_cap(
+        graph.client(),
+        parts,
+        graph.vwgt(),
+        num_owned,
+        nparts,
+        extra_cap,
+    )?;
     Ok((doubled_cut, weights))
 }
 
@@ -276,12 +289,24 @@ pub(crate) fn compute_edge_cut(
     Ok(doubled)
 }
 
+#[cfg(test)]
 fn compute_part_weights(
     client: &Client,
     parts: &DeviceBuffer<u32>,
     vwgt: &DeviceBuffer<u32>,
     num_owned: usize,
     nparts: usize,
+) -> Result<Vec<u64>> {
+    compute_part_weights_with_extra_cap(client, parts, vwgt, num_owned, nparts, 0)
+}
+
+fn compute_part_weights_with_extra_cap(
+    client: &Client,
+    parts: &DeviceBuffer<u32>,
+    vwgt: &DeviceBuffer<u32>,
+    num_owned: usize,
+    nparts: usize,
+    extra_cap: usize,
 ) -> Result<Vec<u64>> {
     let n = u32::try_from(num_owned).map_err(|_| GraphError::TooLarge)?;
     let nparts_u32 = u32::try_from(nparts).map_err(|_| GraphError::TooLarge)?;
@@ -321,7 +346,10 @@ fn compute_part_weights(
         chunk_start += chunk_len;
     }
 
-    Ok(out.to_host()?.into_iter().map(u64::from).collect())
+    let host = out.to_host()?;
+    let mut weights = Vec::with_capacity(nparts + extra_cap);
+    weights.extend(host.into_iter().map(u64::from));
+    Ok(weights)
 }
 
 fn num_cubes(cube_count: &CubeCount) -> Result<usize> {
@@ -713,6 +741,58 @@ pub(crate) mod tests {
                 Quality {
                     edge_cut: 5,
                     part_weights: vec![4, 2],
+                };
+                2
+            ]
+        );
+
+        // Two-rank collective quality with an empty rank (rank 1 owns 0 vertices): exercises the
+        // empty-rank `extra_cap` pre-allocation path without reallocating on push.
+        let qs_empty_rank = ThreadComm::run(2, |comm| {
+            let rank = comm.rank();
+            let (im, offsets, edges, vwgt, gids, parts_h, total_w, num_edges) = if rank == 0 {
+                (
+                    IndexMap::new(&comm, 2).unwrap(),
+                    vec![0_u32, 1, 2],
+                    vec![1_u32, 7, 0, 7],
+                    vec![2_u32, 3],
+                    vec![0_u32, 1],
+                    vec![0_u32, 1],
+                    5_u64,
+                    2_usize,
+                )
+            } else {
+                (
+                    IndexMap::new(&comm, 0).unwrap(),
+                    vec![0_u32],
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    0_u64,
+                    0_usize,
+                )
+            };
+            let dg_r = DeviceGraph::from_parts(
+                client.clone(),
+                Rc::new(comm),
+                im,
+                DeviceBuffer::from_host(&client, &offsets).unwrap(),
+                DeviceBuffer::from_host(&client, &edges).unwrap(),
+                DeviceBuffer::from_host(&client, &vwgt).unwrap(),
+                DeviceBuffer::from_host(&client, &gids).unwrap(),
+                total_w,
+                num_edges,
+            );
+            let parts = DeviceBuffer::from_host(&client, &parts_h).unwrap();
+            dg_r.quality(&parts, 2).unwrap()
+        });
+        assert_eq!(
+            qs_empty_rank,
+            vec![
+                Quality {
+                    edge_cut: 7,
+                    part_weights: vec![2, 3],
                 };
                 2
             ]
