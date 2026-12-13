@@ -14,14 +14,20 @@ Two modes. Say which one you are running.
   file. Never your reasoning or another reviewer's report.
 - Reviewers are read-only and need no network. They read the change with
   `git diff <base>...<commit>` and `git show <commit>:<path>`.
-- Start each reviewer in a fresh context using the `rex` skill
-  (`AGENTS.md`, Orchestration and Reviewers). If neither the `rex` skill
-  nor a read-only subagent is available, ask the maintainer to run the
-  brief in a new session and paste the report.
+- Start each reviewer in a fresh context in its own dedicated Rex window
+  using the `rex` skill (`AGENTS.md`, Orchestration and Reviewers), and
+  retain its full `window_id`. Once a reviewer finishes and its report has
+  been collected (or if it fails or must be retried), close its dedicated
+  Rex window (`rex window close <window_id>`); never close a window that
+  holds unrelated panes. If neither the `rex` skill nor a read-only
+  subagent is available, ask the maintainer to run the brief in a new
+  session and paste the report.
 - Use the reviewer model that `AGENTS.md` names (Reviewers). Say which
   model reviewed.
 - Every report ends with what the reviewer read in full. If that is not
-  every changed file, run it again.
+  every changed file, run it again (retrying an incomplete or failed
+  reviewer run at the same commit counts as part of the existing round,
+  not an additional round).
 - **A report is a claim, not a result.** Check each finding against the
   code or the mathematics before you record it. A finding that does not
   hold is recorded as withdrawn, with the reason.
@@ -30,9 +36,12 @@ Two modes. Say which one you are running.
 
 For one pull request, after the draft is open.
 
-1. Run `references/adversarial.md` and `references/fidelity.md` at the pull
-   request's current commit. Give the fidelity reviewer the path of the
-   task's plan section.
+1. Check the pull request's existing review comments first to establish
+   how many review rounds have already run (if two rounds have already
+   completed, stop and obtain explicit maintainer approval in the session
+   before starting another round). Then run `references/adversarial.md`
+   and `references/fidelity.md` at the pull request's current commit. Give
+   the fidelity reviewer the path of the task's plan section.
 2. Check each finding. Post one review comment
    (`gh pr review <n> --comment --body-file <file>`) headed with the round,
    the reviewer model and the commit, and one line per finding: ID,
@@ -41,8 +50,10 @@ For one pull request, after the draft is open.
 3. Fix confirmed blocking and should-fix findings, push, and post the
    updated statuses.
 4. If anything blocking was fixed, run one second round at the new commit.
-5. If a blocking finding is still open after the second round, say so and
-   stop. There is no third round.
+5. Review rounds are strictly limited to 2. If a blocking finding is
+   still open after the second round, say so, stop, and ask the
+   maintainer before running any further round; each additional review
+   round beyond 2 requires explicit maintainer approval in the session.
 
 ## Gate mode
 
