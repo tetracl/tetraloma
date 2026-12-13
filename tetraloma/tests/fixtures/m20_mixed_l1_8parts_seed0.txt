@@ -1,0 +1,21 @@
+# M20 A10 level-1 coarse graph fixture
+# graph: hex/prism/pyramid n=41 (weighted)
+# params: nparts=8 seed=0 level=1
+# Regenerate: TETRALOMA_UPDATE_FIXTURES=1 cargo test -p tetraloma --test integration graph_coarsen::mixed_level1_matches_committed_fixture
+num_vertices = 114194
+num_edges = 634478
+total_vwgt = 1156528
+total_adjwgt = 866102
+min_degree = 2
+max_degree = 9
+sha256 = 24fedb1b2f1cb6589a573c1aa09da5c3605d77b066c7f56c40a4effd86210628
+first_4_rows:
+  u=0 gid=0 vwgt=14 edges=[(23551,1), (24250,1), (47470,1), (47506,1), (49116,1)]
+  u=1 gid=1 vwgt=8 edges=[(47468,1), (47472,1), (47509,1), (49119,1)]
+  u=2 gid=2 vwgt=13 edges=[(16,1), (47473,1), (47474,1), (47511,1), (47512,1), (47513,1), (49122,1)]
+  u=3 gid=3 vwgt=13 edges=[(47475,1), (47477,2), (47479,2), (47515,1), (49126,1)]
+last_4_rows:
+  u=114190 gid=114190 vwgt=5 edges=[(114188,2), (114189,2)]
+  u=114191 gid=114191 vwgt=10 edges=[(22959,1), (23533,2), (114192,3), (114193,1)]
+  u=114192 gid=114192 vwgt=10 edges=[(23519,1), (23533,1), (114191,3), (114193,2)]
+  u=114193 gid=114193 vwgt=5 edges=[(23533,1), (114191,1), (114192,2)]

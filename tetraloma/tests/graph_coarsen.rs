@@ -365,7 +365,6 @@ fn host_grid_builders_and_dist_conversion() {
 
 /// M20 A3: every coarsening level conserves total vertex weight.
 #[test]
-#[ignore = "pending M20.T6"]
 fn coarsening_conserves_total_vertex_weight() {
     for g in &audit_suite().graphs {
         assert!(!g.levels.is_empty(), "{}: no coarse levels", g.name);
@@ -377,7 +376,6 @@ fn coarsening_conserves_total_vertex_weight() {
 
 /// M20 A4: edge cut of 16 random partitions of each coarse graph matches its fine projection.
 #[test]
-#[ignore = "pending M20.T6"]
 fn coarsening_conserves_random_partition_edge_cuts() {
     for g in &audit_suite().graphs {
         assert!(!g.levels.is_empty(), "{}: no coarse levels", g.name);
@@ -395,7 +393,6 @@ fn coarsening_conserves_random_partition_edge_cuts() {
 
 /// M20 A5: every coarse graph is symmetric, loopless and has no duplicate entry.
 #[test]
-#[ignore = "pending M20.T6"]
 fn coarse_graphs_are_symmetric_simple_and_loopless() {
     for g in &audit_suite().graphs {
         assert!(!g.levels.is_empty(), "{}: no coarse levels", g.name);
@@ -418,7 +415,6 @@ fn coarse_graphs_are_symmetric_simple_and_loopless() {
 
 /// M20 A6: no coarse vertex exceeds `max(W_c, prev_max_vwgt)`.
 #[test]
-#[ignore = "pending M20.T6"]
 fn coarse_vertex_weights_respect_cap() {
     for g in &audit_suite().graphs {
         assert!(!g.levels.is_empty(), "{}: no coarse levels", g.name);
@@ -437,7 +433,6 @@ fn coarse_vertex_weights_respect_cap() {
 
 /// M20 A7: M7's two graphs and the two grids reduce vertices by >= 35% on each of levels 1..=5.
 #[test]
-#[ignore = "pending M20.T6"]
 fn first_five_levels_reduce_vertices_by_at_least_35_percent() {
     for g in audit_suite().graphs.iter().filter(|g| g.check_a7) {
         assert!(
@@ -459,7 +454,6 @@ fn first_five_levels_reduce_vertices_by_at_least_35_percent() {
 
 /// M20 A9: M7's tetrahedral graph for 2, 8 and 64 parts stops at the first level <= n_c.
 #[test]
-#[ignore = "pending M20.T6"]
 fn coarsest_level_stops_at_target_for_2_8_64_parts() {
     let check = |nparts: usize, verts: &[usize]| {
         let target = (64 * nparts).max(1024);
@@ -496,7 +490,6 @@ fn coarsest_level_stops_at_target_for_2_8_64_parts() {
 
 /// M20 A10: level 1 of M7's mixed graph (8 parts, seed 0) matches the committed fixture.
 #[test]
-#[ignore = "pending M20.T6"]
 fn mixed_level1_matches_committed_fixture() {
     let actual = &audit_suite().mixed_l1_fixture;
     assert!(!actual.is_empty(), "mixed level-1 fixture not recorded");
