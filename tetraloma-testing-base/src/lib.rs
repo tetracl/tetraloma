@@ -28,7 +28,8 @@ pub use tetraloma_comm_testing::{
 use cubecl::Device;
 use cubecl::device::{DeviceUnavailable, MetalDevice, WgpuDeviceKind};
 use cubecl::prelude::*;
-use tetraloma_device::DeviceBuffer;
+use cubecl::server::{IoError, ServerError};
+use tetraloma_device::{DeviceBuffer, KernelKind, LaunchPlan, debug_assert_bindings};
 
 /// The environment variable that names the test device.
 pub const TEST_DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
@@ -149,9 +150,25 @@ pub fn supports<T: CubeElement>(client: &Client) -> bool {
 }
 
 #[cube(launch_unchecked)]
-fn propagate_taint_kernel(src: &[u32], dst: &mut [u32]) {
-    if ABSOLUTE_POS == 0 {
+fn propagate_taint_kernel(src: &[u32], dst: &mut [u32], items_per_unit: u32) {
+    let first = ABSOLUTE_POS * items_per_unit as usize;
+    if first == 0 {
         dst[0] = src[0];
+    }
+}
+
+/// Extracts CubeCL's `failure` ID when `err` reports a single `IoError::BufferTooBig` root.
+fn buffer_too_big_failure_id(err: &ServerError) -> Option<u64> {
+    match err {
+        ServerError::Unwritten { failure, root, .. }
+            if matches!(root.as_ref(), ServerError::Io(IoError::BufferTooBig { .. })) =>
+        {
+            Some(*failure)
+        }
+        ServerError::Several { errors, .. } if errors.len() == 1 => {
+            buffer_too_big_failure_id(&errors[0])
+        }
+        _ => None,
     }
 }
 
@@ -165,7 +182,8 @@ fn propagate_taint_kernel(src: &[u32], dst: &mut [u32]) {
 ///
 /// # Panics
 ///
-/// If `size_of::<T>()` is smaller than 4 bytes or if CubeCL does not record the failure on `buf`.
+/// If `size_of::<T>()` is smaller than 4 bytes or if CubeCL does not propagate the exact
+/// `IoError::BufferTooBig` failure ID from the unallocated source handle onto `buf`.
 ///
 /// # Example
 ///
@@ -187,25 +205,38 @@ pub fn taint_buffer<T: CubeElement>(buf: &mut DeviceBuffer<T>) {
         usize::try_from(client.properties().memory.max_page_size).unwrap_or(usize::MAX - 64);
     let bad_bytes = max_page.saturating_add(64);
     let bad = client.empty(bad_bytes);
-    assert!(
-        client.check([&bad]).is_err(),
-        "expected oversized Client::empty({bad_bytes}) to carry a deferred failure"
-    );
+    let src_err = client
+        .check([&bad])
+        .expect_err("expected oversized Client::empty to carry a deferred failure");
+    let src_id = buffer_too_big_failure_id(&src_err).unwrap_or_else(|| {
+        panic!("expected BufferTooBig root on oversized empty({bad_bytes}), got: {src_err}")
+    });
+    let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, 1, size_of::<u32>(), 1, 1)
+        .expect("1-word scalar LaunchPlan must succeed");
+    debug_assert_bindings(client, 2);
     // SAFETY: `bad` carries an unallocated `IoError::BufferTooBig` failure so CubeCL's
     // `ExecuteScope::launching` skips the kernel without touching memory and propagates the error
-    // onto `buf`; `buf` also holds at least `VECTOR_PAD` elements (>= 16 `u32` words).
+    // onto `buf`; `buf` also holds at least `VECTOR_PAD` elements (>= 16 `u32` words), and `plan`
+    // comes from `LaunchPlan::elementwise` for 1 `u32` item (`items_per_unit >= 1`).
     unsafe {
         propagate_taint_kernel::launch_unchecked(
             client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(1),
+            plan.cube_count,
+            plan.cube_dim,
             BufferArg::from_raw_parts(bad, 1),
             BufferArg::from_raw_parts(buf.handle().clone(), 1),
+            plan.items_per_unit,
         );
     }
-    assert!(
-        client.check([buf.handle()]).is_err(),
-        "expected propagate_taint_kernel to attach deferred failure to target buffer"
+    let dst_err = client
+        .check([buf.handle()])
+        .expect_err("expected propagate_taint_kernel to attach deferred failure to target buffer");
+    let dst_id = buffer_too_big_failure_id(&dst_err).unwrap_or_else(|| {
+        panic!("expected BufferTooBig root on tainted target buffer, got: {dst_err}")
+    });
+    assert_eq!(
+        dst_id, src_id,
+        "target buffer must carry the same BufferTooBig failure ID as the unallocated source"
     );
 }
 

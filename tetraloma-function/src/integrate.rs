@@ -4784,35 +4784,60 @@ mod tests {
                 chunks
             };
 
-            // Reference: both subranges clean under `Strategy::Cooperative` (write-only `e_chunk`).
+            let run_coop = |vals: &[QuadChunk<F>], e_chunks: &mut [QuadChunk<F>]| {
+                let (res, strat) = hook::recording(|| {
+                    hook::with(
+                        FunctionStrategyFamily::FunctionEval,
+                        StrategyOverride::Fixed(Strategy::Cooperative),
+                        || {
+                            integrate_block(
+                                client,
+                                CellType::Triangle,
+                                1,
+                                dim,
+                                layout,
+                                1,
+                                num_owned,
+                                num_local,
+                                nq,
+                                vals,
+                                &w_tab,
+                                None,
+                                Some(detj.chunks()),
+                                None,
+                                e_chunks,
+                            )
+                        },
+                    )
+                });
+                assert_eq!(
+                    strat,
+                    vec![(FunctionStrategyFamily::FunctionEval, Strategy::Cooperative)],
+                    "forced Strategy::Cooperative must actually run (not fall back to Loops)"
+                );
+                res
+            };
+
+            // Reference: single-chunk `values` containing the exact same tile data as the two
+            // split chunks `[0..16, 16..20]`, run under `Strategy::Cooperative` (write-only
+            // `e_chunk` binding) and verified via `hook::recording`.
             let clean_vals = make_split_values();
+            let mut single_vals = alloc_chunks::<F>(client, num_local, nq, tile, 32).unwrap();
+            assert_eq!(single_vals.len(), 1);
+            let mut single_host = clean_vals[0].data.to_host().unwrap();
+            single_host.extend_from_slice(&clean_vals[1].data.to_host().unwrap());
+            single_vals[0].data.write_host(&single_host).unwrap();
+            let mut ref_e = alloc_chunks::<F>(client, num_owned, dim, VECTOR_PAD, 32).unwrap();
+            run_coop(&single_vals, &mut ref_e).unwrap();
+
             let mut clean_e = alloc_chunks::<F>(client, num_owned, dim, VECTOR_PAD, 32).unwrap();
             assert_eq!(clean_e.len(), 1);
-            hook::with(
-                FunctionStrategyFamily::FunctionEval,
-                StrategyOverride::Fixed(Strategy::Cooperative),
-                || {
-                    integrate_block(
-                        client,
-                        CellType::Triangle,
-                        1,
-                        dim,
-                        layout,
-                        1,
-                        num_owned,
-                        num_local,
-                        nq,
-                        &clean_vals,
-                        &w_tab,
-                        None,
-                        Some(detj.chunks()),
-                        None,
-                        &mut clean_e,
-                    )
-                    .unwrap();
-                },
+            run_coop(&clean_vals, &mut clean_e).unwrap();
+            assert_slices_match(
+                "split vs single-chunk Cooperative E-vector",
+                &clean_e[0].data.to_host().unwrap(),
+                &ref_e[0].data.to_host().unwrap(),
             );
-            assert_eq!(clean_e[0].data.to_host().unwrap().len(), 32 * dim);
 
             // Case 1: first subrange (`0..16`) carries a deferred failure, second (`16..20`) is
             // clean. The second write-only launch must not clear the first subrange's failure.
@@ -4820,29 +4845,7 @@ mod tests {
             taint_buffer(&mut vals_first_bad[0].data);
             let mut e_first_bad =
                 alloc_chunks::<F>(client, num_owned, dim, VECTOR_PAD, 32).unwrap();
-            let res_first = hook::with(
-                FunctionStrategyFamily::FunctionEval,
-                StrategyOverride::Fixed(Strategy::Cooperative),
-                || {
-                    integrate_block(
-                        client,
-                        CellType::Triangle,
-                        1,
-                        dim,
-                        layout,
-                        1,
-                        num_owned,
-                        num_local,
-                        nq,
-                        &vals_first_bad,
-                        &w_tab,
-                        None,
-                        Some(detj.chunks()),
-                        None,
-                        &mut e_first_bad,
-                    )
-                },
-            );
+            let res_first = run_coop(&vals_first_bad, &mut e_first_bad);
             assert!(
                 matches!(res_first, Err(GridError::Server(_))),
                 "first subrange deferred failure must surface before second subrange clears e_chunk: {res_first:?}"
@@ -4854,29 +4857,7 @@ mod tests {
             taint_buffer(&mut vals_second_bad[1].data);
             let mut e_second_bad =
                 alloc_chunks::<F>(client, num_owned, dim, VECTOR_PAD, 32).unwrap();
-            let res_second = hook::with(
-                FunctionStrategyFamily::FunctionEval,
-                StrategyOverride::Fixed(Strategy::Cooperative),
-                || {
-                    integrate_block(
-                        client,
-                        CellType::Triangle,
-                        1,
-                        dim,
-                        layout,
-                        1,
-                        num_owned,
-                        num_local,
-                        nq,
-                        &vals_second_bad,
-                        &w_tab,
-                        None,
-                        Some(detj.chunks()),
-                        None,
-                        &mut e_second_bad,
-                    )
-                },
-            );
+            let res_second = run_coop(&vals_second_bad, &mut e_second_bad);
             assert!(
                 matches!(res_second, Err(GridError::Server(_)))
                     || e_second_bad[0].data.to_host().is_err(),

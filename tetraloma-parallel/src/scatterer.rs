@@ -937,12 +937,12 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct CountingComm {
+    struct HookComm {
         inner: ThreadComm,
-        exchanges: Rc<Cell<usize>>,
+        on_exchange: Rc<dyn Fn(usize)>,
     }
 
-    impl CommDyn for CountingComm {
+    impl CommDyn for HookComm {
         fn rank(&self) -> usize {
             self.inner.rank()
         }
@@ -978,9 +978,16 @@ mod tests {
             recv_counts: &[usize],
             dtype: DType,
         ) -> tetraloma_comm::Result<()> {
-            self.exchanges.set(self.exchanges.get() + 1);
-            self.inner
-                .neighbour_all_to_all_v_bytes(nb, send, send_counts, recv, recv_counts, dtype)
+            self.inner.neighbour_all_to_all_v_bytes(
+                nb,
+                send,
+                send_counts,
+                recv,
+                recv_counts,
+                dtype,
+            )?;
+            (self.on_exchange)(self.inner.rank());
+            Ok(())
         }
         fn duplicate(&self) -> Rc<dyn CommDyn> {
             Rc::new(self.clone())
@@ -993,9 +1000,10 @@ mod tests {
             let results = ThreadComm::run(2, |inner| {
                 let client = test_client();
                 let exchanges = Rc::new(Cell::new(0usize));
-                let comm = CountingComm {
+                let ex_hook = exchanges.clone();
+                let comm = HookComm {
                     inner,
-                    exchanges: exchanges.clone(),
+                    on_exchange: Rc::new(move |_| ex_hook.set(ex_hook.get() + 1)),
                 };
                 let other = 1 - comm.rank();
                 let map = IndexMap::with_ghosts(&comm, 1, vec![other as i64], vec![other as i32])
@@ -1053,94 +1061,57 @@ mod tests {
         }
     }
 
-    #[derive(Clone)]
-    struct TaintDuringExchange<T: CubeElement> {
-        inner: ThreadComm,
-        taint_rank: usize,
-        target: Rc<RefCell<Option<DeviceBuffer<T>>>>,
-    }
-
-    impl<T: CubeElement + 'static> CommDyn for TaintDuringExchange<T> {
-        fn rank(&self) -> usize {
-            self.inner.rank()
-        }
-        fn size(&self) -> usize {
-            self.inner.size()
-        }
-        fn barrier(&self) {
-            self.inner.barrier();
-        }
-        fn all_reduce_bytes(&self, buf: &mut [u8], dtype: DType, op: CommReduceOp) {
-            self.inner.all_reduce_bytes(buf, dtype, op);
-        }
-        fn exscan_bytes(&self, buf: &mut [u8], dtype: DType, op: CommReduceOp) {
-            self.inner.exscan_bytes(buf, dtype, op);
-        }
-        fn all_to_all_v_bytes(
-            &self,
-            send: &[u8],
-            send_counts: &[usize],
-            recv: &mut [u8],
-            recv_counts: &[usize],
-            dtype: DType,
-        ) -> tetraloma_comm::Result<()> {
-            self.inner
-                .all_to_all_v_bytes(send, send_counts, recv, recv_counts, dtype)
-        }
-        fn neighbour_all_to_all_v_bytes(
-            &self,
-            nb: &Neighbourhood,
-            send: &[u8],
-            send_counts: &[usize],
-            recv: &mut [u8],
-            recv_counts: &[usize],
-            dtype: DType,
-        ) -> tetraloma_comm::Result<()> {
-            self.inner.neighbour_all_to_all_v_bytes(
-                nb,
-                send,
-                send_counts,
-                recv,
-                recv_counts,
-                dtype,
-            )?;
-            if self.inner.rank() == self.taint_rank
-                && let Some(buf) = self.target.borrow_mut().as_mut()
-            {
-                taint_buffer(buf);
-            }
-            Ok(())
-        }
-        fn duplicate(&self) -> Rc<dyn CommDyn> {
-            Rc::new(self.clone())
-        }
-    }
-
     #[test]
     fn reverse_agreed_cpu_pack_own_failure_is_not_cleared_by_received_unpack() {
-        fn run<F: ScatterNumeric + Real + 'static>() {
+        // Exercises both CPU `pack_own` failure modes:
+        // - `taint_rev_own = false`: taints `x` during exchange (`pack` -> `b.own` -> `b.all`).
+        // - `taint_rev_own = true`: taints `sc.rev_own` during exchange so `pack` leaves `b.own`
+        //   clean and `unpack(own, rev_own, all)` fails on `b.all` (in release builds, exclusively
+        //   through `b.all`'s deferred error flag before write-only received `unpack`).
+        fn run<F: ScatterNumeric + Real + 'static>(taint_rev_own: bool) {
             let results = ThreadComm::run(2, |inner| {
                 let client = cpu_client();
-                let target = Rc::new(RefCell::new(None));
-                let comm = TaintDuringExchange::<F> {
+                let target_x: Rc<RefCell<Option<DeviceBuffer<F>>>> = Rc::new(RefCell::new(None));
+                let target_idx: Rc<RefCell<Option<DeviceBuffer<u32>>>> =
+                    Rc::new(RefCell::new(None));
+                let tx = target_x.clone();
+                let ti = target_idx.clone();
+                let comm = HookComm {
                     inner,
-                    taint_rank: 1,
-                    target: target.clone(),
+                    on_exchange: Rc::new(move |rank| {
+                        if rank == 1 {
+                            if let Some(buf) = tx.borrow_mut().as_mut() {
+                                taint_buffer(buf);
+                            }
+                            if let Some(buf) = ti.borrow_mut().as_mut() {
+                                taint_buffer(buf);
+                            }
+                        }
+                    }),
                 };
                 let other = 1 - comm.rank();
                 let map = IndexMap::with_ghosts(&comm, 1, vec![other as i64], vec![other as i32])
                     .unwrap();
-                let sc = map.scatterer(&client, 1).unwrap();
+                let mut sc = map.scatterer(&client, 1).unwrap();
+                let saved_rev_own = sc.rev_own.to_host().unwrap();
                 let mut x =
                     DeviceBuffer::<F>::from_host(&client, &[F::narrow(1.0), F::narrow(2.0)])
                         .unwrap();
                 if comm.rank() == 1 {
-                    *target.borrow_mut() = Some(x.share());
+                    if taint_rev_own {
+                        *target_idx.borrow_mut() = Some(sc.rev_own.share());
+                    } else {
+                        *target_x.borrow_mut() = Some(x.share());
+                    }
                 }
                 let err = sc.reverse_agreed(&comm, &mut x, ReverseOp::Add).err();
                 let cached_after_err = sc.buffers.borrow().len();
 
-                *target.borrow_mut() = None;
+                *target_x.borrow_mut() = None;
+                *target_idx.borrow_mut() = None;
+                if taint_rev_own {
+                    sc.rev_own.write_host(&saved_rev_own).unwrap();
+                }
                 let mut ok_x =
                     DeviceBuffer::<F>::from_host(&client, &[F::narrow(1.0), F::narrow(2.0)])
                         .unwrap();
@@ -1168,46 +1139,57 @@ mod tests {
             assert_eq!(results[1].2.as_ref().unwrap(), &want);
         }
 
-        run::<f32>();
-        run::<f64>();
+        for taint_rev_own in [false, true] {
+            run::<f32>(taint_rev_own);
+            run::<f64>(taint_rev_own);
+        }
     }
 
     #[test]
     fn forward_discards_failed_buffers_and_recovers_on_retry() {
-        let results = ThreadComm::run(2, |comm| {
-            let client = test_client();
-            let other = 1 - comm.rank();
-            let map =
-                IndexMap::with_ghosts(&comm, 1, vec![other as i64], vec![other as i32]).unwrap();
-            let sc = map.scatterer(&client, 1).unwrap();
-            let mut x = DeviceBuffer::<f32>::from_host(&client, &[1.0, 0.0]).unwrap();
-            if comm.rank() == 1 {
-                taint_buffer(&mut x);
-            }
-            // Wait at a barrier so rank 1 fails before exchange while rank 0 only calls forward on
-            // the clean retry (ordinary `forward` is non-agreed).
-            let err_r1 = if comm.rank() == 1 {
-                let err = sc.forward(&mut x).err();
-                let cached = sc.buffers.borrow().len();
-                Some((err, cached))
-            } else {
-                None
-            };
-            comm.barrier();
-            let v = comm.rank() as f32 + 1.0;
-            let mut ok_x = DeviceBuffer::<f32>::from_host(&client, &[v, 0.0]).unwrap();
-            sc.forward(&mut ok_x).unwrap();
-            let retry_vals = ok_x.to_host().unwrap();
-            let _ = sync(&client);
-            (err_r1, retry_vals)
-        });
-        let (err, cached) = results[1].0.as_ref().unwrap();
-        assert!(matches!(err, Some(ParallelError::Server(_))));
-        assert_eq!(
-            *cached, 0,
-            "failed forward must discard poisoned Buffers<f32>"
-        );
-        assert_eq!(results[0].1, vec![1.0, 2.0]);
-        assert_eq!(results[1].1, vec![2.0, 1.0]);
+        // `forward` moves `u32` words, so both `f32` (1 word) and `f64` (2 words) work on every
+        // device, including devices without native `f64` arithmetic.
+        fn run<F: CubeElement + Real>() {
+            let results = ThreadComm::run(2, |comm| {
+                let client = test_client();
+                let other = 1 - comm.rank();
+                let map = IndexMap::with_ghosts(&comm, 1, vec![other as i64], vec![other as i32])
+                    .unwrap();
+                let sc = map.scatterer(&client, 1).unwrap();
+                let mut x =
+                    DeviceBuffer::<F>::from_host(&client, &[F::narrow(1.0), F::narrow(0.0)])
+                        .unwrap();
+                if comm.rank() == 1 {
+                    taint_buffer(&mut x);
+                }
+                // Wait at a barrier so rank 1 fails before exchange while rank 0 only calls forward
+                // on the clean retry (ordinary `forward` is non-agreed).
+                let err_r1 = if comm.rank() == 1 {
+                    let err = sc.forward(&mut x).err();
+                    let cached = sc.buffers.borrow().len();
+                    Some((err, cached))
+                } else {
+                    None
+                };
+                comm.barrier();
+                let v = F::narrow(comm.rank() as f64 + 1.0);
+                let mut ok_x = DeviceBuffer::<F>::from_host(&client, &[v, F::narrow(0.0)]).unwrap();
+                sc.forward(&mut ok_x).unwrap();
+                let retry_vals = ok_x.to_host().unwrap();
+                let _ = sync(&client);
+                (err_r1, retry_vals)
+            });
+            let (err, cached) = results[1].0.as_ref().unwrap();
+            assert!(matches!(err, Some(ParallelError::Server(_))));
+            assert_eq!(
+                *cached, 0,
+                "failed forward must discard poisoned Buffers<F>"
+            );
+            assert_eq!(results[0].1, vec![F::narrow(1.0), F::narrow(2.0)]);
+            assert_eq!(results[1].1, vec![F::narrow(2.0), F::narrow(1.0)]);
+        }
+
+        run::<f32>();
+        run::<f64>();
     }
 }
