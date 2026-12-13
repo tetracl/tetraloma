@@ -52,7 +52,6 @@ fn grid_2d(nx: usize, ny: usize) -> Graph {
 
 /// M20 A8: star graph with 10^5 leaves and 8 parts reduces to at most 0.55x vertices at level 1.
 #[test]
-#[ignore = "pending M20.T5b"]
 fn star_100k_level1_reduction() {
     let client = test_client();
     let dg = DeviceGraph::from_graph(&client, &star_graph(100_000)).unwrap();
@@ -68,7 +67,6 @@ fn star_100k_level1_reduction() {
 /// M20 A11: every launch plan recorded by `tetraloma-graph` is `KernelKind::Scalar` or a
 /// section 7 primitive.
 #[test]
-#[ignore = "pending M20.T5b"]
 fn recorded_launch_plans_are_scalar_or_primitives() {
     let client = test_client();
     let grid = grid_2d(64, 64);

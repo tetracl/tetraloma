@@ -11,8 +11,8 @@ use tetraloma::{
     MapType, Mesh, NodeFamily, Op, OrientationRule, QuadRule, QuadratureType, Real, TopoDim,
     Variant,
 };
-use tetraloma_device::VectorSizeOverride;
 use tetraloma_device::testing::with_vector_size;
+use tetraloma_device::{DeviceClass, VectorSizeOverride};
 use tetraloma_function::testing::{
     FunctionStrategyFamily, Strategy, StrategyOverride, record_strategies, with_strategy,
 };
@@ -699,6 +699,69 @@ fn complex_evaluate_matches_real_and_imag_bitwise() {
                     73,
                 );
             }
+        }
+        // M15 gate G12: check default policy on Prism p = 4, where shipped CPU f32 policy selects
+        // `direct` for real `FunctionEval` and `loops` for `FunctionEvalComplex`. Both share the
+        // identical sequential contraction order (`k = 0..dim`), so they agree bitwise on CPU
+        // (and within §16 tolerance on GPUs).
+        let prism = build_with_entities::<F, D3, D3>(cube_box(Cell3::Prism, 1, 1), client);
+        let r_prism = QuadRule::for_grid(&prism, 2).unwrap();
+        let sp_prism = FunctionSpace::new(
+            &prism,
+            ef(Family::Lagrange, 4, Variant::Nodal(NodeFamily::Gll), None),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        let (uc, ur, ui) = make_complex_and_parts(&sp_prism, 79);
+        let ((fc, fr, fi), ran) = record_strategies(|| {
+            with_strategy(
+                FunctionStrategyFamily::FunctionEval,
+                StrategyOverride::Policy,
+                || {
+                    with_strategy(
+                        FunctionStrategyFamily::FunctionEvalComplex,
+                        StrategyOverride::Policy,
+                        || {
+                            (
+                                uc.evaluate(&r_prism, Op::Value).unwrap(),
+                                ur.evaluate(&r_prism, Op::Value).unwrap(),
+                                ui.evaluate(&r_prism, Op::Value).unwrap(),
+                            )
+                        },
+                    )
+                },
+            )
+        });
+        if DeviceClass::for_client(client) == DeviceClass::Cpu && size_of::<F>() == 4 {
+            assert!(
+                ran.contains(&(FunctionStrategyFamily::FunctionEval, Strategy::Direct))
+                    && ran
+                        .contains(&(FunctionStrategyFamily::FunctionEvalComplex, Strategy::Loops)),
+                "G12 Prism p=4 CPU f32 must exercise shipped divergent policy (Direct vs Loops), got {ran:?}"
+            );
+        }
+        let (hc, hr, hi) = (
+            fc.to_host_cell_major(0).unwrap(),
+            fr.to_host_cell_major(0).unwrap(),
+            fi.to_host_cell_major(0).unwrap(),
+        );
+        let joined: Vec<F> = hr.iter().zip(&hi).flat_map(|(&r, &i)| [r, i]).collect();
+        if bitwise_device() {
+            assert_eq!(
+                bits(&hc),
+                bits(&joined),
+                "A11 default-policy Prism p=4 (G12)"
+            );
+        } else {
+            let pts = r_prism.get(Cell3::Prism).unwrap().points();
+            let tol = function_eval::function_tolerance(&sp_prism, 0, pts, Op::Value).unwrap();
+            assert_close(
+                "A11 default-policy Prism p=4 (G12)",
+                &widen(&hc),
+                &widen(&joined),
+                tol,
+            );
         }
     }
     run_real!(run);

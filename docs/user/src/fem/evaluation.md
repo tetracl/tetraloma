@@ -290,7 +290,10 @@ On distributed meshes, `integrate_basis` is collective and integrates **owned ce
 accumulates cell contributions in a fixed `(block, cell, slot)` order, reverse-scatters ghost DOF
 contributions to their owning ranks (`ReverseOp::Add`), and zeroes all ghost entries with `+0.0`.
 Ghost cells are therefore never double-counted and their entries in `values` never contribute to
-the result.
+the result. Local validation, integration, allocation, and reverse-scatter preparation errors
+agree across ranks before the halo exchange, and post-exchange errors agree before returning, so
+a failure on one rank returns `GridError::RemoteFailure` on unaffected ranks instead of
+deadlocking.
 
 ```rust
 use tetraloma::prelude::*;

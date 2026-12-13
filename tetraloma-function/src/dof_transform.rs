@@ -280,8 +280,9 @@ fn face_mat_base<N: Size>(perm_vec: Vector<u32, N>, shift: u32, k2: u32) -> Vect
 }
 
 /// Shared body for `loops` (global `matrices`) and `shared` (shared-memory `matrices`).
-/// Four buffers; C16-safe (initialises dot products from `j = 0`) and C27-safe (clamped inactive
-/// lanes, uniform inner loops, guarded stores only).
+/// Four buffers; C16-safe (initialises dot products from `j = 0`, zero via `F::from_int(0)`) and
+/// C27-safe (uniform lookup-table loops with clamped read-only lanes; mutable `e_chunk` loads and
+/// stores guarded by `active` so inactive lanes never race with lane `0`).
 #[cube]
 #[allow(clippy::too_many_arguments)]
 fn dof_transform_loops_body<F: Float, N: Size>(
@@ -306,6 +307,7 @@ fn dof_transform_loops_body<F: Float, N: Size>(
         width - 1u32,
         stride_vectors as usize,
     );
+    let zero_vec = Vector::<F, N>::broadcast(F::from_int(0));
     let mut x = Array::<Vector<F, N>>::new(x_cap);
     let first = ABSOLUTE_POS * items_per_unit as usize;
     for it in 0..items_per_unit as usize {
@@ -321,7 +323,11 @@ fn dof_transform_loops_body<F: Float, N: Size>(
                 let w_safe = min(w as u32, last_w) as usize;
                 for j in 0..k_u {
                     let slot = face_slots[slot_base + j] as usize;
-                    x[j] = e_chunk[(slot * width_u + w_safe) * s_vec + v_safe];
+                    if active {
+                        x[j] = e_chunk[(slot * width_u + w_safe) * s_vec + v_safe];
+                    } else {
+                        x[j] = zero_vec;
+                    }
                 }
                 for i in 0..k_u {
                     let row_off = (i as u32) * k_face;
@@ -416,7 +422,8 @@ fn dof_transform_shared_kernel<F: Float, N: Size>(
 
 /// `direct` strategy for `DofTransform` (`p <= 4`, `k_face <= 12`): unrolls the `k_face × k_face`
 /// face matvec while keeping the 4-face loop uniform to bound `SimpleCSEPass` compile time (C20).
-/// Four buffers.
+/// Four buffers; C16-safe (`F::from_int(0)`) and C27-safe (uniform lookup-table loads; mutable
+/// `e_chunk` loads and stores guarded by `active` so inactive lanes never race with lane `0`).
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
 fn dof_transform_direct_kernel<F: Float, N: Size>(
@@ -435,6 +442,7 @@ fn dof_transform_direct_kernel<F: Float, N: Size>(
 ) {
     let k2 = comptime!((k_face * k_face) as u32);
     let (width_u, last_w, s_vec) = (width as usize, width - 1u32, stride_vectors as usize);
+    let zero_vec = Vector::<F, N>::broadcast(F::from_int(0));
     let mut x = Array::<Vector<F, N>>::new(k_face);
     let first = ABSOLUTE_POS * items_per_unit as usize;
     for it in 0..items_per_unit as usize {
@@ -451,7 +459,11 @@ fn dof_transform_direct_kernel<F: Float, N: Size>(
                 #[unroll]
                 for j in 0..k_face {
                     let slot = face_slots[slot_base + j] as usize;
-                    x[j] = e_chunk[(slot * width_u + w_safe) * s_vec + v_safe];
+                    if active {
+                        x[j] = e_chunk[(slot * width_u + w_safe) * s_vec + v_safe];
+                    } else {
+                        x[j] = zero_vec;
+                    }
                 }
                 #[unroll]
                 for i in 0..k_face {
@@ -668,7 +680,9 @@ fn apply_dof_transform_chunks<F: Real>(
                 // padded` and `num_vectors = stride_vectors >= 1`; `perm_info` has at least
                 // `num_block_cells > last_cell` u32s; `matrices` holds `table_len + k_face + 1`
                 // entries clamped to `last_mat = table_len - 1`; `face_slots` holds
-                // `4 * k_face + k_face + 1` entries `< dim` with trailing `0` sentinels.
+                // `4 * k_face + k_face + 1` entries `< dim` with trailing `0` sentinels; both
+                // loads and stores on mutable `e_chunk` are guarded by `active` so inactive lanes
+                // never alias lane `0`.
                 unsafe {
                     dof_transform_direct_kernel::launch_unchecked::<F>(
                         client,
@@ -1661,6 +1675,92 @@ mod tests {
         run_vector_size_invariance::<f32>(&client);
         if supports::<f64>(&client) {
             run_vector_size_invariance::<f64>(&client);
+        }
+    }
+
+    /// M15 gate G2: overprovisioned partial launches (fewer active vectors than cube units,
+    /// repeated across `direct`, `loops` and `shared`, forward `M_c` and transpose `M_cᵀ`) must
+    /// match the host reference on every cell, including vector 0.
+    #[test]
+    fn dof_transform_partial_launch_matches_host() {
+        fn run<F: Real>(client: &Client) {
+            let el = ef(Family::N1curl, 3, Variant::Legendre)
+                .element(CellType::Tetrahedron)
+                .unwrap();
+            let cache_cell = std::cell::OnceCell::new();
+            let sizes = vector_sizes(client, size_of::<F>());
+            let valid_orients: [u32; 6] = [0, 1, 2, 4, 5, 6];
+            for count in [1usize, 3, 17] {
+                let perm: Vec<u32> = (0..count)
+                    .map(|c| {
+                        let mut w = (c as u32) & 0x3f;
+                        for face in 0..4 {
+                            w |= valid_orients[(c + face) % 6] << (6 + 3 * face);
+                        }
+                        w
+                    })
+                    .collect();
+                let perm_buf = DeviceBuffer::from_host(client, &perm).unwrap();
+                let padded = count.next_multiple_of(VECTOR_PAD);
+                let width = 2usize;
+                let src_host: Vec<F> = (0..el.dim() * width * padded)
+                    .map(|i| F::narrow(((i.wrapping_mul(17) ^ 0x5a) % 997) as f64 / 500.0 - 1.0))
+                    .collect();
+                for dir in [TransformDirection::Forward, TransformDirection::Transpose] {
+                    let expected =
+                        host_apply_chunks(&el, &perm, &[(0, count, src_host.clone())], width, dir);
+                    for strat in [Strategy::Direct, Strategy::Loops, Strategy::Shared] {
+                        for &n in &sizes {
+                            let mut chunks = vec![QuadChunk {
+                                first_cell: 0,
+                                num_cells: count,
+                                data: DeviceBuffer::from_host(client, &src_host).unwrap(),
+                            }];
+                            hook::with(
+                                FunctionStrategyFamily::DofTransform,
+                                StrategyOverride::Fixed(strat),
+                                || {
+                                    with_kind_vector_size(
+                                        KernelKind::DofTransform,
+                                        VectorSizeOverride::Fixed(n),
+                                        || {
+                                            apply_dof_transform_chunks(
+                                                client,
+                                                &el,
+                                                &cache_cell,
+                                                &perm_buf,
+                                                &mut chunks,
+                                                count,
+                                                width,
+                                                dir,
+                                            )
+                                            .unwrap();
+                                        },
+                                    );
+                                },
+                            );
+                            let got = chunks[0].data.to_host().unwrap();
+                            let tol = if size_of::<F>() == 4 { 1e-5 } else { 1e-12 };
+                            for r in 0..el.dim() * width {
+                                for c in 0..count {
+                                    let idx = r * padded + c;
+                                    let diff = (got[idx].widen() - expected[idx]).abs();
+                                    let scale = expected[idx].abs().max(1.0);
+                                    assert!(
+                                        diff <= tol * scale,
+                                        "G2 partial launch count={count} {dir:?} {strat:?} N={n} r={r} c={c}: diff={diff:e}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let client = test_client();
+        run::<f32>(&client);
+        if supports::<f64>(&client) {
+            run::<f64>(&client);
         }
     }
 }
