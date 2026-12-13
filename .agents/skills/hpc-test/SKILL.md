@@ -1,6 +1,6 @@
 ---
 name: hpc-test
-description: Run tetraloma tests on the UCL remote targets through scripts/hpc/remote-test.sh — Locust for every CUDA run (kernel tasks, milestone gates, benchmarks); the A4000 workstation as the first CUDA fallback; Myriad V100/A100 only for multi-GPU tests, architecture comparisons and as the fallback after it; Kathleen for CPU-only remote runs and AVX-512 CPU benchmarks (Myriad CPU-only D nodes as its fallback). Use for every CUDA test run and for 8-rank MPI runs.
+description: Run tetraloma tests on the UCL remote targets through scripts/hpc/remote-test.sh — Locust for every CUDA run (kernel tasks, milestone gates, benchmarks); the A4000 workstation as the first CUDA fallback (routine CPU dev offload uses scripts/remote-dev.sh instead, ADR-0093); Myriad V100/A100 only for multi-GPU tests, architecture comparisons and as the fallback after it; Kathleen for HPC CPU-only remote runs and AVX-512 CPU benchmarks (Myriad CPU-only D nodes as its fallback). Use for every CUDA test run and for 8-rank MPI runs.
 argument-hint: "[target] [-- command]"
 ---
 
@@ -31,8 +31,9 @@ Run a test command on a remote target and report the result. Arguments: $ARGUMEN
 
   State the reason in one line when you choose `myriad-v100` or `myriad-a100`.
 - **`kathleen`** (Slurm; whole nodes of 2 × 20-core Xeon Gold 6248, AVX-512) for every
-  CPU-only remote run (x86-64 AVX-512 CPU benchmarks, which Locust cannot provide;
-  the CPU runtime on x86-64) and for MPI runs beyond 4 ranks; every milestone gate
+  HPC CPU-only remote run (x86-64 AVX-512 verification and CPU benchmarks, which Locust cannot
+  provide; routine `a4000` CPU dev offload uses `scripts/remote-dev.sh` instead, ADR-0093) and
+  for MPI runs beyond 4 ranks; every milestone gate
   also runs the MPI tests on two Kathleen nodes (ADR-0016). Never more than two nodes per job:
   `--nodes 1` (default, QoS `singlenode`, at most 6 h) or `--nodes 2` (`test` up to 1 h, else
   `small`); `--ranks N` on two nodes spreads the ranks over both. If its jobs stay pending

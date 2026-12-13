@@ -62,3 +62,5 @@ Each design edit carries the marker `(ADR-0073)`. Option 3 amends ADR-0057's sta
 ## Decision
 
 Accepted **Option 3** by the maintainer in session on 2026-11-22 (*"Accept option 3"*), capping local Mac CubeCL CPU libtest concurrency via `scripts/test-cpu.sh` and amending ADR-0057 to mechanically scope local Mac `full`-tier CPU and Metal runs on host-only changes when hosted CI runs on the head commit. Applied in pull request #78.
+
+Amended by ADR-0093 (2026-12-13): routine `quick` and `full`-tier CPU builds, `clippy`, and CPU tests may offload from the local Mac to the `a4000` workstation via `scripts/remote-dev.sh` when hosted CI runs (except for macOS-specific changes); Metal runs (scoped as above), macOS-specific checks, Mac benchmarks, and full local Mac CPU + Metal milestone gates remain on the local Mac.

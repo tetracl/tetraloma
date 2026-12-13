@@ -33,6 +33,8 @@
       "Bash(scripts/mpi-test.sh *)",
       "Bash(scripts/test-cpu.sh)",
       "Bash(scripts/test-cpu.sh *)",
+      "Bash(scripts/remote-dev.sh *)",
+      "Bash(scripts/tests/remote-dev.sh)",
       "Bash(cargo run --manifest-path tools/env-check/Cargo.toml *)",
       "Bash(cargo run --release --manifest-path tools/env-check/Cargo.toml *)",
       "Bash(scripts/hpc/remote-test.sh *)",

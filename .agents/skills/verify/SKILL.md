@@ -1,7 +1,7 @@
 ---
 name: verify
 description: Run tetraloma's pre-commit checks - formatting, clippy and the tests of the crates touched by the pending change. Use before every commit of code changes.
-allowed-tools: Bash(cargo fmt *) Bash(cargo clippy *) Bash(cargo test *) Bash(scripts/test-cpu.sh *) Bash(git diff *) Bash(git status *) Bash(bash -n *) Bash(shellcheck *)
+allowed-tools: Bash(cargo fmt *) Bash(cargo clippy *) Bash(cargo test *) Bash(scripts/test-cpu.sh *) Bash(scripts/remote-dev.sh *) Bash(git diff *) Bash(git status *) Bash(bash -n *) Bash(shellcheck *)
 ---
 
 # Pre-commit checks
@@ -11,20 +11,26 @@ allowed-tools: Bash(cargo fmt *) Bash(cargo clippy *) Bash(cargo test *) Bash(sc
    `git diff --name-only HEAD`, and map each path to the workspace crate that contains it.
    Changes only under `docs/`, `.agents/`, `.claude/` or to `*.md` files need no checks.
 3. Run, stopping at the first failure:
-    1. `cargo fmt --all -- --check`. If it fails, run `cargo fmt --all` and include the result in
-       the commit.
-    2. `cargo clippy -p <crate> --all-targets -- -D warnings` for each touched crate.
-    3. `scripts/test-cpu.sh -p <crate>` on the local Mac (or `cargo test -p <crate>` on Linux)
-       for each touched crate, on the default CPU runtime (ADR-0073).
-    4. If `conformance/` or `tetraloma-refcell` changed: `cargo test --manifest-path conformance/Cargo.toml`
-       when BLAS/LAPACK is available here; otherwise say it was skipped.
-    5. If shell scripts under `scripts/` changed: `bash -n <script>` for each, and `shellcheck <script>`
-       when shellcheck is installed.
-    6. `tools/env-check/` is outside the workspace: if it changed, run the commands above with
+    1. `cargo fmt --all -- --check` locally on the M6. If it fails, run `cargo fmt --all` and
+       include the result in the commit.
+    2. When hosted CI runs on the repository and `scripts/remote-dev.sh --check` succeeds
+       (routine CPU offload to `a4000`, ADR-0093), offload clippy and CPU tests to `a4000`
+       (falling back to the local Mac when hosted CI is unavailable, `a4000` is unconfigured or
+       unreachable, or when testing macOS-specific paths):
+       - `scripts/remote-dev.sh -- cargo clippy -p <crate> --all-targets -- -D warnings`
+         (local fallback: `cargo clippy -p <crate> --all-targets -- -D warnings`).
+       - `scripts/remote-dev.sh -- scripts/test-cpu.sh -p <crate>` (or `--device native-cpu -- cargo test -p <crate>`
+         when verifying M24–M26 native CPU paths; local fallback: `scripts/test-cpu.sh -p <crate>`
+         on the Mac or `cargo test -p <crate>` on Linux, ADR-0073).
+    3. If `conformance/` or `tetraloma-refcell` changed: `cargo test --manifest-path conformance/Cargo.toml`
+       when BLAS/LAPACK is available locally; otherwise say it was skipped.
+    4. If shell scripts under `scripts/` changed: `bash -n <script>` for each, and `shellcheck <script>`
+       when shellcheck is installed (plus `scripts/tests/remote-dev.sh` when `scripts/remote-dev.sh` changed).
+    5. `tools/env-check/` is outside the workspace: if it changed, run the commands above with
        `--manifest-path tools/env-check/Cargo.toml`.
 4. Report in at most ten lines: each command and its result, plus the first error if one failed.
    Do not commit when a check fails; fix it first, or explain why it cannot be fixed in this task.
 
-GPU backends, MPI, remote targets and the full workspace run are not part of this check; they
+GPU backends, MPI, remote HPC targets and the full workspace run are not part of this check; they
 belong to the `full` tier before a pull request (CUDA when the task changed kernels) and to the
 `milestone` tier at the gate (`AGENTS.md`, Checks).
