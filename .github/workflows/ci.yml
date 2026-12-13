@@ -68,8 +68,8 @@ jobs:
       - run: scripts/run-examples.sh --serial
         env:
           TETRALOMA_EXAMPLES_PROFILE: debug
-      - run: cargo test -p tetraloma-geometry --lib -- --test-threads=1
-      - run: cargo test -p tetraloma-geometry --doc
+      - run: cargo test -p tetraloma-geometry --features bench --lib -- --test-threads=1
+      - run: cargo test -p tetraloma-geometry --features bench --doc
       # Partition-quality tests with vendored METIS, the design's CI default (M7 T3): only what
       # the feature changes; the rest of tetraloma's suite ran above.
       - name: Partitioner tests with METIS

@@ -36,43 +36,137 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # 1. The CI shard matrices (`cpu-tetraloma` and `cpu-function`; vulkan runs scripts/ci-vulkan.sh since ADR-0094).
-grep -E '^ +shard: \[' .github/workflows/ci.yml >"$tmp/all_matrices" || true
-if [ "$(wc -l <"$tmp/all_matrices")" -ne 2 ]; then
-    echo "FAIL  expected exactly 2 shard matrices in ci.yml (cpu-tetraloma and cpu-function):"
-    cat "$tmp/all_matrices"
+# Validates `.github/workflows/ci.yml` structurally: catches any `shard:` key in any job (inline,
+# block-style, or flow-style) and rejects `include:`/`exclude:` beneath `cpu-tetraloma` or
+# `cpu-function`'s `strategy.matrix` so a matrix exclusion cannot silently drop a shard.
+if ! python3 -I - .github/workflows/ci.yml <<'PY'
+import ast, re, sys
+
+path = sys.argv[1]
+want = {
+    "cpu-tetraloma": [str(i) for i in range(1, 13)],
+    "cpu-function": ["1", "2", "3"],
+}
+with open(path, encoding="utf-8") as f:
+    raw_lines = f.readlines()
+
+in_jobs = False
+cur_job = None
+in_matrix = False
+matrix_indent = None
+shard_jobs = []
+found_shards = {}
+fail = False
+
+for lineno, raw in enumerate(raw_lines, 1):
+    # Strip YAML comments outside quotes (simple workflow syntax; no `#` in shard strings).
+    stripped = re.sub(r"\s+#.*$", "", raw.rstrip("\r\n"))
+    if not stripped.strip():
+        continue
+    indent = len(stripped) - len(stripped.lstrip(" "))
+    content = stripped.strip()
+
+    if indent == 0:
+        in_jobs = content == "jobs:"
+        cur_job = None
+        in_matrix = False
+        matrix_indent = None
+        continue
+    if not in_jobs:
+        continue
+
+    if indent == 2 and content.endswith(":"):
+        cur_job = content[:-1].strip()
+        in_matrix = False
+        matrix_indent = None
+        continue
+
+    if in_matrix and indent <= matrix_indent:
+        in_matrix = False
+        matrix_indent = None
+
+    if re.match(r"^matrix\s*:", content):
+        in_matrix = True
+        matrix_indent = indent
+        if content != "matrix:":
+            # Reject flow-style `matrix: { ... }` on sharded jobs or if it mentions `shard:`.
+            if cur_job in want or re.search(r"\bshard\s*:", content):
+                print(f"FAIL  {path}:{lineno} ({cur_job}): unsupported flow-style matrix: {content}")
+                fail = True
+        continue
+
+    if in_matrix and cur_job in want:
+        if re.search(r"\b(include|exclude)\s*:", content):
+            print(f"FAIL  {path}:{lineno} ({cur_job}): matrix {content} is not allowed in sharded CI jobs")
+            fail = True
+            continue
+
+    if re.search(r"\bshard\s*:", content):
+        shard_jobs.append((cur_job, lineno, content))
+        if cur_job not in want:
+            print(f"FAIL  {path}:{lineno}: unexpected shard matrix under job '{cur_job}'")
+            fail = True
+            continue
+        if not in_matrix:
+            print(f"FAIL  {path}:{lineno} ({cur_job}): shard key outside strategy.matrix")
+            fail = True
+            continue
+        m = re.match(r"^shard\s*:\s*(\[[^\]]*\])\s*$", content)
+        if not m:
+            print(f"FAIL  {path}:{lineno} ({cur_job}): shard matrix must be a single inline [...] list (got: {content})")
+            fail = True
+            continue
+        if cur_job in found_shards:
+            print(f"FAIL  {path}:{lineno} ({cur_job}): duplicate shard key")
+            fail = True
+            continue
+        try:
+            parsed = ast.literal_eval(m.group(1))
+        except (SyntaxError, ValueError):
+            print(f"FAIL  {path}:{lineno} ({cur_job}): invalid shard list literal: {content}")
+            fail = True
+            continue
+        if not isinstance(parsed, list):
+            print(f"FAIL  {path}:{lineno} ({cur_job}): shard value is not a list: {content}")
+            fail = True
+            continue
+        items = []
+        for elem in parsed:
+            if isinstance(elem, int) and not isinstance(elem, bool):
+                items.append(str(elem))
+            elif isinstance(elem, str):
+                parts = elem.split(",")
+                if any(not p.strip() for p in parts):
+                    print(f"FAIL  {path}:{lineno} ({cur_job}): empty shard in '{elem}'")
+                    fail = True
+                else:
+                    items.extend(p.strip() for p in parts)
+            else:
+                print(f"FAIL  {path}:{lineno} ({cur_job}): unsupported shard element {elem!r}")
+                fail = True
+        found_shards[cur_job] = (lineno, content, items)
+
+if len(shard_jobs) != len(want):
+    print(f"FAIL  expected exactly {len(want)} shard matrices in {path} ({', '.join(want)}), found {len(shard_jobs)}")
+    fail = True
+
+for job, expected in want.items():
+    if job not in found_shards:
+        print(f"FAIL  missing shard matrix under job '{job}' in {path}")
+        fail = True
+        continue
+    lineno, content, got = found_shards[job]
+    if sorted(got) == sorted(expected):
+        print(f"ok    ci.yml:{job}:        {content}")
+    else:
+        print(f"FAIL  ci.yml:{job}:{lineno}: {content}: expected shards {' '.join(expected)}, each once")
+        fail = True
+
+sys.exit(1 if fail else 0)
+PY
+then
     fail=1
 fi
-
-check_job_matrix() {
-    local job=$1
-    shift
-    printf '%s\n' "$@" | sort >"$tmp/want"
-    awk -v job="$job" '
-        $0 ~ ("^  " job ":[[:space:]]*$") { in_job = 1; next }
-        in_job && /^  [A-Za-z0-9_-]+:/ { in_job = 0 }
-        in_job && /^ +shard: \[/ { print }
-    ' .github/workflows/ci.yml >"$tmp/matrices"
-    if [ "$(wc -l <"$tmp/matrices")" -ne 1 ]; then
-        echo "FAIL  expected exactly 1 shard matrix under ${job} in ci.yml:"
-        cat "$tmp/matrices"
-        fail=1
-        return
-    fi
-    local line
-    while IFS= read -r line; do
-        echo "$line" | sed -e 's/.*\[//' -e 's/\].*//' | tr -d "\"' " | tr ',' '\n' |
-            sort >"$tmp/got"
-        if cmp -s "$tmp/want" "$tmp/got"; then
-            echo "ok    ci.yml:${job}:${line}"
-        else
-            echo "FAIL  ci.yml:${job}:${line}: not shards $*, each once"
-            fail=1
-        fi
-    done <"$tmp/matrices"
-}
-
-check_job_matrix cpu-tetraloma "${shards[@]}"
-check_job_matrix cpu-function "${fn_shards[@]}"
 
 # 3. The test targets (before step 2, whose listings assume them).
 cargo metadata --no-deps --format-version 1 | python3 -I -c '
@@ -165,9 +259,9 @@ else
 fi
 
 for target in --lib "--test integration" --doc; do
-    echo "+ cargo test -p tetraloma-function $target"
+    echo "+ cargo test -p tetraloma-function --features bench $target"
     # shellcheck disable=SC2086 # $target is one or two words
-    cargo test -p tetraloma-function "$@" $target -- --list --format terse
+    cargo test -p tetraloma-function --features bench "$@" $target -- --list --format terse
 done | tag | sort >"$tmp/fn_all"
 : >"$tmp/fn_selected"
 for k in "${fn_shards[@]}"; do

@@ -216,7 +216,12 @@ while IFS=' ' read -r kind name; do
     else
         cubecl_crates+=("$name")
     fi
-done <<<"$classified"
+done < <(printf '%s\n' "$classified")
+
+if [[ ${#host_crates[@]} -eq 0 && ${#cubecl_crates[@]} -eq 0 ]]; then
+    echo "test-cpu.sh: no workspace crates selected (classification output was empty or unreadable)" >&2
+    exit 2
+fi
 
 if [[ $print_cubecl -eq 1 ]]; then
     out=()

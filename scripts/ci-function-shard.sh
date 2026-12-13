@@ -2,7 +2,9 @@
 # usage: scripts/ci-function-shard.sh <k>[,<k>...] [cargo test option]...   (k: 1-3)
 # Runs shards k of `cargo test -p tetraloma-function` in hosted CI, where the whole crate took
 # ~46 min inside `ci/cpu` under bare `cargo test` (CubeCL C14 server-thread contention on 4 vCPUs).
-# Shards 1-3 together run every test of tetraloma-function once (lib, integration, doc):
+# Shards 1-3 together run every test of tetraloma-function once (lib, integration, doc), with
+# `--features bench` enabled to match `cargo test --workspace` feature unification via
+# `tetraloma-bench`:
 #   1. --lib, --doc, and integration modules: policy::, dofmap::, space::, strategies::
 #   2. integration modules: eval::, eval_parallel::
 #   3. integration modules: integrate::, parallel::
@@ -18,24 +20,20 @@ SCRIPT_PATH=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 cd "$(dirname "$SCRIPT_PATH")/.."
 
 usage() {
-    sed -n '2,12p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,14p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-    sed -n '2,12p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'
     exit 0
 fi
 
-shards=${1:-}
-shards=${shards//,/ }
-[ -n "$shards" ] || usage
-for k in $shards; do
-    case $k in
-    [1-3]) ;;
-    *) usage ;;
-    esac
-done
+raw_shards=${1:-}
+if ! [[ "$raw_shards" =~ ^[1-3](,[1-3])*$ ]]; then
+    usage
+fi
+shards=${raw_shards//,/ }
 shift
 
 for arg in "$@"; do
@@ -54,30 +52,32 @@ case $threads in
 esac
 
 # run_target <target-args...> -- [libtest-filters...]
+# Enables `--features bench` so `bench::tests::*` matches `cargo test --workspace` feature
+# unification via `tetraloma-bench`.
 # In normal mode, appends `--test-threads=$threads` after `--`.
 # In TETRALOMA_SHARD_LIST=1 mode, appends `--list --format terse` without running tests.
 run_target() {
-    echo "+ cargo test -p tetraloma-function $*"
+    echo "+ cargo test -p tetraloma-function --features bench $*"
     if [ -n "${TETRALOMA_SHARD_LIST:-}" ]; then
         case " $* " in
-        *" -- "*) cargo test -p tetraloma-function "$@" --list --format terse ;;
-        *) cargo test -p tetraloma-function "$@" -- --list --format terse ;;
+        *" -- "*) cargo test -p tetraloma-function --features bench "$@" --list --format terse ;;
+        *) cargo test -p tetraloma-function --features bench "$@" -- --list --format terse ;;
         esac
         return
     fi
     case " $* " in
-    *" -- "*) cargo test -p tetraloma-function "$@" --test-threads="$threads" ;;
-    *) cargo test -p tetraloma-function "$@" -- --test-threads="$threads" ;;
+    *" -- "*) cargo test -p tetraloma-function --features bench "$@" --test-threads="$threads" ;;
+    *) cargo test -p tetraloma-function --features bench "$@" -- --test-threads="$threads" ;;
     esac
 }
 
 run_doc() {
-    echo "+ cargo test -p tetraloma-function $*"
+    echo "+ cargo test -p tetraloma-function --features bench $*"
     if [ -n "${TETRALOMA_SHARD_LIST:-}" ]; then
-        cargo test -p tetraloma-function "$@" -- --list --format terse
+        cargo test -p tetraloma-function --features bench "$@" -- --list --format terse
         return
     fi
-    cargo test -p tetraloma-function "$@"
+    cargo test -p tetraloma-function --features bench "$@"
 }
 
 for k in $shards; do
