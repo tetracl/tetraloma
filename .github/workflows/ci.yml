@@ -146,12 +146,14 @@ jobs:
           rc=0
           scripts/check-foundation-names.sh --crates tetraloma-topology || rc=$?
           test "$rc" -eq 3
+      # Unconditional shard-coverage check so removing or altering any shard matrix entry in
+      # cpu-tetraloma or cpu-function cannot disable the check itself.
+      - run: scripts/check-ci-shards.sh
 
   # tetraloma's tests, the larger half of `cargo test --workspace` (with the cpu job's), in the twelve
   # shards of scripts/ci-tetraloma-shard.sh, eleven jobs: in one job they took 52-59 min (M8 review).
   # Shard 1 also runs tetraloma-geometry's integration tests. Shards 11 and 12 (7 min together) share
-  # a job, which also checks that every test of tetraloma is in exactly one shard (h5-h8 and an
-  # exclusion included; scripts/check-ci-shards.sh, E3).
+  # a job. Complete shard coverage is checked unconditionally in the cpu job (scripts/check-ci-shards.sh).
   cpu-tetraloma:
     name: cpu-tetraloma-${{ matrix.shard }}
     runs-on: ubuntu-24.04
@@ -176,12 +178,9 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install --quiet --disable-pip-version-check vtk==9.7.1 meshio==5.3.5
           .venv/bin/python scripts/oracles/vtk_oracle.py versions
-      - run: scripts/ci-tetraloma-shard.sh ${{ matrix.shard }}
+      - run: scripts/ci-tetraloma-shard.sh "${{ matrix.shard }}"
       - if: matrix.shard == 1
         run: cargo test -p tetraloma-geometry --test integration
-      # Also when a shard failed, so a dropped test shows on that push too.
-      - if: ${{ !cancelled() && matrix.shard == '11,12' }}
-        run: scripts/check-ci-shards.sh
 
   # tetraloma-function's tests (~46 min in bare `ci/cpu` under CubeCL C14 thread contention),
   # sharded into three parallel jobs at `--test-threads=1` and verified by scripts/check-ci-shards.sh.
@@ -204,7 +203,7 @@ jobs:
           shared-key: cpu
           cache-directories: ~/.local/share/tracel
           save-if: false
-      - run: scripts/ci-function-shard.sh ${{ matrix.shard }}
+      - run: scripts/ci-function-shard.sh "${{ matrix.shard }}"
 
   # Each MPI in two jobs: the MPI tests, and the hdf5 steps (together 25 min in one job, M8
   # review). The hdf5 jobs restore the mpi jobs' cache and save none.

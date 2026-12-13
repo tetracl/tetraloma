@@ -36,160 +36,130 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # 1. The CI shard matrices (`cpu-tetraloma` and `cpu-function`; vulkan runs scripts/ci-vulkan.sh since ADR-0094).
-# Validates `.github/workflows/ci.yml` structurally:
-#   - `cpu-tetraloma` and `cpu-function` must each have a single `matrix:` block containing
-#     EXACTLY ONE non-comment line (`shard: [...]`) — any extra line (quoted or unquoted
-#     `exclude`, `include`, extra matrix axis, block list item, or flow-style matrix) fails.
-#   - No other job under `jobs:` may declare a `shard:` key (quoted or unquoted).
-#   - `cpu-tetraloma`'s unflattened entries must keep literal `1` (`if: matrix.shard == 1`,
-#     which runs `tetraloma-geometry --test integration`) and literal `'11,12'`
-#     (`if: ... matrix.shard == '11,12'`, which runs this check).
-if ! python3 -I - .github/workflows/ci.yml <<'PY'
-import ast, re, sys
+# Parses `.github/workflows/ci.yml` with a real YAML parser (PyYAML if available, else Ruby's
+# stdlib Psych YAML parser) into JSON, then validates `jobs`:
+#   - `cpu-tetraloma` and `cpu-function` must each have `strategy.matrix` with exact keys
+#     `{"shard"}` (rejecting any `exclude`, `include`, extra axis, quoted or unquoted).
+#   - No other job may declare a `shard` matrix axis (or `include`/`exclude` referencing `shard`).
+#   - Grouped string entries must match `^[0-9]+(,[0-9]+)*$` (no whitespace or empty parts).
+#   - `cpu-tetraloma`'s unflattened entries must keep literal integer `1` (`if: matrix.shard == 1`,
+#     which runs `tetraloma-geometry --test integration`).
+parse_ci_jobs_json() {
+    local wf=$1
+    if python3 -c 'import yaml' >/dev/null 2>&1; then
+        python3 - "$wf" <<'PY'
+import json, sys, yaml
+with open(sys.argv[1], encoding="utf-8") as f:
+    doc = yaml.safe_load(f)
+if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), dict):
+    sys.stderr.write(f"FAIL  {sys.argv[1]}: missing top-level jobs mapping\n")
+    sys.exit(1)
+print(json.dumps({"jobs": doc["jobs"]}, default=str))
+PY
+    elif command -v ruby >/dev/null 2>&1; then
+        ruby -ryaml -rjson -e '
+            doc = YAML.safe_load(File.read(ARGV[0]), aliases: true)
+            unless doc.is_a?(Hash) && doc["jobs"].is_a?(Hash)
+              warn "FAIL  #{ARGV[0]}: missing top-level jobs mapping"
+              exit 1
+            end
+            puts JSON.generate({"jobs" => doc["jobs"]})
+        ' "$wf"
+    else
+        echo "FAIL  neither python3 PyYAML nor ruby is available to parse $wf" >&2
+        return 1
+    fi
+}
+
+if ! parse_ci_jobs_json .github/workflows/ci.yml >"$tmp/ci_jobs.json" ||
+    ! python3 -I - .github/workflows/ci.yml "$tmp/ci_jobs.json" <<'PY'
+import json, re, sys
 
 path = sys.argv[1]
+json_path = sys.argv[2]
 want = {
     "cpu-tetraloma": [str(i) for i in range(1, 13)],
     "cpu-function": ["1", "2", "3"],
 }
 # Unflattened raw entries required by `if: matrix.shard == ...` conditions in `.github/workflows/ci.yml`.
 required_raw_entries = {
-    "cpu-tetraloma": [1, "11,12"],
+    "cpu-tetraloma": [1],
     "cpu-function": [],
 }
 
-def strip_yaml_comment(line: str) -> str:
-    in_single = False
-    in_double = False
-    escaped = False
-    for idx, ch in enumerate(line):
-        if escaped:
-            escaped = False
-            continue
-        if in_double and ch == "\\":
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double and (idx == 0 or line[idx - 1].isspace()):
-            return line[:idx]
-    return line
+with open(json_path, encoding="utf-8") as f:
+    doc = json.load(f)
+jobs = doc.get("jobs")
+if not isinstance(jobs, dict):
+    print(f"FAIL  {path}: missing top-level jobs mapping")
+    sys.exit(1)
 
-with open(path, encoding="utf-8") as f:
-    raw_lines = f.readlines()
-
-in_jobs = False
-cur_job = None
-in_matrix = False
-matrix_indent = None
-matrix_count = {j: 0 for j in want}
-matrix_lines = {j: [] for j in want}
 fail = False
 
-for lineno, raw in enumerate(raw_lines, 1):
-    stripped = strip_yaml_comment(raw.rstrip("\r\n")).rstrip()
-    if not stripped.strip():
+for job, cfg in jobs.items():
+    if not isinstance(cfg, dict):
+        if job in want:
+            print(f"FAIL  {path} ({job}): job definition is not a mapping")
+            fail = True
         continue
-    indent = len(stripped) - len(stripped.lstrip(" "))
-    content = stripped.strip()
-
-    if indent == 0:
-        in_jobs = re.match(r'^["\']?jobs["\']?\s*:$', content) is not None
-        cur_job = None
-        in_matrix = False
-        matrix_indent = None
-        continue
-    if not in_jobs:
-        continue
-
-    if indent == 2:
-        m_job = re.match(r'^["\']?([A-Za-z0-9_-]+)["\']?\s*:$', content)
-        cur_job = m_job.group(1) if m_job else None
-        in_matrix = False
-        matrix_indent = None
-        continue
-
-    if in_matrix and indent <= matrix_indent:
-        in_matrix = False
-        matrix_indent = None
-
-    m_mat = re.match(r'^["\']?matrix["\']?\s*:(.*)$', content)
-    if m_mat:
-        rest = m_mat.group(1).strip()
-        if cur_job in want:
-            matrix_count[cur_job] += 1
-            if rest:
-                print(f"FAIL  {path}:{lineno} ({cur_job}): unsupported flow-style matrix: {content}")
+    strategy = cfg.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if job not in want:
+        if isinstance(matrix, dict):
+            has_shard = "shard" in matrix
+            for key in ("include", "exclude"):
+                entries = matrix.get(key)
+                if isinstance(entries, list) and any(isinstance(e, dict) and "shard" in e for e in entries):
+                    has_shard = True
+            if has_shard:
+                print(f"FAIL  {path}: unexpected shard matrix under job '{job}'")
                 fail = True
-            else:
-                in_matrix = True
-                matrix_indent = indent
-        else:
-            in_matrix = True
-            matrix_indent = indent
-            if rest and re.search(r'(?:^|[{,\s])["\']?shard["\']?\s*:', rest):
-                print(f"FAIL  {path}:{lineno}: unexpected shard matrix under job '{cur_job}'")
-                fail = True
-        continue
-
-    if in_matrix and cur_job in want:
-        matrix_lines[cur_job].append((lineno, content))
-        continue
-
-    if re.search(r'(?:^|[{,\s])["\']?shard["\']?\s*:', content):
-        print(f"FAIL  {path}:{lineno}: unexpected shard declaration under job '{cur_job}'")
-        fail = True
 
 for job, expected in want.items():
-    if matrix_count[job] != 1:
-        print(f"FAIL  {path}: expected exactly 1 matrix: block under job '{job}', found {matrix_count[job]}")
+    cfg = jobs.get(job)
+    if not isinstance(cfg, dict):
+        print(f"FAIL  {path}: missing job '{job}'")
         fail = True
         continue
-    entries = matrix_lines[job]
-    if len(entries) != 1:
-        print(f"FAIL  {path} ({job}): matrix: must contain only a single `shard: [...]` line (found {len(entries)} lines: {[c for _, c in entries]})")
+    strategy = cfg.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if not isinstance(matrix, dict):
+        print(f"FAIL  {path} ({job}): missing strategy.matrix mapping")
         fail = True
         continue
-    lineno, content = entries[0]
-    m = re.match(r'^shard\s*:\s*(\[[^\]]*\])\s*$', content)
-    if not m:
-        print(f"FAIL  {path}:{lineno} ({job}): matrix line must be inline `shard: [...]` (got: {content})")
+    if set(matrix.keys()) != {"shard"}:
+        print(f"FAIL  {path} ({job}): strategy.matrix must contain only the 'shard' axis (got keys: {sorted(matrix.keys())})")
         fail = True
         continue
-    try:
-        parsed = ast.literal_eval(m.group(1))
-    except (SyntaxError, ValueError):
-        print(f"FAIL  {path}:{lineno} ({job}): invalid shard list literal: {content}")
-        fail = True
-        continue
+    parsed = matrix["shard"]
     if not isinstance(parsed, list):
-        print(f"FAIL  {path}:{lineno} ({job}): shard value is not a list: {content}")
+        print(f"FAIL  {path} ({job}): strategy.matrix.shard must be a list (got: {parsed!r})")
         fail = True
         continue
     for req in required_raw_entries[job]:
         if not any(type(x) is type(req) and x == req for x in parsed):
-            print(f"FAIL  {path}:{lineno} ({job}): raw shard matrix must keep literal entry {req!r} for conditional workflow steps (got: {parsed!r})")
+            print(f"FAIL  {path} ({job}): raw shard matrix must keep literal entry {req!r} for conditional workflow steps (got: {parsed!r})")
             fail = True
     items = []
+    bad_elem = False
     for elem in parsed:
         if type(elem) is int:
             items.append(str(elem))
         elif isinstance(elem, str):
-            parts = elem.split(",")
-            if any(not p.strip() for p in parts):
-                print(f"FAIL  {path}:{lineno} ({job}): empty shard in '{elem}'")
+            if not re.fullmatch(r"[0-9]+(,[0-9]+)*", elem):
+                print(f"FAIL  {path} ({job}): invalid grouped shard string {elem!r} (expected digits separated by commas, no whitespace)")
                 fail = True
+                bad_elem = True
             else:
-                items.extend(p.strip() for p in parts)
+                items.extend(elem.split(","))
         else:
-            print(f"FAIL  {path}:{lineno} ({job}): unsupported shard element {elem!r}")
+            print(f"FAIL  {path} ({job}): unsupported shard element {elem!r}")
             fail = True
-    if sorted(items) == sorted(expected):
-        print(f"ok    ci.yml:{job}:        {content}")
-    else:
-        print(f"FAIL  ci.yml:{job}:{lineno}: {content}: expected shards {' '.join(expected)}, each once")
+            bad_elem = True
+    if not bad_elem and sorted(items) == sorted(expected):
+        print(f"ok    ci.yml:{job}:        shard: {parsed!r}")
+    elif not bad_elem:
+        print(f"FAIL  ci.yml:{job}: shard: {parsed!r}: expected shards {' '.join(expected)}, each once")
         fail = True
 
 sys.exit(1 if fail else 0)
