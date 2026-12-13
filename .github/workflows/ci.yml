@@ -50,23 +50,26 @@ jobs:
           cache-directories: ~/.local/share/tracel
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
-      # The CI shard scripts (E3), local CPU runner (ADR-0073) and Vulkan CI suite (ADR-0094).
+      # The CI shard scripts (E3), local/CI CPU runner (ADR-0073) and Vulkan CI suite (ADR-0094).
       - run: |
           shellcheck --version
-          shellcheck scripts/ci-tetraloma-shard.sh scripts/check-ci-shards.sh scripts/test-cpu.sh scripts/ci-vulkan.sh
+          shellcheck scripts/ci-tetraloma-shard.sh scripts/ci-function-shard.sh scripts/check-ci-shards.sh scripts/test-cpu.sh scripts/ci-vulkan.sh
       # The project's name (ADR-0066, rule 5).
       - run: scripts/check-name.sh
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # `cargo test --workspace` in two jobs: tetraloma's suite and tetraloma-geometry's integration
-      # tests (8 min, M9's orient tests) run in cpu-tetraloma.
-      - run: cargo test --workspace --exclude tetraloma --exclude tetraloma-geometry
+      # `cargo test --workspace` split across cpu, cpu-tetraloma and cpu-function: tetraloma's
+      # suite and tetraloma-geometry's integration tests run in cpu-tetraloma, tetraloma-function
+      # runs in cpu-function (3 shards), and scripts/test-cpu.sh runs CubeCL crates at
+      # `--test-threads=1` (avoiding C14 server-thread contention) while keeping host-only crates
+      # parallel.
+      - run: scripts/test-cpu.sh --exclude tetraloma --exclude tetraloma-geometry --exclude tetraloma-function
       # The serial examples (ADR-0060 item 6) in the debug build; halo_exchange runs in the mpi
       # jobs.
       - run: scripts/run-examples.sh --serial
         env:
           TETRALOMA_EXAMPLES_PROFILE: debug
-      - run: cargo test -p tetraloma-geometry --lib
-      - run: cargo test -p tetraloma-geometry --doc
+      - run: cargo test -p tetraloma-geometry --features bench --lib -- --test-threads=1
+      - run: cargo test -p tetraloma-geometry --features bench --doc
       # Partition-quality tests with vendored METIS, the design's CI default (M7 T3): only what
       # the feature changes; the rest of tetraloma's suite ran above.
       - name: Partitioner tests with METIS
@@ -143,12 +146,14 @@ jobs:
           rc=0
           scripts/check-foundation-names.sh --crates tetraloma-topology || rc=$?
           test "$rc" -eq 3
+      # Unconditional shard-coverage check so removing or altering any shard matrix entry in
+      # cpu-tetraloma or cpu-function cannot disable the check itself.
+      - run: scripts/check-ci-shards.sh
 
   # tetraloma's tests, the larger half of `cargo test --workspace` (with the cpu job's), in the twelve
   # shards of scripts/ci-tetraloma-shard.sh, eleven jobs: in one job they took 52-59 min (M8 review).
   # Shard 1 also runs tetraloma-geometry's integration tests. Shards 11 and 12 (7 min together) share
-  # a job, which also checks that every test of tetraloma is in exactly one shard (h5-h8 and an
-  # exclusion included; scripts/check-ci-shards.sh, E3).
+  # a job. Complete shard coverage is checked unconditionally in the cpu job (scripts/check-ci-shards.sh).
   cpu-tetraloma:
     name: cpu-tetraloma-${{ matrix.shard }}
     runs-on: ubuntu-24.04
@@ -173,12 +178,32 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install --quiet --disable-pip-version-check vtk==9.7.1 meshio==5.3.5
           .venv/bin/python scripts/oracles/vtk_oracle.py versions
-      - run: scripts/ci-tetraloma-shard.sh ${{ matrix.shard }}
+      - run: scripts/ci-tetraloma-shard.sh "${{ matrix.shard }}"
       - if: matrix.shard == 1
         run: cargo test -p tetraloma-geometry --test integration
-      # Also when a shard failed, so a dropped test shows on that push too.
-      - if: ${{ !cancelled() && matrix.shard == '11,12' }}
-        run: scripts/check-ci-shards.sh
+
+  # tetraloma-function's tests (~46 min in bare `ci/cpu` under CubeCL C14 thread contention),
+  # sharded into three parallel jobs at `--test-threads=1` and verified by scripts/check-ci-shards.sh.
+  cpu-function:
+    name: cpu-function-${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
+            --profile minimal
+          rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: cpu
+          cache-directories: ~/.local/share/tracel
+          save-if: false
+      - run: scripts/ci-function-shard.sh "${{ matrix.shard }}"
 
   # Each MPI in two jobs: the MPI tests, and the hdf5 steps (together 25 min in one job, M8
   # review). The hdf5 jobs restore the mpi jobs' cache and save none.
