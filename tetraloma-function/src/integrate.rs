@@ -4055,7 +4055,7 @@ mod tests {
                     .max_units_per_cube
                     .min(orig.hardware.max_cube_dim.0)
                     .ilog2();
-            // Curved 3D tetrahedra (17 cells) with Gauss degree 5 (`nq = 14` -> `L = 8` leaves).
+            // Curved 3D tetrahedra (17 cells) with Gauss degree 5 (`nq = 27` -> `L = 16` leaves).
             let tet = build_mesh_with_entities::<F, D3, D3>(
                 cube_box(Cell3::Tetrahedron, 2, 2)
                     .perturbed(0.03)
@@ -4063,9 +4063,15 @@ mod tests {
                 client,
             );
             let rule = QuadRule::for_grid(&tet, 5).unwrap();
-            assert!(
-                rule.get(Cell3::Tetrahedron).unwrap().len() >= 8,
-                "expected >= 8 quadrature points for L = 8 leaves"
+            let nq_tet = rule.get(Cell3::Tetrahedron).unwrap().len();
+            assert_eq!(
+                nq_tet, 27,
+                "expected 27 quadrature points for Gauss degree 5 on tetrahedron"
+            );
+            assert_eq!(
+                coop::leaves(nq_tet),
+                16,
+                "expected L = 16 leaves for nq = 27"
             );
             let sp_lag = FunctionSpace::new(
                 &tet,

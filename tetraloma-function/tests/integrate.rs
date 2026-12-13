@@ -70,7 +70,8 @@ fn check_adjoint<F, T, TD, GD>(
     let u_host = u.coefficients().to_host().unwrap();
     let owned_len = space.index_map().num_owned() * space.block_size() * T::PARTS;
 
-    let (mut lhs, mut bu_n2, mut v_n2, mut max_tol) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let (mut lhs_re, mut lhs_im, mut bu_n2, mut v_n2, mut max_tol) =
+        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     for (b, cb) in mesh.cell_blocks().iter().enumerate() {
         let ps = rule.get(cb.cell).unwrap();
         let (nq, weights) = (ps.len(), ps.weights());
@@ -82,40 +83,76 @@ fn check_adjoint<F, T, TD, GD>(
             for q in 0..nq {
                 let wj = weights[q] * detj[c * nq + q].abs();
                 let base = (c * nq + q) * comps;
-                for k in 0..comps {
-                    let (a, bv) = (bu_b[base + k].widen(), v_host[b][base + k]);
-                    lhs += wj * a * bv;
-                    bu_n2 += wj * a * a;
-                    v_n2 += wj * bv * bv;
+                if T::PARTS == 1 {
+                    for k in 0..comps {
+                        let (a, bv) = (bu_b[base + k].widen(), v_host[b][base + k]);
+                        lhs_re += wj * a * bv;
+                        bu_n2 += wj * a * a;
+                        v_n2 += wj * bv * bv;
+                    }
+                } else {
+                    debug_assert_eq!(T::PARTS, 2);
+                    debug_assert_eq!(comps % 2, 0);
+                    for k in (0..comps).step_by(2) {
+                        let (ar, ai) = (bu_b[base + k].widen(), bu_b[base + k + 1].widen());
+                        let (vr, vi) = (v_host[b][base + k], v_host[b][base + k + 1]);
+                        // Hermitian inner product ⟨Bu, v⟩ = ∑ w_q |det J| (Bu)_k conj(v_k).
+                        lhs_re += wj * (ar * vr + ai * vi);
+                        lhs_im += wj * (ai * vr - ar * vi);
+                        bu_n2 += wj * (ar * ar + ai * ai);
+                        v_n2 += wj * (vr * vr + vi * vi);
+                    }
                 }
             }
         }
     }
-    let (mut rhs, mut u_n2, mut btv_n2) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for i in 0..owned_len {
-        let (ui, bi) = (u_host[i].widen(), btv[i].widen());
-        rhs += ui * bi;
-        u_n2 += ui * ui;
-        btv_n2 += bi * bi;
+    let (mut rhs_re, mut rhs_im, mut u_n2, mut btv_n2) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    if T::PARTS == 1 {
+        for i in 0..owned_len {
+            let (ui, bi) = (u_host[i].widen(), btv[i].widen());
+            rhs_re += ui * bi;
+            u_n2 += ui * ui;
+            btv_n2 += bi * bi;
+        }
+    } else {
+        debug_assert_eq!(owned_len % 2, 0);
+        for i in (0..owned_len).step_by(2) {
+            let (ur, ui) = (u_host[i].widen(), u_host[i + 1].widen());
+            let (br, bi) = (btv[i].widen(), btv[i + 1].widen());
+            // Hermitian inner product ⟨u, Bᵀv⟩ = ∑ u_i conj((Bᵀv)_i).
+            rhs_re += ur * br + ui * bi;
+            rhs_im += ui * br - ur * bi;
+            u_n2 += ur * ur + ui * ui;
+            btv_n2 += br * br + bi * bi;
+        }
     }
-    let scale = lhs.abs() + bu_n2.sqrt() * v_n2.sqrt() + u_n2.sqrt() * btv_n2.sqrt();
+    let scale = lhs_re.hypot(lhs_im) + bu_n2.sqrt() * v_n2.sqrt() + u_n2.sqrt() * btv_n2.sqrt();
+    let diff = (lhs_re - rhs_re).hypot(lhs_im - rhs_im);
     let tol = if size_of::<F>() == 8 { 1e-12 } else { max_tol };
     if fam.degree == 0 && op == Op::Grad {
         // Constant DG0 basis functions have identically zero gradient: B = 0 and Bᵀ = 0.
         assert_eq!(
-            (lhs, rhs, bu_n2, btv_n2),
-            (0.0, 0.0, 0.0, 0.0),
+            (lhs_re, lhs_im, rhs_re, rhs_im, bu_n2, btv_n2),
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
             "A8 {fam:?} {cont:?} {bshape:?} {op:?} parts={}: DG0 Grad must vanish identically",
             T::PARTS
         );
     } else {
+        if T::PARTS == 2 {
+            assert!(
+                lhs_im.abs() > 0.0,
+                "A8 {fam:?} {cont:?} {bshape:?} {op:?}: expected non-zero complex imaginary part"
+            );
+        }
         assert!(
-            lhs.is_finite()
-                && rhs.is_finite()
+            lhs_re.is_finite()
+                && lhs_im.is_finite()
+                && rhs_re.is_finite()
+                && rhs_im.is_finite()
                 && scale.is_finite()
                 && scale > 0.0
-                && (lhs - rhs).abs() <= tol * scale,
-            "A8 {fam:?} {cont:?} {bshape:?} {op:?} parts={}: lhs={lhs:e} rhs={rhs:e} scale={scale:e} tol={tol:e}",
+                && diff <= tol * scale,
+            "A8 {fam:?} {cont:?} {bshape:?} {op:?} parts={}: lhs=({lhs_re:e},{lhs_im:e}) rhs=({rhs_re:e},{rhs_im:e}) diff={diff:e} scale={scale:e} tol={tol:e}",
             T::PARTS
         );
     }
