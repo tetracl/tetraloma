@@ -46,6 +46,22 @@ assert_status() {
     assert_eq "$name" "$expected" "$rc"
 }
 
+assert_status_and_stderr() {
+    local name=$1 expected=$2 needle=$3
+    shift 3
+    local rc=0 err_file="$TMP/err.out" err_text
+    "$@" >/dev/null 2>"$err_file" || rc=$?
+    err_text=$(cat "$err_file")
+    if [ "$rc" != "$expected" ]; then
+        fail "$name (expected status $expected, got $rc; stderr: $err_text)"
+        return
+    fi
+    case $err_text in
+        *"$needle"*) pass "$name" ;;
+        *) fail "$name (status $rc ok, but stderr missing '$needle': $err_text)" ;;
+    esac
+}
+
 # Build fake executables in FAKE_BIN.
 FAKE_BIN="$TMP/bin"
 mkdir -p "$FAKE_BIN"
@@ -54,9 +70,6 @@ mkdir -p "$FAKE_BIN"
 cat >"$FAKE_BIN/flock" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "${FAKE_NO_FLOCK:-0}" = "1" ]; then
-    exit 127
-fi
 fd=$1
 exec python3 -c 'import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX)' "$fd"
 EOF
@@ -89,15 +102,25 @@ fi
 EOF
 chmod +x "$FAKE_BIN/rsync"
 
-# Fake ssh: clears forwarded/ambient variables (so forwarding assertions cannot pass by inheritance),
-# logs args, and executes the remote command locally against TMP.
+# Fake ssh: clears ALL forwarded AND ambient storage variables (including CI's XDG_DATA_HOME),
+# tracks call count for stage-specific failure injection, and executes the remote command locally.
 cat >"$FAKE_BIN/ssh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [ -n "${FAKE_SSH_LOG:-}" ]; then
     printf '%s\n' "$@" >>"$FAKE_SSH_LOG"
 fi
+call_num=1
+if [ -n "${FAKE_SSH_COUNT_FILE:-}" ]; then
+    if [ -f "$FAKE_SSH_COUNT_FILE" ]; then
+        call_num=$(($(cat "$FAKE_SSH_COUNT_FILE") + 1))
+    fi
+    printf '%d\n' "$call_num" >"$FAKE_SSH_COUNT_FILE"
+fi
 if [ "${FAKE_SSH_FAIL:-0}" = "1" ]; then
+    exit 255
+fi
+if [ -n "${FAKE_SSH_FAIL_ON_CALL:-}" ] && [ "$call_num" = "$FAKE_SSH_FAIL_ON_CALL" ]; then
     exit 255
 fi
 # Strip -o <opt> pairs and <host> just as real ssh parses options before the remote command.
@@ -108,22 +131,29 @@ while [ $# -gt 0 ]; do
         *) shift; break ;;
     esac
 done
-# Clear forwarded variables so tests truly verify remote-dev.sh generated exports (Adv-F6).
+# Clear forwarded & ambient storage variables so tests truly verify remote-dev.sh (Adv-F6/Adv-F9).
 unset TETRALOMA_VECTOR_SIZE TETRALOMA_QUAD_TILE TETRALOMA_CPU_TEST_THREADS \
       TETRALOMA_SKIP_PYTHON TETRALOMA_PYTHON TETRALOMA_TEST_DEVICE \
       TETRALOMA_CPU_THREADS RUST_TEST_THREADS CARGO_BUILD_JOBS CARGO_TARGET_DIR \
-      CUDA_PATH RUST_BACKTRACE RUST_LOG CARGO_TERM_COLOR
+      CUDA_PATH RUST_BACKTRACE RUST_LOG CARGO_TERM_COLOR \
+      XDG_DATA_HOME XDG_CACHE_HOME XDG_CONFIG_HOME TMPDIR CARGO_HOME RUSTUP_HOME
 if [ -n "${FAKE_REMOTE_HOME:-}" ]; then
     export HOME="$FAKE_REMOTE_HOME"
 fi
 if [ -n "${FAKE_REMOTE_PATH:-}" ]; then
     export PATH="$FAKE_REMOTE_PATH"
 fi
+if [ "${FAKE_LOCK_DROP_AFTER_OK:-0}" = "1" ] && [ "$call_num" = "1" ]; then
+    # Run the lock script with /dev/null stdin so it prints TETRALOMA_LOCK_OK and exits immediately,
+    # simulating an SSH lock disconnect right after lock acquisition (Adv-F7 / Fid-F8).
+    eval "$*" </dev/null
+    exit 255
+fi
 eval "$*"
 EOF
 chmod +x "$FAKE_BIN/ssh"
 
-# Fake cargo + rustup for testing allowlisted `cargo` execution, exit codes, and --check.
+# Fake cargo + rustup for testing allowlisted `cargo` execution, per-arg preservation, exit codes, and --check.
 cat >"$FAKE_BIN/cargo" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -132,7 +162,7 @@ if [ "${FAKE_CARGO_FAIL:-0}" = "1" ]; then
     exit 1
 fi
 if [ "${1:-}" = "--version" ]; then
-    echo "cargo 1.99.1 (fake)"
+    echo "${FAKE_CARGO_VERSION:-cargo 1.99.1 (fake)}"
     exit 0
 fi
 if [ -n "${FAKE_EVENT_LOG:-}" ]; then
@@ -155,7 +185,12 @@ if [ -n "${FAKE_CARGO_DUMP_ENV:-}" ]; then
     printf 'mod=%s\n' "${FOO_MOD-UNSET}"
     printf 'xdg_cache=%s\n' "${XDG_CACHE_HOME-UNSET}"
     printf 'cubecl=%s\n' "$(tr '\n' ' ' < cubecl.toml)"
-    printf 'args=%s\n' "$*"
+    printf 'argc=%d\n' "$#"
+    i=1
+    for a in "$@"; do
+        printf 'arg[%d]=%s\n' "$i" "$a"
+        i=$((i + 1))
+    done
 fi
 if [ -n "${FAKE_EVENT_LOG:-}" ]; then
     printf 'cargo-end:%s\n' "${FAKE_RUN_TAG:-run}" >>"$FAKE_EVENT_LOG"
@@ -202,7 +237,7 @@ DEV_TEST_THREADS=2
 DEV_NICE=0
 EOF
 
-# 1. Config fallback to A4000_* uses dot-prefixed `.dev` (disjoint from remote-test.sh; Adv-F2/Fid-F4)
+# 1. Config fallback to A4000_* uses dot-prefixed `.dev` and prevents collisions (Adv-F2/Adv-F3/Fid-F2/Fid-F4)
 out=$(TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo check)
 assert_contains "fallback DEV_HOST" "host=test-a4000" "$out"
 assert_contains "fallback DEV_BASE uses .dev" "base=$REMOTE_NVME/hpc/.dev" "$out"
@@ -210,7 +245,6 @@ assert_contains "fallback shared target under .dev" "target=$REMOTE_NVME/hpc/.de
 assert_contains "default device cpu" "device=cpu" "$out"
 assert_contains "default build jobs 16" "build_jobs=16" "$out"
 
-# Verify remote-test.sh collision rejection: non-dot child of A4000_BASE (like <A4000_BASE>/dev) is rejected.
 ENV_COLLIDE="$TMP/targets-collide.env"
 cat >"$ENV_COLLIDE" <<EOF
 A4000_HOST=test-a4000
@@ -229,7 +263,44 @@ EOF
 assert_status "reject DEV_BASE equal to A4000_BASE" 125 \
     env TETRALOMA_TARGETS_ENV="$ENV_EQUAL" "$SCRIPT" --dry-run -- cargo check
 
-# 2. Explicit DEV_* overrides & 16-job ceiling (Adv-F5 / Fid-F5)
+ENV_SLASH="$TMP/targets-slash.env"
+cat >"$ENV_SLASH" <<EOF
+A4000_HOST=test-a4000
+A4000_BASE=$REMOTE_NVME/hpc
+DEV_BASE=$REMOTE_NVME//hpc/main
+EOF
+assert_status "reject repeated slashes in DEV_BASE" 125 \
+    env TETRALOMA_TARGETS_ENV="$ENV_SLASH" "$SCRIPT" --dry-run -- cargo check
+
+# Symlink alias pointing into A4000_BASE/main caught on remote canonical check (Adv-F3 / Fid-F2)
+ln -s "$REMOTE_NVME/hpc/main" "$REMOTE_NVME/alias-to-main"
+mkdir -p "$REMOTE_NVME/hpc/main"
+ENV_ALIAS="$TMP/targets-alias.env"
+cat >"$ENV_ALIAS" <<EOF
+A4000_HOST=test-a4000
+A4000_BASE=$REMOTE_NVME/hpc
+DEV_BASE=$REMOTE_NVME/alias-to-main
+A4000_MODULES='export HOME=$REMOTE_NVME/home'
+EOF
+assert_status_and_stderr "reject symlink alias into A4000_BASE branch tree" 125 "dot-prefixed namespace" \
+    env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
+    TETRALOMA_TARGETS_ENV="$ENV_ALIAS" "$SCRIPT" --check
+
+# Escaping DEV_BASE/trees symlink caught before writes (Adv-F3 / Fid-F2)
+mkdir -p "$REMOTE_NVME/escape-dev"
+ln -s "$REMOTE_NET_HOME" "$REMOTE_NVME/escape-dev/trees"
+ENV_ESCAPE="$TMP/targets-escape.env"
+cat >"$ENV_ESCAPE" <<EOF
+A4000_HOST=test-a4000
+A4000_BASE=$REMOTE_NVME/hpc
+DEV_BASE=$REMOTE_NVME/escape-dev
+A4000_MODULES='export HOME=$REMOTE_NVME/home'
+EOF
+assert_status_and_stderr "reject escaping DEV_BASE/trees symlink" 125 "lies outside DEV_BASE" \
+    env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
+    TETRALOMA_TARGETS_ENV="$ENV_ESCAPE" "$SCRIPT" --check
+
+# 2. Explicit DEV_* overrides, job/thread caps, and grouped short options (Adv-F1/Adv-F5/Fid-F3/Fid-F4/Fid-F5)
 out=$(TETRALOMA_TARGETS_ENV="$ENV_OVERRIDE" "$SCRIPT" --device native-cpu --dry-run -- cargo test -p tetraloma-device -j 12)
 assert_contains "override DEV_HOST" "host=custom-dev" "$out"
 assert_contains "override DEV_BASE" "base=$REMOTE_NVME/custom-dev" "$out"
@@ -253,22 +324,40 @@ assert_status "reject cargo -j=32" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test -j=32
 assert_status "reject cargo -j32" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test -j32
+assert_status "reject grouped cargo -qj32" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test -qj32
 assert_status "reject cargo --jobs 20" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test --jobs 20
 assert_status "reject cargo --jobs=20" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test --jobs=20
 assert_status "reject cargo --config build.jobs=32" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test --config build.jobs=32
+assert_status "reject cargo --config 'build . jobs=32'" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test --config 'build . jobs=32'
+assert_status "reject cargo --target-dir" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test --target-dir /tmp/out
+assert_status "reject libtest --test-threads=64" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test -- --test-threads=64
 assert_status "reject env CARGO_BUILD_JOBS=32" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- env CARGO_BUILD_JOBS=32 cargo test
-assert_status "allow cargo -j 16 at ceiling" 0 \
-    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test -j 16
+assert_status "reject env CARGO_TARGET_DIR override" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- env CARGO_TARGET_DIR=/tmp/out cargo test
+assert_status "reject env CARGO_HOME override" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- env CARGO_HOME=/tmp/cargo cargo check
+assert_status "reject env TETRALOMA_CPU_THREADS=64" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- env TETRALOMA_CPU_THREADS=64 cargo test
+assert_status "reject env RUST_TEST_THREADS=64" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- env RUST_TEST_THREADS=64 cargo test
+assert_status "reject ambient TETRALOMA_CPU_TEST_THREADS=64" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" TETRALOMA_CPU_TEST_THREADS=64 "$SCRIPT" --dry-run -- cargo test
+assert_status "allow cargo -qj16 and --test-threads=4 at ceiling" 0 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test -qj16 -- --test-threads=4
 
 # 3. Missing config exits 125
 assert_status "missing targets.env exits 125" 125 \
     env TETRALOMA_TARGETS_ENV="$TMP/nonexistent.env" "$SCRIPT" --dry-run -- cargo check
 
-# 4. Reject GPU backends, GPU runtime features, --all-features, -F=cuda, and disallowed/shell commands (Adv-F3 / Fid-F2)
+# 4. Reject GPU, MPI, benchmark, fmt, run, grouped -qFcuda, and shell commands (Adv-F1/Adv-F6/Adv-F12/Fid-F4/Fid-F6)
 assert_status "reject --device cuda" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --device cuda --dry-run -- cargo test
 assert_status "reject --device metal" 2 \
@@ -281,16 +370,32 @@ assert_status "reject --all-features" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test --all-features
 assert_status "reject --features tetraloma-testing/cuda" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test --features tetraloma-testing/cuda
+assert_status "reject --features mpi" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test --features mpi
 assert_status "reject space-separated GPU feature" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test --features "testing tetraloma-testing-base/metal"
 assert_status "reject -Fcuda" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test -Fcuda
 assert_status "reject -F=cuda" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test -F=cuda
+assert_status "reject grouped -qFcuda" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test -qFcuda
+assert_status "reject cargo bench" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo bench
+assert_status "reject cargo run (e.g. tetraloma-bench)" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo run --release -p tetraloma-bench --bin primitive_throughput
+assert_status "reject cargo fmt (stays local on M6)" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo fmt --all -- --check
+assert_status "reject -p tetraloma-bench" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test -p tetraloma-bench
+assert_status "reject -p tetraloma-mpi-tests" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- cargo test -p tetraloma-mpi-tests
+assert_status "reject git-dependent scripts/check-name.sh" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- scripts/check-name.sh
 assert_status "reject inline TETRALOMA_TEST_DEVICE=cuda" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- env TETRALOMA_TEST_DEVICE=cuda cargo test
 assert_status "reject shell-wrapped bash -c" 2 \
-    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- bash -c 'cargo run --manifest-path tools/env-check/Cargo.toml --features cuda'
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- bash -c 'cargo test --features cuda'
 assert_status "reject sh command" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --dry-run -- sh -c 'true'
 assert_status "reject env -S flag" 2 \
@@ -298,7 +403,7 @@ assert_status "reject env -S flag" 2 \
 assert_status "reject --check combined with command" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --check -- cargo check
 
-# 5. End-to-end stubbed sync + exec (verifying env forwarding with fake ssh clearing ambient env; Adv-F6)
+# 5. End-to-end stubbed sync + exec (verifying non-inherited env forwarding & exact per-arg preservation; Adv-F6/Adv-F13)
 RSYNC_LOG="$TMP/rsync.log"
 SSH_LOG="$TMP/ssh.log"
 out=$(
@@ -321,7 +426,9 @@ assert_contains "CUDA_PATH unset" "cuda_path=UNSET" "$out"
 assert_contains "skip python set when no venv" "skip_py=1" "$out"
 assert_contains "DEV_MODULES sourced" "mod=from_a4000" "$out"
 assert_contains "cubecl.toml written" 'cubecl=[environment] path = "global" ' "$out"
-assert_contains "args preserved" "args=test -p tetraloma-dims -- hello world --nocapture" "$out"
+assert_contains "exact arg count 6" "argc=6" "$out"
+assert_contains "arg[5] preserves space" "arg[5]=hello world" "$out"
+assert_contains "arg[6] preserved" "arg[6]=--nocapture" "$out"
 
 rsync_args=$(cat "$RSYNC_LOG")
 assert_contains "rsync uses content-aware -c" "-rlpDzc" "$rsync_args"
@@ -348,7 +455,6 @@ if command -v rsync >/dev/null 2>&1; then
         touch -t 202601010000.00 "$SRC_DIR/f.txt"
         rsync -rlpDzc --no-times --omit-dir-times --delete "$SRC_DIR/" "$DST_DIR/"
         assert_eq "real rsync initial copy" "alpha" "$(cat "$DST_DIR/f.txt")"
-        # Equal-size edit with identical timestamp.
         printf 'bravo' >"$SRC_DIR/f.txt"
         touch -t 202601010000.00 "$SRC_DIR/f.txt"
         rsync -rlpDzc --no-times --omit-dir-times --delete "$SRC_DIR/" "$DST_DIR/"
@@ -356,7 +462,20 @@ if command -v rsync >/dev/null 2>&1; then
     fi
 fi
 
-# 7. Storage local_disk enforcement (Fid-F3)
+# 7. Storage local_disk enforcement: missing/broken root, outside paths, relative paths (Adv-F2/Adv-F11/Fid-F1/Fid-F10)
+HOME_NO_LOCAL="$TMP/home-no-local"
+mkdir -p "$HOME_NO_LOCAL"
+assert_status_and_stderr "reject missing ~/local_disk" 125 "local_disk is missing or broken" \
+    env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$HOME_NO_LOCAL" \
+    TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --check
+
+HOME_BROKEN_LOCAL="$TMP/home-broken-local"
+mkdir -p "$HOME_BROKEN_LOCAL"
+ln -s "$TMP/nonexistent-nvme" "$HOME_BROKEN_LOCAL/local_disk"
+assert_status_and_stderr "reject dangling ~/local_disk symlink" 125 "local_disk is missing or broken" \
+    env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$HOME_BROKEN_LOCAL" \
+    TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --check
+
 ENV_BAD_DISK="$TMP/targets-bad-disk.env"
 cat >"$ENV_BAD_DISK" <<EOF
 A4000_HOST=test-a4000
@@ -364,7 +483,7 @@ A4000_BASE=$REMOTE_NVME/hpc
 DEV_BASE=$REMOTE_NET_HOME/bad-dev
 DEV_MODULES='export HOME=$REMOTE_NVME/home'
 EOF
-assert_status "reject DEV_BASE outside ~/local_disk" 125 \
+assert_status_and_stderr "reject DEV_BASE outside ~/local_disk" 125 "lies outside ~/local_disk" \
     env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
     TETRALOMA_TARGETS_ENV="$ENV_BAD_DISK" "$SCRIPT" --check
 
@@ -374,11 +493,21 @@ A4000_HOST=test-a4000
 A4000_BASE=$REMOTE_NVME/hpc
 DEV_MODULES='export HOME=$REMOTE_NVME/home; export CARGO_HOME=$REMOTE_NET_HOME/.cargo'
 EOF
-assert_status "reject CARGO_HOME outside ~/local_disk" 125 \
+assert_status_and_stderr "reject CARGO_HOME outside ~/local_disk" 125 "CARGO_HOME" \
     env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
     TETRALOMA_TARGETS_ENV="$ENV_BAD_CACHE" "$SCRIPT" --check
 
-# 8. Explicit invalid DEV_PYTHON fails with 125 instead of silently skipping (Adv-F9)
+ENV_REL_TMP="$TMP/targets-rel-tmp.env"
+cat >"$ENV_REL_TMP" <<EOF
+A4000_HOST=test-a4000
+A4000_BASE=$REMOTE_NVME/hpc
+DEV_MODULES='export HOME=$REMOTE_NVME/home; export TMPDIR=scratch'
+EOF
+assert_status_and_stderr "reject nonexistent relative TMPDIR without hanging" 125 "must be an absolute path" \
+    env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
+    TETRALOMA_TARGETS_ENV="$ENV_REL_TMP" "$SCRIPT" --check
+
+# 8. Python oracle validation: invalid file, directory, valid explicit file, and .venv (Adv-F9/Fid-F11)
 ENV_BAD_PY="$TMP/targets-bad-py.env"
 cat >"$ENV_BAD_PY" <<EOF
 A4000_HOST=test-a4000
@@ -386,27 +515,49 @@ A4000_BASE=$REMOTE_NVME/hpc
 A4000_MODULES='export HOME=$REMOTE_NVME/home'
 DEV_PYTHON=$REMOTE_NVME/does-not-exist/python
 EOF
-assert_status "reject invalid explicit DEV_PYTHON" 125 \
+assert_status_and_stderr "reject invalid explicit DEV_PYTHON (with Python diagnostic)" 125 "DEV_PYTHON" \
     env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
     TETRALOMA_TARGETS_ENV="$ENV_BAD_PY" "$SCRIPT" --no-sync -- cargo check
 
-# 9. Remote .venv present -> exports TETRALOMA_PYTHON and leaves TETRALOMA_SKIP_PYTHON unset
+mkdir -p "$REMOTE_NVME/py-dir"
+ENV_DIR_PY="$TMP/targets-dir-py.env"
+cat >"$ENV_DIR_PY" <<EOF
+A4000_HOST=test-a4000
+A4000_BASE=$REMOTE_NVME/hpc
+A4000_MODULES='export HOME=$REMOTE_NVME/home'
+DEV_PYTHON=$REMOTE_NVME/py-dir
+EOF
+assert_status_and_stderr "reject directory-valued DEV_PYTHON" 125 "not an executable file" \
+    env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
+    TETRALOMA_TARGETS_ENV="$ENV_DIR_PY" "$SCRIPT" --no-sync -- cargo check
+
+printf '#!/usr/bin/env bash\nexit 0\n' >"$REMOTE_NVME/explicit-python"
+chmod +x "$REMOTE_NVME/explicit-python"
+ENV_GOOD_PY="$TMP/targets-good-py.env"
+cat >"$ENV_GOOD_PY" <<EOF
+A4000_HOST=test-a4000
+A4000_BASE=$REMOTE_NVME/hpc
+A4000_MODULES='export HOME=$REMOTE_NVME/home'
+DEV_PYTHON=$REMOTE_NVME/explicit-python
+EOF
+out=$(
+    PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" FAKE_CARGO_DUMP_ENV=1 \
+    TETRALOMA_TARGETS_ENV="$ENV_GOOD_PY" "$SCRIPT" --no-sync -- cargo check
+)
+assert_contains "valid explicit DEV_PYTHON sets TETRALOMA_PYTHON" "py=$REMOTE_NVME/explicit-python" "$out"
+assert_contains "valid explicit DEV_PYTHON leaves SKIP_PYTHON unset" "skip_py=UNSET" "$out"
+
 mkdir -p "$REMOTE_NVME/hpc/.dev/.venv/bin"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$REMOTE_NVME/hpc/.dev/.venv/bin/python"
 chmod +x "$REMOTE_NVME/hpc/.dev/.venv/bin/python"
 out=$(
-    PATH="$FAKE_BIN:$PATH" \
-    FAKE_RSYNC_LOG="$RSYNC_LOG" \
-    FAKE_SSH_LOG="$SSH_LOG" \
-    FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
-    FAKE_CARGO_DUMP_ENV=1 \
-    TETRALOMA_TARGETS_ENV="$ENV_A4000" \
-    "$SCRIPT" --no-sync -- cargo check
+    PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" FAKE_CARGO_DUMP_ENV=1 \
+    TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --no-sync -- cargo check
 )
 assert_contains "remote venv sets TETRALOMA_PYTHON" "py=$REMOTE_NVME/hpc/.dev/.venv/bin/python" "$out"
 assert_contains "remote venv leaves SKIP_PYTHON unset" "skip_py=UNSET" "$out"
 
-# 10. --no-sync skips rsync
+# 9. --no-sync skips rsync
 rm -f "$RSYNC_LOG"
 PATH="$FAKE_BIN:$PATH" FAKE_RSYNC_LOG="$RSYNC_LOG" FAKE_SSH_LOG="$SSH_LOG" \
     FAKE_REMOTE_HOME="$REMOTE_NET_HOME" TETRALOMA_TARGETS_ENV="$ENV_A4000" \
@@ -417,18 +568,25 @@ else
     fail "--no-sync still invoked rsync"
 fi
 
-# 11. Exact exit-code propagation: 42 -> 42, remote 255 -> 255, SSH failure 255 -> 125 (Adv-F7 / Fid-F6)
+# 10. Exit codes: 42 -> 42, remote 255 -> 255, lock-stage SSH 255 -> 125, exec-stage SSH 255 -> 125 (Adv-F7/Fid-F6/Fid-F12)
 assert_status "propagates exit code 42" 42 \
     env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" FAKE_CARGO_EXIT=42 \
     TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --no-sync -- cargo test
 assert_status "propagates remote exit code 255 verbatim" 255 \
     env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" FAKE_CARGO_EXIT=255 \
     TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --no-sync -- cargo test
-assert_status "maps SSH transport 255 to 125" 125 \
+assert_status "maps lock-stage SSH transport 255 to 125" 125 \
     env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" FAKE_SSH_FAIL=1 \
     TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --no-sync -- cargo test
 
-# 12. --check passes on working cargo and fails on broken cargo or missing flock (Adv-F8 / Adv-F1)
+SSH_COUNT="$TMP/ssh-count"
+rm -f "$SSH_COUNT"
+assert_status_and_stderr "maps execution-stage SSH transport 255 to 125" 125 "cannot reach" \
+    env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
+    FAKE_SSH_COUNT_FILE="$SSH_COUNT" FAKE_SSH_FAIL_ON_CALL=2 \
+    TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --no-sync -- cargo test
+
+# 11. --check: working cargo, failing cargo, mismatched standalone cargo (no rustup), missing flock (Adv-F10/Fid-F7)
 out=$(
     PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
     TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --check
@@ -439,23 +597,53 @@ assert_status "--check fails when pinned cargo fails" 125 \
     env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" FAKE_CARGO_FAIL=1 \
     TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --check
 
-# Create a minimal bin dir without flock to verify mandatory flock check.
+NO_RUSTUP_BIN="$TMP/no-rustup-bin"
+mkdir -p "$NO_RUSTUP_BIN"
+for tool in bash sh mkdir rm test cat tr sed grep base64 nice readlink pwd sleep; do
+    tpath=$(command -v "$tool" || true)
+    [ -n "$tpath" ] && ln -sf "$tpath" "$NO_RUSTUP_BIN/$tool"
+done
+ln -sf "$FAKE_BIN/cargo" "$NO_RUSTUP_BIN/cargo"
+ln -sf "$FAKE_BIN/flock" "$NO_RUSTUP_BIN/flock"
+assert_status_and_stderr "--check rejects mismatched standalone cargo without rustup" 125 "does not match pinned toolchain" \
+    env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
+    FAKE_REMOTE_PATH="$NO_RUSTUP_BIN" FAKE_CARGO_VERSION="cargo 1.80.0 (old)" \
+    TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --check
+
 NO_FLOCK_BIN="$TMP/no-flock-bin"
 mkdir -p "$NO_FLOCK_BIN"
-for tool in bash sh mkdir rm test cat tr sed grep base64 nice readlink pwd; do
+for tool in bash sh mkdir rm test cat tr sed grep base64 nice readlink pwd sleep; do
     tpath=$(command -v "$tool" || true)
     [ -n "$tpath" ] && ln -sf "$tpath" "$NO_FLOCK_BIN/$tool"
 done
 ln -sf "$FAKE_BIN/cargo" "$NO_FLOCK_BIN/cargo"
 ln -sf "$FAKE_BIN/rustup" "$NO_FLOCK_BIN/rustup"
-assert_status "fails when remote flock is missing (--check)" 125 \
+assert_status_and_stderr "fails when remote flock is missing (--check)" 125 "flock not found" \
     env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" FAKE_REMOTE_PATH="$NO_FLOCK_BIN" \
     TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --check
-assert_status "fails when remote flock is missing (run)" 125 \
+assert_status_and_stderr "fails when remote flock is missing (run)" 125 "flock not found" \
     env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" FAKE_REMOTE_PATH="$NO_FLOCK_BIN" \
     TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --no-sync -- cargo check
 
-# 13. Concurrent overlapping invocations serialize sync+exec under one mandatory flock (Adv-F1 / Fid-F1)
+# 12. Noisy DEV_MODULES stdout banner does not break handshake or hang cleanup (Adv-F8 / Fid-F9)
+ENV_NOISY="$TMP/targets-noisy.env"
+cat >"$ENV_NOISY" <<EOF
+A4000_HOST=test-a4000
+A4000_BASE=$REMOTE_NVME/hpc
+A4000_MODULES='echo "module banner on stdout"; export HOME=$REMOTE_NVME/home'
+EOF
+assert_status "noisy DEV_MODULES stdout does not break lock handshake" 0 \
+    env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
+    TETRALOMA_TARGETS_ENV="$ENV_NOISY" "$SCRIPT" --no-sync -- cargo check
+
+# 13. Lock disconnect immediately after acquisition aborts with 125 (Adv-F7 / Fid-F8)
+rm -f "$SSH_COUNT"
+assert_status_and_stderr "aborts with 125 if lock session disconnects after LOCKED" 125 "remote lock lost" \
+    env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" \
+    FAKE_SSH_COUNT_FILE="$SSH_COUNT" FAKE_LOCK_DROP_AFTER_OK=1 FAKE_CARGO_SLEEP=0.3 \
+    TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --no-sync -- cargo check
+
+# 14. Concurrent overlapping invocations serialize sync+exec under one mandatory flock (Adv-F1 / Fid-F1)
 EVENT_LOG="$TMP/events.log"
 : >"$EVENT_LOG"
 (
@@ -473,7 +661,6 @@ sleep 0.1
 p2=$!
 wait "$p1" "$p2"
 events=$(tr '\n' ' ' <"$EVENT_LOG")
-# Either A completely finished (rsync+cargo) before B started rsync, or B completely finished before A.
 case $events in
     "rsync-start:A rsync-end:A cargo-start:A cargo-end:A rsync-start:B rsync-end:B cargo-start:B cargo-end:B "* | \
     "rsync-start:B rsync-end:B cargo-start:B cargo-end:B rsync-start:A rsync-end:A cargo-start:A cargo-end:A "*)
