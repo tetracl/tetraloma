@@ -36,9 +36,14 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # 1. The CI shard matrices (`cpu-tetraloma` and `cpu-function`; vulkan runs scripts/ci-vulkan.sh since ADR-0094).
-# Validates `.github/workflows/ci.yml` structurally: catches any `shard:` key in any job (inline,
-# block-style, or flow-style) and rejects `include:`/`exclude:` beneath `cpu-tetraloma` or
-# `cpu-function`'s `strategy.matrix` so a matrix exclusion cannot silently drop a shard.
+# Validates `.github/workflows/ci.yml` structurally:
+#   - `cpu-tetraloma` and `cpu-function` must each have a single `matrix:` block containing
+#     EXACTLY ONE non-comment line (`shard: [...]`) — any extra line (quoted or unquoted
+#     `exclude`, `include`, extra matrix axis, block list item, or flow-style matrix) fails.
+#   - No other job under `jobs:` may declare a `shard:` key (quoted or unquoted).
+#   - `cpu-tetraloma`'s unflattened entries must keep literal `1` (`if: matrix.shard == 1`,
+#     which runs `tetraloma-geometry --test integration`) and literal `'11,12'`
+#     (`if: ... matrix.shard == '11,12'`, which runs this check).
 if ! python3 -I - .github/workflows/ci.yml <<'PY'
 import ast, re, sys
 
@@ -47,6 +52,31 @@ want = {
     "cpu-tetraloma": [str(i) for i in range(1, 13)],
     "cpu-function": ["1", "2", "3"],
 }
+# Unflattened raw entries required by `if: matrix.shard == ...` conditions in `.github/workflows/ci.yml`.
+required_raw_entries = {
+    "cpu-tetraloma": [1, "11,12"],
+    "cpu-function": [],
+}
+
+def strip_yaml_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_double and ch == "\\":
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double and (idx == 0 or line[idx - 1].isspace()):
+            return line[:idx]
+    return line
+
 with open(path, encoding="utf-8") as f:
     raw_lines = f.readlines()
 
@@ -54,20 +84,19 @@ in_jobs = False
 cur_job = None
 in_matrix = False
 matrix_indent = None
-shard_jobs = []
-found_shards = {}
+matrix_count = {j: 0 for j in want}
+matrix_lines = {j: [] for j in want}
 fail = False
 
 for lineno, raw in enumerate(raw_lines, 1):
-    # Strip YAML comments outside quotes (simple workflow syntax; no `#` in shard strings).
-    stripped = re.sub(r"\s+#.*$", "", raw.rstrip("\r\n"))
+    stripped = strip_yaml_comment(raw.rstrip("\r\n")).rstrip()
     if not stripped.strip():
         continue
     indent = len(stripped) - len(stripped.lstrip(" "))
     content = stripped.strip()
 
     if indent == 0:
-        in_jobs = content == "jobs:"
+        in_jobs = re.match(r'^["\']?jobs["\']?\s*:$', content) is not None
         cur_job = None
         in_matrix = False
         matrix_indent = None
@@ -75,8 +104,9 @@ for lineno, raw in enumerate(raw_lines, 1):
     if not in_jobs:
         continue
 
-    if indent == 2 and content.endswith(":"):
-        cur_job = content[:-1].strip()
+    if indent == 2:
+        m_job = re.match(r'^["\']?([A-Za-z0-9_-]+)["\']?\s*:$', content)
+        cur_job = m_job.group(1) if m_job else None
         in_matrix = False
         matrix_indent = None
         continue
@@ -85,78 +115,78 @@ for lineno, raw in enumerate(raw_lines, 1):
         in_matrix = False
         matrix_indent = None
 
-    if re.match(r"^matrix\s*:", content):
-        in_matrix = True
-        matrix_indent = indent
-        if content != "matrix:":
-            # Reject flow-style `matrix: { ... }` on sharded jobs or if it mentions `shard:`.
-            if cur_job in want or re.search(r"\bshard\s*:", content):
+    m_mat = re.match(r'^["\']?matrix["\']?\s*:(.*)$', content)
+    if m_mat:
+        rest = m_mat.group(1).strip()
+        if cur_job in want:
+            matrix_count[cur_job] += 1
+            if rest:
                 print(f"FAIL  {path}:{lineno} ({cur_job}): unsupported flow-style matrix: {content}")
+                fail = True
+            else:
+                in_matrix = True
+                matrix_indent = indent
+        else:
+            in_matrix = True
+            matrix_indent = indent
+            if rest and re.search(r'(?:^|[{,\s])["\']?shard["\']?\s*:', rest):
+                print(f"FAIL  {path}:{lineno}: unexpected shard matrix under job '{cur_job}'")
                 fail = True
         continue
 
     if in_matrix and cur_job in want:
-        if re.search(r"\b(include|exclude)\s*:", content):
-            print(f"FAIL  {path}:{lineno} ({cur_job}): matrix {content} is not allowed in sharded CI jobs")
-            fail = True
-            continue
+        matrix_lines[cur_job].append((lineno, content))
+        continue
 
-    if re.search(r"\bshard\s*:", content):
-        shard_jobs.append((cur_job, lineno, content))
-        if cur_job not in want:
-            print(f"FAIL  {path}:{lineno}: unexpected shard matrix under job '{cur_job}'")
-            fail = True
-            continue
-        if not in_matrix:
-            print(f"FAIL  {path}:{lineno} ({cur_job}): shard key outside strategy.matrix")
-            fail = True
-            continue
-        m = re.match(r"^shard\s*:\s*(\[[^\]]*\])\s*$", content)
-        if not m:
-            print(f"FAIL  {path}:{lineno} ({cur_job}): shard matrix must be a single inline [...] list (got: {content})")
-            fail = True
-            continue
-        if cur_job in found_shards:
-            print(f"FAIL  {path}:{lineno} ({cur_job}): duplicate shard key")
-            fail = True
-            continue
-        try:
-            parsed = ast.literal_eval(m.group(1))
-        except (SyntaxError, ValueError):
-            print(f"FAIL  {path}:{lineno} ({cur_job}): invalid shard list literal: {content}")
-            fail = True
-            continue
-        if not isinstance(parsed, list):
-            print(f"FAIL  {path}:{lineno} ({cur_job}): shard value is not a list: {content}")
-            fail = True
-            continue
-        items = []
-        for elem in parsed:
-            if isinstance(elem, int) and not isinstance(elem, bool):
-                items.append(str(elem))
-            elif isinstance(elem, str):
-                parts = elem.split(",")
-                if any(not p.strip() for p in parts):
-                    print(f"FAIL  {path}:{lineno} ({cur_job}): empty shard in '{elem}'")
-                    fail = True
-                else:
-                    items.extend(p.strip() for p in parts)
-            else:
-                print(f"FAIL  {path}:{lineno} ({cur_job}): unsupported shard element {elem!r}")
-                fail = True
-        found_shards[cur_job] = (lineno, content, items)
-
-if len(shard_jobs) != len(want):
-    print(f"FAIL  expected exactly {len(want)} shard matrices in {path} ({', '.join(want)}), found {len(shard_jobs)}")
-    fail = True
+    if re.search(r'(?:^|[{,\s])["\']?shard["\']?\s*:', content):
+        print(f"FAIL  {path}:{lineno}: unexpected shard declaration under job '{cur_job}'")
+        fail = True
 
 for job, expected in want.items():
-    if job not in found_shards:
-        print(f"FAIL  missing shard matrix under job '{job}' in {path}")
+    if matrix_count[job] != 1:
+        print(f"FAIL  {path}: expected exactly 1 matrix: block under job '{job}', found {matrix_count[job]}")
         fail = True
         continue
-    lineno, content, got = found_shards[job]
-    if sorted(got) == sorted(expected):
+    entries = matrix_lines[job]
+    if len(entries) != 1:
+        print(f"FAIL  {path} ({job}): matrix: must contain only a single `shard: [...]` line (found {len(entries)} lines: {[c for _, c in entries]})")
+        fail = True
+        continue
+    lineno, content = entries[0]
+    m = re.match(r'^shard\s*:\s*(\[[^\]]*\])\s*$', content)
+    if not m:
+        print(f"FAIL  {path}:{lineno} ({job}): matrix line must be inline `shard: [...]` (got: {content})")
+        fail = True
+        continue
+    try:
+        parsed = ast.literal_eval(m.group(1))
+    except (SyntaxError, ValueError):
+        print(f"FAIL  {path}:{lineno} ({job}): invalid shard list literal: {content}")
+        fail = True
+        continue
+    if not isinstance(parsed, list):
+        print(f"FAIL  {path}:{lineno} ({job}): shard value is not a list: {content}")
+        fail = True
+        continue
+    for req in required_raw_entries[job]:
+        if not any(type(x) is type(req) and x == req for x in parsed):
+            print(f"FAIL  {path}:{lineno} ({job}): raw shard matrix must keep literal entry {req!r} for conditional workflow steps (got: {parsed!r})")
+            fail = True
+    items = []
+    for elem in parsed:
+        if type(elem) is int:
+            items.append(str(elem))
+        elif isinstance(elem, str):
+            parts = elem.split(",")
+            if any(not p.strip() for p in parts):
+                print(f"FAIL  {path}:{lineno} ({job}): empty shard in '{elem}'")
+                fail = True
+            else:
+                items.extend(p.strip() for p in parts)
+        else:
+            print(f"FAIL  {path}:{lineno} ({job}): unsupported shard element {elem!r}")
+            fail = True
+    if sorted(items) == sorted(expected):
         print(f"ok    ci.yml:{job}:        {content}")
     else:
         print(f"FAIL  ci.yml:{job}:{lineno}: {content}: expected shards {' '.join(expected)}, each once")

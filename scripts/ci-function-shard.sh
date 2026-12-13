@@ -51,6 +51,16 @@ case $threads in
         ;;
 esac
 
+list_mode=0
+case ${TETRALOMA_SHARD_LIST:-0} in
+    '' | 0) list_mode=0 ;;
+    1) list_mode=1 ;;
+    *)
+        echo "ci-function-shard.sh: TETRALOMA_SHARD_LIST must be 0 or 1, got '${TETRALOMA_SHARD_LIST}'" >&2
+        exit 2
+        ;;
+esac
+
 # run_target <target-args...> -- [libtest-filters...]
 # Enables `--features bench` so `bench::tests::*` matches `cargo test --workspace` feature
 # unification via `tetraloma-bench`.
@@ -58,7 +68,7 @@ esac
 # In TETRALOMA_SHARD_LIST=1 mode, appends `--list --format terse` without running tests.
 run_target() {
     echo "+ cargo test -p tetraloma-function --features bench $*"
-    if [ -n "${TETRALOMA_SHARD_LIST:-}" ]; then
+    if [ "$list_mode" -eq 1 ]; then
         case " $* " in
         *" -- "*) cargo test -p tetraloma-function --features bench "$@" --list --format terse ;;
         *) cargo test -p tetraloma-function --features bench "$@" -- --list --format terse ;;
@@ -73,7 +83,7 @@ run_target() {
 
 run_doc() {
     echo "+ cargo test -p tetraloma-function --features bench $*"
-    if [ -n "${TETRALOMA_SHARD_LIST:-}" ]; then
+    if [ "$list_mode" -eq 1 ]; then
         cargo test -p tetraloma-function --features bench "$@" -- --list --format terse
         return
     fi

@@ -7,9 +7,10 @@
 # (On Locust aarch64, `--test-threads=1` previously hit C17, now worked around via `client.sync()`.)
 #
 # Usage: scripts/test-cpu.sh [--dry-run] [--with-rdeps] [--print-cubecl]
-#                            [-p CRATE... | --exclude CRATE...] [CARGO-TEST-ARGS...] [-- LIBTEST-ARGS...]
-#   -p / --package CRATE  limit the run to the named workspace crate(s); default: whole workspace.
-#   --exclude CRATE       exclude named workspace crate(s) from a whole-workspace run (incompatible with -p).
+#                            ([-p CRATE]... | [--exclude CRATE]...) [CARGO-TEST-ARGS...] [-- LIBTEST-ARGS...]
+#   -p / --package CRATE  limit the run to the named workspace crate(s) (repeat per crate); default: whole workspace.
+#   --exclude CRATE       exclude a workspace crate from a whole-workspace run (repeat per crate, e.g.
+#                         `--exclude tetraloma --exclude tetraloma-geometry`; incompatible with -p).
 #   --with-rdeps          expand `-p` crates to transitive reverse workspace deps (default-feature graph).
 #   --print-cubecl        print `-p CRATE` args for the selected CubeCL crates on stdout and exit.
 #   --dry-run             print the commands without running cargo test.
@@ -104,7 +105,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h | --help)
-            sed -n '2,20p' "$script_path" | sed 's/^# \{0,1\}//'
+            sed -n '2,21p' "$script_path" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
