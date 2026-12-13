@@ -166,47 +166,8 @@ pub(crate) mod tests {
     use tetraloma_testing_base::test_client;
 
     use super::*;
+    use crate::quality::tests::{Rng, undirected};
     use crate::testing::{HostGraph, to_host_graph};
-
-    pub(crate) struct Rng(pub(crate) u64);
-    impl Rng {
-        fn below(&mut self, bound: u64) -> u64 {
-            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            (z ^ (z >> 31)) % bound
-        }
-    }
-
-    pub(crate) fn undirected(
-        n: usize,
-        edges: &[(u32, u32, u32)],
-        vwgt: Option<Vec<u32>>,
-        weighted_e: bool,
-    ) -> Graph {
-        let mut adj: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n];
-        for &(u, v, w) in edges {
-            if u != v {
-                adj[u as usize].push((v, w));
-                adj[v as usize].push((u, w));
-            }
-        }
-        let (mut xadj, mut adjncy, mut adjwgt) = (vec![0_u32], Vec::new(), Vec::new());
-        for row in adj {
-            for (v, w) in row {
-                adjncy.push(v);
-                adjwgt.push(w);
-            }
-            xadj.push(adjncy.len() as u32);
-        }
-        Graph {
-            xadj,
-            adjncy,
-            vwgt,
-            adjwgt: weighted_e.then_some(adjwgt),
-        }
-    }
 
     pub(crate) fn weighted_grid(nx: u32, ny: u32) -> Graph {
         let n = (nx * ny) as usize;
@@ -235,13 +196,7 @@ pub(crate) mod tests {
         rng: &mut Rng,
     ) -> Graph {
         let mut edges = Vec::new();
-        let w_e = |r: &mut Rng| {
-            if weighted_e {
-                1 + r.below(16) as u32
-            } else {
-                1
-            }
-        };
+        let w_e = |r: &mut Rng| 1 + u32::from(weighted_e) * r.below(16) as u32;
         if n >= 2 {
             match topo % 3 {
                 0 => (0..edge_budget).for_each(|_| {
@@ -468,22 +423,22 @@ pub(crate) mod tests {
             Some(vec![0; 3]),
             false,
         ));
-        assert_eq!(
-            coarsen_level(&path3, 8, 2, 0)
+        let path3_f2c = |lvl| {
+            coarsen_level(&path3, 8, 2, lvl)
                 .unwrap()
                 .fine_to_coarse
                 .to_host()
-                .unwrap(),
-            vec![0, 1, 1]
-        );
-        assert_eq!(
-            coarsen_level(&path3, 8, 2, 1)
                 .unwrap()
-                .fine_to_coarse
-                .to_host()
-                .unwrap(),
-            vec![0, 0, 1]
-        );
+        };
+        assert_eq!((path3_f2c(0), path3_f2c(1)), (vec![0, 1, 1], vec![0, 0, 1]));
+    }
+
+    fn snap_level(l: &CoarseLevel) -> (HostGraph, Vec<u32>, u32) {
+        (
+            to_host_graph(&l.graph).unwrap(),
+            l.fine_to_coarse.to_host().unwrap(),
+            l.pair_weight_cap,
+        )
     }
 
     #[test]
@@ -507,17 +462,7 @@ pub(crate) mod tests {
         }
         let dg = DeviceGraph::from_graph(&client, &grid).unwrap();
 
-        let snap = |lvls: &[CoarseLevel]| -> Vec<_> {
-            lvls.iter()
-                .map(|l| {
-                    (
-                        to_host_graph(&l.graph).unwrap(),
-                        l.fine_to_coarse.to_host().unwrap(),
-                        l.pair_weight_cap,
-                    )
-                })
-                .collect()
-        };
+        let snap = |lvls: &[CoarseLevel]| -> Vec<_> { lvls.iter().map(snap_level).collect() };
         let scalar = with_vector_size(VectorSizeOverride::Scalar, || {
             snap(&coarsen_hierarchy(&dg, 8, 7).unwrap())
         });
@@ -554,26 +499,13 @@ pub(crate) mod tests {
             let prev_max = g.vwgt.as_ref().map_or(u32::from(n > 0), |w| w.iter().copied().max().unwrap_or(0));
             let dg = DeviceGraph::from_graph(&client, &g).unwrap();
 
-            let c_scalar = with_vector_size(VectorSizeOverride::Scalar, || {
-                coarsen_level(&dg, nparts, seed, level).unwrap()
-            });
+            let run = |ov| with_vector_size(ov, || coarsen_level(&dg, nparts, seed, level).unwrap());
+            let c_scalar = run(VectorSizeOverride::Scalar);
             assert_eq!(c_scalar.pair_weight_cap, pair_weight_cap(dg.total_weight(), nparts));
             let (h_scalar, _) = assert_level_invariants(&dg, prev_max, &c_scalar, &mut rng);
-            let f2c_scalar = c_scalar.fine_to_coarse.to_host().unwrap();
-
-            let c_widest = with_vector_size(VectorSizeOverride::Widest, || {
-                coarsen_level(&dg, nparts, seed, level).unwrap()
-            });
-            assert_eq!(c_widest.pair_weight_cap, c_scalar.pair_weight_cap);
-            assert_eq!(to_host_graph(&c_widest.graph).unwrap(), h_scalar);
-            assert_eq!(c_widest.fine_to_coarse.to_host().unwrap(), f2c_scalar);
-
-            let c_repeat = with_vector_size(VectorSizeOverride::Widest, || {
-                coarsen_level(&dg, nparts, seed, level).unwrap()
-            });
-            assert_eq!(c_repeat.pair_weight_cap, c_scalar.pair_weight_cap);
-            assert_eq!(to_host_graph(&c_repeat.graph).unwrap(), h_scalar);
-            assert_eq!(c_repeat.fine_to_coarse.to_host().unwrap(), f2c_scalar);
+            let expected = (h_scalar, c_scalar.fine_to_coarse.to_host().unwrap(), c_scalar.pair_weight_cap);
+            assert_eq!(snap_level(&run(VectorSizeOverride::Widest)), expected);
+            assert_eq!(snap_level(&run(VectorSizeOverride::Widest)), expected);
 
             let levels = coarsen_hierarchy_to_target(&dg, nparts, seed, target_n_c).unwrap();
             assert!(levels.len() <= 47);
@@ -593,6 +525,12 @@ pub(crate) mod tests {
                 }
                 (_, max_w) = assert_level_invariants(prev, max_w, lvl, &mut rng);
                 prev = &lvl.graph;
+            }
+            let n_last = prev.index_map().num_owned();
+            if n_last > target_n_c && levels.len() < 47 {
+                let next = coarsen_level(prev, nparts, seed, levels.len() as u32).unwrap();
+                let n_next = next.graph.index_map().num_owned();
+                assert!(n_next > target_n_c && n_next * 10 > n_last * 9);
             }
         }
     }

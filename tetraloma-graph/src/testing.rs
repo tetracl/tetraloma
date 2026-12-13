@@ -161,7 +161,7 @@ mod tests {
             levels[0].fine_to_coarse.to_host().unwrap()
         );
 
-        let mut rng = crate::coarsen::tests::Rng(0x5b01);
+        let mut rng = crate::quality::tests::Rng(0x5b01);
         let (mut prev, mut prev_max_w) = (&dg, 7_u32);
         for (i, lvl) in levels.iter().enumerate() {
             (_, prev_max_w) =
