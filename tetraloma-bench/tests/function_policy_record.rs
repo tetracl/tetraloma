@@ -503,7 +503,100 @@ fn is_separator_row(cells: &[&str]) -> bool {
 struct M15Tables<'a> {
     policy: Vec<Vec<&'a str>>,
     choices: Vec<Vec<&'a str>>,
+    choices_prose: &'a str,
     costs: Vec<Vec<&'a str>>,
+}
+
+fn parse_table_rows<'a>(
+    heading: &str,
+    body: &'a str,
+    want_header: &[&str],
+) -> (&'a str, Vec<Vec<&'a str>>) {
+    let mut table_started = false;
+    let mut table_ended = false;
+    let mut header_byte = None;
+    let mut rows: Vec<Vec<&'a str>> = Vec::new();
+    let mut offset = 0usize;
+    for raw in body.split_inclusive('\n') {
+        let line = raw.trim();
+        if !table_started {
+            if line.contains('|') {
+                let cells = row_cells(line).unwrap_or_else(|| {
+                    panic!("{heading}: malformed table header line (missing outer pipes): {line}")
+                });
+                table_started = true;
+                header_byte = Some(offset);
+                rows.push(cells);
+            }
+        } else if line.is_empty() {
+            table_ended = true;
+        } else {
+            assert!(
+                !table_ended,
+                "{heading}: unexpected trailing content after table: {line}"
+            );
+            let cells = row_cells(line).unwrap_or_else(|| {
+                panic!("{heading}: malformed table row (missing outer pipes): {line}")
+            });
+            rows.push(cells);
+        }
+        offset += raw.len();
+    }
+    let prose = &body[..header_byte.unwrap_or_else(|| panic!("{heading}: missing table"))];
+    assert!(rows.len() >= 2, "{heading}: missing table header/separator");
+    assert_eq!(rows[0], want_header, "{heading}: unexpected header");
+    assert_eq!(
+        rows[1].len(),
+        want_header.len(),
+        "{heading}: separator column count mismatch"
+    );
+    assert!(is_separator_row(&rows[1]), "{heading}: missing separator");
+    rows.drain(0..2);
+    for row in &rows {
+        assert_eq!(
+            row.len(),
+            want_header.len(),
+            "{heading}: column count mismatch in {row:?}"
+        );
+    }
+    (prose, rows)
+}
+
+/// Parses the Choices summary sentence (`<waived> waived choices (ADR-0065); <fallbacks> of <total>
+/// choices need the fallback; <defaults> take the default \`loops\`; <missing> voted with missing
+/// class platforms.`) strictly by anchored sentence boundary and integer parsing.
+fn parse_choices_summary(prose: &str) -> (usize, usize, usize, usize, usize) {
+    let prefix = "fallback cause. ";
+    let start = prose
+        .find(prefix)
+        .unwrap_or_else(|| panic!("Choices summary missing `{prefix}` in: {prose}"));
+    let rest = prose[start + prefix.len()..].trim();
+    let (w_str, rest) = rest
+        .split_once(" waived choices (ADR-0065); ")
+        .unwrap_or_else(|| panic!("Choices summary missing waived count in: {rest}"));
+    let (fb_str, rest) = rest
+        .split_once(" of ")
+        .unwrap_or_else(|| panic!("Choices summary missing fallback count in: {rest}"));
+    let (tot_str, rest) = rest
+        .split_once(" choices need the fallback; ")
+        .unwrap_or_else(|| panic!("Choices summary missing total count in: {rest}"));
+    let (def_str, rest) = rest
+        .split_once(" take the default `loops`; ")
+        .unwrap_or_else(|| panic!("Choices summary missing default count in: {rest}"));
+    let miss_str = rest
+        .strip_suffix(" voted with missing class platforms.")
+        .unwrap_or_else(|| panic!("Choices summary missing trailing clause in: {rest}"));
+    let parse_u = |s: &str, label: &str| {
+        s.parse::<usize>()
+            .unwrap_or_else(|e| panic!("Choices summary invalid {label} `{s}`: {e}"))
+    };
+    (
+        parse_u(w_str, "waived"),
+        parse_u(fb_str, "fallbacks"),
+        parse_u(tot_str, "total"),
+        parse_u(def_str, "defaults"),
+        parse_u(miss_str, "missing"),
+    )
 }
 
 fn parse_m15_tables(section: &str) -> M15Tables<'_> {
@@ -521,64 +614,56 @@ fn parse_m15_tables(section: &str) -> M15Tables<'_> {
             }
             None => rest,
         };
-        let mut rows: Vec<Vec<&str>> = body.lines().filter_map(row_cells).collect();
-        assert!(rows.len() >= 2, "{heading}: missing table header/separator");
-        assert_eq!(rows[0], want_header, "{heading}: unexpected header");
-        assert!(is_separator_row(&rows[1]), "{heading}: missing separator");
-        rows.drain(0..2);
-        for row in &rows {
-            assert_eq!(
-                row.len(),
-                want_header.len(),
-                "{heading}: column count mismatch in {row:?}"
-            );
-        }
-        rows
+        parse_table_rows(heading, body, want_header)
     };
+    let (_, policy) = extract(
+        "### Function degree policy",
+        Some("### Choices at measured degrees"),
+        &[
+            "Family", "Cell", "Class", "Type", "Degrees", "Strategy", "Note",
+        ],
+    );
+    let (choices_prose, choices) = extract(
+        "### Choices at measured degrees",
+        Some("### Cost per candidate"),
+        &[
+            "class",
+            "family",
+            "cell",
+            "bytes",
+            "p",
+            "target backend",
+            "best",
+            "choice",
+            "r",
+            "ns/pt",
+            "first use s",
+            "reason",
+            "cause",
+        ],
+    );
+    let (_, costs) = extract(
+        "### Cost per candidate",
+        None,
+        &[
+            "class",
+            "family",
+            "cell",
+            "bytes",
+            "p",
+            "target backend",
+            "direct",
+            "loops",
+            "shared",
+            "cooperative",
+            "choice",
+        ],
+    );
     M15Tables {
-        policy: extract(
-            "### Function degree policy",
-            Some("### Choices at measured degrees"),
-            &[
-                "Family", "Cell", "Class", "Type", "Degrees", "Strategy", "Note",
-            ],
-        ),
-        choices: extract(
-            "### Choices at measured degrees",
-            Some("### Cost per candidate"),
-            &[
-                "class",
-                "family",
-                "cell",
-                "bytes",
-                "p",
-                "target backend",
-                "best",
-                "choice",
-                "r",
-                "ns/pt",
-                "first use s",
-                "reason",
-                "cause",
-            ],
-        ),
-        costs: extract(
-            "### Cost per candidate",
-            None,
-            &[
-                "class",
-                "family",
-                "cell",
-                "bytes",
-                "p",
-                "target backend",
-                "direct",
-                "loops",
-                "shared",
-                "cooperative",
-                "choice",
-            ],
-        ),
+        policy,
+        choices,
+        choices_prose,
+        costs,
     }
 }
 
@@ -652,6 +737,18 @@ fn function_degree_policy_matches_generic_rule() {
             );
         }
         if r.status == "ok" {
+            assert!(
+                r.strategy_ran == r.strategy || r.strategy_ran == "loops",
+                "{} {} {} p={} {} {}: invalid strategy_ran `{}` for requested `{}`",
+                r.target,
+                r.family,
+                r.cell,
+                r.degree,
+                r.scalar.name(),
+                r.strategy,
+                r.strategy_ran,
+                r.strategy
+            );
             let err = r
                 .check_error
                 .unwrap_or_else(|| panic!("{} {}: missing check_error", r.target, r.family));
@@ -752,10 +849,10 @@ fn function_degree_policy_matches_generic_rule() {
     };
     let report = read("docs/perf/high-order.md");
     let b_idx = report
-        .find("BEGIN M15 GENERATED")
+        .find("<!-- BEGIN M15 GENERATED")
         .expect("missing BEGIN M15 GENERATED in high-order.md");
     let e_idx = report
-        .find("END M15 GENERATED")
+        .find("<!-- END M15 GENERATED -->")
         .expect("missing END M15 GENERATED in high-order.md");
     let section = &report[b_idx..e_idx];
     let parsed_records = parse_records_list(section);
@@ -1226,12 +1323,31 @@ fn function_degree_policy_matches_generic_rule() {
         expected_cost_count,
         "high-order.md costs table row count mismatch"
     );
-    let want_summary = format!(
-        "{total_waived} waived choices (ADR-0065); {total_fallbacks} of {total_picks} choices \
-         need the fallback; 0 take the default `loops`; 0 voted with missing class platforms."
+    assert_eq!(
+        parse_choices_summary(tables.choices_prose),
+        (total_waived, total_fallbacks, total_picks, 0, 0),
+        "high-order.md Choices summary counts mismatch"
     );
+}
+
+#[test]
+fn report_parsers_reject_prefixed_counts_and_malformed_tables() {
+    let good = "Per entry... fallback cause. 13 waived choices (ADR-0065); 8 of 332 choices \
+                need the fallback; 0 take the default `loops`; 0 voted with missing class platforms.\n";
+    assert_eq!(parse_choices_summary(good), (13, 8, 332, 0, 0));
+
+    let prefixed = good.replace("13 waived", "113 waived");
+    assert_ne!(parse_choices_summary(&prefixed), (13, 8, 332, 0, 0));
+    assert_eq!(parse_choices_summary(&prefixed), (113, 8, 332, 0, 0));
+
+    let bad_row = "\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4\n";
     assert!(
-        section.contains(&want_summary),
-        "high-order.md Choices summary mismatch: missing `{want_summary}`"
+        std::panic::catch_unwind(|| parse_table_rows("test", bad_row, &["a", "b"])).is_err(),
+        "row missing trailing pipe must be rejected"
+    );
+    let bad_sep = "\n| a | b |\n| --- |\n| 1 | 2 |\n";
+    assert!(
+        std::panic::catch_unwind(|| parse_table_rows("test", bad_sep, &["a", "b"])).is_err(),
+        "separator column mismatch must be rejected"
     );
 }
