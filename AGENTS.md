@@ -144,22 +144,27 @@ Project skills (tetraloma's own; not part of the template):
     - **Test targets.** Targets and site details are in `docs/dev-environment.md`; the policy is
       in design section 17.
       - This machine is the local Mac (currently the M6 Mac mini, `docs/dev-environment.md`;
-        ADR-0034). Run tests here on the CubeCL CPU runtime (`scripts/test-cpu.sh`, ADR-0073) and
-        on Metal (`TETRALOMA_TEST_DEVICE=metal`) on every change (host-only `full`-tier changes
-        scoped mechanically via `cargo metadata` when hosted CI runs; full at every gate;
-        ADR-0073).
+        ADR-0034). Run tests here on the CPU backend (`scripts/test-cpu.sh`, ADR-0073) and
+        on Metal (`TETRALOMA_TEST_DEVICE=metal`) on every change — host-only `full`-tier changes
+        scoped mechanically via `cargo metadata` when hosted CI runs (ADR-0073), and routine
+        `quick`/`full` CPU builds, `clippy` and CPU tests may offload to `a4000` via
+        `scripts/remote-dev.sh` when hosted CI runs, keeping `cargo fmt`, Metal, macOS-specific
+        checks, Mac benchmarks and full local Mac CPU + Metal gates on the Mac (ADR-0093).
       - CUDA runs go through `scripts/hpc/remote-test.sh` only (skill: hpc-test). Never run GPU
         work on a login node, and never submit jobs with hand-written `qsub` or `ssh` commands.
       - Locust (`locust`) is the CUDA platform for every run: after every task that changes
         kernels, at every gate, and for benchmarks (ADR-0014). When Locust is unavailable, use the
         fallbacks below first; a required CUDA run that none of them could take is recorded, not
         counted as missing.
-      - The A4000 workstation (`a4000`, one RTX A4000, sm_86; ADR-0037) is the first CUDA
-        fallback: when Locust is unreachable or a run fails because another user occupies its
-        GPU, and to compare architecture-dependent results. Never CPU benchmarks there (its CPU
-        is shared), GPU timings only if its `node load:` line is `idle` before and after, and no
-        MPI (one GPU). All software for tetraloma on it lives under `~/local_disk`, never in its
-        network home. Say why when you schedule it.
+      - The A4000 workstation (`a4000`, one RTX A4000, sm_86, Threadripper 3970X 32c/64t, 251 GB
+        RAM; ADR-0037, ADR-0093) has two roles: routine CPU build, `clippy` and CPU test offload
+        from the local Mac through `scripts/remote-dev.sh` (ADR-0093), and first CUDA fallback
+        through `scripts/hpc/remote-test.sh` when Locust is unreachable or a run fails because
+        another user occupies its GPU, and to compare architecture-dependent results (say why when
+        you schedule a CUDA fallback). Never CPU benchmarks there (its CPU is shared), GPU timings
+        only if its `node load:` line is `idle` before and after, and no MPI (one GPU). All
+        software, trees and target caches for tetraloma on it live under `~/local_disk`, never in
+        its network home.
       - Myriad V100 (`myriad-v100`) and A100 (`myriad-a100`) only: as the fallback when the A4000
         workstation is unavailable too, or a benchmark cannot get an idle node; for multi-GPU
         tests (`--gpus 2`; the GPU-aware transport is deferred, ADR-0059); to compare
@@ -230,8 +235,8 @@ each once per change; repeat only for a stated reason. `docs/dev-environment.md`
 
 | Tier | Command |
 | --- | --- |
-| quick | The verify skill (`.agents/skills/verify/SKILL.md`): `cargo fmt --all -- --check`; for each touched crate `cargo clippy -p <crate> --all-targets -- -D warnings` and `scripts/test-cpu.sh -p <crate>` (on the local Mac; bare `cargo test -p <crate>` on Linux); conformance and shell checks when they are touched |
-| full | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; on the local Mac, `scripts/test-cpu.sh` (host-only crates in parallel, CubeCL crates at `--test-threads=1`, ADR-0073) and `TETRALOMA_TEST_DEVICE=metal cargo test --workspace --features tetraloma-testing/metal`. When every path in `git diff --name-only <base>...HEAD` lies inside host-only workspace crate(s) (no CubeCL crate, root `Cargo.toml`, `Cargo.lock`, or workspace script modified) and hosted CI runs on the head commit (ADR-0073): if every changed path is under `<crate>/tests/` or `<crate>/*.md` excluding cross-crate fixture/data directories (such as `tetraloma-refcell/tests/fixtures/`), run `scripts/test-cpu.sh -p <touched>...` (no local Metal run); otherwise (library, manifest, or shared-fixture edits) run `scripts/test-cpu.sh --with-rdeps -p <touched>...` on CPU and `metal_pkgs=$(scripts/test-cpu.sh --with-rdeps --print-cubecl -p <touched>...); [ -z "$metal_pkgs" ] || TETRALOMA_TEST_DEVICE=metal cargo test $metal_pkgs --features tetraloma-testing/metal` (using `--features tetraloma-testing-base/metal` instead when `$metal_pkgs` selects no crate depending on `tetraloma-testing`, such as foundation crates alone), letting hosted CI cover Linux x86-64 CPU, software Vulkan and MPI before marking the pull request ready (Metal and macOS arm64 CPU run in full at every gate). When the change touches kernels, also the affected crates on Locust (CUDA, hpc-test skill). When it touches tetraloma-comm, tetraloma-comm-testing, tetraloma-partition, tetraloma-parallel or a crate that depends on tetraloma-parallel, also the MPI tests on 1–4 ranks (local Mac: `scripts/mpi-test.sh 1` on the CPU runtime and `TETRALOMA_TEST_DEVICE=metal scripts/mpi-test.sh 1 2 3 4`, as `docs/dev-environment.md` explains; hosted CI runs both flavours). When it touches `conformance/` or tetraloma-refcell, also `cargo test --manifest-path conformance/Cargo.toml`. When it adds or changes public items or the book, also `scripts/check-user-docs.sh`. Hosted CI must pass on the pull request before it is marked ready |
+| quick | The verify skill (`.agents/skills/verify/SKILL.md`): `cargo fmt --all -- --check` locally; for each touched crate `cargo clippy -p <crate> --all-targets -- -D warnings` and CPU tests (`scripts/remote-dev.sh -- ...` on `a4000` when configured, ADR-0093; else `scripts/test-cpu.sh -p <crate>` on the local Mac or `cargo test -p <crate>` on Linux, ADR-0073); conformance and shell checks when they are touched |
+| full | `cargo fmt --all -- --check` locally; `cargo clippy --workspace --all-targets -- -D warnings` and CPU tests — either offloaded to `a4000` via `scripts/remote-dev.sh` when configured and hosted CI runs on the head commit (waiving routine local Mac CPU `full` runs except for macOS-specific changes such as Apple Silicon NEON, `hw.perflevel*` or macOS CPU MPI; ADR-0093), or locally on the Mac via `scripts/test-cpu.sh` (host-only crates in parallel, CubeCL crates at `--test-threads=1`, ADR-0073) — plus local Mac Metal (`TETRALOMA_TEST_DEVICE=metal cargo test --workspace --features tetraloma-testing/metal`). When every path in `git diff --name-only <base>...HEAD` lies inside host-only workspace crate(s) (no CubeCL crate, root `Cargo.toml`, `Cargo.lock`, or workspace script modified) and hosted CI runs on the head commit (ADR-0073): if every changed path is under `<crate>/tests/` or `<crate>/*.md` excluding cross-crate fixture/data directories (such as `tetraloma-refcell/tests/fixtures/`), run CPU tests for `-p <touched>...` only (offloaded via `scripts/remote-dev.sh` or local `scripts/test-cpu.sh`, no local Metal run); otherwise (library, manifest, or shared-fixture edits) run CPU tests for `--with-rdeps -p <touched>...` and local Metal on `metal_pkgs=$(scripts/test-cpu.sh --with-rdeps --print-cubecl -p <touched>...); [ -z "$metal_pkgs" ] || TETRALOMA_TEST_DEVICE=metal cargo test $metal_pkgs --features tetraloma-testing/metal` (using `--features tetraloma-testing-base/metal` instead when `$metal_pkgs` selects no crate depending on `tetraloma-testing`, such as foundation crates alone), letting hosted CI cover Linux x86-64 CPU, Python oracles, software Vulkan and MPI before marking the pull request ready (Metal and macOS arm64 CPU run in full at every gate). When the change touches kernels, also the affected crates on Locust (CUDA, hpc-test skill). When it touches tetraloma-comm, tetraloma-comm-testing, tetraloma-partition, tetraloma-parallel or a crate that depends on tetraloma-parallel, also the MPI tests on 1–4 ranks (local Mac: `scripts/mpi-test.sh 1` on the CPU runtime and `TETRALOMA_TEST_DEVICE=metal scripts/mpi-test.sh 1 2 3 4`, as `docs/dev-environment.md` explains; hosted CI runs both flavours). When it touches `conformance/` or tetraloma-refcell, also `cargo test --manifest-path conformance/Cargo.toml`. When it adds or changes public items or the book, also `scripts/check-user-docs.sh`. Hosted CI must pass on the pull request before it is marked ready |
 | milestone | Once, at the gate (it cites the last standing-matrix run instead while only documentation changed after it; rule 11, Runs): the standing matrix (design section 25) and the targets of the plan's Verification set. Lint; local Mac `scripts/test-cpu.sh` with `TETRALOMA_VECTOR_SIZE=scalar` and `=widest` (ADR-0073); Metal over the full workspace; CUDA on Locust in f32 and f64; the MPI tests locally (Open MPI, as in `full`) and in hosted CI (MPICH and Open MPI); the MPI tests on two Kathleen nodes; conformance; `scripts/check-workspace-deps.sh`; `scripts/check-name.sh`; `scripts/check-user-docs.sh`; hosted CI green on the main branch |
 
 If a tier is not filled in, stop and ask. Do not invent the checks.
@@ -259,6 +264,7 @@ requests the maintainer merges.
 - Metal test runs need `--features tetraloma-testing/metal` (or `--features tetraloma-testing-base/metal` when running foundation crates alone: `tetraloma-device`, `tetraloma-parallel`, `tetraloma-graph`, `tetraloma-foundation-tests`), or every device test panics at once; `scripts/check-docs.sh` needs `HDF5_DIR` besides the partitioner variables. (M10c T7, E1 review, M18 T7, ADR-0086)
 - A Metal "Device is lost" under heavy load (right after local MPI runs) can fail a whole test binary: rerun once before suspecting the code. (M10c)
 - On Macs with three or more performance levels, Open MPI hangs in hwloc: `scripts/mpi-test.sh` handles it; other local MPI commands set `HWLOC_COMPONENTS=-darwin` (and the mpirun flags of `docs/dev-environment.md`) on the command line, never globally. (ADR-0034)
+- Routine `quick` and `full` CPU builds, `clippy`, and CPU tests can offload from the M6 Mac mini to `a4000` via `scripts/remote-dev.sh` (isolated under `<A4000_BASE>/dev` on `~/local_disk`, rejecting GPU backends so all CUDA runs stay on `scripts/hpc/remote-test.sh`). (2026-12-13, ADR-0093)
 
 ## Conventions on GitHub
 
@@ -289,5 +295,5 @@ Stop, say what you found, and wait for the maintainer when:
 `git commit`, `git push`, `git checkout` and `gh` need network access, the
 maintainer's logins and write access to `.git`. If your session runs in a
 sandbox, run those outside it, and nothing else. In tetraloma the exceptions
-are `ssh` and the `scripts/hpc/` runner (they need `~/.ssh`), `scripts/setup-worktree.sh`
+are `ssh`, `scripts/remote-dev.sh` and the `scripts/hpc/` runner (they need `~/.ssh`), `scripts/setup-worktree.sh`
 (it needs PyPI), and Metal runs where the sandbox blocks the GPU.

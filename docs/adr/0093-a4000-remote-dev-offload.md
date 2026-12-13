@@ -1,6 +1,6 @@
 # ADR-0093: Offload routine CPU builds and tests to the A4000 Threadripper workstation
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-13
 Decision issue: #325
 Raised by: Maintainer request (2026-12-13, ahead of M23–M26)
@@ -74,4 +74,6 @@ Each design edit carries the marker `(ADR-0093)`. Option 3 amends ADR-0037 (expa
 
 ## Decision
 
-> Pending maintainer decision.
+> Accept ADR 93 as recommended, 2026-12-13, said to the agent in a session.
+
+Option 3 applies as written. The design, ADR cross-references, `AGENTS.md`, `verify` skill, `docs/dev-environment.md`, CI checks, `scripts/remote-dev.sh` and its tests are applied in pull request #326.

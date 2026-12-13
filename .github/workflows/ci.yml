@@ -50,10 +50,11 @@ jobs:
           cache-directories: ~/.local/share/tracel
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
-      # The CI shard scripts (E3) and local CPU runner (ADR-0073); the other scripts are not checked yet.
+      # The CI shard scripts (E3), local CPU runner (ADR-0073) and remote dev helper (ADR-0093).
       - run: |
           shellcheck --version
-          shellcheck scripts/ci-tetraloma-shard.sh scripts/check-ci-shards.sh scripts/test-cpu.sh
+          shellcheck scripts/ci-tetraloma-shard.sh scripts/check-ci-shards.sh scripts/test-cpu.sh scripts/remote-dev.sh scripts/tests/remote-dev.sh
+          scripts/tests/remote-dev.sh
       # The project's name (ADR-0066, rule 5).
       - run: scripts/check-name.sh
       - run: cargo clippy --workspace --all-targets -- -D warnings
