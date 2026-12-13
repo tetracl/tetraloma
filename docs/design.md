@@ -902,7 +902,7 @@ CubeCL 0.11 compiles each kernel to PTX with its own LLVM (NVPTX backend; featur
 
 ### Precision policy
 
-- f32 is a first-class precision. Every kernel test runs in f32 on every CI backend, and in f64 on the CPU runtime and on any device that supports it.
+- f32 is a first-class precision. Every kernel test runs in f32 on every CI backend (hosted software Vulkan runs the representative suite `scripts/ci-vulkan.sh` while Metal and CUDA retain the full GPU matrices; ADR-0094), and in f64 on the CPU runtime and on any device that supports it.
 - `check_precision::<F>` runs whenever a mesh is created. An f64 mesh on Metal fails with `GridError::UnsupportedPrecision`.
 - Basis tabulation and quadrature rules are computed in f64 on the host and narrowed to `F` on upload.
 - Coordinates are stored relative to a per-mesh origin (the bounding-box centre), kept in f64 on the host and added back by readers, writers and `read_node`. This limits f32 cancellation.
@@ -943,7 +943,7 @@ They follow eight rules:
 - no algorithm relies on forward progress between workgroups, which Vulkan and Metal do not guarantee, so there is no decoupled look-back;
 - kernels use no 64-bit atomics and no float atomics; u32 and i32 atomics are allowed;
 - results are deterministic, bitwise identical across runs on the same device;
-- every primitive passes the same tests on CPU, Vulkan and Metal;
+- every primitive passes the same tests on CPU, Vulkan and Metal (hosted software Vulkan runs the representative suite `scripts/ci-vulkan.sh` on every push, including the release-only gather/scatter safety tests, while full Vulkan workspace tests remain runnable manually; ADR-0094);
 - fill, copy, reduce, the tile-local phase of scan, the digit counting of the sort (SortDigits) and gather are generic over the vector size, and every primitive takes its launch shape from `LaunchPlan` (see "Vectorization and CPU execution");
 - one partition per primitive: a primitive with several kernels computes one `LaunchPlan`, for the `KernelKind` of its vectorized phase, or `KernelKind::Scalar` if none is vectorized (ADR-0015), and every kernel takes its ranges from it. A unit owns `items_per_unit · vector_size` consecutive items, and a cube owns `cube_dim` times as many. Scalar phases launch with the same cube count and cube dimension. Recursive levels (the partials of reduce, the tile sums of scan) use one new `LaunchPlan::elementwise` per level, until one cube remains;
 - no plane operations: values are combined within a cube through shared memory and `sync_cube`, so every primitive is correct with plane size 1 and on the CPU runtime, which has no plane operations;
@@ -1785,12 +1785,12 @@ Tags and submeshes connect the volume mesh to boundary problems; the boundary of
 
 ## 16. Testing and validation
 
-Every acceptance test in the roadmap is automated and runs on the targets below.
+Every acceptance test in the roadmap is automated and runs on the targets below (with hosted software Vulkan scoped to the representative suite `scripts/ci-vulkan.sh` while Metal and CUDA retain the full GPU matrices; ADR-0094).
 
 | Target | Backends and precisions | When |
 | --- | --- | --- |
 | Local Mac (macOS, arm64) | CubeCL CPU runtime in f32 and f64; Metal via wgpu in f32; MPI | every change (host-only `full`-tier changes scoped mechanically via `cargo metadata` when hosted CI runs; full at every gate; ADR-0073) |
-| Hosted CI, Linux x86-64 | CPU runtime in f32 and f64; Vulkan (software driver) in f32, plus f64 if supported; MPI under MPICH and Open MPI | every push |
+| Hosted CI, Linux x86-64 | CPU runtime in f32 and f64; Vulkan (software driver, representative kernel-coverage suite `scripts/ci-vulkan.sh`, while Metal and CUDA retain the full GPU matrices; ADR-0094) in f32, plus f64 if supported; MPI under MPICH and Open MPI | every push |
 | Myriad V100 (sm_70, CUDA 12.x) | CUDA in f32 and f64 | multi-GPU tests; architecture comparisons; fallback after the A4000 workstation (ADR-0014, ADR-0037) |
 | Myriad A100 (sm_80) | CUDA in f32 and f64 | when required (see "Development environment and test targets") |
 | Locust GH200 (sm_90, aarch64) | CUDA in f32 and f64; CPU runtime on aarch64 Linux | after every task that changes kernels; every milestone review; benchmarks (ADR-0014) |
@@ -1954,7 +1954,7 @@ The crate graph keeps serial builds free of MPI and lets kernels live in the cra
 | cpu | hosted Linux | `cargo test --workspace` on CPU in f32 and f64 (native host SIMD default from M26; default test dependency graph free of `cubecl-cpu`/`cubecl-llvm`/`llvm-sys`/`pliron-llvm`/`tracel-llvm-bundler` checked by `scripts/check-workspace-deps.sh`; ADR-0092); clippy; rustdoc; `scripts/check-workspace-deps.sh` (including rule 9 covering tetraloma-graph, `--no-cubecl tetraloma-comm` and `--no-cubecl tetraloma-partition`) and the foundation public-name check (covering tetraloma-graph) (ADR-0074, ADR-0086) | every push |
 | cubecl-cpu | hosted Linux | from M26, opt-in `cubecl-cpu` feature coverage: `tetraloma-examples` `custom_kernel` and CubeCL CPU strategy/interop tests (ADR-0092) | every push (from M26) |
 | mpi-mpich, mpi-openmpi | hosted Linux; the MPICH jobs on Ubuntu 26.04 with its MPICH 4.3.2 (Ubuntu 24.04's MPICH starts singletons, Launchpad bug 2072338; ADR-0068) | tetraloma-mpi-tests on 1–4 ranks with the Python oracles, and the VTKHDF targets with Ubuntu's parallel HDF5 (`--oversubscribe` for Open MPI); the MPI programs of tetraloma-examples on 1–4 ranks (`scripts/run-examples.sh --mpi`; ADR-0067); every run checks that the world size equals the rank count requested | every push |
-| vulkan | hosted Linux with a software Vulkan driver (Mesa lavapipe) | `TETRALOMA_TEST_DEVICE=vulkan`, f32, plus f64 if the adapter supports it | every push |
+| vulkan | hosted Linux with a software Vulkan driver (Mesa lavapipe) | single job running `scripts/ci-vulkan.sh --release` under `TETRALOMA_TEST_DEVICE=vulkan` (f32, plus f64 if the adapter supports it), covering every GPU kernel family (SPIR-V backend guard and M0 elementwise add, primitives including release-only gather/scatter safety checks, foundation 1–4 rank `ThreadComm` scatterer, topology, geometry, graph coarsening and host-checked quality, function evaluation/integration, mesh/submesh/pull-back/orient, and serial examples) without host-only crates, proptests, broader mesh/function multi-rank `ThreadComm` sweeps or full degree sweeps; full GPU matrices run on Metal and CUDA (ADR-0094) | every push |
 | ptscotch | hosted Linux image with PT-Scotch | partitioner tests | changes to tetraloma-partition or tetraloma-graph (ADR-0086); nightly |
 | docs | hosted Linux, the image of the `ptscotch` job with MPI, parallel HDF5 and Scotch | `scripts/check-user-docs.sh` (the checks of "User documentation"); the book's doctests; `cargo test --doc` of the thirteen library crates with the site's features (ADR-0071, ADR-0074, ADR-0086); the audit of tetraloma-partition with `parmetis` (ADR-0067) | every push |
 | pages | hosted Linux (GitHub Actions) | builds the site and deploys it to GitHub Pages (ADR-0067) | pushes to `main` |

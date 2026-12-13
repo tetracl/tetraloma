@@ -50,10 +50,10 @@ jobs:
           cache-directories: ~/.local/share/tracel
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
-      # The CI shard scripts (E3) and local CPU runner (ADR-0073); the other scripts are not checked yet.
+      # The CI shard scripts (E3), local CPU runner (ADR-0073) and Vulkan CI suite (ADR-0094).
       - run: |
           shellcheck --version
-          shellcheck scripts/ci-tetraloma-shard.sh scripts/check-ci-shards.sh scripts/test-cpu.sh
+          shellcheck scripts/ci-tetraloma-shard.sh scripts/check-ci-shards.sh scripts/test-cpu.sh scripts/ci-vulkan.sh
       # The project's name (ADR-0066, rule 5).
       - run: scripts/check-name.sh
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -304,20 +304,16 @@ jobs:
         env:
           TETRALOMA_EXAMPLES_PROFILE: debug
 
-  # In ten jobs (33 min in one, M8 review): tetraloma's shards of scripts/ci-tetraloma-shard.sh, two
-  # or more to a job where they are short, and the other crates, whose job saves the cache. Shards 11
-  # and 12 (vector_size_invariance at p = 3 and 4) each have a job: together they ran into the time
-  # limit (E3).
+  # Single minimum-acceptable software Vulkan job (Mesa lavapipe; ADR-0094): verifies SPIR-V/wgpu
+  # compilation, adapter binding compatibility, atomics and representative correctness across every
+  # GPU kernel family (keeping the fast 1-4 rank foundation scatterer check while excluding
+  # host-only crates, proptests, broader mesh/function multi-rank ThreadComm sweeps and full degree
+  # sweeps). The 6-buffer debug assertion (debug_assert_bindings) stays enforced by debug cpu jobs;
+  # full GPU matrices run on Metal (local Mac) and CUDA (Locust).
   vulkan:
-    name: vulkan-${{ matrix.shard }}
+    name: vulkan
     runs-on: ubuntu-24.04
-    # A runaway job ends with its log (one ran 3 h and left none).
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        # Not h5-h8 (M9h's tests at p = 5-8): too slow on lavapipe; Metal and CUDA run them.
-        shard: ["1,4", "2", "3", "5,7,8", "6", "9", "10", "11", "12", other]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Software Vulkan (Mesa lavapipe)
@@ -334,20 +330,8 @@ jobs:
         with:
           key: vulkan
           cache-directories: ~/.local/share/tracel
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 'other' }}
-      - name: Pinned Python oracles of the M5 VTK tests (ADR-0024)
-        run: |
-          python3 -m venv .venv
-          .venv/bin/pip install --quiet --disable-pip-version-check vtk==9.7.1 meshio==5.3.5
-          .venv/bin/python scripts/oracles/vtk_oracle.py versions
-      # Release build: the primitives' property tests are too slow on lavapipe in a debug
-      # build (docs/plans/M2.md, question 15). It also runs the release-only mask tests.
-      - if: matrix.shard != 'other'
-        run: scripts/ci-tetraloma-shard.sh ${{ matrix.shard }} --release --features tetraloma-testing/vulkan
-        env:
-          TETRALOMA_TEST_DEVICE: vulkan
-      - if: matrix.shard == 'other'
-        run: cargo test --release --workspace --exclude tetraloma --features tetraloma-testing/vulkan
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/ci-vulkan.sh --release
         env:
           TETRALOMA_TEST_DEVICE: vulkan
 
