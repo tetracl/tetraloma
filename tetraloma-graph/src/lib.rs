@@ -43,6 +43,7 @@ mod coarsen;
 mod device_graph;
 mod error;
 mod quality;
+mod validate;
 
 #[cfg(feature = "testing")]
 #[doc(hidden)]

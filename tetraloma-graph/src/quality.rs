@@ -8,10 +8,8 @@ use tetraloma_device::{
 };
 use tetraloma_parallel::{CommDyn, DType, ReduceOp as CommReduceOp, agree};
 
+use crate::validate::{MAX_PARTS, check_len, check_same_device, validate_nparts};
 use crate::{DeviceGraph, GraphError, Quality, Result};
-
-/// Maximum number of parts supported by [`DeviceGraph::quality`] (16 KiB shared-memory budget).
-pub(crate) const MAX_PARTS: usize = 4096;
 
 /// Accumulates each cube's owned-row cut edge weights in exact `(lo, hi)` `u32` carry arithmetic
 /// and writes one `[lo, hi]` pair per cube to `cube_partials`.
@@ -150,38 +148,28 @@ pub(crate) fn quality(
 ) -> Result<Quality> {
     let comm = graph.comm();
     agree(comm, validate_local(graph, parts, nparts))?;
-    let (local_doubled_cut, local_weights) = agree(comm, compute_local(graph, parts, nparts))?;
+    let (local_doubled_cut, mut part_weights) = agree(comm, compute_local(graph, parts, nparts))?;
 
-    let mut reduced = Vec::with_capacity(nparts + 1);
-    reduced.extend_from_slice(&local_weights);
-    reduced.push(local_doubled_cut);
-    all_reduce_sum_u64(comm, &mut reduced);
-    let doubled_cut = reduced.pop().unwrap_or(0);
+    let doubled_cut = if comm.size() <= 1 {
+        local_doubled_cut
+    } else {
+        part_weights.push(local_doubled_cut);
+        all_reduce_sum_u64(comm, &mut part_weights);
+        part_weights.pop().unwrap_or(0)
+    };
     debug_assert_eq!(doubled_cut % 2, 0);
 
     Ok(Quality {
         edge_cut: doubled_cut / 2,
-        part_weights: reduced,
+        part_weights,
     })
 }
 
 fn validate_local(graph: &DeviceGraph, parts: &DeviceBuffer<u32>, nparts: usize) -> Result<()> {
     let num_local = graph.index_map().num_local();
-    if parts.len() != num_local {
-        return Err(GraphError::LengthMismatch {
-            expected: num_local,
-            found: parts.len(),
-        });
-    }
-    if nparts == 0 {
-        return Err(GraphError::LengthMismatch {
-            expected: 1,
-            found: 0,
-        });
-    }
-    if nparts > MAX_PARTS {
-        return Err(GraphError::TooLarge);
-    }
+    check_len(num_local, parts.len())?;
+    validate_nparts(nparts)?;
+    check_same_device(graph.client(), parts)?;
     if num_local > 0 {
         let max_part = reduce(parts, DeviceReduceOp::Max)?.to_host()?[0] as usize;
         if max_part >= nparts {
@@ -369,14 +357,18 @@ fn all_reduce_sum_u64(comm: &dyn CommDyn, values: &mut [u64]) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::rc::Rc;
+
     use proptest::prelude::*;
     use tetraloma_device::testing::{
         record_plans, with_cpu_block_bytes, with_properties, with_vector_size,
     };
-    use tetraloma_device::{DeviceBuffer, KernelKind, VectorSizeOverride, device_properties};
-    use tetraloma_parallel::CommDyn;
+    use tetraloma_device::{
+        DeviceBuffer, KernelKind, ServerError, VectorSizeOverride, device_properties,
+    };
+    use tetraloma_parallel::{CommDyn, IndexMap};
     use tetraloma_partition::Graph;
-    use tetraloma_testing_base::{ThreadComm, test_client};
+    use tetraloma_testing_base::{ThreadComm, foreign_client, test_client};
 
     use super::{
         MAX_PARTS, all_reduce_sum_u64, chunk_bins, compute_edge_cut, compute_part_weights,
@@ -665,7 +657,7 @@ pub(crate) mod tests {
         });
         assert_eq!(pw_chunked, g.part_weights(&parts_h, 37).unwrap());
 
-        // Multi-rank collective sum helper.
+        // Multi-rank collective sum helper and multi-rank `quality` reduction path.
         let summed = ThreadComm::run(3, |comm| {
             let r = comm.rank() as u64 + 1;
             let mut vals = vec![r, 10 * r, 100 * r];
@@ -673,6 +665,194 @@ pub(crate) mod tests {
             vals
         });
         assert_eq!(summed, vec![vec![6, 60, 600]; 3]);
+
+        // Two-rank collective quality: rank 0 owns vertices 0, 1 (edge weight 5 to ghost 2);
+        // rank 1 owns vertex 2 (edge weight 5 to ghost 1). Parts: [0, 1, 0] -> cut 5, weights [4, 2].
+        let qs = ThreadComm::run(2, |comm| {
+            let rank = comm.rank();
+            let (im, offsets, edges, vwgt, gids, parts_h, total_w, num_edges) = if rank == 0 {
+                (
+                    IndexMap::with_ghosts(&comm, 2, vec![2], vec![1]).unwrap(),
+                    vec![0_u32, 0, 1],
+                    vec![2_u32, 5],
+                    vec![1_u32, 2, 3],
+                    vec![0_u32, 1, 2],
+                    vec![0_u32, 1, 0],
+                    3_u64,
+                    1_usize,
+                )
+            } else {
+                (
+                    IndexMap::with_ghosts(&comm, 1, vec![1], vec![0]).unwrap(),
+                    vec![0_u32, 1],
+                    vec![1_u32, 5],
+                    vec![3_u32, 2],
+                    vec![2_u32, 1],
+                    vec![0_u32, 1],
+                    3_u64,
+                    1_usize,
+                )
+            };
+            let dg_r = DeviceGraph::from_parts(
+                client.clone(),
+                Rc::new(comm),
+                im,
+                DeviceBuffer::from_host(&client, &offsets).unwrap(),
+                DeviceBuffer::from_host(&client, &edges).unwrap(),
+                DeviceBuffer::from_host(&client, &vwgt).unwrap(),
+                DeviceBuffer::from_host(&client, &gids).unwrap(),
+                total_w,
+                num_edges,
+            );
+            let parts = DeviceBuffer::from_host(&client, &parts_h).unwrap();
+            dg_r.quality(&parts, 2).unwrap()
+        });
+        assert_eq!(
+            qs,
+            vec![
+                Quality {
+                    edge_cut: 5,
+                    part_weights: vec![4, 2],
+                };
+                2
+            ]
+        );
+    }
+
+    #[test]
+    fn part_weights_multi_cube_reaches_i32_max() {
+        let client = test_client();
+        // 16_384 vertices summing to exact i32::MAX = 2_147_483_647 = 16_383 * 131_072 + 131_071,
+        // distributed across multiple cubes on every backend with 4 KiB CPU blocks and cap in [1, 6].
+        let n = 16_384_usize;
+        let mut vwgt = vec![131_072_u32; n];
+        vwgt[n - 1] = 131_071;
+        assert_eq!(
+            vwgt.iter().map(|&w| u64::from(w)).sum::<u64>(),
+            i32::MAX as u64
+        );
+        let g = undirected(n, &[], Some(vwgt), false);
+        let dg = DeviceGraph::from_graph(&client, &g).unwrap();
+
+        let all_zero_h = vec![0_u32; n];
+        let all_zero = DeviceBuffer::from_host(&client, &all_zero_h).unwrap();
+        let split_h: Vec<u32> = (0..n as u32).map(|u| u & 1).collect();
+        let split = DeviceBuffer::from_host(&client, &split_h).unwrap();
+
+        let want_all_zero = host_quality(&g, &all_zero_h, 2);
+        assert_eq!(want_all_zero.part_weights, vec![i32::MAX as u64, 0]);
+        let want_split = host_quality(&g, &split_h, 2);
+        assert_eq!(want_split.part_weights.iter().sum::<u64>(), i32::MAX as u64);
+
+        let base = device_properties(&client);
+        for cap in [1_u32, 6_u32] {
+            if cap <= base.hardware.max_units_per_cube {
+                let mut props = (*base).clone();
+                props.hardware.max_units_per_cube = cap;
+                props.hardware.max_cube_dim.0 = props.hardware.max_cube_dim.0.min(cap);
+                let ((q0, q1), plans) = record_plans(|| {
+                    with_properties(props, || {
+                        with_cpu_block_bytes(4096, || {
+                            (
+                                dg.quality(&all_zero, 2).unwrap(),
+                                dg.quality(&split, 2).unwrap(),
+                            )
+                        })
+                    })
+                });
+                assert_eq!(q0, want_all_zero);
+                assert_eq!(q1, want_split);
+                let scalar_cubes: Vec<usize> = plans
+                    .iter()
+                    .filter(|(k, _)| *k == KernelKind::Scalar)
+                    .map(|(_, p)| num_cubes(&p.cube_count).unwrap())
+                    .collect();
+                assert_eq!(scalar_cubes.len(), 2);
+                assert!(
+                    scalar_cubes.iter().all(|&c| c > 1),
+                    "expected > 1 cube for cap={cap}, got {scalar_cubes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quality_rejects_foreign_device_parts_and_agrees() {
+        let client = test_client();
+        let other = foreign_client(&client);
+
+        let g = undirected(3, &[(0, 1, 2)], Some(vec![1, 2, 3]), true);
+        let dg = DeviceGraph::from_graph(&client, &g).unwrap();
+        let foreign_parts = DeviceBuffer::from_host(&other, &[0_u32, 1, 0]).unwrap();
+        let (err, plans) = record_plans(|| dg.quality(&foreign_parts, 2).unwrap_err());
+        assert!(
+            matches!(err, GraphError::Server(ServerError::ForeignHandle { .. })),
+            "expected ForeignHandle, got {err:?}"
+        );
+        assert!(
+            plans.is_empty(),
+            "foreign-device quality must launch no kernels"
+        );
+
+        // Empty graph must also reject a foreign-device parts buffer without launching kernels.
+        let dg_empty = DeviceGraph::from_graph(&client, &undirected(0, &[], None, false)).unwrap();
+        let foreign_empty = DeviceBuffer::<u32>::from_host(&other, &[]).unwrap();
+        let (err_empty, plans_empty) =
+            record_plans(|| dg_empty.quality(&foreign_empty, 2).unwrap_err());
+        assert!(
+            matches!(
+                err_empty,
+                GraphError::Server(ServerError::ForeignHandle { .. })
+            ),
+            "expected ForeignHandle on empty graph, got {err_empty:?}"
+        );
+        assert!(plans_empty.is_empty());
+
+        // Reverse direction: graph on `other`, parts on `client`.
+        let dg_other = DeviceGraph::from_graph(&other, &g).unwrap();
+        let local_parts = DeviceBuffer::from_host(&client, &[0_u32, 1, 0]).unwrap();
+        let err_rev = dg_other.quality(&local_parts, 2).unwrap_err();
+        assert!(
+            matches!(
+                err_rev,
+                GraphError::Server(ServerError::ForeignHandle { .. })
+            ),
+            "expected ForeignHandle in reverse direction, got {err_rev:?}"
+        );
+
+        // Multi-rank agreement: rank 1 passes a foreign parts buffer -> rank 1 gets ForeignHandle
+        // and rank 0 gets RemoteFailure { rank: 1 }.
+        let results = ThreadComm::run(2, |comm| {
+            let rank = comm.rank();
+            let im = IndexMap::new(&comm, 2).unwrap();
+            let dg_r = DeviceGraph::from_parts(
+                client.clone(),
+                Rc::new(comm),
+                im,
+                DeviceBuffer::zeros(&client, 3).unwrap(),
+                DeviceBuffer::uninit(&client, 0).unwrap(),
+                DeviceBuffer::from_host(&client, &[1_u32, 1]).unwrap(),
+                DeviceBuffer::from_host(&client, &[2 * rank as u32, 2 * rank as u32 + 1]).unwrap(),
+                2,
+                0,
+            );
+            let p_client = if rank == 1 { &other } else { &client };
+            let parts = DeviceBuffer::from_host(p_client, &[0_u32, 1]).unwrap();
+            dg_r.quality(&parts, 2)
+        });
+        assert!(
+            matches!(results[0], Err(GraphError::RemoteFailure { rank: 1 })),
+            "rank 0 expected RemoteFailure {{ rank: 1 }}, got {:?}",
+            results[0]
+        );
+        assert!(
+            matches!(
+                results[1],
+                Err(GraphError::Server(ServerError::ForeignHandle { .. }))
+            ),
+            "rank 1 expected ForeignHandle, got {:?}",
+            results[1]
+        );
     }
 
     fn nparts_strategy() -> impl Strategy<Value = usize> {

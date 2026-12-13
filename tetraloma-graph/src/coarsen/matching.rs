@@ -7,6 +7,7 @@ use tetraloma_device::{
 };
 
 use super::UNMATCHED;
+use crate::validate::{check_len, validate_single_device};
 use crate::{DeviceGraph, GraphError, Result};
 
 /// Maximum number of heavy-edge matching rounds per coarsening level (section 34).
@@ -193,20 +194,10 @@ fn heavy_edge_match_with_gids(
     seed: u32,
     level: u32,
 ) -> Result<HeavyEdgeMatching> {
+    validate_single_device(graph)?;
     let client = graph.client();
-    let (num_owned, num_local) = (graph.index_map().num_owned(), graph.index_map().num_local());
-    if num_local != num_owned {
-        return Err(GraphError::LengthMismatch {
-            expected: num_owned,
-            found: num_local,
-        });
-    }
-    if global_ids.len() != num_owned {
-        return Err(GraphError::LengthMismatch {
-            expected: num_owned,
-            found: global_ids.len(),
-        });
-    }
+    let num_owned = graph.index_map().num_owned();
+    check_len(num_owned, global_ids.len())?;
     if num_owned == 0 {
         let partner = DeviceBuffer::<u32>::uninit(client, 0)?;
         return Ok(HeavyEdgeMatching {
