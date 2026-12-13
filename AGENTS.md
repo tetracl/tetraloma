@@ -195,26 +195,30 @@ Project skills (tetraloma's own; not part of the template):
 Use the `rex` skill for orchestration: starting helper agents and
 reviewers, sending them tasks, waiting for them and collecting their
 results. Read and follow the `rex` skill before starting the first helper
-agent or reviewer of a session. Close each reviewer's Rex window
+agent or reviewer of a session. Start each reviewer in its own dedicated
+Rex window, retain its full `window_id`, and close that window
 (`rex window close <window_id>`) as soon as its report has been collected,
-including after failed or retried runs. Where the `rex` skill is not
-available, use your own read-only subagents.
+including after failed or retried runs (never close a window shared with
+unrelated panes). Where the `rex` skill is not available, use your own
+read-only subagents.
 
 ## Reviewers
 
 Task reviews, plan reviews and both gate passes use Codex Astra at high
 effort, each reviewer in a fresh read-only context, one per reviewer and
 round, given the brief, the commit, the base branch and the pull request
-description as a file. Start each reviewer using the `rex` skill (see
-Orchestration above), or as a fresh read-only subagent with the same model
-and effort where the `rex` skill is not available. Once a reviewer
-finishes and its output has been collected, close its Rex window
-(`rex window close <window_id>`).
+description as a file. Start each reviewer in its own dedicated Rex window
+using the `rex` skill (see Orchestration above), or as a fresh read-only
+subagent with the same model and effort where the `rex` skill is not
+available. Once a reviewer finishes and its output has been collected,
+close its dedicated Rex window (`rex window close <window_id>`).
 
-Review rounds are strictly limited to at most 2. If a blocking finding is
-still open after the second review round, stop and ask the maintainer
-before starting any further round — every additional review round beyond
-round 2 requires explicit maintainer approval in the session.
+Review rounds are strictly limited to at most 2. Retrying an incomplete or
+failed reviewer run at the same commit belongs to the existing round. If a
+blocking finding is still open after the second review round, stop and ask
+the maintainer before starting any further round — every additional
+substantive review round beyond round 2 requires explicit maintainer
+approval in the session.
 
 If Codex Astra cannot be started, use the strongest read-only reviewer
 available and say so in the review comment.
