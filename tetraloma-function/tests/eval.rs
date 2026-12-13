@@ -119,15 +119,22 @@ fn check_mesh_families<F, TD, GD>(
             {
                 continue;
             }
-            check_eval_vs_ref(
-                mesh,
-                &rule,
-                ef(Family::Lagrange, p, v, map),
-                Continuity::Discontinuous,
-                &[],
-                lag_op,
-                37 + u64::from(p),
-            );
+            let shapes: &[&[usize]] = if map == Some(MapType::L2Piola) {
+                &[&[], &[2]]
+            } else {
+                &[&[]]
+            };
+            for bs in shapes {
+                check_eval_vs_ref(
+                    mesh,
+                    &rule,
+                    ef(Family::Lagrange, p, v, map),
+                    Continuity::Discontinuous,
+                    bs,
+                    lag_op,
+                    37 + u64::from(p),
+                );
+            }
         }
         if has_vec && p >= 1 {
             for (fam, op) in [

@@ -302,13 +302,23 @@ fn geomean(v: &[f64]) -> f64 {
     (v.iter().map(|x| x.ln()).sum::<f64>() / v.len() as f64).exp()
 }
 
+struct GenericPick {
+    choice: &'static str,
+    base: &'static str,
+    admitted_len: usize,
+    waived: bool,
+    fallback: bool,
+    geomean_r: f64,
+    worst_r: f64,
+}
+
 /// Independent M10c generic rule (ADR-0058, ADR-0065) over selectable candidates in simplicity order.
 fn generic_pick(
     cand: &[&'static str],
     m_n: usize,
     k_n: usize,
     t: impl Fn(usize, usize, &str) -> f64,
-) -> (&'static str, bool) {
+) -> GenericPick {
     let base = ["direct", "loops"]
         .into_iter()
         .find(|b| cand.contains(b))
@@ -340,19 +350,29 @@ fn generic_pick(
     let worst = |s: &str| r(s).into_iter().fold(0.0, f64::max);
     let within = |s: &&str| worst(s) <= 1.25 * (1.0 + 1e-12);
     let mut kept: Vec<&str> = admitted.iter().copied().filter(within).collect();
+    let mut waived = false;
     if kept.is_empty() {
         kept = cand.iter().copied().filter(within).collect();
+        waived = !kept.is_empty();
     }
     let rank = |s: &str| STRATEGIES.iter().position(|&x| x == s).unwrap();
+    let g = |s: &str| geomean(&r(s));
     if kept.is_empty() {
         let s = admitted
             .iter()
             .copied()
             .min_by(|&a, &b| worst(a).total_cmp(&worst(b)).then(rank(a).cmp(&rank(b))))
             .unwrap();
-        return (s, true);
+        return GenericPick {
+            choice: s,
+            base,
+            admitted_len: admitted.len(),
+            waived: false,
+            fallback: true,
+            geomean_r: g(s),
+            worst_r: worst(s),
+        };
     }
-    let g = |s: &str| geomean(&r(s));
     let best = kept.iter().map(|&s| g(s)).fold(f64::INFINITY, f64::min);
     let s = kept
         .iter()
@@ -360,7 +380,70 @@ fn generic_pick(
         .filter(|&s| g(s) <= 1.03 * best * (1.0 + 1e-12))
         .min_by_key(|&s| rank(s))
         .unwrap();
-    (s, false)
+    GenericPick {
+        choice: s,
+        base,
+        admitted_len: admitted.len(),
+        waived,
+        fallback: false,
+        geomean_r: g(s),
+        worst_r: worst(s),
+    }
+}
+
+fn parse_records_list(section: &str) -> BTreeMap<(String, String), usize> {
+    let start = section
+        .find("Records:")
+        .expect("missing Records: heading in M15 generated section");
+    let end = section
+        .find("### Function degree policy")
+        .expect("missing ### Function degree policy after Records:");
+    assert!(start < end, "Records: appears after Function degree policy");
+    let body = &section[start + "Records:".len()..end];
+    let mut parsed = BTreeMap::new();
+    for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let rest = line
+            .strip_prefix("- ")
+            .unwrap_or_else(|| panic!("unexpected line in Records list: {line}"));
+        let (head, tail) = rest
+            .split_once(':')
+            .unwrap_or_else(|| panic!("missing ':' in Records bullet: {line}"));
+        let mut words = head.split_whitespace();
+        let target = words
+            .next()
+            .unwrap_or_else(|| panic!("missing target in Records bullet: {line}"))
+            .to_owned();
+        let backend = words
+            .next()
+            .unwrap_or_else(|| panic!("missing backend in Records bullet: {line}"))
+            .to_owned();
+        assert!(
+            words.next().is_none(),
+            "extra tokens before ':' in Records bullet: {line}"
+        );
+        let parens_start = tail
+            .rfind('(')
+            .unwrap_or_else(|| panic!("missing '(' in Records bullet: {line}"));
+        let parens_end = tail
+            .rfind(')')
+            .unwrap_or_else(|| panic!("missing ')' in Records bullet: {line}"));
+        assert!(parens_start < parens_end, "malformed parens in {line}");
+        let meta = &tail[parens_start + 1..parens_end];
+        let count = meta
+            .split(';')
+            .map(str::trim)
+            .find_map(|part| part.strip_suffix(" records"))
+            .unwrap_or_else(|| panic!("missing '<n> records' in Records bullet: {line}"))
+            .parse::<usize>()
+            .unwrap_or_else(|e| panic!("invalid record count in {line}: {e}"));
+        assert!(
+            parsed
+                .insert((target.clone(), backend.clone()), count)
+                .is_none(),
+            "duplicate Records bullet for ({target}, {backend})"
+        );
+    }
+    parsed
 }
 
 /// Deterministic degree-range mapping from measured `(degree, strategy)` picks (ADR-0087).
@@ -675,16 +758,15 @@ fn function_degree_policy_matches_generic_rule() {
         .find("END M15 GENERATED")
         .expect("missing END M15 GENERATED in high-order.md");
     let section = &report[b_idx..e_idx];
-    for ((target, backend), count) in &counts_by_platform {
-        let needle = format!("- {target} {backend}:");
-        let count_str = format!("{count} records");
-        assert!(
-            section
-                .lines()
-                .any(|l| l.starts_with(&needle) && l.contains(&count_str)),
-            "high-order.md Records list missing `{needle}` with `{count_str}`"
-        );
-    }
+    let parsed_records = parse_records_list(section);
+    let expected_records: BTreeMap<(String, String), usize> = counts_by_platform
+        .iter()
+        .map(|(&(t, b), &c)| ((t.to_owned(), b.to_owned()), c))
+        .collect();
+    assert_eq!(
+        parsed_records, expected_records,
+        "high-order.md Records list does not match exact per-platform record counts"
+    );
     type PolicyRowKey = (String, String, String, String, String);
     type MeasuredRowKey = (String, String, String, String, String, String);
 
@@ -739,6 +821,9 @@ fn function_degree_policy_matches_generic_rule() {
     let mut expected_policy_count = 0usize;
     let mut expected_choice_count = 0usize;
     let mut expected_cost_count = 0usize;
+    let mut total_picks = 0usize;
+    let mut total_waived = 0usize;
+    let mut total_fallbacks = 0usize;
 
     // Verify Interpolate rows in Table 1 (`### Function degree policy`).
     for cell in CELLS {
@@ -871,13 +956,147 @@ fn function_degree_policy_matches_generic_rule() {
                             "{class} {fam} {cell} p={p} {}: no selectable strategy",
                             scalar.name()
                         );
-                        let (choice, fallback) =
-                            generic_pick(&cand, devs.len(), sizes.len(), |m, k, s| {
-                                time(devs[m], sizes[k], s).unwrap()
-                            });
+                        let pick = generic_pick(&cand, devs.len(), sizes.len(), |m, k, s| {
+                            time(devs[m], sizes[k], s).unwrap()
+                        });
+                        let choice = pick.choice;
+                        total_picks += 1;
+                        if pick.waived {
+                            total_waived += 1;
+                        }
+                        if pick.fallback {
+                            total_fallbacks += 1;
+                        }
                         let (b_str, p_str) = (bytes.to_string(), p.to_string());
+                        // Independently derive per-platform `(name, best, r)` first so the
+                        // fallback cause can be derived independently from raw measurements.
+                        let plat_stats: Vec<(String, &'static str, f64)> = devs
+                            .iter()
+                            .map(|&d| {
+                                let plat_ratio = |k: usize, s: &str| -> f64 {
+                                    let best_t = cand
+                                        .iter()
+                                        .map(|&c| time(d, sizes[k], c).unwrap())
+                                        .fold(f64::INFINITY, f64::min);
+                                    time(d, sizes[k], s).unwrap() / best_t
+                                };
+                                let mut plat_best = cand[0];
+                                let mut plat_best_g = geomean(
+                                    &(0..sizes.len())
+                                        .map(|k| plat_ratio(k, plat_best))
+                                        .collect::<Vec<_>>(),
+                                );
+                                for &c in &cand[1..] {
+                                    let g = geomean(
+                                        &(0..sizes.len())
+                                            .map(|k| plat_ratio(k, c))
+                                            .collect::<Vec<_>>(),
+                                    );
+                                    if g < plat_best_g {
+                                        plat_best = c;
+                                        plat_best_g = g;
+                                    }
+                                }
+                                let plat_r = (0..sizes.len())
+                                    .map(|k| plat_ratio(k, choice))
+                                    .fold(0.0, f64::max);
+                                (format!("{} {}", d.0, d.1), plat_best, plat_r)
+                            })
+                            .collect();
+
+                        let want_cause = if pick.fallback {
+                            let (worst_plat, worst_best, worst_r) = plat_stats
+                                .iter()
+                                .fold(None, |w: Option<&(String, &str, f64)>, b| match w {
+                                    Some(w) if w.2 >= b.2 => Some(w),
+                                    _ => Some(b),
+                                })
+                                .expect("at least one platform");
+                            let conflict = plat_stats
+                                .iter()
+                                .enumerate()
+                                .any(|(i, a)| plat_stats[i + 1..].iter().any(|b| a.1 != b.1));
+                            if conflict {
+                                let list: Vec<String> = plat_stats
+                                    .iter()
+                                    .map(|(p, b, _)| format!("{p} best {b}"))
+                                    .collect();
+                                format!(
+                                    "largest r {worst_r:.2} on {worst_plat} (its best: {worst_best}); \
+                                     the platforms' bests conflict ({}), and no candidate is within \
+                                     1.25 on all of them",
+                                    list.join("; ")
+                                )
+                            } else {
+                                format!(
+                                    "largest r {worst_r:.2} on {worst_plat} (its best: {worst_best}); \
+                                     every platform's best is {worst_best}, but no candidate is within \
+                                     1.25 for every type and size"
+                                )
+                            }
+                        } else {
+                            "–".to_owned()
+                        };
+
+                        let want_reason = if pick.fallback {
+                            format!(
+                                "worst case r = {:.2}: no admitted strategy within 1.25 on every \
+                                 platform and size; the smallest worst case",
+                                pick.worst_r
+                            )
+                        } else {
+                            let at: Vec<String> =
+                                sizes.iter().map(|n| format!("10^{}", n.ilog10())).collect();
+                            let body = if choice == pick.base {
+                                if pick.admitted_len == 1 && !pick.waived {
+                                    format!(
+                                        "{}: no strategy at least 10% faster by the geometric mean \
+                                         over the platforms at {}",
+                                        pick.base,
+                                        at.join(" and ")
+                                    )
+                                } else {
+                                    format!(
+                                        "{}: the simplest within 3% of the smallest geometric mean \
+                                         of r ({:.3}; worst r {:.2})",
+                                        pick.base, pick.geomean_r, pick.worst_r
+                                    )
+                                }
+                            } else {
+                                let speedups: Vec<String> = (0..sizes.len())
+                                    .map(|k| {
+                                        let ratios: Vec<f64> = (0..devs.len())
+                                            .map(|m| {
+                                                time(devs[m], sizes[k], pick.base).unwrap()
+                                                    / time(devs[m], sizes[k], choice).unwrap()
+                                            })
+                                            .collect();
+                                        format!("{:.2}x", geomean(&ratios))
+                                    })
+                                    .collect();
+                                format!(
+                                    "{choice} {} over {} at {} (geometric mean over the \
+                                     platforms); the simplest within 3% of the smallest geometric \
+                                     mean of r ({:.3}; worst r {:.2})",
+                                    speedups.join(" / "),
+                                    pick.base,
+                                    at.join(" / "),
+                                    pick.geomean_r,
+                                    pick.worst_r
+                                )
+                            };
+                            if pick.waived {
+                                format!(
+                                    "no admitted strategy within 1.25, so the bound and the \
+                                     choice apply to all selectable strategies (ADR-0065): {body}"
+                                )
+                            } else {
+                                body
+                            }
+                        };
+
                         for (m, &d) in devs.iter().enumerate() {
-                            let target_backend = format!("{} {}", d.0, d.1);
+                            let (ref target_backend, plat_best, plat_r) = plat_stats[m];
                             let key = (
                                 class.to_owned(),
                                 fam.to_owned(),
@@ -886,34 +1105,6 @@ fn function_degree_policy_matches_generic_rule() {
                                 p_str.clone(),
                                 target_backend.clone(),
                             );
-                            // Platform's independently derived `best`, worst `r`, `ns/pt`, and `first use s`.
-                            let plat_ratio = |k: usize, s: &str| -> f64 {
-                                let best_t = cand
-                                    .iter()
-                                    .map(|&c| time(d, sizes[k], c).unwrap())
-                                    .fold(f64::INFINITY, f64::min);
-                                time(d, sizes[k], s).unwrap() / best_t
-                            };
-                            let mut plat_best = cand[0];
-                            let mut plat_best_g = geomean(
-                                &(0..sizes.len())
-                                    .map(|k| plat_ratio(k, plat_best))
-                                    .collect::<Vec<_>>(),
-                            );
-                            for &c in &cand[1..] {
-                                let g = geomean(
-                                    &(0..sizes.len())
-                                        .map(|k| plat_ratio(k, c))
-                                        .collect::<Vec<_>>(),
-                                );
-                                if g < plat_best_g {
-                                    plat_best = c;
-                                    plat_best_g = g;
-                                }
-                            }
-                            let plat_r = (0..sizes.len())
-                                .map(|k| plat_ratio(k, choice))
-                                .fold(0.0, f64::max);
                             let want_r = format!("{plat_r:.2}");
                             let want_ns = sizes
                                 .iter()
@@ -948,33 +1139,8 @@ fn function_degree_policy_matches_generic_rule() {
                                 choice_row[10], want_compile,
                                 "choices first use s for {key:?}"
                             );
-                            assert!(
-                                !choice_row[11].is_empty(),
-                                "choices reason empty for {key:?}"
-                            );
-                            if fallback {
-                                assert!(
-                                    choice_row[11].contains("worst case"),
-                                    "choices fallback unmarked in reason for {key:?}: {}",
-                                    choice_row[11]
-                                );
-                                assert!(
-                                    !["", "–", "-"].contains(&choice_row[12])
-                                        && !choice_row[12].contains("worst case"),
-                                    "choices fallback missing cause for {key:?}: {}",
-                                    choice_row[12]
-                                );
-                            } else {
-                                assert!(
-                                    !choice_row[11].contains("worst case"),
-                                    "choices non-fallback marked worst case for {key:?}: {}",
-                                    choice_row[11]
-                                );
-                                assert_eq!(
-                                    choice_row[12], "–",
-                                    "choices non-fallback cause for {key:?}"
-                                );
-                            }
+                            assert_eq!(choice_row[11], want_reason, "choices reason for {key:?}");
+                            assert_eq!(choice_row[12], want_cause, "choices cause for {key:?}");
                             expected_choice_count += 1;
 
                             // Verify all 11 structured columns of Table 3 (`### Cost per candidate`).
@@ -1059,5 +1225,13 @@ fn function_degree_policy_matches_generic_rule() {
         tables.costs.len(),
         expected_cost_count,
         "high-order.md costs table row count mismatch"
+    );
+    let want_summary = format!(
+        "{total_waived} waived choices (ADR-0065); {total_fallbacks} of {total_picks} choices \
+         need the fallback; 0 take the default `loops`; 0 voted with missing class platforms."
+    );
+    assert!(
+        section.contains(&want_summary),
+        "high-order.md Choices summary mismatch: missing `{want_summary}`"
     );
 }
