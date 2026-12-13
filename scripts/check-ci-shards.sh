@@ -35,19 +35,24 @@ trap 'rm -rf "$tmp"' EXIT
 
 # 1. The CI shard matrix (cpu-tetraloma; vulkan runs scripts/ci-vulkan.sh since ADR-0094).
 printf '%s\n' "${shards[@]}" | sort >"$tmp/want"
-grep -E '^ +shard: \[' .github/workflows/ci.yml >"$tmp/matrices" || true
-if [ "$(wc -l <"$tmp/matrices")" -ne 1 ]; then
-    echo "FAIL  expected 1 shard matrix in ci.yml (cpu-tetraloma):"
-    cat "$tmp/matrices"
+grep -E '^ +shard: \[' .github/workflows/ci.yml >"$tmp/all_matrices" || true
+awk '
+    /^  cpu-tetraloma:[[:space:]]*$/ { in_job = 1; next }
+    in_job && /^  [A-Za-z0-9_-]+:/ { in_job = 0 }
+    in_job && /^ +shard: \[/ { print }
+' .github/workflows/ci.yml >"$tmp/matrices"
+if [ "$(wc -l <"$tmp/all_matrices")" -ne 1 ] || [ "$(wc -l <"$tmp/matrices")" -ne 1 ]; then
+    echo "FAIL  expected exactly 1 shard matrix in ci.yml, under cpu-tetraloma:"
+    cat "$tmp/all_matrices"
     fail=1
 fi
 while IFS= read -r line; do
     echo "$line" | sed -e 's/.*\[//' -e 's/\].*//' | tr -d "\"' " | tr ',' '\n' |
-        { grep -vx other || true; } | sort >"$tmp/got"
+        sort >"$tmp/got"
     if cmp -s "$tmp/want" "$tmp/got"; then
-        echo "ok    ci.yml:${line}"
+        echo "ok    ci.yml:cpu-tetraloma:${line}"
     else
-        echo "FAIL  ci.yml:${line}: not shards ${shards[*]}, each once"
+        echo "FAIL  ci.yml:cpu-tetraloma:${line}: not shards ${shards[*]}, each once"
         fail=1
     fi
 done <"$tmp/matrices"

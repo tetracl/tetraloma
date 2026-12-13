@@ -2,11 +2,12 @@
 # Minimum-acceptable hosted CI Vulkan test suite (ADR-0094).
 #
 # Runs a single representative suite under Mesa lavapipe (TETRALOMA_TEST_DEVICE=vulkan)
-# covering every GPU kernel family (device primitives, release-only gather/scatter safety checks,
-# foundation 1-4 rank ThreadComm scatterer, topology, geometry factors & GLL->equispaced, graph
-# coarsening & host-checked quality, function spaces/dofmaps/evaluation/integration, mesh
-# construction/submesh/pull-back/orient, and serial book examples) without host-only crates,
-# proptests, broader mesh/function multi-rank ThreadComm sweeps, or full high-degree sweeps.
+# covering every GPU kernel family (SPIR-V backend guard and M0 elementwise add, device primitives,
+# release-only gather/scatter safety checks, foundation 1-4 rank ThreadComm scatterer, topology,
+# geometry factors & GLL->equispaced, graph coarsening & host-checked quality, function
+# spaces/dofmaps/evaluation/integration, mesh construction/submesh/pull-back/orient, and serial
+# book examples) without host-only crates, proptests, broader mesh/function multi-rank ThreadComm
+# sweeps, or full high-degree sweeps.
 #
 # Usage:
 #   scripts/ci-vulkan.sh [--list [--default-features]] [cargo test option]...
@@ -22,7 +23,8 @@ set -eu
 set -o pipefail
 export LC_ALL=C
 
-cd "$(dirname "$0")/.."
+SCRIPT_PATH=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+cd "$(dirname "$SCRIPT_PATH")/.."
 
 LIST_ONLY=0
 DEFAULT_FEATURES=0
@@ -62,7 +64,7 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         -h | --help)
-            sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,21p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -164,10 +166,18 @@ run_suite() {
     fi
 }
 
-# 1. Foundation primitives (10^6 elements) + 1-4 rank ThreadComm Scatterer forward/reverse (~6.5 s)
-run_suite tetraloma-foundation-tests tetraloma-testing-base/vulkan --test integration
+# 1. SPIR-V backend guard (catches wgpu<spirv> -> wgpu<wgsl> fallback) + M0 elementwise add (~1 s)
+run_suite tetraloma-testing tetraloma-testing/vulkan --test integration \
+    backend::test_client_matches_requested_backend \
+    elementwise_add::elementwise_add_f32 \
+    elementwise_add::elementwise_add_f64
 
-# 2. Device primitive determinism (all 12 primitives), buffer limits & release-only gather/scatter safety (~25 s)
+# 2. Foundation primitives (10^6 elements) + 1-4 rank ThreadComm Scatterer forward/reverse (~6.5 s)
+run_suite tetraloma-foundation-tests tetraloma-testing-base/vulkan --test integration \
+    primitives::primitives_match_host_references_at_1e6 \
+    scatter::scatter_matches_host_reference_on_thread_ranks
+
+# 3. Device primitive determinism (all 12 primitives), buffer limits & release-only gather/scatter safety (~25 s)
 DEVICE_FILTERS=(determinism:: buffer_limits::)
 if [ "$IS_RELEASE" -eq 1 ]; then
     DEVICE_FILTERS+=(
@@ -177,22 +187,22 @@ if [ "$IS_RELEASE" -eq 1 ]; then
 fi
 run_suite tetraloma-device tetraloma-testing-base/vulkan --test integration "${DEVICE_FILTERS[@]}"
 
-# 3. Device graph coarsening (matching, two-hop, contraction, launch plans) + host-checked quality (~8 s)
+# 4. Device graph coarsening (matching, two-hop, contraction, launch plans) + host-checked quality (~8 s)
 run_suite tetraloma-graph tetraloma-testing-base/vulkan --test integration
 run_suite tetraloma-graph tetraloma-testing-base/vulkan --lib - \
     quality::tests::quality_empty_isolated_disconnected_and_weighted
 
-# 4. Topology entity creation, connectivity and permutation info (~10 s)
+# 5. Topology entity creation, connectivity and permutation info (~10 s)
 run_suite tetraloma-topology tetraloma-testing/vulkan --test integration \
     entities::entities_match_the_host_reference \
     permutation::fixture_permutations_on_both_id_paths
 
-# 5. Geometry E-vectors, factors (X, J, K, det J, facet normals, measure) and GLL->equispaced (~20 s)
+# 6. Geometry E-vectors, factors (X, J, K, det J, facet normals, measure) and GLL->equispaced (~20 s)
 run_suite tetraloma-geometry tetraloma-testing/vulkan --test integration \
     factors:: \
     equispaced::
 
-# 6. Function spaces, dofmaps, folded signs, eval, complex eval, eval_at, facets and integrate_basis (~50 s)
+# 7. Function spaces, dofmaps, folded signs, eval, complex eval, eval_at, facets and integrate_basis (~110 s)
 run_suite tetraloma-function tetraloma-testing/vulkan --test integration \
     dofmap::continuous_lagrange_dofs_agree_at_physical_interpolation_points \
     dofmap::continuous_signs_dense_determinism_and_empty_blocks \
@@ -201,9 +211,9 @@ run_suite tetraloma-function tetraloma-testing/vulkan --test integration \
     eval::complex_evaluate_matches_real_and_imag_bitwise \
     eval::evaluate_facets_matches_host_reference_and_rejects_missing_cell
 run_suite tetraloma-function tetraloma-testing/vulkan --lib - \
-    integrate::tests::integrate_basis_loops_vector_size_invariance
+    integrate::tests::integrate_basis_validation_flipped_and_multichunk
 
-# 7. End-to-end mesh construction, topology counts, volume, boundary submesh, pull-back and orient (~40 s)
+# 8. End-to-end mesh construction, topology counts, volume, boundary submesh, pull-back and orient (~40 s)
 run_suite tetraloma tetraloma-testing/vulkan --test integration \
     topology_counts:: \
     unit_volume:: \
@@ -211,7 +221,7 @@ run_suite tetraloma tetraloma-testing/vulkan --test integration \
     pull_back::recovers_reference_points \
     orient::outward_recovers_flipped_sphere
 
-# 8. Serial book examples end-to-end (incl. custom_kernel, VTK/Gmsh output; ~6.5 s)
+# 9. Serial book examples end-to-end (incl. custom_kernel, VTK/Gmsh output; ~6.5 s)
 run_suite tetraloma-examples tetraloma-testing/vulkan --test examples
 
-printf 'ci-vulkan.sh: ok (%d runnable tests across 8 device suites)\n' "$TOTAL_MATCHED" >&2
+printf 'ci-vulkan.sh: ok (%d runnable tests across 9 device suites)\n' "$TOTAL_MATCHED" >&2
