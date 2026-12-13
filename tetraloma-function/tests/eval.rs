@@ -105,7 +105,12 @@ fn check_mesh_families<F, TD, GD>(
         }
         for (v, map) in [
             (Variant::Nodal(NodeFamily::Equispaced), None),
+            (
+                Variant::Nodal(NodeFamily::Equispaced),
+                Some(MapType::L2Piola),
+            ),
             (Variant::Nodal(NodeFamily::Gll), None),
+            (Variant::Nodal(NodeFamily::Gll), Some(MapType::L2Piola)),
             (Variant::Legendre, None),
             (Variant::Legendre, Some(MapType::L2Piola)),
         ] {
@@ -114,15 +119,22 @@ fn check_mesh_families<F, TD, GD>(
             {
                 continue;
             }
-            check_eval_vs_ref(
-                mesh,
-                &rule,
-                ef(Family::Lagrange, p, v, map),
-                Continuity::Discontinuous,
-                &[],
-                lag_op,
-                37 + u64::from(p),
-            );
+            let shapes: &[&[usize]] = if map == Some(MapType::L2Piola) {
+                &[&[], &[2]]
+            } else {
+                &[&[]]
+            };
+            for bs in shapes {
+                check_eval_vs_ref(
+                    mesh,
+                    &rule,
+                    ef(Family::Lagrange, p, v, map),
+                    Continuity::Discontinuous,
+                    bs,
+                    lag_op,
+                    37 + u64::from(p),
+                );
+            }
         }
         if has_vec && p >= 1 {
             for (fam, op) in [
@@ -426,13 +438,54 @@ fn check_eval_at_case<F, TD, GD>(
         } else {
             assert_close("A10 vec", &widen(&vsc), &widen(&vwi), tol);
         }
-        // Complex `evaluate_at` matches real/imag evaluated separately (bitwise on CPU).
+        // Complex `evaluate_at`: rule comparison, repeatability, `Scalar`/`Widest` vector-width
+        // invariance, and real/imag split comparison (bitwise on CPU).
         let (uc, ur, ui) = make_complex_and_parts(&space, seed + 100);
-        let (fc, fr, fi) = (
-            h(&uc.evaluate_at(&cp, op).unwrap()),
+        let atc1 = uc.evaluate_at(&cp, op).unwrap();
+        assert_eq!(atc1.num_blocks(), n_blocks);
+        assert_eq!((atc1.num_cells(b), atc1.num_points(b)), (cp.len(), 1));
+        for b2 in 0..n_blocks {
+            if b2 != b {
+                assert_eq!(atc1.num_cells(b2), 0);
+            }
+        }
+        let atc2 = uc.evaluate_at(&cp, op).unwrap();
+        let scc = with_vector_size(VectorSizeOverride::Scalar, || {
+            uc.evaluate_at(&cp, op).unwrap()
+        });
+        let wic = with_vector_size(VectorSizeOverride::Widest, || {
+            uc.evaluate_at(&cp, op).unwrap()
+        });
+        let evc = uc.evaluate(&rule, op).unwrap();
+        let (fc, fc2, fscc, fwic, fevc, fr, fi) = (
+            h(&atc1),
+            h(&atc2),
+            h(&scc),
+            h(&wic),
+            h(&evc),
             h(&ur.evaluate_at(&cp, op).unwrap()),
             h(&ui.evaluate_at(&cp, op).unwrap()),
         );
+        assert_close(
+            &format!("A10 complex {fam:?} {op:?} b={b}"),
+            &widen(&fc),
+            &widen(&fevc),
+            tol,
+        );
+        assert_eq!(
+            bits(&fc),
+            bits(&fc2),
+            "A10 complex determinism {fam:?} {op:?}"
+        );
+        if bw {
+            assert_eq!(
+                bits(&fscc),
+                bits(&fwic),
+                "A10 complex vector invariance {fam:?} {op:?}"
+            );
+        } else {
+            assert_close("A10 complex vec", &widen(&fscc), &widen(&fwic), tol);
+        }
         let joined: Vec<F> = fr.iter().zip(&fi).flat_map(|(&r, &i)| [r, i]).collect();
         if bw {
             assert_eq!(

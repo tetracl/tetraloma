@@ -195,6 +195,9 @@ fn applies(
 ///
 /// `table` returns the staged element count for `Strategy::Shared` (`None` when the launch has no
 /// shared table) and is evaluated only when `Strategy::Shared` is requested and applicable.
+///
+/// Does not record a launch: callers call [`record_launch`] once per actual kernel launch so
+/// zero-chunk blocks, failed launch plans, and dry strategy queries emit no spurious records.
 pub(crate) fn choose(
     client: &Client,
     family: FunctionStrategyFamily,
@@ -227,8 +230,12 @@ pub(crate) fn choose(
                 .is_some_and(|len| tetraloma_geometry::shared_mem::fits(client, len, elem_bytes)))
         && (wanted != Strategy::Cooperative || tetraloma_geometry::coop::fits(client, elem_bytes));
     let chosen = if ok { wanted } else { Strategy::Loops };
-    hook::record(family, chosen);
     Ok(chosen)
+}
+
+/// Records an actual kernel launch of `family` using `strategy` for `testing::record_strategies`.
+pub(crate) fn record_launch(family: FunctionStrategyFamily, strategy: Strategy) {
+    hook::record(family, strategy);
 }
 
 #[cfg(feature = "testing")]
@@ -482,11 +489,22 @@ mod tests {
             if ok { wanted } else { Strategy::Loops }
         };
 
-        // Default policy resolves according to `degree-policy.toml` (with DG0 mapped to range 1)
-        // and is recorded.
+        // Default policy resolves according to `degree-policy.toml` (with DG0 mapped to range 1);
+        // `choose` alone does not record until `record_launch` is called at an actual launch.
         let want_p0 = policy_expected(eval, CellType::Triangle, 0, 4, Some(8));
-        let (s, ran) = record_strategies(|| {
+        let (s, ran_dry) = record_strategies(|| {
             choose(&client, eval, CellType::Triangle, 0, 4, || Ok(Some(8))).unwrap()
+        });
+        assert_eq!(s, want_p0);
+        assert!(
+            ran_dry.is_empty(),
+            "choose alone must not record: {ran_dry:?}"
+        );
+
+        let (s, ran) = record_strategies(|| {
+            let s = choose(&client, eval, CellType::Triangle, 0, 4, || Ok(Some(8))).unwrap();
+            record_launch(eval, s);
+            s
         });
         assert_eq!(s, want_p0);
         assert_eq!(ran, vec![(eval, want_p0)]);
@@ -500,59 +518,58 @@ mod tests {
         } else {
             Strategy::Direct
         };
+        let choose_and_record = |fam, cell, deg, bytes, tab: Option<usize>| {
+            let s = choose(&client, fam, cell, deg, bytes, || Ok(tab)).unwrap();
+            record_launch(fam, s);
+            s
+        };
         let (_, ran) = record_strategies(|| {
             let fixed = StrategyOverride::Fixed(Strategy::Direct);
             with_strategy(eval, fixed, || {
                 assert_eq!(
-                    choose(&client, eval, CellType::Triangle, 4, 4, || Ok(None)).unwrap(),
+                    choose_and_record(eval, CellType::Triangle, 4, 4, None),
                     Strategy::Direct
                 );
                 assert_eq!(
-                    choose(&client, eval, CellType::Triangle, 5, 4, || Ok(None)).unwrap(),
+                    choose_and_record(eval, CellType::Triangle, 5, 4, None),
                     Strategy::Loops
                 );
             });
             with_strategy(eval, StrategyOverride::Fixed(alt), || {
-                assert_eq!(
-                    choose(&client, eval, CellType::Triangle, 2, 4, || Ok(None)).unwrap(),
-                    alt
-                );
+                assert_eq!(choose_and_record(eval, CellType::Triangle, 2, 4, None), alt);
                 // Nested override replaces outer and restores it on exit.
                 with_strategy(eval, StrategyOverride::Policy, || {
                     assert_eq!(
-                        choose(&client, eval, CellType::Triangle, 2, 4, || Ok(None)).unwrap(),
+                        choose_and_record(eval, CellType::Triangle, 2, 4, None),
                         want_p2
                     );
                 });
-                assert_eq!(
-                    choose(&client, eval, CellType::Triangle, 2, 4, || Ok(None)).unwrap(),
-                    alt
-                );
+                assert_eq!(choose_and_record(eval, CellType::Triangle, 2, 4, None), alt);
             });
             with_strategy(gather, fixed, || {
                 assert_eq!(
-                    choose(&client, gather, CellType::Hexahedron, 4, 8, || Ok(None)).unwrap(),
+                    choose_and_record(gather, CellType::Hexahedron, 4, 8, None),
                     Strategy::Direct
                 );
                 assert_eq!(
-                    choose(&client, gather, CellType::Hexahedron, 5, 8, || Ok(None)).unwrap(),
+                    choose_and_record(gather, CellType::Hexahedron, 5, 8, None),
                     Strategy::Loops
                 );
             });
             with_strategy(dof, fixed, || {
                 assert_eq!(
-                    choose(&client, dof, CellType::Tetrahedron, 3, 4, || Ok(None)).unwrap(),
+                    choose_and_record(dof, CellType::Tetrahedron, 3, 4, None),
                     Strategy::Direct
                 );
                 assert_eq!(
-                    choose(&client, dof, CellType::Triangle, 3, 4, || Ok(None)).unwrap(),
+                    choose_and_record(dof, CellType::Triangle, 3, 4, None),
                     Strategy::Loops
                 );
             });
             for loops_only in [acc, interp] {
                 with_strategy(loops_only, fixed, || {
                     assert_eq!(
-                        choose(&client, loops_only, CellType::Triangle, 1, 4, || Ok(None)).unwrap(),
+                        choose_and_record(loops_only, CellType::Triangle, 1, 4, None),
                         Strategy::Loops
                     );
                 });
@@ -588,29 +605,28 @@ mod tests {
         let (_, ran) = record_strategies(|| {
             with_strategy(eval_cx, StrategyOverride::Fixed(Strategy::Shared), || {
                 assert_eq!(
-                    choose(&client, eval_cx, CellType::Triangle, 2, 4, || Ok(Some(16))).unwrap(),
+                    choose_and_record(eval_cx, CellType::Triangle, 2, 4, Some(16)),
                     Strategy::Shared
                 );
                 assert_eq!(
-                    choose(&client, eval_cx, CellType::Triangle, 2, 4, || Ok(None)).unwrap(),
+                    choose_and_record(eval_cx, CellType::Triangle, 2, 4, None),
                     Strategy::Loops
                 );
                 with_properties(tiny.clone(), || {
                     assert_eq!(
-                        choose(&client, eval_cx, CellType::Triangle, 2, 4, || Ok(Some(16)))
-                            .unwrap(),
+                        choose_and_record(eval_cx, CellType::Triangle, 2, 4, Some(16)),
                         Strategy::Loops
                     );
                 });
             });
             with_strategy(eval, StrategyOverride::Fixed(Strategy::Cooperative), || {
                 assert_eq!(
-                    choose(&client, eval, CellType::Triangle, 2, 4, || Ok(None)).unwrap(),
+                    choose_and_record(eval, CellType::Triangle, 2, 4, None),
                     Strategy::Cooperative
                 );
                 with_properties(tiny.clone(), || {
                     assert_eq!(
-                        choose(&client, eval, CellType::Triangle, 2, 4, || Ok(None)).unwrap(),
+                        choose_and_record(eval, CellType::Triangle, 2, 4, None),
                         want_tiny_coop
                     );
                 });
@@ -620,7 +636,7 @@ mod tests {
                 StrategyOverride::Fixed(Strategy::SumFactorised),
                 || {
                     assert_eq!(
-                        choose(&client, eval, CellType::Quadrilateral, 4, 4, || Ok(None)).unwrap(),
+                        choose_and_record(eval, CellType::Quadrilateral, 4, 4, None),
                         Strategy::Loops
                     );
                 },
@@ -649,7 +665,7 @@ mod tests {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _ = record_strategies(|| {
                     with_strategy(eval, StrategyOverride::Fixed(panic_override), || {
-                        let _ = choose(&client, eval, CellType::Triangle, 1, 4, || Ok(None));
+                        let _ = choose_and_record(eval, CellType::Triangle, 1, 4, None);
                         panic!("unwind");
                     });
                 });
@@ -657,7 +673,7 @@ mod tests {
             assert!(res.is_err());
             // Outer hook stack was restored after panic.
             assert_eq!(
-                choose(&client, eval, CellType::Triangle, 1, 4, || Ok(None)).unwrap(),
+                choose_and_record(eval, CellType::Triangle, 1, 4, None),
                 want_p1
             );
         });

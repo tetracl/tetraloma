@@ -21,7 +21,7 @@ use crate::eval::{
     validate_eval_chunks, validate_values_chunks,
 };
 use crate::kernels::accumulate_owned_block_into;
-use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose};
+use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose, record_launch};
 use crate::util::{
     check_parts, fit_u32, reverse_add_agreed, scalar_plan, sync_buffer, zero_ghosts,
 };
@@ -1584,6 +1584,7 @@ pub(crate) fn integrate_block<F: Real>(
         }
 
         debug_assert_bindings(client, 6);
+        record_launch(family, strategy);
         match strategy {
             Strategy::Direct => {
                 debug_assert!(degree <= DIRECT_MAX_DEGREE);
@@ -2466,7 +2467,9 @@ mod tests {
                     ran,
                     vec![
                         (FunctionStrategyFamily::FunctionEval, expected),
+                        (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
                         (FunctionStrategyFamily::FunctionEvalComplex, expected),
+                        (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
                     ],
                     "forced {forced:?} expected {expected:?}"
                 );
@@ -2545,7 +2548,9 @@ mod tests {
                         ran,
                         vec![
                             (FunctionStrategyFamily::FunctionEval, expected),
+                            (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
                             (FunctionStrategyFamily::FunctionEvalComplex, expected),
+                            (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
                         ],
                         "cooperative boundary at limit={limit}"
                     );
@@ -2598,7 +2603,9 @@ mod tests {
                     ran,
                     vec![
                         (FunctionStrategyFamily::FunctionEval, expected),
+                        (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
                         (FunctionStrategyFamily::FunctionEvalComplex, expected),
+                        (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
                     ],
                     "shared boundary at limit={limit}"
                 );
@@ -2650,7 +2657,10 @@ mod tests {
             });
             assert_eq!(
                 ran4,
-                vec![(FunctionStrategyFamily::FunctionEval, Strategy::Direct)]
+                vec![
+                    (FunctionStrategyFamily::FunctionEval, Strategy::Direct),
+                    (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
+                ]
             );
             assert_slices_match("integrate p=4 direct vs loops", &r4_dir, &r4_loops);
 
@@ -2687,7 +2697,10 @@ mod tests {
             });
             assert_eq!(
                 ran5,
-                vec![(FunctionStrategyFamily::FunctionEval, Strategy::Loops)]
+                vec![
+                    (FunctionStrategyFamily::FunctionEval, Strategy::Loops),
+                    (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
+                ]
             );
             assert_slices_match("integrate p=5 direct fallback vs loops", &r5_dir, &r5_loops);
 
@@ -2769,10 +2782,12 @@ mod tests {
                                 ran_h,
                                 vec![
                                     (FunctionStrategyFamily::FunctionEval, Strategy::Direct),
+                                    (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
                                     (
                                         FunctionStrategyFamily::FunctionEvalComplex,
                                         Strategy::Direct
                                     ),
+                                    (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
                                 ]
                             );
                             assert_slices_match(
@@ -4040,7 +4055,7 @@ mod tests {
                     .max_units_per_cube
                     .min(orig.hardware.max_cube_dim.0)
                     .ilog2();
-            // Curved 3D tetrahedra (17 cells) with Gauss degree 5 (`nq = 14` -> `L = 8` leaves).
+            // Curved 3D tetrahedra (17 cells) with Gauss degree 5 (`nq = 27` -> `L = 16` leaves).
             let tet = build_mesh_with_entities::<F, D3, D3>(
                 cube_box(Cell3::Tetrahedron, 2, 2)
                     .perturbed(0.03)
@@ -4048,9 +4063,15 @@ mod tests {
                 client,
             );
             let rule = QuadRule::for_grid(&tet, 5).unwrap();
-            assert!(
-                rule.get(Cell3::Tetrahedron).unwrap().len() >= 8,
-                "expected >= 8 quadrature points for L = 8 leaves"
+            let nq_tet = rule.get(Cell3::Tetrahedron).unwrap().len();
+            assert_eq!(
+                nq_tet, 27,
+                "expected 27 quadrature points for Gauss degree 5 on tetrahedron"
+            );
+            assert_eq!(
+                coop::leaves(nq_tet),
+                16,
+                "expected L = 16 leaves for nq = 27"
             );
             let sp_lag = FunctionSpace::new(
                 &tet,

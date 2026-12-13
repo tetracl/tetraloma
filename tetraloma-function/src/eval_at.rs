@@ -13,7 +13,7 @@ use tetraloma_element::Element;
 use tetraloma_geometry::basis::{expansion_loops, loops_capacity, normalisation};
 use tetraloma_geometry::{
     CellPoints, DeviceGrid, QuadChunk, cell_points_factors, chunk_cells, chunk_pairs_raw,
-    gather_cell_a_to_points,
+    gather_cell_a_to_points, policy::Strategy,
 };
 use tetraloma_topology::{GridError, Result};
 
@@ -23,6 +23,7 @@ use crate::eval::{
     validate_eval_chunks,
 };
 use crate::kernels::gather_block_to_evector;
+use crate::policy::{FunctionStrategyFamily, record_launch};
 use crate::util::{check_parts, fit_u32};
 use crate::{FunctionFields, Op, Source};
 
@@ -462,12 +463,20 @@ fn eval_at_block<F: Real>(
     }
 
     // `evaluate_at` always runs the runtime-degree `expansion_loops` device evaluator (without
-    // consulting the quadrature degree-policy table) and plans its vector-generic kernels under
-    // `FunctionEval` / `FunctionEvalComplex`.
-    let kernel_kind = if layout.parts == 1 {
-        KernelKind::FunctionEval
+    // consulting the quadrature degree-policy table) and plans both its polyset-coefficient
+    // conversion (`element_polyset_coeffs_kernel`) and point-evaluation (`eval_at_kernel`) kernels
+    // under `FunctionEval` / `FunctionEvalComplex`. Every dispatch of either kernel is recorded as
+    // `(family, Strategy::Loops)` in `record_strategies`.
+    let (family, kernel_kind) = if layout.parts == 1 {
+        (
+            FunctionStrategyFamily::FunctionEval,
+            KernelKind::FunctionEval,
+        )
     } else {
-        KernelKind::FunctionEvalComplex
+        (
+            FunctionStrategyFamily::FunctionEvalComplex,
+            KernelKind::FunctionEvalComplex,
+        )
     };
     let dim_u32 = fit_u32(dim)?;
     let poly_u32 = fit_u32(poly_dim)?;
@@ -507,6 +516,7 @@ fn eval_at_block<F: Real>(
             )?;
             let n = plan.vector_size;
             debug_assert_bindings(client, 3);
+            record_launch(family, Strategy::Loops);
             // SAFETY: `n` divides `tile`, which divides `off`, `sub_padded`, `VECTOR_PAD`, and
             // `e_stride_cells`. `e_ch.data` holds `dim * width * (e_stride_cells / n)` vectors
             // with `off / n + v < e_stride_cells / n`; `elem_c` holds `poly_dim * ref_vs * dim`
@@ -624,6 +634,7 @@ fn eval_at_block<F: Real>(
             let num_vectors = fit_u32(sub_padded / n)?;
 
             debug_assert_bindings(client, 5);
+            record_launch(family, Strategy::Loops);
             // SAFETY: `n` divides `tile`, which divides `sub_padded` and every chunk boundary.
             // `a_pts` holds `width * poly_dim * ref_vs * a_stride` vectors (`v < a_stride`);
             // `points` holds `num_points * td` scalars (`pi <= sub_last < num_points`); `mat_buf`
