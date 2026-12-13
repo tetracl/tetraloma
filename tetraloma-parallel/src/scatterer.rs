@@ -364,7 +364,9 @@ impl Scatterer {
             unpack(ghost, &self.indices.recv_idx, self.block, x)?;
             Ok(())
         })();
-        self.put_buffers(b);
+        if result.is_ok() {
+            self.put_buffers(b);
+        }
         result
     }
 
@@ -476,7 +478,14 @@ impl Scatterer {
             pack(x, &self.indices.targets, self.block, own)?;
             step()?;
             unpack(own, &self.rev_own, 1, all)?;
-            step()
+            if cpu {
+                // On the CPU runtime `pack_own` runs right before the write-only received `unpack`
+                // into `all`, which would clear a deferred failure on `all`: check `own` and `all`
+                // while waiting for `unpack` (C24).
+                poll_sync(client.sync_buffers([own.handle(), all.handle()]))
+            } else {
+                Ok(())
+            }
         };
 
         struct Prepared<T> {
@@ -485,8 +494,9 @@ impl Scatterer {
             recv_words: Vec<usize>,
         }
 
-        // Keep `Buffers<T>` outside `maybe_agree` so a remote peer's preparation failure still
-        // returns this rank's taken buffers to `self.buffers`.
+        // Keep `Buffers<T>` outside `maybe_agree` so a peer-only `RemoteFailure` still returns
+        // this rank's healthy taken buffers to `self.buffers`, while any local preparation error
+        // discards `b` instead of caching potentially poisoned buffers.
         let mut b_slot: Option<Buffers<T>> = None;
         let prepared = (|| -> Result<Prepared<T>> {
             check_args()?;
@@ -504,9 +514,16 @@ impl Scatterer {
                     .checked_mul(size_of::<T>() / 4)
                     .ok_or(ParallelError::TooLarge)?;
                 let (send_words, recv_words) = if agree_comm.is_some() {
-                    // Check buffer-attached launch errors on `x` (including zero-ghost ranks where
-                    // `pack` returns early) and on GPU `pack_own` outputs before agreement.
-                    poll_sync(client.sync_buffers([x.handle(), b.own.handle(), b.all.handle()]))?;
+                    // Check buffer-attached launch and deferred `Client::empty` errors on `x`
+                    // (including zero-ghost ranks where `pack` returns early), `b.owned` (first
+                    // written post-exchange), and `b.own`/`b.all` (including GPU `pack_own`
+                    // outputs) before agreement.
+                    poll_sync(client.sync_buffers([
+                        x.handle(),
+                        b.owned.handle(),
+                        b.own.handle(),
+                        b.all.handle(),
+                    ]))?;
                     (
                         checked_word_counts(&e.recv_counts, per_block)?,
                         checked_word_counts(&e.send_counts, per_block)?,
@@ -522,9 +539,9 @@ impl Scatterer {
                     send_words,
                     recv_words,
                 })
-            })();
+            })()?;
             b_slot = Some(b);
-            prep
+            Ok(prep)
         })();
         let Prepared {
             host_send,
@@ -578,7 +595,9 @@ impl Scatterer {
             }
             Ok(())
         })();
-        self.put_buffers(b);
+        if post.is_ok() {
+            self.put_buffers(b);
+        }
         maybe_agree(agree_comm, post)
     }
 
@@ -698,12 +717,13 @@ pub enum Transport {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use tetraloma_comm::{CommError, ReduceOp as CommReduceOp};
+    use tetraloma_device::Real;
     use tetraloma_device::testing::with_properties;
-    use tetraloma_testing_base::{ThreadComm, test_client};
+    use tetraloma_testing_base::{ThreadComm, cpu_client, supports, taint_buffer, test_client};
 
     use super::*;
 
@@ -891,13 +911,285 @@ mod tests {
             let mut x = DeviceBuffer::<f32>::zeros(&client, 2).unwrap();
             armed.set(true);
             let err = sc.reverse_agreed(&comm, &mut x, ReverseOp::Add).err();
+            let cached_after_err = sc.buffers.borrow().len();
+            armed.set(false);
+            let mut ok_x = DeviceBuffer::<f32>::from_host(&client, &[1.0, 2.0]).unwrap();
+            sc.reverse_agreed(&comm, &mut ok_x, ReverseOp::Add).unwrap();
+            let retry_vals = ok_x.to_host().unwrap();
             let _ = sync(&client);
-            err
+            (err, cached_after_err, retry_vals)
         });
         assert!(matches!(
-            post_err[0],
+            post_err[0].0,
             Some(ParallelError::RemoteFailure { rank: 1 })
         ));
-        assert!(matches!(post_err[1], Some(ParallelError::TooLarge)));
+        assert_eq!(
+            post_err[0].1, 1,
+            "successful rank must preserve its cached Buffers<f32> on post-exchange RemoteFailure"
+        );
+        assert!(matches!(post_err[1].0, Some(ParallelError::TooLarge)));
+        assert_eq!(
+            post_err[1].1, 0,
+            "locally failing rank must discard its Buffers<f32> on post-exchange error"
+        );
+        assert_eq!(post_err[0].2, vec![3.0, 2.0]);
+        assert_eq!(post_err[1].2, vec![3.0, 2.0]);
+    }
+
+    #[derive(Clone)]
+    struct HookComm {
+        inner: ThreadComm,
+        on_exchange: Rc<dyn Fn(usize)>,
+    }
+
+    impl CommDyn for HookComm {
+        fn rank(&self) -> usize {
+            self.inner.rank()
+        }
+        fn size(&self) -> usize {
+            self.inner.size()
+        }
+        fn barrier(&self) {
+            self.inner.barrier();
+        }
+        fn all_reduce_bytes(&self, buf: &mut [u8], dtype: DType, op: CommReduceOp) {
+            self.inner.all_reduce_bytes(buf, dtype, op);
+        }
+        fn exscan_bytes(&self, buf: &mut [u8], dtype: DType, op: CommReduceOp) {
+            self.inner.exscan_bytes(buf, dtype, op);
+        }
+        fn all_to_all_v_bytes(
+            &self,
+            send: &[u8],
+            send_counts: &[usize],
+            recv: &mut [u8],
+            recv_counts: &[usize],
+            dtype: DType,
+        ) -> tetraloma_comm::Result<()> {
+            self.inner
+                .all_to_all_v_bytes(send, send_counts, recv, recv_counts, dtype)
+        }
+        fn neighbour_all_to_all_v_bytes(
+            &self,
+            nb: &Neighbourhood,
+            send: &[u8],
+            send_counts: &[usize],
+            recv: &mut [u8],
+            recv_counts: &[usize],
+            dtype: DType,
+        ) -> tetraloma_comm::Result<()> {
+            self.inner.neighbour_all_to_all_v_bytes(
+                nb,
+                send,
+                send_counts,
+                recv,
+                recv_counts,
+                dtype,
+            )?;
+            (self.on_exchange)(self.inner.rank());
+            Ok(())
+        }
+        fn duplicate(&self) -> Rc<dyn CommDyn> {
+            Rc::new(self.clone())
+        }
+    }
+
+    #[test]
+    fn reverse_agreed_syncs_owned_buffer_before_exchange_and_discards_failed_cache() {
+        fn run<F: ScatterNumeric + Real>() {
+            let results = ThreadComm::run(2, |inner| {
+                let client = test_client();
+                let exchanges = Rc::new(Cell::new(0usize));
+                let ex_hook = exchanges.clone();
+                let comm = HookComm {
+                    inner,
+                    on_exchange: Rc::new(move |_| ex_hook.set(ex_hook.get() + 1)),
+                };
+                let other = 1 - comm.rank();
+                let map = IndexMap::with_ghosts(&comm, 1, vec![other as i64], vec![other as i32])
+                    .unwrap();
+                let sc = map.scatterer(&client, 1).unwrap();
+                if comm.rank() == 1 {
+                    let mut b = sc.take_buffers::<F>(&client).unwrap();
+                    taint_buffer(&mut b.owned);
+                    sc.put_buffers(b);
+                }
+                let mut x =
+                    DeviceBuffer::<F>::from_host(&client, &[F::narrow(1.0), F::narrow(2.0)])
+                        .unwrap();
+                let err = sc.reverse_agreed(&comm, &mut x, ReverseOp::Add).err();
+                let exchanges_after_err = exchanges.get();
+                let cached_after_err = sc.buffers.borrow().len();
+
+                // Retry after failure must succeed: rank 1 allocates fresh buffers rather than
+                // reusing the discarded failed `Buffers<F>`, while rank 0 reuses its healthy cache.
+                let mut ok_x =
+                    DeviceBuffer::<F>::from_host(&client, &[F::narrow(1.0), F::narrow(2.0)])
+                        .unwrap();
+                sc.reverse_agreed(&comm, &mut ok_x, ReverseOp::Add).unwrap();
+                let retry_vals = ok_x.to_host().unwrap();
+                let _ = sync(&client);
+                (err, exchanges_after_err, cached_after_err, retry_vals)
+            });
+            assert!(matches!(
+                results[0].0,
+                Some(ParallelError::RemoteFailure { rank: 1 })
+            ));
+            assert!(matches!(results[1].0, Some(ParallelError::Server(_))));
+            assert_eq!(
+                (results[0].1, results[1].1),
+                (0, 0),
+                "deferred b.owned failure must agree before neighbour_all_to_all_v_bytes"
+            );
+            assert_eq!(
+                results[0].2, 1,
+                "healthy peer must retain its cached Buffers<F> on RemoteFailure"
+            );
+            assert_eq!(
+                results[1].2, 0,
+                "locally failing rank must discard failed Buffers<F> from cache"
+            );
+            let want = vec![F::narrow(3.0), F::narrow(2.0)];
+            assert_eq!(results[0].3, want);
+            assert_eq!(results[1].3, want);
+        }
+
+        let client = test_client();
+        run::<f32>();
+        if supports::<f64>(&client) {
+            run::<f64>();
+        }
+    }
+
+    #[test]
+    fn reverse_agreed_cpu_pack_own_failure_is_not_cleared_by_received_unpack() {
+        // Exercises both CPU `pack_own` failure modes:
+        // - `taint_rev_own = false`: taints `x` during exchange (`pack` -> `b.own` -> `b.all`).
+        // - `taint_rev_own = true`: taints `sc.rev_own` during exchange so `pack` leaves `b.own`
+        //   clean and `unpack(own, rev_own, all)` fails on `b.all` (in release builds, exclusively
+        //   through `b.all`'s deferred error flag before write-only received `unpack`).
+        fn run<F: ScatterNumeric + Real + 'static>(taint_rev_own: bool) {
+            let results = ThreadComm::run(2, |inner| {
+                let client = cpu_client();
+                let target_x: Rc<RefCell<Option<DeviceBuffer<F>>>> = Rc::new(RefCell::new(None));
+                let target_idx: Rc<RefCell<Option<DeviceBuffer<u32>>>> =
+                    Rc::new(RefCell::new(None));
+                let tx = target_x.clone();
+                let ti = target_idx.clone();
+                let comm = HookComm {
+                    inner,
+                    on_exchange: Rc::new(move |rank| {
+                        if rank == 1 {
+                            if let Some(buf) = tx.borrow_mut().as_mut() {
+                                taint_buffer(buf);
+                            }
+                            if let Some(buf) = ti.borrow_mut().as_mut() {
+                                taint_buffer(buf);
+                            }
+                        }
+                    }),
+                };
+                let other = 1 - comm.rank();
+                let map = IndexMap::with_ghosts(&comm, 1, vec![other as i64], vec![other as i32])
+                    .unwrap();
+                let mut sc = map.scatterer(&client, 1).unwrap();
+                let saved_rev_own = sc.rev_own.to_host().unwrap();
+                let mut x =
+                    DeviceBuffer::<F>::from_host(&client, &[F::narrow(1.0), F::narrow(2.0)])
+                        .unwrap();
+                if comm.rank() == 1 {
+                    if taint_rev_own {
+                        *target_idx.borrow_mut() = Some(sc.rev_own.share());
+                    } else {
+                        *target_x.borrow_mut() = Some(x.share());
+                    }
+                }
+                let err = sc.reverse_agreed(&comm, &mut x, ReverseOp::Add).err();
+                let cached_after_err = sc.buffers.borrow().len();
+
+                *target_x.borrow_mut() = None;
+                *target_idx.borrow_mut() = None;
+                if taint_rev_own {
+                    sc.rev_own.write_host(&saved_rev_own).unwrap();
+                }
+                let mut ok_x =
+                    DeviceBuffer::<F>::from_host(&client, &[F::narrow(1.0), F::narrow(2.0)])
+                        .unwrap();
+                let retry_res = sc
+                    .reverse_agreed(&comm, &mut ok_x, ReverseOp::Add)
+                    .and_then(|()| ok_x.to_host().map_err(ParallelError::from));
+                let _ = sync(&client);
+                (err, cached_after_err, retry_res)
+            });
+            assert!(matches!(
+                results[0].0,
+                Some(ParallelError::RemoteFailure { rank: 1 })
+            ));
+            assert!(matches!(results[1].0, Some(ParallelError::Server(_))));
+            assert_eq!(
+                results[0].1, 1,
+                "healthy peer must retain its cached Buffers<F> on RemoteFailure"
+            );
+            assert_eq!(
+                results[1].1, 0,
+                "rank failing in CPU pack_own must discard poisoned Buffers<F>"
+            );
+            let want = vec![F::narrow(3.0), F::narrow(2.0)];
+            assert_eq!(results[0].2.as_ref().unwrap(), &want);
+            assert_eq!(results[1].2.as_ref().unwrap(), &want);
+        }
+
+        for taint_rev_own in [false, true] {
+            run::<f32>(taint_rev_own);
+            run::<f64>(taint_rev_own);
+        }
+    }
+
+    #[test]
+    fn forward_discards_failed_buffers_and_recovers_on_retry() {
+        // `forward` moves `u32` words, so both `f32` (1 word) and `f64` (2 words) work on every
+        // device, including devices without native `f64` arithmetic.
+        fn run<F: CubeElement + Real>() {
+            let results = ThreadComm::run(2, |comm| {
+                let client = test_client();
+                let other = 1 - comm.rank();
+                let map = IndexMap::with_ghosts(&comm, 1, vec![other as i64], vec![other as i32])
+                    .unwrap();
+                let sc = map.scatterer(&client, 1).unwrap();
+                let mut x =
+                    DeviceBuffer::<F>::from_host(&client, &[F::narrow(1.0), F::narrow(0.0)])
+                        .unwrap();
+                if comm.rank() == 1 {
+                    taint_buffer(&mut x);
+                }
+                // Wait at a barrier so rank 1 fails before exchange while rank 0 only calls forward
+                // on the clean retry (ordinary `forward` is non-agreed).
+                let err_r1 = if comm.rank() == 1 {
+                    let err = sc.forward(&mut x).err();
+                    let cached = sc.buffers.borrow().len();
+                    Some((err, cached))
+                } else {
+                    None
+                };
+                comm.barrier();
+                let v = F::narrow(comm.rank() as f64 + 1.0);
+                let mut ok_x = DeviceBuffer::<F>::from_host(&client, &[v, F::narrow(0.0)]).unwrap();
+                sc.forward(&mut ok_x).unwrap();
+                let retry_vals = ok_x.to_host().unwrap();
+                let _ = sync(&client);
+                (err_r1, retry_vals)
+            });
+            let (err, cached) = results[1].0.as_ref().unwrap();
+            assert!(matches!(err, Some(ParallelError::Server(_))));
+            assert_eq!(
+                *cached, 0,
+                "failed forward must discard poisoned Buffers<F>"
+            );
+            assert_eq!(results[0].1, vec![F::narrow(1.0), F::narrow(2.0)]);
+            assert_eq!(results[1].1, vec![F::narrow(2.0), F::narrow(1.0)]);
+        }
+
+        run::<f32>();
+        run::<f64>();
     }
 }
