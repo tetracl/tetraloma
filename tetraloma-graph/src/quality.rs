@@ -361,14 +361,14 @@ pub(crate) mod tests {
 
     use proptest::prelude::*;
     use tetraloma_device::testing::{
-        record_plans, with_cpu_block_bytes, with_properties, with_vector_size,
+        foreign_client, record_plans, with_cpu_block_bytes, with_properties, with_vector_size,
     };
     use tetraloma_device::{
         DeviceBuffer, KernelKind, ServerError, VectorSizeOverride, device_properties,
     };
     use tetraloma_parallel::{CommDyn, IndexMap};
     use tetraloma_partition::Graph;
-    use tetraloma_testing_base::{ThreadComm, foreign_client, test_client};
+    use tetraloma_testing_base::{ThreadComm, test_client};
 
     use super::{
         MAX_PARTS, all_reduce_sum_u64, chunk_bins, compute_edge_cut, compute_part_weights,
@@ -744,14 +744,17 @@ pub(crate) mod tests {
         let want_split = host_quality(&g, &split_h, 2);
         assert_eq!(want_split.part_weights.iter().sum::<u64>(), i32::MAX as u64);
 
-        // End-to-end `DeviceGraph::quality` with real device limits.
+        // End-to-end `DeviceGraph::quality` with real device limits (default and Scalar override).
         assert_eq!(dg.quality(&all_zero, 2).unwrap(), want_all_zero);
         assert_eq!(dg.quality(&split, 2).unwrap(), want_split);
+        with_vector_size(VectorSizeOverride::Scalar, || {
+            assert_eq!(dg.quality(&all_zero, 2).unwrap(), want_all_zero);
+            assert_eq!(dg.quality(&split, 2).unwrap(), want_split);
+        });
 
-        // Multi-cube stress across cube_dim caps 1 and 6: `cap == 6` runs full `dg.quality`
-        // (multiple cubes on both CPU and GPU while `reduce` still shrinks each level), while
-        // `cap == 1` exercises `compute_part_weights` directly (as in `edge_cut_carry_*`, since
-        // `reduce` rejects 1-unit cubes on GPUs).
+        // Multi-cube stress across injected cube_dim caps 1 and 6: exercises `compute_part_weights`
+        // directly (matching `edge_cut_carry_reduction_above_u32_max`, since `reduce` rejects small
+        // injected caps when a padded 16-element level cannot shrink on GPUs under Scalar/2-wide).
         let base = device_properties(&client);
         for cap in [1_u32, 6_u32] {
             if cap <= base.hardware.max_units_per_cube {
@@ -761,19 +764,10 @@ pub(crate) mod tests {
                 let ((pw0, pw1), plans) = record_plans(|| {
                     with_properties(props, || {
                         with_cpu_block_bytes(4096, || {
-                            if cap == 1 {
-                                (
-                                    compute_part_weights(&client, &all_zero, dg.vwgt(), n, 2)
-                                        .unwrap(),
-                                    compute_part_weights(&client, &split, dg.vwgt(), n, 2).unwrap(),
-                                )
-                            } else {
-                                let q0 = dg.quality(&all_zero, 2).unwrap();
-                                let q1 = dg.quality(&split, 2).unwrap();
-                                assert_eq!(q0.edge_cut, 0);
-                                assert_eq!(q1.edge_cut, 0);
-                                (q0.part_weights, q1.part_weights)
-                            }
+                            (
+                                compute_part_weights(&client, &all_zero, dg.vwgt(), n, 2).unwrap(),
+                                compute_part_weights(&client, &split, dg.vwgt(), n, 2).unwrap(),
+                            )
                         })
                     })
                 });
@@ -796,7 +790,7 @@ pub(crate) mod tests {
     #[test]
     fn quality_rejects_foreign_device_parts_and_agrees() {
         let client = test_client();
-        let other = foreign_client(&client);
+        let other = foreign_client();
 
         let g = undirected(3, &[(0, 1, 2)], Some(vec![1, 2, 3]), true);
         let dg = DeviceGraph::from_graph(&client, &g).unwrap();

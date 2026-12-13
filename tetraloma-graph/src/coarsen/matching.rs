@@ -14,13 +14,54 @@ use crate::{DeviceGraph, GraphError, Result};
 pub(crate) const MAX_MATCHING_ROUNDS: u32 = 8;
 
 /// Result of single-device heavy-edge matching.
+///
+/// Fields are private so `matched` stays exact for `partner` by construction until consumed by
+/// [`crate::coarsen::two_hop::two_hop_match`].
 pub(crate) struct HeavyEdgeMatching {
     /// Local partner index for each vertex, or [`UNMATCHED`] (`u32::MAX`).
-    pub(crate) partner: DeviceBuffer<u32>,
+    partner: DeviceBuffer<u32>,
     /// Number of owned vertices matched across the executed rounds.
-    pub(crate) matched: usize,
+    matched: usize,
     /// Number of heavy-edge rounds executed (`0..=MAX_MATCHING_ROUNDS`).
-    pub(crate) rounds: u32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    rounds: u32,
+}
+
+impl HeavyEdgeMatching {
+    /// Consumes the matching into its `(partner, unmatched)` pair, where `unmatched` is guaranteed
+    /// equal to the number of [`UNMATCHED`] entries in `partner`.
+    pub(super) fn into_partner_and_unmatched(self) -> (DeviceBuffer<u32>, usize) {
+        let unmatched = self.partner.len() - self.matched;
+        (self.partner, unmatched)
+    }
+
+    /// Test-only constructor deriving `matched` directly from `initial` so `partner` and `matched`
+    /// remain consistent by construction.
+    #[cfg(test)]
+    pub(super) fn from_host_for_test(
+        client: &tetraloma_device::Client,
+        initial: &[u32],
+    ) -> Result<Self> {
+        let matched = initial.iter().filter(|&&p| p != UNMATCHED).count();
+        let partner = DeviceBuffer::from_host(client, initial)?;
+        Ok(Self {
+            partner,
+            matched,
+            rounds: 0,
+        })
+    }
+
+    /// Number of owned vertices matched across the executed rounds.
+    #[cfg(test)]
+    pub(super) fn matched(&self) -> usize {
+        self.matched
+    }
+
+    /// Host copy of the matched partner buffer for test assertions.
+    #[cfg(test)]
+    pub(super) fn partner_to_host(&self) -> Result<Vec<u32>> {
+        Ok(self.partner.to_host()?)
+    }
 }
 
 #[inline]

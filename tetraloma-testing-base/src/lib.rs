@@ -115,27 +115,6 @@ pub fn cpu_client() -> Client {
     }
 }
 
-/// Returns a client for a compute server distinct from `client`'s server, for mixed-device tests.
-///
-/// When `client` is not the default CPU device, returns [`cpu_client`]; otherwise opens a second
-/// isolated CPU compute server (`DeviceId::new(0, 1)`).
-///
-/// # Example
-///
-/// ```
-/// let a = tetraloma_testing_base::test_client();
-/// let b = tetraloma_testing_base::foreign_client(&a);
-/// assert_ne!(a.service_id(), b.service_id());
-/// ```
-#[cfg(feature = "cpu")]
-pub fn foreign_client(client: &Client) -> Client {
-    let cpu = cpu_client();
-    if client.service_id() != cpu.service_id() {
-        return cpu;
-    }
-    Client::load::<cubecl::cpu::compute::server::CpuServer>(cubecl::device::DeviceId::new(0, 1))
-}
-
 /// Relative tolerance of f32 results (docs/design.md, "Testing and validation").
 pub const TOL_F32: f64 = 1e-5;
 
@@ -427,18 +406,6 @@ mod tests {
     #[cfg(feature = "cpu")]
     fn the_cpu_device_opens() {
         assert!(TestBackend::Cpu.device().is_ok());
-    }
-
-    #[test]
-    #[cfg(feature = "cpu")]
-    fn foreign_client_returns_distinct_server() {
-        let a = test_client();
-        let b = foreign_client(&a);
-        assert_ne!(a.service_id(), b.service_id());
-        assert!(!std::sync::Arc::ptr_eq(
-            &a.properties_shared(),
-            &b.properties_shared()
-        ));
     }
 
     #[test]

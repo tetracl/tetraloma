@@ -65,10 +65,9 @@ pub(crate) fn coarsen_level(
     validate_nparts(nparts)?;
     validate_single_device(g)?;
     let w_cap = pair_weight_cap(g.total_weight(), nparts);
-    let mut matched = matching::heavy_edge_match(g, w_cap, seed, level)?;
-    let unmatched = g.index_map().num_owned() - matched.matched;
-    let _ = two_hop::two_hop_match(g, &mut matched.partner, unmatched, w_cap)?;
-    let contracted = contract::contract(g, &matched.partner)?;
+    let matched = matching::heavy_edge_match(g, w_cap, seed, level)?;
+    let (partner, _) = two_hop::two_hop_match(g, matched, w_cap)?;
+    let contracted = contract::contract(g, &partner)?;
     Ok(CoarseLevel {
         graph: contracted.graph,
         fine_to_coarse: contracted.fine_to_coarse,
@@ -105,10 +104,9 @@ fn coarsen_hierarchy_to_target(
             break;
         }
         let level_idx = levels.len() as u32;
-        let mut matched = matching::heavy_edge_match(cur, w_cap, seed, level_idx)?;
-        let unmatched = n_fine - matched.matched;
-        let _ = two_hop::two_hop_match(cur, &mut matched.partner, unmatched, w_cap)?;
-        let leaders = contract::number_leaders(cur.client(), &matched.partner)?;
+        let matched = matching::heavy_edge_match(cur, w_cap, seed, level_idx)?;
+        let (partner, _) = two_hop::two_hop_match(cur, matched, w_cap)?;
+        let leaders = contract::number_leaders(cur.client(), &partner)?;
         let n_coarse = leaders.n_coarse();
 
         // Discard stalled candidate levels without contracting edges (section 34, ADR-0090).
@@ -446,13 +444,16 @@ pub(crate) mod tests {
                 total_w,
                 num_edges,
             );
-            let mut partner = DeviceBuffer::from_host(&client, &vec![UNMATCHED; owned]).unwrap();
+            let partner = DeviceBuffer::from_host(&client, &vec![UNMATCHED; owned]).unwrap();
+            let matching_for_th =
+                matching::HeavyEdgeMatching::from_host_for_test(&client, &vec![UNMATCHED; owned])
+                    .unwrap();
             (
                 to_host_graph(&dg).err(),
                 coarsen_hierarchy(&dg, 2, 0).err(),
                 coarsen_level(&dg, 2, 0, 0).err(),
                 matching::heavy_edge_match(&dg, 10, 0, 0).err(),
-                two_hop::two_hop_match(&dg, &mut partner, owned, 10).err(),
+                two_hop::two_hop_match(&dg, matching_for_th, 10).err(),
                 contract::contract(&dg, &partner).err(),
             )
         });

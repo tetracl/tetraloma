@@ -17,11 +17,14 @@ workspace = true
 gpu-aware-cuda = []
 # Test support, not part of the stable API: the scoped overrides of `tetraloma_device::testing`.
 # tetraloma-testing-base and tetraloma-testing turn it on for every workspace test (docs/design.md, "Cargo features").
-testing = []
+testing = ["dep:cubecl-runtime", "dep:cubecl-common", "dep:cubecl-environment"]
 
 [dependencies]
 bytemuck.workspace = true
 cubecl.workspace = true
+cubecl-common = { version = "=0.11.0", optional = true }
+cubecl-environment = { version = "=0.11.0", optional = true }
+cubecl-runtime = { workspace = true, optional = true }
 num-complex = { workspace = true, features = ["bytemuck"] }
 tetraloma-comm = { path = "../tetraloma-comm" }
 toml.workspace = true

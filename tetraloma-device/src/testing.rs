@@ -406,3 +406,237 @@ pub fn record_plans<R>(f: impl FnOnce() -> R) -> (R, Vec<(KernelKind, LaunchPlan
     drop(restore);
     (result, plans)
 }
+
+#[cfg(feature = "testing")]
+mod foreign_server {
+    use std::sync::Arc;
+
+    use cubecl::bytes::Bytes;
+    use cubecl::dry_run::LaunchMode;
+    use cubecl::future::DynFut;
+    use cubecl::ir::features::Features;
+    use cubecl::ir::{
+        DeviceIdentity, DeviceProperties, HardwareProperties, MemoryDeviceProperties,
+        TargetProperties, VectorSize,
+    };
+    use cubecl::logging::ServerLogger;
+    use cubecl::prelude::*;
+    use cubecl::profile::{ProfileDuration, TimingMethod};
+    use cubecl::server::{
+        BufferBinding, CopyDescriptor, Handle, IoError, KernelArguments, MemoryLayout,
+        MemoryLayoutDescriptor, MemoryLayoutPolicy, ProfileError, ProfilingToken, Server,
+        ServerCommunication, ServerError, ServerStorage, ServerUtilities,
+    };
+    use cubecl::{CubeKernel, MemoryAllocationMode, StreamMemoryReport};
+    use cubecl_common::device::{DeviceId, DeviceService, ServerUtilitiesHandle, ServiceId};
+    use cubecl_environment::stream::StreamId;
+    use cubecl_runtime::memory_management::ManagedMemoryHandle;
+    use cubecl_runtime::storage::{ComputeStorage, ManagedResource, StorageHandle, StorageId};
+
+    struct ForeignStorage;
+
+    impl ComputeStorage for ForeignStorage {
+        type Resource = ();
+        fn alignment(&self) -> usize {
+            64
+        }
+        fn get(&mut self, _: &StorageHandle) -> Result<(), IoError> {
+            unimplemented!("ForeignTestServer does not map storage")
+        }
+        fn alloc(&mut self, _: u64) -> Result<StorageHandle, IoError> {
+            unimplemented!("ForeignTestServer does not allocate storage")
+        }
+        fn dealloc(&mut self, _: StorageId) {}
+        fn flush(&mut self) {}
+        fn bytes_allocated(&self) -> u64 {
+            0
+        }
+    }
+
+    struct ForeignLayoutPolicy;
+
+    impl MemoryLayoutPolicy for ForeignLayoutPolicy {
+        fn apply(
+            &self,
+            service: ServiceId,
+            stream_id: StreamId,
+            descriptors: &[MemoryLayoutDescriptor],
+        ) -> (Handle, Vec<MemoryLayout>) {
+            let total: u64 = descriptors
+                .iter()
+                .map(|d| (d.shape.num_elements() * d.elem_size) as u64)
+                .sum();
+            let base = Handle::new(service, stream_id, total);
+            let mut offset = 0_u64;
+            let mut layouts = Vec::with_capacity(descriptors.len());
+            for d in descriptors {
+                let bytes = (d.shape.num_elements() * d.elem_size) as u64;
+                let end = offset + bytes;
+                let h = base.clone().offset_start(offset).offset_end(total - end);
+                offset = end;
+                let mut strides = vec![1_usize; d.shape.len()];
+                for i in (1..d.shape.len()).rev() {
+                    strides[i - 1] = strides[i] * d.shape[i];
+                }
+                layouts.push(MemoryLayout::new(h, strides));
+            }
+            (base, layouts)
+        }
+    }
+
+    #[derive(Debug)]
+    struct ForeignTestServer {
+        utilities: Arc<ServerUtilities>,
+    }
+
+    impl DeviceService for ForeignTestServer {
+        fn init(device_id: DeviceId) -> Self {
+            let mem = MemoryDeviceProperties::new(1 << 30, 64).with_max_memory(1 << 30);
+            let hw = HardwareProperties {
+                load_width: 32,
+                plane_size_min: 1,
+                plane_size_max: 1,
+                max_bindings: 64,
+                max_shared_memory_size: 16 * 1024,
+                max_cube_count: (65535, 65535, 65535),
+                num_cpu_cores: Some(1),
+                last_level_cache_size: None,
+                max_units_per_cube: 64,
+                max_cube_dim: (64, 64, 64),
+                num_streaming_multiprocessors: None,
+                num_tensor_cores: None,
+                min_tensor_cores_dim: None,
+                max_vector_size: VectorSize::MAX,
+                vector_register_count: Some(16),
+                cube_mma_reserved_shared_memory: 0,
+            };
+            let props = DeviceProperties::new(
+                Features::default(),
+                mem,
+                hw,
+                TimingMethod::Device,
+                DeviceIdentity {
+                    name: "foreign-test".to_owned(),
+                    fingerprint: "foreign-test".to_owned(),
+                    physical: None,
+                },
+            );
+            let (utilities, _captures) = ServerUtilities::init(
+                ServiceId::of::<Self>(device_id),
+                "foreign-test",
+                props,
+                TargetProperties {
+                    mma: Default::default(),
+                },
+                Arc::new(ServerLogger::default()),
+                ForeignLayoutPolicy,
+            );
+            Self {
+                utilities: Arc::new(utilities),
+            }
+        }
+
+        fn utilities(&self) -> ServerUtilitiesHandle {
+            Arc::clone(&self.utilities) as ServerUtilitiesHandle
+        }
+    }
+
+    impl ServerCommunication for ForeignTestServer {}
+
+    impl Server for ForeignTestServer {
+        fn initialize_memory(
+            &mut self,
+            _: ManagedMemoryHandle,
+            _: u64,
+            _: StreamId,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn logger(&self) -> Arc<ServerLogger> {
+            Arc::clone(&self.utilities.logger)
+        }
+        fn utilities(&self) -> Arc<ServerUtilities> {
+            Arc::clone(&self.utilities)
+        }
+        fn read(
+            &mut self,
+            _: Vec<CopyDescriptor>,
+            _: StreamId,
+        ) -> DynFut<Result<Vec<Bytes>, ServerError>> {
+            unimplemented!("ForeignTestServer does not read memory")
+        }
+        fn write(&mut self, _: Vec<(CopyDescriptor, Bytes)>, _: StreamId) {}
+        fn sync(&mut self, _: Vec<BufferBinding>, _: StreamId) -> DynFut<Result<(), ServerError>> {
+            Box::pin(core::future::ready(Ok(())))
+        }
+        fn check(&mut self, _: Vec<BufferBinding>, _: StreamId) -> Result<(), ServerError> {
+            Ok(())
+        }
+        unsafe fn launch(
+            &mut self,
+            _: Box<dyn CubeKernel>,
+            _: CubeCount,
+            _: KernelArguments,
+            _: StreamId,
+            _: LaunchMode,
+        ) {
+            unimplemented!("ForeignTestServer does not execute kernels")
+        }
+        fn flush(&mut self, _: StreamId) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn memory_report(&mut self, _: StreamId) -> Option<StreamMemoryReport> {
+            None
+        }
+        fn memory_cleanup(&mut self, _: StreamId) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn start_profile(&mut self, _: StreamId) -> Result<ProfilingToken, ServerError> {
+            unimplemented!("ForeignTestServer does not profile")
+        }
+        fn end_profile(
+            &mut self,
+            _: StreamId,
+            _: ProfilingToken,
+        ) -> Result<ProfileDuration, ProfileError> {
+            unimplemented!("ForeignTestServer does not profile")
+        }
+        fn allocation_mode(&mut self, _: MemoryAllocationMode, _: StreamId) {}
+    }
+
+    impl ServerStorage for ForeignTestServer {
+        type Storage = ForeignStorage;
+        fn get_resource(
+            &mut self,
+            _: BufferBinding,
+            _: StreamId,
+        ) -> Result<ManagedResource<()>, ServerError> {
+            unimplemented!("ForeignTestServer has no storage resource")
+        }
+    }
+
+    pub(super) fn client() -> Client {
+        Client::load::<ForeignTestServer>(DeviceId::new(0x7e7a, 0))
+    }
+}
+
+/// Returns a client for an isolated dummy compute server whose service id and device properties
+/// are distinct from every real runtime, for mixed-device error tests.
+///
+/// Supports buffer creation (`DeviceBuffer::from_host` / `uninit`) so callers can pass foreign
+/// handles to another client and verify `ServerError::ForeignHandle` rejection without launching
+/// kernels or depending on a runtime feature.
+///
+/// # Example
+///
+/// ```
+/// use tetraloma_device::testing::foreign_client;
+///
+/// let real = tetraloma_testing_base::test_client();
+/// let other = foreign_client();
+/// assert_ne!(real.service_id(), other.service_id());
+/// ```
+#[cfg(feature = "testing")]
+pub fn foreign_client() -> Client {
+    foreign_server::client()
+}
