@@ -27,7 +27,8 @@ pub use tetraloma_comm_testing::{
 
 use cubecl::Device;
 use cubecl::device::{DeviceUnavailable, MetalDevice, WgpuDeviceKind};
-use cubecl::prelude::{Client, CubeElement};
+use cubecl::prelude::*;
+use tetraloma_device::DeviceBuffer;
 
 /// The environment variable that names the test device.
 pub const TEST_DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
@@ -145,6 +146,67 @@ pub fn bitwise_device() -> bool {
 /// ```
 pub fn supports<T: CubeElement>(client: &Client) -> bool {
     client.properties().supports_type(T::cube_type())
+}
+
+#[cube(launch_unchecked)]
+fn propagate_taint_kernel(src: &[u32], dst: &mut [u32]) {
+    if ABSOLUTE_POS == 0 {
+        dst[0] = src[0];
+    }
+}
+
+/// Attaches a deferred CubeCL buffer failure (`IoError::BufferTooBig`) to `buf` without panicking
+/// or poisoning the device, for tests of buffer-attached error propagation.
+///
+/// The helper reserves an intentionally oversized handle (`max_page_size + 64` bytes, which
+/// CubeCL's arena rejects immediately without allocating memory) and launches a 1-word copy from
+/// it into `buf`; CubeCL's `ExecuteScope` skips execution and propagates the deferred failure onto
+/// `buf`.
+///
+/// # Panics
+///
+/// If `size_of::<T>()` is smaller than 4 bytes or if CubeCL does not record the failure on `buf`.
+///
+/// # Example
+///
+/// ```
+/// use tetraloma_device::DeviceBuffer;
+///
+/// let client = tetraloma_testing_base::test_client();
+/// let mut buf = DeviceBuffer::<f32>::zeros(&client, 4).unwrap();
+/// tetraloma_testing_base::taint_buffer(&mut buf);
+/// assert!(buf.to_host().is_err());
+/// ```
+pub fn taint_buffer<T: CubeElement>(buf: &mut DeviceBuffer<T>) {
+    assert!(
+        size_of::<T>() >= size_of::<u32>(),
+        "taint_buffer requires elements of at least 4 bytes"
+    );
+    let client = buf.client();
+    let max_page =
+        usize::try_from(client.properties().memory.max_page_size).unwrap_or(usize::MAX - 64);
+    let bad_bytes = max_page.saturating_add(64);
+    let bad = client.empty(bad_bytes);
+    assert!(
+        client.check([&bad]).is_err(),
+        "expected oversized Client::empty({bad_bytes}) to carry a deferred failure"
+    );
+    // SAFETY: `bad` carries an unallocated `IoError::BufferTooBig` failure so CubeCL's
+    // `ExecuteScope::launching` skips the kernel without touching memory and propagates the error
+    // onto `buf`; `buf` also holds at least `VECTOR_PAD` elements (>= 16 `u32` words).
+    unsafe {
+        propagate_taint_kernel::launch_unchecked(
+            client,
+            CubeCount::Static(1, 1, 1),
+            CubeDim::new_1d(1),
+            BufferArg::from_raw_parts(bad, 1),
+            BufferArg::from_raw_parts(buf.handle().clone(), 1),
+        );
+    }
+    assert!(
+        client.check([buf.handle()]).is_err(),
+        "expected propagate_taint_kernel to attach deferred failure to target buffer"
+    );
 }
 
 /// A backend `TETRALOMA_TEST_DEVICE` can name.
@@ -313,5 +375,15 @@ mod tests {
     #[cfg(feature = "cpu")]
     fn the_cpu_device_opens() {
         assert!(TestBackend::Cpu.device().is_ok());
+    }
+
+    #[test]
+    fn taint_buffer_marks_target_without_poisoning_device() {
+        let client = test_client();
+        let mut bad = DeviceBuffer::<f32>::zeros(&client, 4).unwrap();
+        taint_buffer(&mut bad);
+        assert!(bad.to_host().is_err());
+        let good = DeviceBuffer::from_host(&client, &[1.0f32, 2.0, 3.0, 4.0]).unwrap();
+        assert_eq!(good.to_host().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
     }
 }

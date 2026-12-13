@@ -1511,7 +1511,16 @@ pub(crate) fn integrate_block<F: Real>(
         dummy_flags.as_ref().unwrap()
     };
 
+    let mut prev_e_chunk: Option<usize> = None;
     for r in ranges {
+        if let Some(prev) = prev_e_chunk
+            && prev == r.chunks[0]
+        {
+            // Check deferred errors on this E-vector chunk before a second write-only subrange
+            // launch on the same handle can clear an earlier subrange's failure flag.
+            sync_buffer(&e_chunks[prev].data)?;
+        }
+        prev_e_chunk = Some(r.chunks[0]);
         let e_ch = &mut e_chunks[r.chunks[0]];
         let val_ch = &values_chunks[r.chunks[1]];
         let e_stride_cells = e_ch
@@ -2022,7 +2031,7 @@ mod tests {
     use tetraloma_parallel::{CommDyn, CommExt};
     use tetraloma_testing::{
         TOL_F32, TOL_F64, ThreadComm, bitwise_device, circle, cube_box, interval_box,
-        mixed_surface, reference, sphere, square_box, supports, test_client,
+        mixed_surface, reference, sphere, square_box, supports, taint_buffer, test_client,
         with_permuted_vertices,
     };
     use tetraloma_topology::GridError;
@@ -4721,6 +4730,167 @@ mod tests {
             .unwrap();
             check_tail(&e3[0], dim3, "G6 N1curl p=2 post-transform");
         }
+        let client = test_client();
+        run::<f32>(&client);
+        if supports::<f64>(&client) {
+            run::<f64>(&client);
+        }
+    }
+
+    #[test]
+    fn integrate_block_preserves_deferred_failure_across_multi_subrange_writes() {
+        fn run<F: Real>(client: &Client) {
+            let tile = 4usize;
+            let (num_owned, num_local) = (20usize, 20usize);
+            let mesh = build_mesh_with_entities::<F, D2, D2>(
+                square_box(Cell2::Triangle, 4, 1).first_cells(num_local),
+                client,
+            );
+            let p1 = ef(
+                Family::Lagrange,
+                1,
+                Variant::Nodal(NodeFamily::Equispaced),
+                None,
+            );
+            let sp = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[]).unwrap();
+            let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+            let ps = rule.get(Cell2::Triangle).unwrap();
+            let (nq, dim) = (ps.len(), sp.dofmap(0).element.dim());
+            let w_tab = ps
+                .tabulate_element_weighted(&sp.dofmap(0).element, 0)
+                .unwrap();
+            let detj = with_quad_tile(tile, || {
+                tetraloma_geometry::detj_block(&mesh, 0, ps).unwrap()
+            });
+            let layout = EvalLayout {
+                tdim: 2,
+                gdim: 2,
+                tile,
+                parts: 1,
+                mode: EvalMode::IdentityValue,
+            };
+
+            let make_split_values = || {
+                let mut chunks = alloc_chunks::<F>(client, num_local, nq, tile, 16).unwrap();
+                assert_eq!(
+                    chunks.len(),
+                    2,
+                    "expected 2 values chunks [0..16, 16..20] mapping into 1 e_chunk"
+                );
+                for (ci, ch) in chunks.iter_mut().enumerate() {
+                    let host = det_vec::<F>(ch.data.len(), 0x3270 + ci as u64);
+                    ch.data.write_host(&host).unwrap();
+                }
+                chunks
+            };
+
+            // Reference: both subranges clean under `Strategy::Cooperative` (write-only `e_chunk`).
+            let clean_vals = make_split_values();
+            let mut clean_e = alloc_chunks::<F>(client, num_owned, dim, VECTOR_PAD, 32).unwrap();
+            assert_eq!(clean_e.len(), 1);
+            hook::with(
+                FunctionStrategyFamily::FunctionEval,
+                StrategyOverride::Fixed(Strategy::Cooperative),
+                || {
+                    integrate_block(
+                        client,
+                        CellType::Triangle,
+                        1,
+                        dim,
+                        layout,
+                        1,
+                        num_owned,
+                        num_local,
+                        nq,
+                        &clean_vals,
+                        &w_tab,
+                        None,
+                        Some(detj.chunks()),
+                        None,
+                        &mut clean_e,
+                    )
+                    .unwrap();
+                },
+            );
+            assert_eq!(clean_e[0].data.to_host().unwrap().len(), 32 * dim);
+
+            // Case 1: first subrange (`0..16`) carries a deferred failure, second (`16..20`) is
+            // clean. The second write-only launch must not clear the first subrange's failure.
+            let mut vals_first_bad = make_split_values();
+            taint_buffer(&mut vals_first_bad[0].data);
+            let mut e_first_bad =
+                alloc_chunks::<F>(client, num_owned, dim, VECTOR_PAD, 32).unwrap();
+            let res_first = hook::with(
+                FunctionStrategyFamily::FunctionEval,
+                StrategyOverride::Fixed(Strategy::Cooperative),
+                || {
+                    integrate_block(
+                        client,
+                        CellType::Triangle,
+                        1,
+                        dim,
+                        layout,
+                        1,
+                        num_owned,
+                        num_local,
+                        nq,
+                        &vals_first_bad,
+                        &w_tab,
+                        None,
+                        Some(detj.chunks()),
+                        None,
+                        &mut e_first_bad,
+                    )
+                },
+            );
+            assert!(
+                matches!(res_first, Err(GridError::Server(_))),
+                "first subrange deferred failure must surface before second subrange clears e_chunk: {res_first:?}"
+            );
+
+            // Case 2: first subrange (`0..16`) is clean, second (`16..20`) carries a deferred
+            // failure. `pad_evector_tail_kernel` (read+write, tail = 12) must preserve the failure.
+            let mut vals_second_bad = make_split_values();
+            taint_buffer(&mut vals_second_bad[1].data);
+            let mut e_second_bad =
+                alloc_chunks::<F>(client, num_owned, dim, VECTOR_PAD, 32).unwrap();
+            let res_second = hook::with(
+                FunctionStrategyFamily::FunctionEval,
+                StrategyOverride::Fixed(Strategy::Cooperative),
+                || {
+                    integrate_block(
+                        client,
+                        CellType::Triangle,
+                        1,
+                        dim,
+                        layout,
+                        1,
+                        num_owned,
+                        num_local,
+                        nq,
+                        &vals_second_bad,
+                        &w_tab,
+                        None,
+                        Some(detj.chunks()),
+                        None,
+                        &mut e_second_bad,
+                    )
+                },
+            );
+            assert!(
+                matches!(res_second, Err(GridError::Server(_)))
+                    || e_second_bad[0].data.to_host().is_err(),
+                "second subrange deferred failure must not be cleared by pad_evector_tail_kernel"
+            );
+
+            // Drain queued device work before returning (C17).
+            let mut done = client.sync();
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            while !done.as_mut().poll(&mut cx).is_ready() {
+                std::thread::yield_now();
+            }
+        }
+
         let client = test_client();
         run::<f32>(&client);
         if supports::<f64>(&client) {
