@@ -1,0 +1,67 @@
+# ADR-0094: Replace 10-job Vulkan CI matrix with a single minimum-acceptable Vulkan job
+
+Status: Accepted
+Date: 2026-12-13
+Decision issue: #328
+Raised by: Repeated 40-minute `ci/vulkan-other` lavapipe timeouts on `main` (run `49042443976`) and PR #326 (run `49055442322`)
+
+## Context
+
+Hosted CI runs software Vulkan (Mesa lavapipe via `wgpu`/SPIR-V) on 4-vCPU `ubuntu-24.04` runners. Under the current `.github/workflows/ci.yml`, Vulkan runs as a **10-job matrix** (`vulkan-1,4`, `vulkan-2`, `vulkan-3`, `vulkan-5,7,8`, `vulkan-6`, `vulkan-9`, `vulkan-10`, `vulkan-11`, `vulkan-12`, and `vulkan-other`), consuming ~150 runner-minutes per push.
+
+As M11–M15 and M20 added crates and tests, `vulkan-other` (`cargo test --release --workspace --exclude tetraloma --features tetraloma-testing/vulkan`) crossed its 40-minute timeout on both `main` (`49042443976`) and PRs (`49055442322`, 40m 15s; latest passing `main` run `49051739327` took 36m 02s). Breakdown of `49055442322`:
+
+- Release build: ~8m 30s.
+- Pure host-only crates and `tetraloma-bench` that never invoke Vulkan (already covered by `ci/cpu`): `tetraloma-element` (4m 17s), `tetraloma-refcell` (~3m, where the 40-minute cutoff hit), `tetraloma-bench` (1m 50s), plus `tetraloma-dims`, `tetraloma-comm`, `tetraloma-partition`, `ptscotch-sys`, `parmetis-sys`, `tetraloma-mpi-tests` (~9m+ total).
+- `tetraloma-function` full degree/strategy/parallel sweeps on software Vulkan: 16m 39s (5m 24s unit + 11m 15s integration).
+- `tetraloma-geometry` (3m 19s) and `tetraloma-device` property tests (2m 36s).
+- `tetraloma-foundation-tests` (6.5 s), `tetraloma-examples` (6.5 s), `tetraloma-graph` (7.5 s), `tetraloma-io` (1.7 s).
+
+Meanwhile, full numerical, high-degree, vector-size invariance, property-test and multi-rank `ThreadComm` coverage already runs on CPU (`ci/cpu`, `cpu-tetraloma-*`), Metal (local Mac), and CUDA (Locust). Software Vulkan in hosted CI exists specifically to catch **SPIR-V / `wgpu` shader compilation, binding-limit (`max_bindings <= 6`), atomic/precision capability, and basic numerical regressions** on every push.
+
+## Options
+
+1. **Keep the design and 10-job Vulkan matrix as written.** `vulkan-other` continues to flake/time out at 40 minutes on `main` and PRs, blocking merges and burning ~150 runner-minutes per push.
+2. **Keep the 10-job Vulkan matrix, dropping only host-only crates and `tetraloma-bench` from `vulkan-other`.** Recovers ~12–15 minutes in `vulkan-other` (~41m → ~25m), but still runs 10 separate Vulkan jobs (~135 runner-minutes per push) and will approach the limit again as M16/M17/M21–M22 add new kernels.
+3. **Replace the 10-job Vulkan matrix with a single minimum-acceptable Vulkan CI job (`scripts/ci-vulkan.sh`) (Recommended).**
+   - One hosted CI `vulkan` job (`timeout-minutes: 30`, no Python `.venv` install needed) runs `scripts/ci-vulkan.sh --release` under `TETRALOMA_TEST_DEVICE=vulkan` (Mesa lavapipe).
+   - Covers every GPU kernel family in ~2–3 minutes of test execution (~8–10 minutes total including build):
+     1. `tetraloma-foundation-tests` (`--test integration`): 10^6 device primitives + `Scatterer::{forward,reverse}`.
+     2. `tetraloma-device` (`--test integration determinism:: buffer_limits::`): all 12 primitive determinism checks + `max_page_size` + `UnsupportedPrecision`.
+     3. `tetraloma-graph` (`--test integration`): device coarsening (`matching`, `two_hop`, `contract`), quality, and launch plans.
+     4. `tetraloma-topology` (`--test integration`): entity creation, connectivity, and permutation info.
+     5. `tetraloma-geometry` (`--test integration factors:: equispaced::`): E-vectors, geometric factors (`X`, `J`, `K`, `det J`, facet normals, `measure`), and GLL→equispaced conversion.
+     6. `tetraloma-function` (`--test integration` representative dofmap/eval/eval_at/complex/facets tests + `--lib integrate::tests::integrate_basis_loops_vector_size_invariance`): dofmaps, folded signs, `FunctionGather`, `DofTransform`, `FunctionEval`, `FunctionEvalComplex`, `evaluate_at`, `evaluate_facets`, `integrate_basis`, `FunctionAccumulate`.
+     7. `tetraloma` (`--test integration`): `topology_counts::`, `unit_volume::`, `submesh::ball_boundary_normals_point_outward`, `pull_back::recovers_reference_points`, `orient::outward_recovers_flipped_sphere`.
+     8. `tetraloma-examples` (`--test examples`): all serial book examples including `custom_kernel` and VTK/Gmsh output.
+   - `scripts/ci-vulkan.sh` verifies via `-- --list --format terse` that every individual filter matches at least one test so renamed tests fail loudly instead of silently dropping Vulkan coverage.
+   - `scripts/check-ci-shards.sh` updates its matrix check from 2 shard matrices (`cpu-tetraloma`, `vulkan`) to 1 (`cpu-tetraloma`).
+   - Full GPU numerical, high-degree, vector-size invariance and multi-rank suites remain on Metal (local Mac) and CUDA (Locust), and full CPU suites remain in hosted CI (`cpu`, `cpu-tetraloma-*`, `mpi-*`).
+
+## Recommendation
+
+**Option 3** (presented to the maintainer as Option 2 in session). It eliminates the `vulkan-other` timeout permanently, cuts hosted CI Vulkan cost by >10× (10 jobs → 1 job), and still exercises every GPU kernel family on SPIR-V / Mesa lavapipe on every push with automated non-empty filter verification.
+
+## Changes if accepted
+
+Each design edit carries the marker `(ADR-0094)`.
+
+- **Design sections (`docs/design.md`):**
+  - **Section 16, `Testing and validation`:** `Hosted CI, Linux x86-64` row notes that software Vulkan runs the representative kernel-coverage suite `scripts/ci-vulkan.sh` on every push while full GPU matrices run on Metal and CUDA `(ADR-0094)`.
+  - **Section 18, `CI matrix`, row `vulkan`:** single job running `scripts/ci-vulkan.sh --release` under Mesa lavapipe covering every GPU kernel family (primitives, scatterer, topology, geometry, graph coarsening, function evaluation/integration, mesh/submesh/pull-back/orient, and serial examples) without host-only crates, proptests, multi-rank `ThreadComm`, or full degree sweeps `(ADR-0094)`.
+- **ADRs:**
+  - `docs/adr/README.md`: add ADR-0094 row.
+- **Process documents and scripts:**
+  - `scripts/ci-vulkan.sh`: single minimum-acceptable Vulkan CI runner with `--list` and per-filter non-empty checks.
+  - `scripts/check-ci-shards.sh`: expect 1 shard matrix in `.github/workflows/ci.yml` (`cpu-tetraloma`).
+  - `.github/workflows/ci.yml`: replace 10-job `vulkan` matrix with 1 `vulkan` job running `scripts/ci-vulkan.sh --release` (no Python `.venv` setup), and add `scripts/ci-vulkan.sh` to `shellcheck`.
+  - `docs/dev-environment.md`: update `Hosted CI` table, `Test commands`, and `Change history`.
+- **Interfaces and tests:** no library API, kernel, tolerance, or test-assertion changes.
+- **Plans and tasks affected:** none (future kernel milestones extend `scripts/ci-vulkan.sh` when adding new GPU kernel crates/families).
+- **New tasks:** none (implemented directly in this ADR pull request).
+
+## Decision
+
+> implement option 2, 2026-12-13, said to the agent in a session.
+
+Option 3 above (presented as Option 2 in session) applies as written.

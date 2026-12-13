@@ -2,8 +2,9 @@
 # usage: scripts/check-ci-shards.sh [cargo test option]...
 # Checks that the shards of scripts/ci-tetraloma-shard.sh still run every test of tetraloma once
 # (E3), without running the tests:
-#   1. each `shard:` matrix of .github/workflows/ci.yml (cpu-tetraloma, vulkan) holds shards 1-12,
-#      each once (entries like "11,12" hold two; `other` is not a shard);
+#   1. the `shard:` matrix of .github/workflows/ci.yml (cpu-tetraloma) holds shards 1-12,
+#      each once (entries like "11,12" hold two); Vulkan runs as a single representative job
+#      (`scripts/ci-vulkan.sh`, ADR-0094) rather than a shard matrix;
 #   2. every test of `cargo test -p tetraloma` (lib, compile, integration and doc tests) is
 #      selected by exactly one of shards 1-12, h5-h8 (p = 5-8, which hosted CI does not run) or
 #      the exclusion below, by the shard script's own selection (TETRALOMA_SHARD_LIST=1 lists
@@ -32,11 +33,11 @@ fail=0
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# 1. The CI matrices.
+# 1. The CI shard matrix (cpu-tetraloma; vulkan runs scripts/ci-vulkan.sh since ADR-0094).
 printf '%s\n' "${shards[@]}" | sort >"$tmp/want"
 grep -E '^ +shard: \[' .github/workflows/ci.yml >"$tmp/matrices" || true
-if [ "$(wc -l <"$tmp/matrices")" -ne 2 ]; then
-    echo "FAIL  expected 2 shard matrices in ci.yml (cpu-tetraloma, vulkan):"
+if [ "$(wc -l <"$tmp/matrices")" -ne 1 ]; then
+    echo "FAIL  expected 1 shard matrix in ci.yml (cpu-tetraloma):"
     cat "$tmp/matrices"
     fail=1
 fi
@@ -128,4 +129,4 @@ if [ "$fail" -ne 0 ]; then
     exit 1
 fi
 echo "PASS  $(wc -l <"$tmp/all" | tr -d ' ') tests of tetraloma, each in exactly one of shards" \
-    "${shards[*]}, ${uncovered[*]} or the exclusion; both CI matrices hold shards ${shards[*]}"
+    "${shards[*]}, ${uncovered[*]} or the exclusion; cpu-tetraloma CI matrix holds shards ${shards[*]}"
