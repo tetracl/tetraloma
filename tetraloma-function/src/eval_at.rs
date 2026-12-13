@@ -576,12 +576,6 @@ fn eval_at_block<F: Real>(
     fit_u32(a_pts_len)?;
     let a_pts = DeviceBuffer::<F>::uninit(client, a_pts_len)?;
 
-    let dummy_f = if !needs_mat || !needs_det {
-        Some(DeviceBuffer::<F>::uninit(client, 1)?)
-    } else {
-        None
-    };
-
     let cap = loops_capacity(superdeg);
     let live = ref_vs * (td + 1) + 3 * cap + 18 + td * gd + 4;
 
@@ -616,11 +610,14 @@ fn eval_at_block<F: Real>(
 
             let (mat_buf, mat_first_tile) = match mat_ch {
                 Some(ch) => (&ch.data, fit_u32((sub_first - ch.first_cell) / tile)?),
-                None => (dummy_f.as_ref().unwrap(), 0u32),
+                // Comptime-dead binding when `!needs_mat`: reuse read-only `a_pts` (non-empty and
+                // `tile`-aligned) instead of allocating a dummy buffer per block.
+                None => (&a_pts, 0u32),
             };
             let (det_buf, det_first_tile) = match det_ch {
                 Some(ch) => (&ch.data, fit_u32((sub_first - ch.first_cell) / tile)?),
-                None => (dummy_f.as_ref().unwrap(), 0u32),
+                // Comptime-dead binding when `!needs_det`: reuse read-only `a_pts`.
+                None => (&a_pts, 0u32),
             };
             let out_first_tile = fit_u32((sub_first - out_ch.first_cell) / tile)?;
 
@@ -642,9 +639,9 @@ fn eval_at_block<F: Real>(
             // `a_pts` holds `width * poly_dim * ref_vs * a_stride` vectors (`v < a_stride`);
             // `points` holds `num_points * td` scalars (`pi <= sub_last < num_points`); `mat_buf`
             // and `det_buf` (when read by `layout.mode`) hold tiled chunks covering
-            // `first_tile..first_tile + sub_padded / tile` (and dummy buffers hold at least
-            // `VECTOR_PAD >= n` scalars when unread); `out_ch.data` holds `out_ch.num_cells
-            // .next_multiple_of(tile) * out_comps` scalars covering
+            // `first_tile..first_tile + sub_padded / tile` (and reuse read-only `a_pts`, whose
+            // length is a positive multiple of `tile >= n`, when comptime-dead); `out_ch.data`
+            // holds `out_ch.num_cells.next_multiple_of(tile) * out_comps` scalars covering
             // `out_first_tile..out_first_tile + sub_padded / tile`. Inactive lanes clamp `v` to
             // `0` and guard only stores by `active`.
             unsafe {
