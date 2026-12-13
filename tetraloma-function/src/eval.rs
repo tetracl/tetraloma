@@ -35,8 +35,9 @@ pub(crate) enum EvalMode {
 
 impl EvalMode {
     pub(crate) fn from_map_op(map_type: MapType, op: Op, td: usize, gd: usize) -> Result<Self> {
-        // Validate `(map_type, op, td, gd)` through the canonical table in `fields.rs`.
-        let _ = crate::fields::op_value_size(map_type, op, td, gd)?;
+        if td == 0 || td > gd || gd > 3 {
+            return Err(GridError::SpaceMismatch("unsupported (TD, GD) dimensions"));
+        }
         match (map_type, op) {
             (MapType::Identity, Op::Value) => Ok(Self::IdentityValue),
             (MapType::L2Piola, Op::Value) => Ok(Self::L2PiolaValue),
