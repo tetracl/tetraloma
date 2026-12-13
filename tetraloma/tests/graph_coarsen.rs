@@ -88,7 +88,7 @@ struct LevelAudit {
     max_allowed_vwgt: u32,
     validate_err: Option<String>,
     has_duplicate_edges: bool,
-    cut_mismatches: Vec<(usize, u64, u64, u64)>,
+    cut_mismatches: Vec<(usize, u64, u64, Option<u64>)>,
 }
 
 struct GraphAudit {
@@ -305,12 +305,10 @@ fn build_audit_suite() -> AuditSuite {
                     coarse.graph.quality(&cp, k).unwrap(),
                     prev_graph.quality(&proj, k).unwrap(),
                 );
-                let host_cut = if validate_err.is_none() {
-                    host.graph.edge_cut(&cp_host).unwrap()
-                } else {
-                    cq.edge_cut
-                };
-                if cq.edge_cut != fq.edge_cut || cq.edge_cut != host_cut {
+                let host_cut = validate_err
+                    .is_none()
+                    .then(|| host.graph.edge_cut(&cp_host).unwrap());
+                if cq.edge_cut != fq.edge_cut || host_cut != Some(cq.edge_cut) {
                     cut_mismatches.push((trial, cq.edge_cut, fq.edge_cut, host_cut));
                 }
             }
@@ -380,6 +378,13 @@ fn coarsening_conserves_random_partition_edge_cuts() {
     for g in &audit_suite().graphs {
         assert!(!g.levels.is_empty(), "{}: no coarse levels", g.name);
         for l in &g.levels {
+            assert!(
+                l.validate_err.is_none(),
+                "{} L{}: coarse graph invalid, cannot verify host cut: {:?}",
+                g.name,
+                l.level,
+                l.validate_err
+            );
             assert!(
                 l.cut_mismatches.is_empty(),
                 "{} L{}: {:?}",
