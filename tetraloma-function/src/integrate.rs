@@ -6,14 +6,13 @@
 use cubecl::prelude::*;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, VectorPolicy, debug_assert_bindings,
-    device_properties, pad_len,
 };
 use tetraloma_dims::{CellType, Dim, TopoDim};
 use tetraloma_geometry::{
     ChunkRange, DeviceGrid, PointSet, QuadChunk, QuadRule, alloc_chunks, chunk_cells, coop,
     detj_block, jacobians_block, policy::Strategy, pseudo_inverse_block, shared_mem,
 };
-use tetraloma_parallel::{IndexMap, Scatterer, agree};
+use tetraloma_parallel::{Scatterer, agree};
 use tetraloma_topology::{GridError, Result};
 
 use crate::dof_transform::{TransformDirection, apply_block_dof_transform};
@@ -23,7 +22,7 @@ use crate::eval::{
 };
 use crate::kernels::accumulate_owned_block_into;
 use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose};
-use crate::util::{check_parts, fit_u32, reverse_add, scalar_plan, zero_ghosts};
+use crate::util::{check_parts, fit_u32, reverse_add_agreed, scalar_plan, zero_ghosts};
 use crate::{FunctionFields, FunctionSpace, Op};
 
 /// Whether `integrate_basis` needs `detj_block` for `layout`:
@@ -1957,82 +1956,6 @@ fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
     Ok((l_vec, scatterer, width))
 }
 
-/// Validates the deterministic allocation, `u32` index and MPI word-count bounds of
-/// `Scatterer::reverse::<F>` before the collective `agree` barrier so a rank-local failure in lazy
-/// scatter buffer allocation (`Buffers<F>`) or message sizing agrees across ranks rather than
-/// stranding peers in `neighbour_all_to_all_v_bytes`.
-fn preflight_reverse_scatter<F: Real>(client: &Client, im: &IndexMap, width: usize) -> Result<()> {
-    let max_page = device_properties(client).memory.max_page_size;
-    let check_buf = |len: usize| -> Result<()> {
-        let padded = pad_len(len)?;
-        let bytes = padded
-            .checked_mul(size_of::<F>())
-            .ok_or(GridError::TooLarge)?;
-        if u64::try_from(bytes).is_ok_and(|b| b <= max_page) {
-            Ok(())
-        } else {
-            Err(GridError::AllocationTooLarge {
-                bytes,
-                max: max_page,
-            })
-        }
-    };
-
-    let (_, send_counts, send_idx) = im.send_lists();
-    let (_, recv_counts, recv_idx) = im.recv_lists();
-    let sent = send_idx.len();
-    let ghosts = recv_idx.len();
-    let mut seen = vec![false; im.num_owned()];
-    let mut targets = 0usize;
-    for &idx in send_idx {
-        let u = idx as usize;
-        if let Some(slot) = seen.get_mut(u)
-            && !*slot
-        {
-            *slot = true;
-            targets += 1;
-        }
-    }
-
-    let sent_elems = sent.checked_mul(width).ok_or(GridError::TooLarge)?;
-    let ghost_elems = ghosts.checked_mul(width).ok_or(GridError::TooLarge)?;
-    let target_elems = targets.checked_mul(width).ok_or(GridError::TooLarge)?;
-    let all_elems = targets
-        .checked_add(sent)
-        .and_then(|n| n.checked_mul(width))
-        .ok_or(GridError::TooLarge)?;
-
-    check_buf(sent_elems)?;
-    check_buf(ghost_elems)?;
-    check_buf(target_elems)?;
-    check_buf(all_elems)?;
-    fit_u32(sent_elems)?;
-    fit_u32(ghost_elems)?;
-    fit_u32(target_elems)?;
-    fit_u32(all_elems)?;
-
-    let per_block = width
-        .checked_mul(size_of::<F>() / 4)
-        .ok_or(GridError::TooLarge)?;
-    let check_words = |counts: &[usize]| -> Result<()> {
-        let mut total = 0usize;
-        for &c in counts {
-            let w = c.checked_mul(per_block).ok_or(GridError::TooLarge)?;
-            if i32::try_from(w).is_err() {
-                return Err(GridError::MessageTooLarge { count: w });
-            }
-            total = total.checked_add(w).ok_or(GridError::TooLarge)?;
-            if i32::try_from(total).is_err() {
-                return Err(GridError::MessageTooLarge { count: total });
-            }
-        }
-        Ok(())
-    };
-    check_words(recv_counts)?;
-    check_words(send_counts)?;
-    Ok(())
-}
-
 /// Shared driver for [`FunctionSpace::integrate_basis`] over a per-cell-type [`PointSet`] lookup.
 fn integrate_basis_points<'p, G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
@@ -2041,23 +1964,16 @@ fn integrate_basis_points<'p, G: DeviceGrid>(
     op: Op,
 ) -> Result<DeviceBuffer<G::F>> {
     let comm = space.grid().comm();
-    // Agree on rank-local validation, integration, allocation, scatterer setup and reverse-scatter
-    // preflight errors before entering the collective reverse scatter (design section 7 / ADR-0026).
-    let local = integrate_basis_points_local(space, point_sets, values, op).and_then(|res| {
-        if comm.size() > 1 {
-            preflight_reverse_scatter::<G::F>(space.grid().client(), space.index_map(), res.2)?;
-        }
-        Ok(res)
-    });
+    // Agree on rank-local validation, integration, allocation and scatterer construction errors
+    // before entering the collective reverse scatter (design section 7 / ADR-0026).
+    let local = integrate_basis_points_local(space, point_sets, values, op);
     let (mut l_vec, scatterer, width) = agree(comm, local)?;
 
-    // Collective reverse scatter (ghosts -> owners, Add) and ghost zeroing: every rank reaches
-    // this point only when all ranks succeeded locally, and any post-exchange error agrees across
-    // ranks before returning.
-    let post = reverse_add(scatterer, &mut l_vec).and_then(|()| {
-        let im = space.index_map();
-        zero_ghosts(&mut l_vec, im.num_owned(), im.num_ghosts(), width)
-    });
+    // Collective reverse scatter (ghosts -> owners, Add) with agreed pre-exchange preparation and
+    // agreed post-exchange completion, followed by agreed ghost zeroing.
+    reverse_add_agreed(scatterer, comm, &mut l_vec)?;
+    let im = space.index_map();
+    let post = zero_ghosts(&mut l_vec, im.num_owned(), im.num_ghosts(), width);
     agree(comm, post)?;
     Ok(l_vec)
 }
@@ -4446,11 +4362,11 @@ mod tests {
                 })
                 .count();
             let sent = send_idx.len();
-            let all_bytes = super::pad_len(targets + sent).unwrap() * size_of::<f32>();
-            let l_bytes = super::pad_len(im.num_local()).unwrap() * size_of::<f32>();
+            let all_bytes = tetraloma_device::pad_len(targets + sent).unwrap() * size_of::<f32>();
+            let l_bytes = tetraloma_device::pad_len(im.num_local()).unwrap() * size_of::<f32>();
             let fits_others = all_bytes > l_bytes
                 && all_bytes > VECTOR_PAD * 3 * size_of::<f32>()
-                && all_bytes > super::pad_len((targets + 1).max(sent)).unwrap() * 4;
+                && all_bytes > tetraloma_device::pad_len((targets + 1).max(sent)).unwrap() * 4;
             let fail_rank = comm.min(if fits_others { rank as u64 } else { u64::MAX });
             assert_ne!(fail_rank, u64::MAX, "no rank dominated by Buffers::all");
             let err = if rank as u64 == fail_rank {
@@ -4479,6 +4395,106 @@ mod tests {
                 ));
             }
         }
+
+        // Case D (R2-5): post-exchange single-rank error (completing `neighbour_all_to_all_v_bytes`
+        // on all ranks and returning an error on rank 1 only) agrees via `reverse_agreed` so rank
+        // 0 receives `RemoteFailure { rank: 1 }` instead of deadlocking.
+        #[derive(Clone)]
+        struct FailAfterExchange {
+            inner: ThreadComm,
+            armed: std::rc::Rc<std::cell::Cell<bool>>,
+        }
+        impl CommDyn for FailAfterExchange {
+            fn rank(&self) -> usize {
+                self.inner.rank()
+            }
+            fn size(&self) -> usize {
+                self.inner.size()
+            }
+            fn barrier(&self) {
+                self.inner.barrier();
+            }
+            fn all_reduce_bytes(
+                &self,
+                buf: &mut [u8],
+                dtype: tetraloma_parallel::DType,
+                op: tetraloma_parallel::ReduceOp,
+            ) {
+                self.inner.all_reduce_bytes(buf, dtype, op);
+            }
+            fn exscan_bytes(
+                &self,
+                buf: &mut [u8],
+                dtype: tetraloma_parallel::DType,
+                op: tetraloma_parallel::ReduceOp,
+            ) {
+                self.inner.exscan_bytes(buf, dtype, op);
+            }
+            fn all_to_all_v_bytes(
+                &self,
+                send: &[u8],
+                send_counts: &[usize],
+                recv: &mut [u8],
+                recv_counts: &[usize],
+                dtype: tetraloma_parallel::DType,
+            ) -> std::result::Result<(), tetraloma_parallel::CommError> {
+                self.inner
+                    .all_to_all_v_bytes(send, send_counts, recv, recv_counts, dtype)
+            }
+            fn neighbour_all_to_all_v_bytes(
+                &self,
+                nb: &tetraloma_parallel::Neighbourhood,
+                send: &[u8],
+                send_counts: &[usize],
+                recv: &mut [u8],
+                recv_counts: &[usize],
+                dtype: tetraloma_parallel::DType,
+            ) -> std::result::Result<(), tetraloma_parallel::CommError> {
+                self.inner.neighbour_all_to_all_v_bytes(
+                    nb,
+                    send,
+                    send_counts,
+                    recv,
+                    recv_counts,
+                    dtype,
+                )?;
+                if self.armed.get() && self.inner.rank() == 1 {
+                    return Err(tetraloma_parallel::CommError::TooLarge);
+                }
+                Ok(())
+            }
+            fn duplicate(&self) -> std::rc::Rc<dyn CommDyn> {
+                std::rc::Rc::new(self.clone())
+            }
+        }
+        let errs_post = ThreadComm::run(2, |inner| {
+            let client = test_client();
+            let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let comm = FailAfterExchange {
+                inner,
+                armed: armed.clone(),
+            };
+            let mut ch = host.chunk(comm.rank(), comm.size());
+            ch.tags.clear();
+            ch.tag_names.clear();
+            let mesh = ch
+                .builder::<f32, D2, D2>(&client)
+                .unwrap()
+                .ghosts(GhostMode::SharedFacet)
+                .build_on(comm.clone())
+                .unwrap();
+            let space = FunctionSpace::new(&mesh, p1, Continuity::Continuous, &[]).unwrap();
+            let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+            let mut vals = FunctionFields::uninit(&mesh, &rule, 1).unwrap();
+            fill_fields_det(&mut vals, 904);
+            armed.set(true);
+            space.integrate_basis(&rule, &vals, Op::Value).err()
+        });
+        assert!(matches!(
+            errs_post[0],
+            Some(GridError::RemoteFailure { rank: 1 })
+        ));
+        assert!(matches!(errs_post[1], Some(GridError::TooLarge)));
     }
 
     /// M15 gate G6 (R1-5): raw E-vector tail padding when `tile < VECTOR_PAD` (`tile = 4`), with

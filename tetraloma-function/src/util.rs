@@ -7,7 +7,7 @@ use cubecl::prelude::*;
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, Real, debug_assert_bindings,
 };
-use tetraloma_parallel::{ReverseOp, Scatterer};
+use tetraloma_parallel::{CommDyn, ReverseOp, Scatterer};
 use tetraloma_topology::{GridError, Result};
 
 /// Zeroes `values[start .. start + count]` on the device with `+0.0`.
@@ -35,6 +35,26 @@ pub(crate) fn reverse_add<F: Real>(
         scatterer.reverse(buf, ReverseOp::Add)?;
     } else if let Some(buf) = any.downcast_mut::<DeviceBuffer<f64>>() {
         scatterer.reverse(buf, ReverseOp::Add)?;
+    } else {
+        return Err(GridError::UnsupportedPrecision {
+            scalar: std::any::type_name::<F>(),
+            device: values.client().name(),
+        });
+    }
+    Ok(())
+}
+
+/// Dispatches [`Scatterer::reverse_agreed`] (`ReverseOp::Add`) over sealed `Real` (`f32`/`f64`).
+pub(crate) fn reverse_add_agreed<F: Real>(
+    scatterer: &Scatterer,
+    comm: &dyn CommDyn,
+    values: &mut DeviceBuffer<F>,
+) -> Result<()> {
+    let any: &mut dyn Any = values;
+    if let Some(buf) = any.downcast_mut::<DeviceBuffer<f32>>() {
+        scatterer.reverse_agreed(comm, buf, ReverseOp::Add)?;
+    } else if let Some(buf) = any.downcast_mut::<DeviceBuffer<f64>>() {
+        scatterer.reverse_agreed(comm, buf, ReverseOp::Add)?;
     } else {
         return Err(GridError::UnsupportedPrecision {
             scalar: std::any::type_name::<F>(),
