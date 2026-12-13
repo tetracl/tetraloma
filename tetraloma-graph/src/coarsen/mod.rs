@@ -48,7 +48,9 @@ pub(crate) fn target_coarse_vertices(nparts: usize) -> usize {
 /// Pair-weight cap `W_c = ceil(3 * W / (2 * n_c))` with `n_c = max(64 * nparts, 1024)` (section 34).
 #[inline]
 pub(crate) fn pair_weight_cap(total_weight: u64, nparts: usize) -> u32 {
-    let n_c = (nparts as u128).saturating_mul(64).max(1024);
+    let n_c = (nparts as u128)
+        .saturating_mul(COARSE_VERTICES_PER_PART as u128)
+        .max(MIN_COARSE_VERTICES as u128);
     let cap = (u128::from(total_weight) * 3).div_ceil(n_c * 2);
     u32::try_from(cap).unwrap_or(u32::MAX)
 }
@@ -344,11 +346,13 @@ pub(crate) mod tests {
         };
         // Group `k` chains `counts[k]` strictly-increasing paths of length `16 + 8*k` at vertex 0
         // with weight-1 backbone edges so finished paths collapse instead of stalling later levels.
-        let mut counts = [0_usize; MAX_COARSE_LEVELS + 1];
-        counts[MAX_COARSE_LEVELS] = 2;
+        // Uses the literal 47 from design §34 / ADR-0090 independently of `MAX_COARSE_LEVELS`.
+        const SPEC_CAP: usize = 47;
+        let mut counts = [0_usize; SPEC_CAP + 1];
+        counts[SPEC_CAP] = 2;
         for _ in 0..16 {
             let mut changed = false;
-            for k in (0..=MAX_COARSE_LEVELS).rev() {
+            for k in (0..=SPEC_CAP).rev() {
                 let sum_at = |cs: &[usize], s| -> usize {
                     cs.iter()
                         .enumerate()
@@ -446,16 +450,40 @@ pub(crate) mod tests {
         assert!(hierarchy_n(&disjoint_edges(119, 962), 8).is_empty());
         assert_eq!(hierarchy_n(&disjoint_edges(10, 1010), 8), vec![1020]);
 
-        // 47-level cap: stops at MAX_COARSE_LEVELS (47) even when a 48th level would reduce >= 10%.
+        // 47-level cap (design §34): stops at literal 47 even when level 48 would reduce >= 10%.
         let cap_levels =
             coarsen_hierarchy_to_target(&upload(&build_47_level_monotonic_paths()), 8, 0, 1)
                 .unwrap();
-        assert_eq!(cap_levels.len(), MAX_COARSE_LEVELS);
-        let last = &cap_levels[MAX_COARSE_LEVELS - 1].graph;
+        assert_eq!(cap_levels.len(), 47);
+        let last = &cap_levels[46].graph;
         let n_last = last.index_map().num_owned();
         assert!(n_last > 1);
-        let one_more = coarsen_level(last, 8, 0, MAX_COARSE_LEVELS as u32).unwrap();
+        let one_more = coarsen_level(last, 8, 0, 47).unwrap();
         assert!(one_more.graph.index_map().num_owned() * 10 <= n_last * 9);
+
+        // Nonzero `level` forwarding: on 0-1-2 with seed=2, h selects (1,2) at L0 and (0,1) at L1.
+        let path3 = upload(&undirected(
+            3,
+            &[(0, 1, 1), (1, 2, 1)],
+            Some(vec![0; 3]),
+            false,
+        ));
+        assert_eq!(
+            coarsen_level(&path3, 8, 2, 0)
+                .unwrap()
+                .fine_to_coarse
+                .to_host()
+                .unwrap(),
+            vec![0, 1, 1]
+        );
+        assert_eq!(
+            coarsen_level(&path3, 8, 2, 1)
+                .unwrap()
+                .fine_to_coarse
+                .to_host()
+                .unwrap(),
+            vec![0, 0, 1]
+        );
     }
 
     #[test]
@@ -500,7 +528,8 @@ pub(crate) mod tests {
         assert_eq!(scalar, widest);
         assert_eq!(scalar, snap(&coarsen_hierarchy(&dg, 8, 7).unwrap()));
         let l0 = coarsen_level(&dg, 8, 7, 0).unwrap();
-        assert_eq!(snap(&[l0])[0], scalar[0]);
+        let l1 = coarsen_level(&l0.graph, 8, 7, 1).unwrap();
+        assert_eq!(snap(&[l0, l1]), scalar[..2]);
     }
 
     proptest! {
@@ -525,16 +554,29 @@ pub(crate) mod tests {
             let prev_max = g.vwgt.as_ref().map_or(u32::from(n > 0), |w| w.iter().copied().max().unwrap_or(0));
             let dg = DeviceGraph::from_graph(&client, &g).unwrap();
 
-            let c1 = coarsen_level(&dg, nparts, seed, level).unwrap();
-            assert_eq!(c1.pair_weight_cap, pair_weight_cap(dg.total_weight(), nparts));
-            let (h1, _) = assert_level_invariants(&dg, prev_max, &c1, &mut rng);
+            let c_scalar = with_vector_size(VectorSizeOverride::Scalar, || {
+                coarsen_level(&dg, nparts, seed, level).unwrap()
+            });
+            assert_eq!(c_scalar.pair_weight_cap, pair_weight_cap(dg.total_weight(), nparts));
+            let (h_scalar, _) = assert_level_invariants(&dg, prev_max, &c_scalar, &mut rng);
+            let f2c_scalar = c_scalar.fine_to_coarse.to_host().unwrap();
 
-            let c2 = coarsen_level(&dg, nparts, seed, level).unwrap();
-            assert_eq!(to_host_graph(&c2.graph).unwrap(), h1);
-            assert_eq!(c2.fine_to_coarse.to_host().unwrap(), c1.fine_to_coarse.to_host().unwrap());
+            let c_widest = with_vector_size(VectorSizeOverride::Widest, || {
+                coarsen_level(&dg, nparts, seed, level).unwrap()
+            });
+            assert_eq!(c_widest.pair_weight_cap, c_scalar.pair_weight_cap);
+            assert_eq!(to_host_graph(&c_widest.graph).unwrap(), h_scalar);
+            assert_eq!(c_widest.fine_to_coarse.to_host().unwrap(), f2c_scalar);
+
+            let c_repeat = with_vector_size(VectorSizeOverride::Widest, || {
+                coarsen_level(&dg, nparts, seed, level).unwrap()
+            });
+            assert_eq!(c_repeat.pair_weight_cap, c_scalar.pair_weight_cap);
+            assert_eq!(to_host_graph(&c_repeat.graph).unwrap(), h_scalar);
+            assert_eq!(c_repeat.fine_to_coarse.to_host().unwrap(), f2c_scalar);
 
             let levels = coarsen_hierarchy_to_target(&dg, nparts, seed, target_n_c).unwrap();
-            assert!(levels.len() <= MAX_COARSE_LEVELS);
+            assert!(levels.len() <= 47);
             if n <= target_n_c {
                 assert!(levels.is_empty());
             }
