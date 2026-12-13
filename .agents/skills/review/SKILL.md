@@ -15,9 +15,11 @@ Two modes. Say which one you are running.
 - Reviewers are read-only and need no network. They read the change with
   `git diff <base>...<commit>` and `git show <commit>:<path>`.
 - Start each reviewer in a fresh context using the `rex` skill
-  (`AGENTS.md`, Orchestration and Reviewers). If neither the `rex` skill
-  nor a read-only subagent is available, ask the maintainer to run the
-  brief in a new session and paste the report.
+  (`AGENTS.md`, Orchestration and Reviewers). Once a reviewer finishes
+  and its report has been collected (or if it fails or must be retried),
+  close its Rex window (`rex window close <window_id>`). If neither the
+  `rex` skill nor a read-only subagent is available, ask the maintainer
+  to run the brief in a new session and paste the report.
 - Use the reviewer model that `AGENTS.md` names (Reviewers). Say which
   model reviewed.
 - Every report ends with what the reviewer read in full. If that is not
@@ -41,8 +43,10 @@ For one pull request, after the draft is open.
 3. Fix confirmed blocking and should-fix findings, push, and post the
    updated statuses.
 4. If anything blocking was fixed, run one second round at the new commit.
-5. If a blocking finding is still open after the second round, say so and
-   stop. There is no third round.
+5. Review rounds are strictly limited to 2. If a blocking finding is
+   still open after the second round, say so, stop, and ask the
+   maintainer before running any further round; each additional review
+   round beyond 2 requires explicit maintainer approval in the session.
 
 ## Gate mode
 

@@ -195,8 +195,10 @@ Project skills (tetraloma's own; not part of the template):
 Use the `rex` skill for orchestration: starting helper agents and
 reviewers, sending them tasks, waiting for them and collecting their
 results. Read and follow the `rex` skill before starting the first helper
-agent or reviewer of a session. Where the `rex` skill is not available,
-use your own read-only subagents.
+agent or reviewer of a session. Close each reviewer's Rex window
+(`rex window close <window_id>`) as soon as its report has been collected,
+including after failed or retried runs. Where the `rex` skill is not
+available, use your own read-only subagents.
 
 ## Reviewers
 
@@ -205,7 +207,14 @@ effort, each reviewer in a fresh read-only context, one per reviewer and
 round, given the brief, the commit, the base branch and the pull request
 description as a file. Start each reviewer using the `rex` skill (see
 Orchestration above), or as a fresh read-only subagent with the same model
-and effort where the `rex` skill is not available.
+and effort where the `rex` skill is not available. Once a reviewer
+finishes and its output has been collected, close its Rex window
+(`rex window close <window_id>`).
+
+Review rounds are strictly limited to at most 2. If a blocking finding is
+still open after the second review round, stop and ask the maintainer
+before starting any further round — every additional review round beyond
+round 2 requires explicit maintainer approval in the session.
 
 If Codex Astra cannot be started, use the strongest read-only reviewer
 available and say so in the review comment.
@@ -287,6 +296,9 @@ Stop, say what you found, and wait for the maintainer when:
 - a protected path would change behaviour;
 - a task grows past about 600 changed lines (except M24–M26, where ADR-0092 authorizes larger tasks of ~1.5k–3k lines along module boundaries);
 - an acceptance criterion cannot be tested as written;
+- a second review round still leaves a blocking finding (review rounds are
+  strictly limited to 2; ask the maintainer before each further review
+  round);
 - the task's pull request was closed without merging;
 - `gh` is not logged in or not reachable. Do not look at tokens or
   credential files to find out why.

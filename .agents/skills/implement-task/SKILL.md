@@ -52,7 +52,8 @@ for a decision when the code cannot do what the design states.
    `Closes #<issue>`; acceptance rows covered; checks run; deviations from
    the plan; anything the maintainer must look at.
 3. Unless the plan marks the task trivial, run the review skill in task
-   mode. At most two rounds.
+   mode. Strictly at most two rounds; if a blocking finding remains
+   after round 2, stop and ask the maintainer before each further round.
 4. When checks and review are complete: `gh pr ready <n>`, and tell the
    maintainer it is ready, with what to look at first.
 
@@ -67,7 +68,7 @@ merge closes the issue.
 | A protected path would change behaviour | Stop and ask before changing it |
 | The task grows past about 600 changed lines | Propose a split |
 | A check tier in `AGENTS.md` is not filled in, and the plan does not give this task that job | Stop and ask |
-| Two review rounds leave a blocking finding | Say so, and stop |
+| Two review rounds leave a blocking finding | Say so, stop, and ask the maintainer before each further review round |
 | The pull request was closed without merging | Ask: rework, start over, or drop the task |
 
 ## When you stop before the task is finished
