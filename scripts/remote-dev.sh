@@ -55,7 +55,7 @@ dev_die() {
     exit "$status"
 }
 
-# shellcheck disable=SC2329 # invoked indirectly via EXIT/INT/TERM traps
+# shellcheck disable=SC2317,SC2329 # invoked indirectly via EXIT/INT/TERM traps
 release_lock() {
     local i=0
     if [ "$LOCK_HELD" -eq 1 ]; then
@@ -976,7 +976,7 @@ fi
 
 RUN_ID="$$-$(date +%s)"
 exec_script=$(build_exec_script "$@")
-# shellcheck disable=SC2329 # invoked indirectly via run_while_locked
+# shellcheck disable=SC2317,SC2329 # invoked indirectly via run_while_locked
 run_exec_ssh() {
     # shellcheck disable=SC2086 # DEV_SSH_OPTS is an option list
     ssh $DEV_SSH_OPTS "$DEV_HOST" bash -s <<<"$exec_script"
