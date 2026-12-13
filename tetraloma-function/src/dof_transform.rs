@@ -17,7 +17,7 @@ use tetraloma_topology::{GridError, Result};
 
 use crate::FunctionSpace;
 use crate::kernels::FunctionEVector;
-use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose};
+use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose, record_launch};
 use crate::util::{check_parts, fit_u32};
 
 const TET_NUM_EDGES: u32 = 6;
@@ -672,6 +672,7 @@ fn apply_dof_transform_chunks<F: Real>(
             return Err(GridError::TooLarge);
         }
         debug_assert_bindings(client, 4);
+        record_launch(FunctionStrategyFamily::DofTransform, strategy);
 
         match strategy {
             Strategy::Direct => {
@@ -1508,9 +1509,10 @@ mod tests {
                     });
                     res.unwrap();
                     if expect_launch {
+                        let n_chunks = work.iter().filter(|c| c.num_cells > 0).count();
                         assert_eq!(
                             ran,
-                            vec![(FunctionStrategyFamily::DofTransform, strat)],
+                            vec![(FunctionStrategyFamily::DofTransform, strat); n_chunks],
                             "{what} {strat:?} {dir:?} N={n}"
                         );
                     }

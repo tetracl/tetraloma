@@ -215,29 +215,47 @@ pub struct FunctionOptions {
 }
 
 /// Runs `f` with `family` forced to `name` (one of `STRATEGIES`) and returns the strategy
-/// actually chosen for `family`.
+/// actually observed by `record_strategies` for `family`, or an error if no launch of `family`
+/// was recorded or launches disagreed on strategy.
 fn under_strategy<R>(
     family: FunctionStrategyFamily,
     name: &str,
     f: impl FnOnce() -> R,
-) -> (R, &'static str) {
+) -> (R, Result<&'static str, String>) {
     let forced = Strategy::ALL
         .into_iter()
         .find(|s| s.name() == name)
         .unwrap_or_else(|| panic!("unknown strategy {name}"));
     let (result, ran) =
         record_strategies(|| with_strategy(family, StrategyOverride::Fixed(forced), f));
-    let chosen = ran
-        .into_iter()
-        .rev()
-        .find(|(f, _)| *f == family)
-        .map(|(_, s)| s)
-        .unwrap_or(if family == FunctionStrategyFamily::FunctionAccumulate {
-            Strategy::Loops
-        } else {
-            forced
-        });
-    (result, chosen.name())
+    let mut observed: Option<Strategy> = None;
+    for (fam, strat) in ran {
+        if fam != family {
+            continue;
+        }
+        match observed {
+            None => observed = Some(strat),
+            Some(prev) if prev == strat => {}
+            Some(prev) => {
+                return (
+                    result,
+                    Err(format!(
+                        "inconsistent recorded strategies for {}: {} vs {}",
+                        family.name(),
+                        prev.name(),
+                        strat.name()
+                    )),
+                );
+            }
+        }
+    }
+    match observed {
+        Some(s) => (result, Ok(s.name())),
+        None => (
+            result,
+            Err(format!("no kernel launch recorded for {}", family.name())),
+        ),
+    }
 }
 
 fn fallback_strategy_ran(family: FunctionFamily, requested: &str) -> &'static str {
@@ -938,7 +956,7 @@ impl PointCtx<'_> {
                     let w = work.get_or_insert_with(|| build_work.take().expect("build once")());
                     match w {
                         Ok(w) => {
-                            let (outcome, ran) =
+                            let (mut outcome, observed) =
                                 under_strategy(family.strategy_family(), &strategy, || {
                                     with_kind_vector_size(
                                         kind,
@@ -946,6 +964,15 @@ impl PointCtx<'_> {
                                         || self.measure(kind, w, runs),
                                     )
                                 });
+                            let ran = match observed {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    if outcome.status == "ok" {
+                                        outcome.status = format!("failed: {e}");
+                                    }
+                                    fallback_strategy_ran(family, &strategy)
+                                }
+                            };
                             (outcome, ran, Some(w.shape))
                         }
                         Err(e) => (
@@ -981,20 +1008,27 @@ impl PointCtx<'_> {
         let kind = family.kind();
         let sf = family.strategy_family();
         for _ in 0..self.options.runs {
-            for (strategy, v, _, _, outcome) in pending.iter_mut() {
+            for (strategy, v, ran, _, outcome) in pending.iter_mut() {
                 if outcome.status != "ok" || outcome.calls_per_run == 0 {
                     continue;
                 }
                 let calls = outcome.calls_per_run;
-                let (result, _) = under_strategy(sf, strategy, || {
+                let (result, observed) = under_strategy(sf, strategy, || {
                     with_kind_vector_size(kind, VectorSizeOverride::Fixed(*v), || {
                         catch_unwind(AssertUnwindSafe(|| timed_run(self.client, work, calls)))
                     })
                 });
-                match result {
-                    Ok(Ok(t)) => outcome.times_s.push(t),
-                    Ok(Err(e)) => outcome.status = format!("failed: {e}"),
-                    Err(_) => outcome.status = "failed: panic in a timed run".to_owned(),
+                match (result, observed) {
+                    (Ok(Ok(t)), Ok(obs)) if obs == *ran => outcome.times_s.push(t),
+                    (Ok(Ok(_)), Ok(obs)) => {
+                        outcome.status = format!(
+                            "failed: interleaved strategy for {} changed from {ran} to {obs}",
+                            sf.name()
+                        );
+                    }
+                    (Ok(Ok(_)), Err(e)) => outcome.status = format!("failed: {e}"),
+                    (Ok(Err(e)), _) => outcome.status = format!("failed: {e}"),
+                    (Err(_), _) => outcome.status = "failed: panic in a timed run".to_owned(),
                 }
             }
         }
@@ -1881,5 +1915,71 @@ mod tests {
         .unwrap();
         assert!(!ran);
         assert!((cal3 - 0.15).abs() < 1e-12);
+    }
+
+    #[test]
+    fn under_strategy_requires_recorded_launch_evidence() {
+        // No launch recorded -> Err (must not fabricate forced strategy or `loops`).
+        let ((), err_eval) = under_strategy(FunctionStrategyFamily::FunctionEval, "direct", || ());
+        assert!(
+            err_eval
+                .as_ref()
+                .is_err_and(|m| m.contains("no kernel launch recorded")),
+            "expected missing launch error, got {err_eval:?}"
+        );
+        let ((), err_acc) =
+            under_strategy(FunctionStrategyFamily::FunctionAccumulate, "loops", || ());
+        assert!(
+            err_acc
+                .as_ref()
+                .is_err_and(|m| m.contains("no kernel launch recorded")),
+            "expected missing launch error for FunctionAccumulate, got {err_acc:?}"
+        );
+
+        // Real launches of FunctionGather, FunctionAccumulate, and conflicting FunctionEval.
+        let _guard = crate::device_test_lock();
+        let client = tetraloma_testing::test_client();
+        let host = build_host_box(CellType::Triangle, 2);
+        let ef = lagrange_element(CellType::Triangle, 1);
+        let mut mesh: Mesh<f32, D2, D2> = host.build(&client).unwrap();
+        mesh.create_entities_for(&ef, Continuity::Continuous)
+            .unwrap();
+        let space = FunctionSpace::new(&mesh, ef, Continuity::Continuous, &[]).unwrap();
+        let coeffs = upload_coeffs::<f32>(
+            &client,
+            &deterministic_coeffs(space.index_map().num_local(), 1),
+        )
+        .unwrap();
+        let (ev, obs_g) = under_strategy(FunctionStrategyFamily::FunctionGather, "direct", || {
+            gather(&space, &coeffs, 1).unwrap()
+        });
+        assert_eq!(obs_g.as_deref(), Ok("direct"));
+        let mut out = DeviceBuffer::<f32>::zeros(&client, space.index_map().num_local()).unwrap();
+        let ((), obs_a) =
+            under_strategy(FunctionStrategyFamily::FunctionAccumulate, "direct", || {
+                accumulate_into(&space, &ev, &mut out).unwrap();
+            });
+        // Direct does not apply to FunctionAccumulate, so observed launch is `loops`.
+        assert_eq!(obs_a.as_deref(), Ok("loops"));
+
+        // Divergent launches within one `under_strategy` scope fail instead of taking `.last()`.
+        let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+        let gf = GridFunction::<_, f32>::from_coefficients(&space, coeffs).unwrap();
+        let ((), err_mix) = under_strategy(FunctionStrategyFamily::FunctionEval, "direct", || {
+            let _ = gf.evaluate(&rule, Op::Value).unwrap();
+            with_strategy(
+                FunctionStrategyFamily::FunctionEval,
+                StrategyOverride::Fixed(Strategy::Loops),
+                || {
+                    let _ = gf.evaluate(&rule, Op::Value).unwrap();
+                },
+            );
+        });
+        assert!(
+            err_mix
+                .as_ref()
+                .is_err_and(|m| m.contains("inconsistent recorded strategies")),
+            "expected inconsistent strategy error, got {err_mix:?}"
+        );
     }
 }

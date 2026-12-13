@@ -333,3 +333,227 @@ fn strategies_agree_across_degrees_and_cells() {
     }
     run_real!(run);
 }
+
+/// M15 gate G8: `record_strategies` records every actual function-kernel launch in order,
+/// including `FunctionAccumulate`, `evaluate_at` (real and complex), and multi-chunk launches of
+/// `FunctionGather`, `DofTransform`, `FunctionEval`, `FunctionEvalComplex`, and `FunctionAccumulate`.
+#[test]
+fn record_strategies_tracks_actual_launches() {
+    use tetraloma::{CellPoints, DeviceBuffer, FunctionFields};
+
+    fn run<F: Real + FieldScalar<Real = F>>(client: &Client)
+    where
+        Complex<F>: FieldScalar<Real = F>,
+    {
+        let tile = VectorPolicy::for_client(client).quad_tile(size_of::<F>());
+        // Tetrahedral N1curl p = 2 exercises FunctionGather, DofTransform, FunctionEval/Complex,
+        // and FunctionAccumulate; 162 cells with a lowered max_page_size forces >= 3 chunks
+        // for E-vectors, output fields, and geometric factors on both CPU (tile = 4) and GPU (tile = 16).
+        let mesh = build_with_entities::<F, D3, D3>(cube_box(Cell3::Tetrahedron, 3, 1), client);
+        let nc = mesh.cell_blocks()[0].index_map.num_local();
+        assert_eq!(nc, 162);
+        let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+        let ps = rule.get(Cell3::Tetrahedron).unwrap();
+        let nq = ps.len();
+        let fam = ef(Family::N1curl, 2, Variant::Legendre, None);
+        let space = FunctionSpace::new(&mesh, fam, Continuity::Continuous, &[]).unwrap();
+        let dim = space.dofmap(0).element.dim();
+        let num_local_dofs = space.index_map().num_local();
+        let u_r = make_gf::<_, F>(&space, 901);
+        let u_c = make_gf::<_, Complex<F>>(&space, 902);
+
+        // 1) Multi-chunk `evaluate` and `integrate_basis` record every chunk/range launch of
+        //    FunctionGather, DofTransform, FunctionEval, and FunctionAccumulate.
+        let mut props = (*tetraloma_device::device_properties(client)).clone();
+        let min_elems = (VECTOR_PAD * dim)
+            .max(tile * nq * 9)
+            .max(nq * dim * 3)
+            .max(num_local_dofs)
+            .next_multiple_of(VECTOR_PAD);
+        let expected_e_chunks = nc.div_ceil((min_elems / dim / VECTOR_PAD) * VECTOR_PAD);
+        assert!(
+            expected_e_chunks >= 3,
+            "expected >= 3 E-vector chunks, got {expected_e_chunks}"
+        );
+        props.memory.max_page_size = (min_elems * size_of::<F>()) as u64;
+
+        let (f_multi, ran_eval) = with_properties(props.clone(), || {
+            record_strategies(|| {
+                with_strategy(
+                    FunctionStrategyFamily::FunctionGather,
+                    StrategyOverride::Fixed(Strategy::Direct),
+                    || {
+                        with_strategy(
+                            FunctionStrategyFamily::DofTransform,
+                            StrategyOverride::Fixed(Strategy::Loops),
+                            || {
+                                with_strategy(
+                                    FunctionStrategyFamily::FunctionEval,
+                                    StrategyOverride::Fixed(Strategy::Loops),
+                                    || u_r.evaluate(&rule, Op::Value).unwrap(),
+                                )
+                            },
+                        )
+                    },
+                )
+            })
+        });
+        let n_out_chunks = f_multi.block(0).len();
+        assert!(
+            n_out_chunks >= 2,
+            "expected >= 2 output chunks, got {n_out_chunks}"
+        );
+        let n_gather = ran_eval
+            .iter()
+            .filter(|&&e| e == (FunctionStrategyFamily::FunctionGather, Strategy::Direct))
+            .count();
+        let n_dof = ran_eval
+            .iter()
+            .filter(|&&e| e == (FunctionStrategyFamily::DofTransform, Strategy::Loops))
+            .count();
+        let n_eval = ran_eval
+            .iter()
+            .filter(|&&e| e == (FunctionStrategyFamily::FunctionEval, Strategy::Loops))
+            .count();
+        assert_eq!(
+            n_gather, expected_e_chunks,
+            "expected {expected_e_chunks} FunctionGather chunk launches, got {n_gather} in {ran_eval:?}"
+        );
+        assert_eq!(
+            n_dof, expected_e_chunks,
+            "expected {expected_e_chunks} DofTransform chunk launches, got {n_dof} in {ran_eval:?}"
+        );
+        assert!(
+            n_eval >= expected_e_chunks.max(n_out_chunks),
+            "expected >= {} FunctionEval range launches, got {n_eval} in {ran_eval:?}",
+            expected_e_chunks.max(n_out_chunks)
+        );
+
+        let ((), ran_int) = with_properties(props.clone(), || {
+            record_strategies(|| {
+                with_strategy(
+                    FunctionStrategyFamily::FunctionEval,
+                    StrategyOverride::Fixed(Strategy::Loops),
+                    || {
+                        with_strategy(
+                            FunctionStrategyFamily::DofTransform,
+                            StrategyOverride::Fixed(Strategy::Loops),
+                            || {
+                                let _ = space.integrate_basis(&rule, &f_multi, Op::Value).unwrap();
+                            },
+                        )
+                    },
+                )
+            })
+        });
+        let n_int_eval = ran_int
+            .iter()
+            .filter(|&&e| e == (FunctionStrategyFamily::FunctionEval, Strategy::Loops))
+            .count();
+        let n_int_dof = ran_int
+            .iter()
+            .filter(|&&e| e == (FunctionStrategyFamily::DofTransform, Strategy::Loops))
+            .count();
+        let n_acc = ran_int
+            .iter()
+            .filter(|&&e| e == (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops))
+            .count();
+        assert!(
+            n_int_eval >= expected_e_chunks.max(n_out_chunks),
+            "expected >= {} integrate FunctionEval launches, got {n_int_eval} in {ran_int:?}",
+            expected_e_chunks.max(n_out_chunks)
+        );
+        assert_eq!(
+            n_int_dof, expected_e_chunks,
+            "expected {expected_e_chunks} integrate DofTransform launches, got {n_int_dof} in {ran_int:?}"
+        );
+        assert_eq!(
+            n_acc, expected_e_chunks,
+            "expected {expected_e_chunks} FunctionAccumulate chunk launches, got {n_acc} in {ran_int:?}"
+        );
+
+        // 2) `evaluate_at` records FunctionEval (real) and FunctionEvalComplex (complex) Loops
+        //    launches for every point chunk launch, regardless of FunctionEval policy override.
+        let pts = ps.points();
+        let mut cells_h = Vec::with_capacity(nc * nq);
+        let mut coords_h = Vec::with_capacity(nc * pts.len());
+        for c in 0..nc {
+            cells_h.extend(std::iter::repeat_n(c as u32, nq));
+            coords_h.extend(pts.iter().copied().map(F::narrow));
+        }
+        let cp = CellPoints::new(
+            client,
+            0,
+            DeviceBuffer::from_host(client, &cells_h).unwrap(),
+            DeviceBuffer::from_host(client, &coords_h).unwrap(),
+        )
+        .unwrap();
+
+        let (at_r, ran_at_r) = record_strategies(|| {
+            with_strategy(
+                FunctionStrategyFamily::FunctionEval,
+                StrategyOverride::Fixed(Strategy::Direct),
+                || u_r.evaluate_at(&cp, Op::Value).unwrap(),
+            )
+        });
+        assert!(
+            ran_at_r.contains(&(FunctionStrategyFamily::FunctionEval, Strategy::Loops)),
+            "evaluate_at real must record (FunctionEval, Loops): {ran_at_r:?}"
+        );
+        assert!(
+            ran_at_r
+                .iter()
+                .filter(|&&(f, s)| {
+                    f == FunctionStrategyFamily::FunctionEval && s == Strategy::Loops
+                })
+                .count()
+                >= at_r.block(0).len(),
+            "evaluate_at real launch count: {ran_at_r:?}"
+        );
+
+        let (at_c, ran_at_c) = record_strategies(|| {
+            with_strategy(
+                FunctionStrategyFamily::FunctionEvalComplex,
+                StrategyOverride::Fixed(Strategy::Direct),
+                || u_c.evaluate_at(&cp, Op::Value).unwrap(),
+            )
+        });
+        assert!(
+            ran_at_c.contains(&(FunctionStrategyFamily::FunctionEvalComplex, Strategy::Loops)),
+            "evaluate_at complex must record (FunctionEvalComplex, Loops): {ran_at_c:?}"
+        );
+        assert!(
+            ran_at_c
+                .iter()
+                .filter(|&&(f, s)| {
+                    f == FunctionStrategyFamily::FunctionEvalComplex && s == Strategy::Loops
+                })
+                .count()
+                >= at_c.block(0).len(),
+            "evaluate_at complex launch count: {ran_at_c:?}"
+        );
+
+        // Multi-chunk `evaluate_at` records >= 2 FunctionEval Loops launches.
+        let (_at_mc, ran_at_mc) = with_properties(props, || {
+            record_strategies(|| u_r.evaluate_at(&cp, Op::Value).unwrap())
+        });
+        let n_at_mc = ran_at_mc
+            .iter()
+            .filter(|&&e| e == (FunctionStrategyFamily::FunctionEval, Strategy::Loops))
+            .count();
+        assert!(
+            n_at_mc >= 2,
+            "expected >= 2 multi-chunk evaluate_at launches, got {n_at_mc} in {ran_at_mc:?}"
+        );
+
+        // 3) Early validation failure before any kernel launch records nothing.
+        let bad = FunctionFields::<F>::uninit(&mesh, &rule, 1).unwrap();
+        let (err, ran_err) = record_strategies(|| space.integrate_basis(&rule, &bad, Op::Value));
+        assert!(err.is_err());
+        assert!(
+            ran_err.is_empty(),
+            "failed integrate_basis before launch recorded {ran_err:?}"
+        );
+    }
+    run_real!(run);
+}

@@ -16,7 +16,7 @@ use tetraloma_topology::{GridError, Result};
 
 use crate::dof_transform::{TransformDirection, apply_dof_transform};
 use crate::kernels::gather_to_evector;
-use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose};
+use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose, record_launch};
 use crate::util::{check_parts, fit_u32};
 use crate::{FunctionFields, FunctionSpace, Op, Source};
 
@@ -1743,6 +1743,7 @@ pub(crate) fn eval_block<F: Real>(
         }
 
         debug_assert_bindings(client, 6);
+        record_launch(family, strategy);
         match strategy {
             Strategy::Direct => {
                 debug_assert!(degree <= DIRECT_MAX_DEGREE);

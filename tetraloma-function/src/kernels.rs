@@ -10,7 +10,7 @@ use tetraloma_geometry::{DeviceGrid, QuadChunk, alloc_chunks, chunk_cells, polic
 use tetraloma_topology::{GridError, Result};
 
 use crate::FunctionSpace;
-use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose};
+use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose, record_launch};
 use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
 use crate::util::{check_parts, check_strided, fit_u32};
 
@@ -592,6 +592,9 @@ fn gather_block_inner<G: DeviceGrid>(
         || Ok(None),
     )?;
     for chunk in &chunks {
+        if chunk.num_cells == 0 {
+            continue;
+        }
         let padded = chunk
             .num_cells
             .checked_next_multiple_of(VECTOR_PAD)
@@ -609,6 +612,7 @@ fn gather_block_inner<G: DeviceGrid>(
         let stride_vectors = fit_u32(padded / n)?;
         let first_cell = fit_u32(chunk.first_cell)?;
         debug_assert_bindings(client, 4);
+        record_launch(FunctionStrategyFamily::FunctionGather, strategy);
         match strategy {
             Strategy::Direct => {
                 debug_assert!(degree <= DIRECT_MAX_DEGREE);
@@ -801,6 +805,15 @@ fn launch_accumulate_block<G: DeviceGrid>(
         return Ok(());
     }
     let tb = space.transposed(b);
+    let el_key = space.dofmap(b).element.key();
+    let strategy = choose(
+        client,
+        FunctionStrategyFamily::FunctionAccumulate,
+        el_key.cell,
+        el_key.degree,
+        size_of::<G::F>(),
+        || Ok(None),
+    )?;
     let num_entries = num_local_cells
         .checked_mul(dim)
         .ok_or(GridError::TooLarge)?;
@@ -834,6 +847,7 @@ fn launch_accumulate_block<G: DeviceGrid>(
         )?;
         let n = plan.vector_size;
         debug_assert_bindings(client, 5);
+        record_launch(FunctionStrategyFamily::FunctionAccumulate, strategy);
         if width == 1 {
             // SAFETY: `l_vec` holds `pad_len(num_local_dofs)` elements (`num_vectors =
             // pad_len / n`), `offsets` holds `num_local_dofs + 1` u32s (`d <= num_local_dofs
@@ -1566,9 +1580,14 @@ mod tests {
                     )
                 });
                 if expect_launch {
+                    let n_chunks: usize = ev
+                        .blocks
+                        .iter()
+                        .map(|b| b.iter().filter(|c| c.num_cells > 0).count())
+                        .sum();
                     assert_eq!(
                         ran,
-                        vec![(FunctionStrategyFamily::FunctionGather, want_strat)],
+                        vec![(FunctionStrategyFamily::FunctionGather, want_strat); n_chunks],
                         "{what} {strat:?} N={n}"
                     );
                 } else {
@@ -1753,7 +1772,10 @@ mod tests {
                 });
                 assert_eq!(
                     ran,
-                    vec![(FunctionStrategyFamily::FunctionGather, Strategy::Direct)]
+                    vec![
+                        (FunctionStrategyFamily::FunctionGather, Strategy::Direct);
+                        ev_d.blocks[0].len()
+                    ]
                 );
                 assert_gather_bitwise(
                     &flatten_evector(&ev_d),
