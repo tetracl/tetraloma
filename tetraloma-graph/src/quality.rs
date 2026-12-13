@@ -744,24 +744,41 @@ pub(crate) mod tests {
         let want_split = host_quality(&g, &split_h, 2);
         assert_eq!(want_split.part_weights.iter().sum::<u64>(), i32::MAX as u64);
 
+        // End-to-end `DeviceGraph::quality` with real device limits.
+        assert_eq!(dg.quality(&all_zero, 2).unwrap(), want_all_zero);
+        assert_eq!(dg.quality(&split, 2).unwrap(), want_split);
+
+        // Multi-cube stress across cube_dim caps 1 and 6: `cap == 6` runs full `dg.quality`
+        // (multiple cubes on both CPU and GPU while `reduce` still shrinks each level), while
+        // `cap == 1` exercises `compute_part_weights` directly (as in `edge_cut_carry_*`, since
+        // `reduce` rejects 1-unit cubes on GPUs).
         let base = device_properties(&client);
         for cap in [1_u32, 6_u32] {
             if cap <= base.hardware.max_units_per_cube {
                 let mut props = (*base).clone();
                 props.hardware.max_units_per_cube = cap;
                 props.hardware.max_cube_dim.0 = props.hardware.max_cube_dim.0.min(cap);
-                let ((q0, q1), plans) = record_plans(|| {
+                let ((pw0, pw1), plans) = record_plans(|| {
                     with_properties(props, || {
                         with_cpu_block_bytes(4096, || {
-                            (
-                                dg.quality(&all_zero, 2).unwrap(),
-                                dg.quality(&split, 2).unwrap(),
-                            )
+                            if cap == 1 {
+                                (
+                                    compute_part_weights(&client, &all_zero, dg.vwgt(), n, 2)
+                                        .unwrap(),
+                                    compute_part_weights(&client, &split, dg.vwgt(), n, 2).unwrap(),
+                                )
+                            } else {
+                                let q0 = dg.quality(&all_zero, 2).unwrap();
+                                let q1 = dg.quality(&split, 2).unwrap();
+                                assert_eq!(q0.edge_cut, 0);
+                                assert_eq!(q1.edge_cut, 0);
+                                (q0.part_weights, q1.part_weights)
+                            }
                         })
                     })
                 });
-                assert_eq!(q0, want_all_zero);
-                assert_eq!(q1, want_split);
+                assert_eq!(pw0, want_all_zero.part_weights);
+                assert_eq!(pw1, want_split.part_weights);
                 let scalar_cubes: Vec<usize> = plans
                     .iter()
                     .filter(|(k, _)| *k == KernelKind::Scalar)
