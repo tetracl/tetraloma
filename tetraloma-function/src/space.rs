@@ -959,8 +959,9 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     /// `|det J|`, so the adjoint identity `⟨Bu, v⟩ = ⟨u, Bᵀv⟩` holds across all map types.
     ///
     /// Collective over the mesh's communicator; every rank must pass consistent `rule`, `values`,
-    /// and `op`. Local validation and allocation errors agree across ranks before the reverse halo
-    /// exchange so an error on one rank returns [`GridError::RemoteFailure`] on the other ranks
+    /// and `op`. Local validation, integration, allocation, and reverse-scatter preparation errors
+    /// agree across ranks before the reverse halo exchange, and post-exchange errors agree before
+    /// returning, so an error on one rank returns [`GridError::RemoteFailure`] on the other ranks
     /// instead of deadlocking. See [Integrating against the basis].
     ///
     /// # Errors

@@ -110,7 +110,11 @@ fn check_adjoint<F, T, TD, GD>(
         );
     } else {
         assert!(
-            scale > 0.0 && (lhs - rhs).abs() <= tol * scale,
+            lhs.is_finite()
+                && rhs.is_finite()
+                && scale.is_finite()
+                && scale > 0.0
+                && (lhs - rhs).abs() <= tol * scale,
             "A8 {fam:?} {cont:?} {bshape:?} {op:?} parts={}: lhs={lhs:e} rhs={rhs:e} scale={scale:e} tol={tol:e}",
             T::PARTS
         );

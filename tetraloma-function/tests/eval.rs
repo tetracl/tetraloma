@@ -11,8 +11,8 @@ use tetraloma::{
     MapType, Mesh, NodeFamily, Op, OrientationRule, QuadRule, QuadratureType, Real, TopoDim,
     Variant,
 };
-use tetraloma_device::VectorSizeOverride;
 use tetraloma_device::testing::with_vector_size;
+use tetraloma_device::{DeviceClass, VectorSizeOverride};
 use tetraloma_function::testing::{
     FunctionStrategyFamily, Strategy, StrategyOverride, record_strategies, with_strategy,
 };
@@ -714,11 +714,33 @@ fn complex_evaluate_matches_real_and_imag_bitwise() {
         )
         .unwrap();
         let (uc, ur, ui) = make_complex_and_parts(&sp_prism, 79);
-        let (fc, fr, fi) = (
-            uc.evaluate(&r_prism, Op::Value).unwrap(),
-            ur.evaluate(&r_prism, Op::Value).unwrap(),
-            ui.evaluate(&r_prism, Op::Value).unwrap(),
-        );
+        let ((fc, fr, fi), ran) = record_strategies(|| {
+            with_strategy(
+                FunctionStrategyFamily::FunctionEval,
+                StrategyOverride::Policy,
+                || {
+                    with_strategy(
+                        FunctionStrategyFamily::FunctionEvalComplex,
+                        StrategyOverride::Policy,
+                        || {
+                            (
+                                uc.evaluate(&r_prism, Op::Value).unwrap(),
+                                ur.evaluate(&r_prism, Op::Value).unwrap(),
+                                ui.evaluate(&r_prism, Op::Value).unwrap(),
+                            )
+                        },
+                    )
+                },
+            )
+        });
+        if DeviceClass::for_client(client) == DeviceClass::Cpu && size_of::<F>() == 4 {
+            assert!(
+                ran.contains(&(FunctionStrategyFamily::FunctionEval, Strategy::Direct))
+                    && ran
+                        .contains(&(FunctionStrategyFamily::FunctionEvalComplex, Strategy::Loops)),
+                "G12 Prism p=4 CPU f32 must exercise shipped divergent policy (Direct vs Loops), got {ran:?}"
+            );
+        }
         let (hc, hr, hi) = (
             fc.to_host_cell_major(0).unwrap(),
             fr.to_host_cell_major(0).unwrap(),
