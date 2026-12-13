@@ -548,19 +548,21 @@ fn eval_at_block<F: Real>(
     }
 
     // Intersect output and geometric factor chunks over `0..num_points`.
-    let mut slices: Vec<&[QuadChunk<F>]> = Vec::with_capacity(3);
-    slices.push(&*out_chunks);
+    let mut slices: [&[QuadChunk<F>]; 3] = [&*out_chunks, &[], &[]];
+    let mut n_slices = 1usize;
     let mat_idx = mat_chunks.filter(|_| needs_mat).map(|mc| {
-        let i = slices.len();
-        slices.push(mc);
+        let i = n_slices;
+        slices[i] = mc;
+        n_slices += 1;
         i
     });
     let det_idx = det_chunks.filter(|_| needs_det).map(|dc| {
-        let i = slices.len();
-        slices.push(dc);
+        let i = n_slices;
+        slices[i] = dc;
+        n_slices += 1;
         i
     });
-    let ranges = chunk_pairs_raw(&slices, tile);
+    let ranges = chunk_pairs_raw(&slices[..n_slices], tile, None);
 
     let pts_per_a = a_cells_per_chunk;
     let max_sub_padded = ranges
@@ -584,9 +586,10 @@ fn eval_at_block<F: Real>(
     let live = ref_vs * (td + 1) + 3 * cap + 18 + td * gd + 4;
 
     for r in &ranges {
-        let out_ch = &out_chunks[r.chunks[0]];
-        let mat_ch = mat_chunks.zip(mat_idx).map(|(mc, idx)| &mc[r.chunks[idx]]);
-        let det_ch = det_chunks.zip(det_idx).map(|(dc, idx)| &dc[r.chunks[idx]]);
+        let chunks = r.chunks();
+        let out_ch = &out_chunks[chunks[0]];
+        let mat_ch = mat_chunks.zip(mat_idx).map(|(mc, idx)| &mc[chunks[idx]]);
+        let det_ch = det_chunks.zip(det_idx).map(|(dc, idx)| &dc[chunks[idx]]);
 
         let mut off = 0usize;
         while off < r.num_cells {

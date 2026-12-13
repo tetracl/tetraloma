@@ -9,7 +9,7 @@ use tetraloma_device::{
 };
 use tetraloma_dims::{CellType, Dim, TopoDim};
 use tetraloma_geometry::{
-    ChunkRange, DeviceGrid, PointSet, QuadChunk, QuadRule, alloc_chunks, chunk_cells, coop,
+    DeviceGrid, PointSet, QuadChunk, QuadRule, alloc_chunks, chunk_cells, chunk_pairs_raw, coop,
     detj_block, jacobians_block, policy::Strategy, pseudo_inverse_block, shared_mem,
 };
 use tetraloma_parallel::{Scatterer, agree};
@@ -1264,49 +1264,6 @@ fn function_integrate_cooperative_kernel<F: Float, N: Size>(
     }
 }
 
-/// Tile-aligned cell ranges covering `0..num_owned`, each lying inside one chunk of `e_chunks`
-/// (which covers `0..num_owned`) and one chunk of every slice in `local_slices` (each covering
-/// `0..num_local >= num_owned`).
-fn owned_chunk_ranges<F: Real>(
-    e_chunks: &[QuadChunk<F>],
-    local_slices: &[&[QuadChunk<F>]],
-    num_owned: usize,
-    tile: usize,
-) -> Vec<ChunkRange> {
-    if num_owned == 0 {
-        return Vec::new();
-    }
-    let mut all: Vec<&[QuadChunk<F>]> = Vec::with_capacity(1 + local_slices.len());
-    all.push(e_chunks);
-    all.extend_from_slice(local_slices);
-    let mut idx = vec![0usize; all.len()];
-    let mut ranges = Vec::new();
-    let mut cur = 0usize;
-    while cur < num_owned {
-        for (si, s) in all.iter().enumerate() {
-            while idx[si] < s.len() && s[idx[si]].first_cell + s[idx[si]].num_cells <= cur {
-                idx[si] += 1;
-            }
-        }
-        let end = all
-            .iter()
-            .enumerate()
-            .map(|(si, s)| s[idx[si]].first_cell + s[idx[si]].num_cells)
-            .min()
-            .unwrap()
-            .min(num_owned);
-        let n = end - cur;
-        ranges.push(ChunkRange {
-            first_cell: cur,
-            num_cells: n,
-            padded_cells: n.next_multiple_of(tile),
-            chunks: idx.clone(),
-        });
-        cur = end;
-    }
-    ranges
-}
-
 /// Replicates the last owned cell (`num_cells - 1`) across the trailing `num_cells..padded`
 /// padding lanes of every `[k][w]` row in an E-vector chunk so every padding lane is defined and
 /// matches across vector sizes (1 buffer; C16/C27-safe).
@@ -1480,23 +1437,21 @@ pub(crate) fn integrate_block<F: Real>(
         None
     };
 
-    let mut local_slices: Vec<&[QuadChunk<F>]> = Vec::with_capacity(3);
-    local_slices.push(values_chunks);
-    let mat_idx = if let Some(mc) = mat_chunks.filter(|_| needs_mat) {
-        let i = 1 + local_slices.len();
-        local_slices.push(mc);
-        Some(i)
-    } else {
-        None
-    };
-    let detj_idx = if let Some(dc) = detj_chunks.filter(|_| needs_detj) {
-        let i = 1 + local_slices.len();
-        local_slices.push(dc);
-        Some(i)
-    } else {
-        None
-    };
-    let ranges = owned_chunk_ranges(e_chunks, &local_slices, num_owned, tile);
+    let mut slices: [&[QuadChunk<F>]; 4] = [&*e_chunks, values_chunks, &[], &[]];
+    let mut n_slices = 2usize;
+    let mat_idx = mat_chunks.filter(|_| needs_mat).map(|mc| {
+        let i = n_slices;
+        slices[i] = mc;
+        n_slices += 1;
+        i
+    });
+    let detj_idx = detj_chunks.filter(|_| needs_detj).map(|dc| {
+        let i = n_slices;
+        slices[i] = dc;
+        n_slices += 1;
+        i
+    });
+    let ranges = chunk_pairs_raw(&slices[..n_slices], tile, Some(num_owned));
 
     let dim_u32 = fit_u32(dim)?;
     let nq_u32 = fit_u32(num_points)?;
@@ -1513,16 +1468,17 @@ pub(crate) fn integrate_block<F: Real>(
 
     let mut prev_e_chunk: Option<usize> = None;
     for r in ranges {
+        let chunks = r.chunks();
         if let Some(prev) = prev_e_chunk
-            && prev == r.chunks[0]
+            && prev == chunks[0]
         {
             // Check deferred errors on this E-vector chunk before a second write-only subrange
             // launch on the same handle can clear an earlier subrange's failure flag.
             sync_buffer(&e_chunks[prev].data)?;
         }
-        prev_e_chunk = Some(r.chunks[0]);
-        let e_ch = &mut e_chunks[r.chunks[0]];
-        let val_ch = &values_chunks[r.chunks[1]];
+        prev_e_chunk = Some(chunks[0]);
+        let e_ch = &mut e_chunks[chunks[0]];
+        let val_ch = &values_chunks[chunks[1]];
         let e_stride_cells = e_ch
             .num_cells
             .checked_next_multiple_of(VECTOR_PAD)
@@ -1530,14 +1486,14 @@ pub(crate) fn integrate_block<F: Real>(
 
         let (mat_buf, mat_first_tile) = match (mat_chunks, mat_idx) {
             (Some(mc), Some(idx)) => {
-                let ch = &mc[r.chunks[idx]];
+                let ch = &mc[chunks[idx]];
                 (&ch.data, fit_u32((r.first_cell - ch.first_cell) / tile)?)
             }
             _ => (dummy_f.as_ref().unwrap(), 0u32),
         };
         let (detj_buf, detj_first_tile) = match (detj_chunks, detj_idx) {
             (Some(dc), Some(idx)) => {
-                let ch = &dc[r.chunks[idx]];
+                let ch = &dc[chunks[idx]];
                 (&ch.data, fit_u32((r.first_cell - ch.first_cell) / tile)?)
             }
             _ => (dummy_f.as_ref().unwrap(), 0u32),

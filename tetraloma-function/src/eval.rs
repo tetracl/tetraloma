@@ -1637,24 +1637,21 @@ pub(crate) fn eval_block<F: Real>(
         None
     };
 
-    let mut slices: Vec<&[QuadChunk<F>]> = Vec::with_capacity(4);
-    slices.push(e_chunks);
-    slices.push(&*out_chunks);
-    let mat_idx = if let Some(mc) = mat_chunks.filter(|_| needs_mat) {
-        let i = slices.len();
-        slices.push(mc);
-        Some(i)
-    } else {
-        None
-    };
-    let detj_idx = if let Some(dc) = detj_chunks.filter(|_| needs_detj) {
-        let i = slices.len();
-        slices.push(dc);
-        Some(i)
-    } else {
-        None
-    };
-    let ranges = chunk_pairs_raw(&slices, tile);
+    let mut slices: [&[QuadChunk<F>]; 4] = [e_chunks, &*out_chunks, &[], &[]];
+    let mut n_slices = 2usize;
+    let mat_idx = mat_chunks.filter(|_| needs_mat).map(|mc| {
+        let i = n_slices;
+        slices[i] = mc;
+        n_slices += 1;
+        i
+    });
+    let detj_idx = detj_chunks.filter(|_| needs_detj).map(|dc| {
+        let i = n_slices;
+        slices[i] = dc;
+        n_slices += 1;
+        i
+    });
+    let ranges = chunk_pairs_raw(&slices[..n_slices], tile, None);
 
     let dim_u32 = fit_u32(dim)?;
     let nq_u32 = fit_u32(num_points)?;
@@ -1670,8 +1667,9 @@ pub(crate) fn eval_block<F: Real>(
     };
 
     for r in ranges {
-        let e_ch = &e_chunks[r.chunks[0]];
-        let out_ch = &out_chunks[r.chunks[1]];
+        let chunks = r.chunks();
+        let e_ch = &e_chunks[chunks[0]];
+        let out_ch = &out_chunks[chunks[1]];
         let e_stride_cells = e_ch
             .num_cells
             .checked_next_multiple_of(VECTOR_PAD)
@@ -1679,14 +1677,14 @@ pub(crate) fn eval_block<F: Real>(
 
         let (mat_buf, mat_first_tile) = match (mat_chunks, mat_idx) {
             (Some(mc), Some(idx)) => {
-                let ch = &mc[r.chunks[idx]];
+                let ch = &mc[chunks[idx]];
                 (&ch.data, fit_u32((r.first_cell - ch.first_cell) / tile)?)
             }
             _ => (dummy_f.as_ref().unwrap(), 0u32),
         };
         let (detj_buf, detj_first_tile) = match (detj_chunks, detj_idx) {
             (Some(dc), Some(idx)) => {
-                let ch = &dc[r.chunks[idx]];
+                let ch = &dc[chunks[idx]];
                 (&ch.data, fit_u32((r.first_cell - ch.first_cell) / tile)?)
             }
             _ => (dummy_f.as_ref().unwrap(), 0u32),
