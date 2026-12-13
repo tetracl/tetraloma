@@ -2,6 +2,8 @@
 //! Internal L-vector ↔ E-vector gather (`FunctionGather`) and accumulation (`FunctionAccumulate`)
 //! device kernels, generic over the CubeCL vector size `N: Size`.
 
+use std::sync::Arc;
+
 use cubecl::prelude::*;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
@@ -505,12 +507,21 @@ fn function_accumulate_strided_kernel<F: Float, N: Size>(
 }
 
 /// Validates L-vector shape and returns `(width, last_dof)` for gather.
+fn same_device(a: &Client, b: &Client) -> bool {
+    Arc::ptr_eq(&a.properties_shared(), &b.properties_shared())
+}
+
 fn validate_gather_lvec<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     l_vec: &DeviceBuffer<G::F>,
     parts: usize,
 ) -> Result<(usize, u32)> {
     check_parts(parts)?;
+    if !same_device(l_vec.client(), space.grid().client()) {
+        return Err(GridError::SpaceMismatch(
+            "gather input coefficients do not belong to the function space's device",
+        ));
+    }
     let num_local_dofs = space.index_map().num_local();
     let width = space
         .block_size()
@@ -621,7 +632,8 @@ fn validate_gather_block<G: DeviceGrid>(
     l_vec: &DeviceBuffer<G::F>,
     width: usize,
     chunks: &[QuadChunk<G::F>],
-) -> Result<()> {
+) -> Result<usize> {
+    let client = space.grid().client();
     let num_local_dofs = space.index_map().num_local();
     let cb = &space.grid().cell_blocks()[b];
     let dm = space.dofmap(b);
@@ -640,6 +652,11 @@ fn validate_gather_block<G: DeviceGrid>(
     }
     validate_evector_chunks(chunks, num_cells, dim, width)?;
     for ch in chunks {
+        if !same_device(ch.data.client(), client) {
+            return Err(GridError::SpaceMismatch(
+                "gather output chunk does not belong to the function space's device",
+            ));
+        }
         if l_vec.shares_allocation(&ch.data) {
             return Err(GridError::SpaceMismatch(
                 "gather output chunk must not alias input coefficients",
@@ -651,21 +668,20 @@ fn validate_gather_block<G: DeviceGrid>(
             "non-empty dofmap with zero local DOFs",
         ));
     }
-    Ok(())
+    Ok(num_cells)
 }
 
 fn launch_gather_block<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     b: usize,
+    num_cells: usize,
     l_vec: &DeviceBuffer<G::F>,
     width: usize,
     last_dof: u32,
     chunks: &mut [QuadChunk<G::F>],
 ) -> Result<()> {
     let client = space.grid().client();
-    let cb = &space.grid().cell_blocks()[b];
     let dm = space.dofmap(b);
-    let num_cells = cb.index_map.num_local();
     let dim = dm.element.dim();
     if num_cells == 0 || dim == 0 {
         return Ok(());
@@ -797,8 +813,8 @@ pub(crate) fn gather_block_to_evector<G: DeviceGrid>(
     }
     let (width, last_dof) = validate_gather_lvec(space, l_vec, parts)?;
     let mut chunks = alloc_evector_block(space, b, width)?;
-    validate_gather_block(space, b, l_vec, width, &chunks)?;
-    launch_gather_block(space, b, l_vec, width, last_dof, &mut chunks)?;
+    let num_cells = validate_gather_block(space, b, l_vec, width, &chunks)?;
+    launch_gather_block(space, b, num_cells, l_vec, width, last_dof, &mut chunks)?;
     Ok(chunks)
 }
 
@@ -817,11 +833,26 @@ pub(crate) fn gather_to_evector_into<G: DeviceGrid>(
             "E-vector block count does not match function space",
         ));
     }
+    let mut block_cells = Vec::with_capacity(n_blocks);
     for b in 0..n_blocks {
-        validate_gather_block(space, b, l_vec, width, &out.blocks[b])?;
+        block_cells.push(validate_gather_block(
+            space,
+            b,
+            l_vec,
+            width,
+            &out.blocks[b],
+        )?);
     }
-    for b in 0..n_blocks {
-        launch_gather_block(space, b, l_vec, width, last_dof, &mut out.blocks[b])?;
+    for (b, num_cells) in block_cells.into_iter().enumerate() {
+        launch_gather_block(
+            space,
+            b,
+            num_cells,
+            l_vec,
+            width,
+            last_dof,
+            &mut out.blocks[b],
+        )?;
     }
     Ok(())
 }
@@ -2352,6 +2383,117 @@ mod tests {
         check_chunk_narrowing_regimes::<f32>(&client);
         if supports::<f64>(&client) {
             check_chunk_narrowing_regimes::<f64>(&client);
+        }
+    }
+
+    /// Regression for PR #338 R3-1: a custom `DeviceGrid` that swaps `cell_blocks()` to a larger
+    /// block after validation must not make `gather_to_evector_into` re-query `cell_blocks()` at
+    /// dispatch time and read past the validated dofmap.
+    #[test]
+    fn gather_uses_validated_cell_count_for_changing_grid_view() {
+        use std::cell::Cell;
+        use tetraloma::CommDyn;
+        use tetraloma_dims::Dim;
+        use tetraloma_geometry::{EVector, GeometryBlock};
+        use tetraloma_parallel::IndexMap;
+        use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock, Result};
+
+        use super::{alloc_evector, gather_to_evector_into};
+
+        struct ChangingBlockGrid {
+            small: Mesh<f32, D1, D1>,
+            large: Mesh<f32, D1, D1>,
+            calls: Cell<usize>,
+            switch_at: Cell<usize>,
+        }
+
+        impl DeviceGrid for ChangingBlockGrid {
+            type F = f32;
+            type TD = D1;
+            type GD = D1;
+            fn client(&self) -> &Client {
+                self.small.client()
+            }
+            fn comm(&self) -> &dyn CommDyn {
+                self.small.comm()
+            }
+            fn cell_blocks(&self) -> &[CellBlock<D1>] {
+                let n = self.calls.get();
+                self.calls.set(n + 1);
+                if n >= self.switch_at.get() {
+                    self.large.cell_blocks()
+                } else {
+                    self.small.cell_blocks()
+                }
+            }
+            fn geometry_block(&self, b: usize) -> &GeometryBlock<D1> {
+                self.small.geometry_block(b)
+            }
+            fn nodes(&self) -> &DeviceBuffer<f32> {
+                self.small.nodes()
+            }
+            fn origin(&self) -> <D1 as Dim>::Array<f64> {
+                self.small.origin()
+            }
+            fn evector(&self, b: usize) -> Result<&EVector<f32>> {
+                self.small.evector(b)
+            }
+            fn node_index_map(&self) -> &IndexMap {
+                self.small.node_index_map()
+            }
+            fn vertex_index_map(&self) -> &IndexMap {
+                self.small.vertex_index_map()
+            }
+            fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
+                self.small.vertex_origin_ids()
+            }
+            fn entity_blocks(&self, dim: usize) -> Result<&[EntityBlock]> {
+                self.small.entity_blocks(dim)
+            }
+            fn connectivity(&self, key: ConnKey) -> Result<&Connectivity> {
+                self.small.connectivity(key)
+            }
+            fn permutation_info(&self, b: usize) -> Option<&DeviceBuffer<u32>> {
+                self.small.permutation_info(b)
+            }
+        }
+
+        let client = test_client();
+        let grid = ChangingBlockGrid {
+            small: interval_box(8, 1).build(&client).unwrap(),
+            large: interval_box(16, 1).build(&client).unwrap(),
+            calls: Cell::new(0),
+            switch_at: Cell::new(usize::MAX),
+        };
+        let p1 = ef(Family::Lagrange, 1, Variant::Nodal(NodeFamily::Equispaced));
+        let space = FunctionSpace::new(&grid, p1, Continuity::Discontinuous, &[]).unwrap();
+        let mut out = alloc_evector(&space, 1).unwrap();
+        let coeffs: Vec<f32> = (0..space.index_map().num_local())
+            .map(|d| 1.0 + d as f32 * 0.25)
+            .collect();
+        let l_vec = DeviceBuffer::from_host(&client, &coeffs).unwrap();
+
+        // Switch `cell_blocks()` to the 16-cell block immediately after `gather_to_evector_into`
+        // reads the block count (call 0) and validates block 0 (call 1).
+        grid.calls.set(0);
+        grid.switch_at.set(2);
+        gather_to_evector_into(&space, &l_vec, 1, &mut out).unwrap();
+        assert_eq!(
+            grid.calls.get(),
+            2,
+            "gather_to_evector_into must not re-query cell_blocks() at dispatch time"
+        );
+
+        let got = out.blocks[0][0].data.to_host().unwrap();
+        let dofs = space.dofmap(0).dofs.data.to_host().unwrap();
+        let dim = space.dofmap(0).element.dim();
+        assert_eq!(got.len(), dim * VECTOR_PAD);
+        for c in 0..VECTOR_PAD {
+            let src_c = c.min(7);
+            for k in 0..dim {
+                let want = coeffs[dofs[src_c * dim + k] as usize];
+                assert_eq!(got[k * VECTOR_PAD + c].to_bits(), want.to_bits());
+            }
         }
     }
 }

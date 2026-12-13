@@ -616,9 +616,10 @@ mod tests {
         let retained_cx = pre_cx.block(0)[0].data.share();
         gather_into(&space, &cx_buf2, &mut pre_cx).unwrap();
         let pre_cx_host2 = retained_cx.to_host().unwrap();
-        for c in 0..ch.num_cells {
+        for c in 0..stride {
+            let src_c = c.min(ch.num_cells - 1);
             for k in 0..dim {
-                let d = dofs_host[c * dim + k] as usize;
+                let d = dofs_host[src_c * dim + k] as usize;
                 for p in 0..2 {
                     let want = cx_vals2[2 * d + p];
                     let got = pre_cx_host2[(k * 2 + p) * stride + c];
@@ -694,12 +695,13 @@ mod tests {
             "permuted N1curl p=2 tet space must carry folded edge signs"
         );
         let check_tet_gather = |got_host: &[F], coeffs: &[F]| {
-            for c in 0..num_tet {
+            for c in 0..tet_stride {
+                let src_c = c.min(num_tet - 1);
                 for k in 0..tet_dim {
-                    let d = tet_dofs[c * tet_dofs_stride + k] as usize;
+                    let d = tet_dofs[src_c * tet_dofs_stride + k] as usize;
                     let neg = tet_signs
                         .as_ref()
-                        .is_some_and(|(ss, sw)| ((sw[c * ss + (k / 32)] >> (k % 32)) & 1) != 0);
+                        .is_some_and(|(ss, sw)| ((sw[src_c * ss + (k / 32)] >> (k % 32)) & 1) != 0);
                     let want = if neg { -coeffs[d] } else { coeffs[d] };
                     let idx = k * tet_stride + c;
                     assert_eq!(got_host[idx].widen().to_bits(), want.widen().to_bits());
