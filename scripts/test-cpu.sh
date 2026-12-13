@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Runs workspace CPU-runtime tests on the local Mac without CubeCL C14 thread-oversubscription
-# collapse (ADR-0073):
+# Runs workspace CPU-runtime tests without CubeCL C14 thread-oversubscription collapse
+# (ADR-0073; used on the local Mac and in hosted Linux CI `ci/cpu`):
 #   - host-only crates (no `cubecl` or `cubecl-*` in their resolved dependency graph) run at
 #     default libtest parallelism;
 #   - CubeCL-dependent crates run with `--test-threads=${TETRALOMA_CPU_TEST_THREADS:-1}`.
-# Intended for the local Mac (on Locust aarch64, `--test-threads=1` hits C17).
+# (On Locust aarch64, `--test-threads=1` previously hit C17, now worked around via `client.sync()`.)
 #
-# Usage: scripts/test-cpu.sh [--dry-run] [--with-rdeps] [--print-cubecl] [-p CRATE]... [CARGO-TEST-ARGS...] [-- LIBTEST-ARGS...]
+# Usage: scripts/test-cpu.sh [--dry-run] [--with-rdeps] [--print-cubecl]
+#                            [-p CRATE... | --exclude CRATE...] [CARGO-TEST-ARGS...] [-- LIBTEST-ARGS...]
 #   -p / --package CRATE  limit the run to the named workspace crate(s); default: whole workspace.
+#   --exclude CRATE       exclude named workspace crate(s) from a whole-workspace run (incompatible with -p).
 #   --with-rdeps          expand `-p` crates to transitive reverse workspace deps (default-feature graph).
 #   --print-cubecl        print `-p CRATE` args for the selected CubeCL crates on stdout and exit.
 #   --dry-run             print the commands without running cargo test.
 #
 # Notes:
-#   - Rejects `--workspace`, `--all`, `--exclude`, attached `-pCRATE`, and `-- --test-threads`.
+#   - Rejects `--workspace`, `--all`, attached `-pCRATE`, and `-- --test-threads`.
 #   - Package-qualified `--features pkg/feat` or `--test NAME` require matching `-p CRATE`.
 #   - Set `TETRALOMA_CPU_TEST_THREADS` (default: 1) to change CubeCL libtest thread count.
 set -euo pipefail
@@ -25,6 +27,7 @@ dry_run=0
 with_rdeps=0
 print_cubecl=0
 packages=()
+excludes=()
 cargo_args=()
 libtest_args=()
 after_sep=0
@@ -75,8 +78,25 @@ while [[ $# -gt 0 ]]; do
             echo "test-cpu.sh: use '-p CRATE' with a space, not '$1'" >&2
             exit 2
             ;;
-        --workspace | --all | --exclude | --exclude=*)
-            echo "test-cpu.sh: '$1' is not supported (omit -p for the whole workspace, or list crates with -p)" >&2
+        --exclude)
+            if [[ $# -lt 2 || -z "$2" ]]; then
+                echo "test-cpu.sh: --exclude requires a crate name" >&2
+                exit 2
+            fi
+            excludes+=("$2")
+            shift 2
+            ;;
+        --exclude=*)
+            exc=${1#--exclude=}
+            if [[ -z "$exc" ]]; then
+                echo "test-cpu.sh: --exclude requires a crate name" >&2
+                exit 2
+            fi
+            excludes+=("$exc")
+            shift
+            ;;
+        --workspace | --all)
+            echo "test-cpu.sh: '$1' is not supported (omit -p for the whole workspace, optionally with --exclude)" >&2
             exit 2
             ;;
         --)
@@ -84,7 +104,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h | --help)
-            sed -n '2,18p' "$script_path" | sed 's/^# \{0,1\}//'
+            sed -n '2,20p' "$script_path" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -96,6 +116,11 @@ done
 
 if [[ $with_rdeps -eq 1 && ${#packages[@]} -eq 0 ]]; then
     echo "test-cpu.sh: --with-rdeps requires at least one -p CRATE" >&2
+    exit 2
+fi
+
+if [[ ${#excludes[@]} -gt 0 && ${#packages[@]} -gt 0 ]]; then
+    echo "test-cpu.sh: --exclude cannot be combined with -p/--package" >&2
     exit 2
 fi
 
@@ -122,7 +147,9 @@ pkgs = {p["id"]: p for p in meta["packages"]}
 nodes = {n["id"]: n["dependencies"] for n in meta["resolve"]["nodes"]}
 
 with_rdeps = sys.argv[1] == "1"
-requested = sys.argv[2:]
+num_pkg = int(sys.argv[2])
+requested = sys.argv[3 : 3 + num_pkg]
+excluded = sys.argv[3 + num_pkg :]
 
 # Build reverse dependency edges over the resolved graph.
 rdeps = {pid: [] for pid in nodes}
@@ -164,12 +191,21 @@ if requested:
                     q.append(parent)
     selected = sorted(pkgs[pid]["name"] for pid in selected_ids)
 else:
-    selected = sorted(by_name.keys())
+    excluded_set = set()
+    for name in excluded:
+        if name not in by_name:
+            sys.stderr.write(f"test-cpu.sh: unknown workspace crate: {name}\n")
+            sys.exit(2)
+        excluded_set.add(name)
+    selected = sorted(name for name in by_name.keys() if name not in excluded_set)
+    if not selected:
+        sys.stderr.write("test-cpu.sh: --exclude excluded every workspace crate\n")
+        sys.exit(2)
 
 for name in selected:
     kind = "cubecl" if by_name[name] in reaches_cubecl else "host"
     print(f"{kind} {name}")
-' "$with_rdeps" ${packages[@]+"${packages[@]}"})
+' "$with_rdeps" "${#packages[@]}" ${packages[@]+"${packages[@]}"} ${excludes[@]+"${excludes[@]}"})
 
 host_crates=()
 cubecl_crates=()
