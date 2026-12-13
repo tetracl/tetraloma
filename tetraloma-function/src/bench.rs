@@ -613,8 +613,9 @@ mod tests {
             .map(|v| F::narrow(v.widen() + 3.25))
             .collect();
         let cx_buf2 = DeviceBuffer::from_host(client, &cx_vals2).unwrap();
+        let retained_cx = pre_cx.block(0)[0].data.share();
         gather_into(&space, &cx_buf2, &mut pre_cx).unwrap();
-        let pre_cx_host2 = pre_cx.block(0)[0].data.to_host().unwrap();
+        let pre_cx_host2 = retained_cx.to_host().unwrap();
         for c in 0..ch.num_cells {
             for k in 0..dim {
                 let d = dofs_host[c * dim + k] as usize;
@@ -713,8 +714,9 @@ mod tests {
             .map(|v| F::narrow(v.widen() + 2.5))
             .collect();
         let tet_buf2 = DeviceBuffer::from_host(client, &tet_vals2).unwrap();
+        let retained_tet = pre_tet.block(0)[0].data.share();
         gather_into(&tet_space, &tet_buf2, &mut pre_tet).unwrap();
-        let pre_tet_host2 = pre_tet.block(0)[0].data.to_host().unwrap();
+        let pre_tet_host2 = retained_tet.to_host().unwrap();
         check_tet_gather(&pre_tet_host2, &tet_vals2);
         let perm_host = tet.permutation_info(0).unwrap().to_host().unwrap();
         let want_tet = host_forward_dof_transform(

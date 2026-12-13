@@ -615,12 +615,6 @@ fn validate_evector_chunks<F: Real>(
     Ok(())
 }
 
-fn buffers_alias<F: Real>(a: &DeviceBuffer<F>, b: &DeviceBuffer<F>) -> bool {
-    let ha = a.handle();
-    let hb = b.handle();
-    ha.service == hb.service && ha.memory.descriptor().id == hb.memory.descriptor().id
-}
-
 fn validate_gather_block<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     b: usize,
@@ -646,7 +640,7 @@ fn validate_gather_block<G: DeviceGrid>(
     }
     validate_evector_chunks(chunks, num_cells, dim, width)?;
     for ch in chunks {
-        if buffers_alias(l_vec, &ch.data) {
+        if l_vec.shares_allocation(&ch.data) {
             return Err(GridError::SpaceMismatch(
                 "gather output chunk must not alias input coefficients",
             ));

@@ -880,6 +880,28 @@ mod tests {
             assert_eq!(covered, owned_cells);
         }
 
+        // Prefix truncation when every input slice extends strictly past `limit` (`b` and `c`
+        // both cover 133 cells; `b` splits at 28, 56, ... and `c` at 36, 72, ..., so `Some(53)`
+        // must truncate at 53 with final range `(36, 17, 20)` rather than extending to 56).
+        let trunc = chunk_pairs_raw(&[b.as_slice(), c.as_slice()], tile, Some(53));
+        let mut trunc_covered = 0usize;
+        for (i, r) in trunc.iter().enumerate() {
+            assert_eq!(r.first_cell, trunc_covered);
+            assert_eq!(r.first_cell % tile, 0);
+            assert_eq!(r.padded_cells, r.num_cells.next_multiple_of(tile));
+            if i + 1 < trunc.len() {
+                assert_eq!(r.padded_cells, r.num_cells);
+            }
+            trunc_covered += r.num_cells;
+        }
+        assert_eq!(trunc_covered, 53);
+        let last = trunc.get(trunc.len() - 1).unwrap();
+        assert_eq!(
+            (last.first_cell, last.num_cells, last.padded_cells),
+            (36, 17, 20)
+        );
+        assert_eq!(last.chunks(), &[1, 1]);
+
         // Contract violations (mismatched totals, short prefix slice, non-zero limit with empty
         // slices, gaps, misaligned boundaries) panic in all builds.
         assert!(
