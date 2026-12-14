@@ -157,7 +157,7 @@ fn scan_tile_kernel<T: Numeric, N: Size>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, inclusive_scan};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let x = DeviceBuffer::from_host(&client, &[3u32, 1, 4, 1, 5]).unwrap();
 /// assert_eq!(inclusive_scan(&x).unwrap().to_host().unwrap(), vec![3, 4, 8, 9, 14]);
@@ -186,7 +186,7 @@ pub fn inclusive_scan<T: DeviceScalar>(x: &DeviceBuffer<T>) -> Result<DeviceBuff
 /// ```
 /// use tetraloma_device::{DeviceBuffer, exclusive_scan};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let x = DeviceBuffer::from_host(&client, &[3u32, 1, 4, 1, 5]).unwrap();
 /// let offsets = exclusive_scan(&x).unwrap();
@@ -261,13 +261,13 @@ fn launch_scan_tile<T: DeviceScalar>(
     // shared array has cube_dim entries, indexed by UNIT_POS < cube_dim.
     unsafe {
         scan_tile_kernel::launch_unchecked::<T>(
-            client,
+            client.cubecl()?,
             plan.cube_count.clone(),
             plan.cube_dim,
             n,
-            x.vector_arg(n),
-            tile_offsets.arg(),
-            out.vector_arg(n),
+            x.as_cubecl()?.vector_arg(n),
+            tile_offsets.as_cubecl()?.arg(),
+            out.as_cubecl()?.vector_arg(n),
             len,
             plan.num_vectors,
             plan.items_per_unit,

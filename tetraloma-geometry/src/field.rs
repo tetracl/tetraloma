@@ -2,7 +2,7 @@
 
 use core::marker::PhantomData;
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, Real, VECTOR_PAD, device_properties};
 use tetraloma_topology::{GridError, Result};
 
@@ -407,7 +407,7 @@ pub struct QuadField<F: Real, S: FieldShape> {
 /// use tetraloma::prelude::*;
 /// use tetraloma::ScalarShape;
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// let field = QuadField::<f32, ScalarShape>::uninit(&client, 5, 3, 4)?;
 /// let chunk = &field.chunks()[0];
@@ -448,7 +448,7 @@ impl<F: Real, S: FieldShape> QuadField<F, S> {
     /// use tetraloma::prelude::*;
     /// use tetraloma::VecShape;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // 20 cells, 4 points of 3 components each, in tiles of 16 cells.
     /// let field = QuadField::<f32, VecShape<D3>>::uninit(&client, 20, 4, 16)?;
@@ -490,7 +490,7 @@ impl<F: Real, S: FieldShape> QuadField<F, S> {
     /// use tetraloma::prelude::*;
     /// use tetraloma::ScalarShape;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let field = QuadField::<f32, ScalarShape>::uninit(&client, 10, 6, 8)?;
     /// assert_eq!(field.tile(), 8);
@@ -512,7 +512,7 @@ impl<F: Real, S: FieldShape> QuadField<F, S> {
     /// use tetraloma::prelude::*;
     /// use tetraloma::ScalarShape;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let field = QuadField::<f32, ScalarShape>::uninit(&client, 10, 6, 8)?;
     /// assert_eq!(field.num_cells(), 10);
@@ -535,7 +535,7 @@ impl<F: Real, S: FieldShape> QuadField<F, S> {
     /// use tetraloma::prelude::*;
     /// use tetraloma::ScalarShape;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let field = QuadField::<f32, ScalarShape>::uninit(&client, 10, 6, 8)?;
     /// assert_eq!(field.num_points(), 6);
@@ -558,7 +558,7 @@ impl<F: Real, S: FieldShape> QuadField<F, S> {
     /// use tetraloma::prelude::*;
     /// use tetraloma::ScalarShape;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let field = QuadField::<f32, ScalarShape>::uninit(&client, 10, 6, 8)?;
     /// // The chunks cover the cells in order.

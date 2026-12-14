@@ -66,7 +66,7 @@ $(0, 1)$ and $(0.6, 0.6)$.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 // Six nodes: the three vertices, then one node inside each edge (0, 1), (0, 2), (1, 2).
 let coords = [

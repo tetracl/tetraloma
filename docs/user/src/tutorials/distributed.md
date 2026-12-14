@@ -77,7 +77,7 @@ with every option set:
 ```rust
 # use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 // The unit square as two quadrilaterals side by side; the cells name their nodes by origin id.
 let coords = [0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 1.0, 1.0, 1.0];
 let quad = CoordinateElement::<D2> { cell: Cell2::Quadrilateral, degree: 1, family: NodeFamily::Equispaced };

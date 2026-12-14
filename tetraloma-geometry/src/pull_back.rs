@@ -2,6 +2,7 @@
 //! vector size (docs/design.md, "Pull-back"; Listing B4b; ADR-0039, items 13-15).
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     Client, DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, VectorPolicy,
     debug_assert_bindings,
@@ -580,6 +581,9 @@ where
     G: DeviceGrid<F = F, TD = TD, GD = GD>,
 {
     let client = g.client();
+    for chunk in x.chunks() {
+        client.check_buffer(&chunk.data)?;
+    }
     let num_cells = g.cell_blocks()[b].index_map.num_local();
     if x.num_cells() != num_cells {
         return Err(GridError::LengthMismatch {
@@ -681,13 +685,13 @@ where
                 // vectors are those of `elementwise`.
                 unsafe {
                     pull_back_sumfact_setup_shared_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         setup.cube_count,
                         setup.cube_dim,
                         n,
-                        ce.data.vector_arg(n),
-                        data.arg(),
-                        a.vector_arg(n),
+                        ce.data.as_cubecl()?.vector_arg(n),
+                        data.as_cubecl()?.arg(),
+                        a.as_cubecl()?.vector_arg(n),
                         fit((r.first_cell - ce.first_cell) / n)?,
                         fit(ce.num_cells.next_multiple_of(VECTOR_PAD) / n)?,
                         fit(r.padded_cells / n)?,
@@ -710,13 +714,13 @@ where
                 // scratch of K·G·scratch_cells elements.
                 unsafe {
                     pull_back_sumfact_setup_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         setup.cube_count,
                         setup.cube_dim,
                         n,
-                        ce.data.vector_arg(n),
-                        data.arg(),
-                        a.vector_arg(n),
+                        ce.data.as_cubecl()?.vector_arg(n),
+                        data.as_cubecl()?.arg(),
+                        a.as_cubecl()?.vector_arg(n),
                         fit((r.first_cell - ce.first_cell) / n)?,
                         fit(ce.num_cells.next_multiple_of(VECTOR_PAD) / n)?,
                         fit(r.padded_cells / n)?,
@@ -744,15 +748,15 @@ where
             // num_points at run time.
             unsafe {
                 pull_back_sumfact_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    cx.data.vector_arg(n),
-                    a.vector_arg(n),
-                    data.arg(),
-                    cxi.data.vector_arg(n),
-                    cs.data.vector_arg(n),
+                    cx.data.as_cubecl()?.vector_arg(n),
+                    a.as_cubecl()?.vector_arg(n),
+                    data.as_cubecl()?.arg(),
+                    cxi.data.as_cubecl()?.vector_arg(n),
+                    cs.data.as_cubecl()?.vector_arg(n),
                     fit((r.first_cell - cx.first_cell) / tile)?,
                     fit(r.padded_cells / n)?,
                     fit((r.first_cell - cxi.first_cell) / tile)?,
@@ -818,13 +822,13 @@ where
                 // are those of `elementwise`.
                 unsafe {
                     pull_back_setup_shared_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         setup.cube_count,
                         setup.cube_dim,
                         n,
-                        ce.data.vector_arg(n),
-                        coefficients.arg(),
-                        a.vector_arg(n),
+                        ce.data.as_cubecl()?.vector_arg(n),
+                        coefficients.as_cubecl()?.arg(),
+                        a.as_cubecl()?.vector_arg(n),
                         fit((r.first_cell - ce.first_cell) / n)?,
                         fit(ce.num_cells.next_multiple_of(VECTOR_PAD) / n)?,
                         fit(r.padded_cells / n)?,
@@ -845,13 +849,13 @@ where
                 // scratch of K·G·scratch_cells elements (padded_cells ≤ scratch_cells).
                 unsafe {
                     pull_back_setup_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         setup.cube_count,
                         setup.cube_dim,
                         n,
-                        ce.data.vector_arg(n),
-                        coefficients.arg(),
-                        a.vector_arg(n),
+                        ce.data.as_cubecl()?.vector_arg(n),
+                        coefficients.as_cubecl()?.arg(),
+                        a.as_cubecl()?.vector_arg(n),
                         fit((r.first_cell - ce.first_cell) / n)?,
                         fit(ce.num_cells.next_multiple_of(VECTOR_PAD) / n)?,
                         fit(r.padded_cells / n)?,
@@ -885,15 +889,15 @@ where
                 // tree, by (UNIT_POS + t) · round + c for the units u + t of the same group.
                 unsafe {
                     pull_back_cooperative_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        cx.data.vector_arg(n),
-                        a.vector_arg(n),
-                        coefficients.arg(),
-                        cxi.data.vector_arg(n),
-                        cs.data.vector_arg(n),
+                        cx.data.as_cubecl()?.vector_arg(n),
+                        a.as_cubecl()?.vector_arg(n),
+                        coefficients.as_cubecl()?.arg(),
+                        cxi.data.as_cubecl()?.vector_arg(n),
+                        cs.data.as_cubecl()?.vector_arg(n),
                         fit((r.first_cell - cx.first_cell) / tile)?,
                         fit(r.padded_cells / n)?,
                         fit((r.first_cell - cxi.first_cell) / tile)?,
@@ -930,15 +934,15 @@ where
             // K² + 2 + G, and `x`, `xi` and `step` as `direct` does.
             unsafe {
                 pull_back_loops_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    cx.data.vector_arg(n),
-                    a.vector_arg(n),
-                    coefficients.arg(),
-                    cxi.data.vector_arg(n),
-                    cs.data.vector_arg(n),
+                    cx.data.as_cubecl()?.vector_arg(n),
+                    a.as_cubecl()?.vector_arg(n),
+                    coefficients.as_cubecl()?.arg(),
+                    cxi.data.as_cubecl()?.vector_arg(n),
+                    cs.data.as_cubecl()?.vector_arg(n),
                     fit((r.first_cell - cx.first_cell) / tile)?,
                     fit(r.padded_cells / n)?,
                     fit((r.first_cell - cxi.first_cell) / tile)?,
@@ -990,15 +994,15 @@ where
         //   padded_cells · num_points · LEN / n past the range's first tile.
         unsafe {
             pull_back_kernel::launch_unchecked::<F>(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count,
                 plan.cube_dim,
                 n,
-                cx.data.vector_arg(n),
-                ce.data.vector_arg(n),
-                coefficients.arg(),
-                cxi.data.vector_arg(n),
-                cs.data.vector_arg(n),
+                cx.data.as_cubecl()?.vector_arg(n),
+                ce.data.as_cubecl()?.vector_arg(n),
+                coefficients.as_cubecl()?.arg(),
+                cxi.data.as_cubecl()?.vector_arg(n),
+                cs.data.as_cubecl()?.vector_arg(n),
                 fit((r.first_cell - cx.first_cell) / tile)?,
                 fit((r.first_cell - ce.first_cell) / n)?,
                 fit(ce.num_cells.next_multiple_of(VECTOR_PAD) / n)?,
@@ -1111,6 +1115,11 @@ pub fn gather_cell_a_to_points<F: Real>(
     num_cells: usize,
     num_cols: usize,
 ) -> Result<()> {
+    client.check_buffer(cells)?;
+    client.check_buffer(a_pts)?;
+    for (_, _, _, data) in a_chunks {
+        client.check_buffer(data)?;
+    }
     if sub_num == 0 || num_cells == 0 || num_cols == 0 {
         return Ok(());
     }
@@ -1161,12 +1170,12 @@ pub fn gather_cell_a_to_points<F: Real>(
         // by `in_chunk`.
         unsafe {
             gather_cell_a_to_points_kernel::launch_unchecked::<F>(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 gather_plan.cube_count.clone(),
                 gather_plan.cube_dim,
-                a_ch.arg(),
-                cells.arg(),
-                a_pts.arg(),
+                a_ch.as_cubecl()?.arg(),
+                cells.as_cubecl()?.arg(),
+                a_pts.as_cubecl()?.arg(),
                 sub_first_u32,
                 sub_last_u32,
                 sub_padded_u32,
@@ -1335,6 +1344,8 @@ where
         ));
     }
     let client = g.client();
+    client.check_buffer(points.cells())?;
+    client.check_buffer(points.points())?;
     let tile = VectorPolicy::for_client(client).quad_tile(size_of::<F>());
     let num_points = points.len();
     let num_cells = cell_blocks[b].index_map.num_local();
@@ -1412,13 +1423,13 @@ where
         // `pull_back_setup_kernel` writes only `v < ch_padded / n`.
         unsafe {
             pull_back_setup_kernel::launch_unchecked::<F>(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 setup.cube_count,
                 setup.cube_dim,
                 n,
-                xe_ch.data.vector_arg(n),
-                coefficients.arg(),
-                geom_a_ch.vector_arg(n),
+                xe_ch.data.as_cubecl()?.vector_arg(n),
+                coefficients.as_cubecl()?.arg(),
+                geom_a_ch.as_cubecl()?.vector_arg(n),
                 0u32,
                 fit(ch_padded / n)?,
                 fit(ch_padded / n)?,
@@ -1551,15 +1562,15 @@ where
                 // to `0` and guard only stores by `active`.
                 unsafe {
                     cell_points_factors_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         eval_plan.cube_count.clone(),
                         eval_plan.cube_dim,
                         n,
-                        a_pts.vector_arg(n),
-                        points.cells().arg(),
-                        points.points().arg(),
-                        flags_buf.arg(),
-                        out_ch.data.vector_arg(n),
+                        a_pts.as_cubecl()?.vector_arg(n),
+                        points.cells().as_cubecl()?.arg(),
+                        points.points().as_cubecl()?.arg(),
+                        flags_buf.as_cubecl()?.arg(),
+                        out_ch.data.as_cubecl()?.vector_arg(n),
                         sub_first_u32,
                         sub_last_u32,
                         last_cell,
@@ -1606,8 +1617,8 @@ where
 mod tests {
     use std::f64::consts::PI;
 
-    use cubecl::prelude::Client;
     use tetraloma::Mesh;
+    use tetraloma_device::Client;
     use tetraloma_device::testing::{
         record_plans, with_properties, with_quad_tile, with_vector_size,
     };

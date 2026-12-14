@@ -4,7 +4,7 @@
 //! with cells but no nodes is rejected (M3 review, m11); the kernel's behaviour on that input is
 //! a unit test of `evector.rs`.
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, DeviceStrided, Real};
 use tetraloma_dims::{Cell2, D2, D3};
 use tetraloma_geometry::{CoordinateElement, Geometry, GeometryBlock, NodeFamily};

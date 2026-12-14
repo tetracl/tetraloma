@@ -1,7 +1,7 @@
 // Design: "Architecture", "API walkthrough"; Listings B3, B4 and B7.
 //! `Mesh`: the mesh type, its aliases and its methods.
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, Real};
 use tetraloma_dims::{Codim0, Codim1, D1, D2, D3, Dim, EmbeddedIn, TopoDim};
 use tetraloma_geometry::{
@@ -23,7 +23,7 @@ use crate::{EntityMap, MeshTags, TagRegistry};
 /// The type parameters are the scalar type `F` (`f32` or `f64`), the topological dimension `TD` and
 /// the geometric dimension `GD` (the markers [`D1`](crate::D1), [`D2`](crate::D2) and
 /// [`D3`](crate::D3)), and the communicator `C`, [`Serial`](crate::Serial) by default. The device's
-/// runtime is not a type parameter: the mesh holds a runtime-erased CubeCL client, so one program
+/// runtime is not a type parameter: the mesh holds a runtime-erased client, so one program
 /// type serves every device. Every method needs `TD: EmbeddedIn<GD>`, that is TD ≤ GD; some exist
 /// only for particular dimensions, as [Methods by dimension] lists. A mesh is not `Clone`, because
 /// a copy duplicates every device array: [`try_clone`](Mesh::try_clone) makes one explicitly.
@@ -41,7 +41,7 @@ use crate::{EntityMap, MeshTags, TagRegistry};
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // The unit square as one quadrilateral of degree 1, its corners in tensor order.
 /// let quad = CoordinateElement::<D2> { cell: Cell2::Quadrilateral, degree: 1, family: NodeFamily::Equispaced };
@@ -64,7 +64,7 @@ use crate::{EntityMap, MeshTags, TagRegistry};
 ///
 /// let universe = mpi::initialize().expect("MPI is not initialised yet");
 /// let comm = Mpi::world(&universe);
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // builder: a `MeshBuilder` with this rank's share of the unit cube in 6 · 8³ tetrahedra.
 /// # let builder = tetraloma_testing::cube_box(Cell3::Tetrahedron, 8, 1)
@@ -118,7 +118,7 @@ pub type CurveMesh<F, C = Serial> = Mesh<F, D1, D3, C>;
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // The unit square as two triangles.
 /// let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
@@ -143,7 +143,7 @@ pub type PlanarMesh<F, C = Serial> = Mesh<F, D2, D2, C>;
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // One triangle in space.
 /// let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
@@ -168,7 +168,7 @@ pub type SurfaceMesh<F, C = Serial> = Mesh<F, D2, D3, C>;
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // mesh: a `VolumeMesh<f32>`, the unit cube as one hexahedron; the tutorial "Building a mesh"
 /// // shows how to make a mesh.
@@ -270,7 +270,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `SurfaceMesh<f32>`, the icosahedron (20 flat triangles with their corners on the
     /// // unit sphere); the tutorial "Building a mesh" shows how to make a mesh.
@@ -293,7 +293,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `SurfaceMesh<f32>`, the icosahedron (20 flat triangles with their corners on the
     /// // unit sphere); the tutorial "Building a mesh" shows how to make a mesh.
@@ -305,7 +305,7 @@ where
         GD::N
     }
 
-    /// The CubeCL client of the device that holds the mesh, with its runtime type erased.
+    /// The tetraloma client of the device that holds the mesh, with its runtime type erased.
     ///
     /// Device arrays that you pass to the mesh's methods live on this client. [Compute devices]
     /// shows how to open a client.
@@ -317,7 +317,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square as one quadrilateral; the tutorial "Building a
     /// // mesh" shows how to make a mesh.
@@ -345,7 +345,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square as two triangles; the tutorial "Building a
     /// // mesh" shows how to make a mesh.
@@ -381,7 +381,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in 2 × 2 quadrilaterals; the tutorial
     /// // "Building a mesh" shows how to make a mesh.
@@ -420,7 +420,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square as one quadrilateral; the tutorial "Building a
     /// // mesh" shows how to make a mesh.
@@ -455,7 +455,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in 2 × 2 quadrilaterals; the tutorial
     /// // "Building a mesh" shows how to make a mesh.
@@ -490,7 +490,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in 2 × 2 quadrilaterals; the tutorial
     /// // "Building a mesh" shows how to make a mesh.
@@ -524,7 +524,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `SurfaceMesh<f32>`, the icosahedron (20 flat triangles with their corners on the
     /// // unit sphere); the tutorial "Building a mesh" shows how to make a mesh.
@@ -570,7 +570,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `VolumeMesh<f32>`, the unit cube in 48 tetrahedra; the tutorial "Building a mesh"
     /// // shows how to make a mesh.
@@ -604,7 +604,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square as one quadrilateral; the tutorial "Building a
     /// // mesh" shows how to make a mesh.
@@ -656,7 +656,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `VolumeMesh<f32>`, the unit cube as one hexahedron; the tutorial "Building a
     /// // mesh" shows how to make a mesh.
@@ -705,7 +705,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `VolumeMesh<f32>` of tetrahedra; the tutorial "Building a mesh" shows how to
     /// // make a mesh.
@@ -760,7 +760,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `VolumeMesh<f32>`, the unit cube as one hexahedron; the tutorial "Building a
     /// // mesh" shows how to make a mesh.
@@ -802,7 +802,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `VolumeMesh<f32>`, the unit cube in 2 × 2 × 2 hexahedra; the tutorial "Building a
     /// // mesh" shows how to make a mesh.
@@ -847,7 +847,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `SurfaceMesh<f32>`, the unit sphere in 80 curved triangles of degree 2; the
     /// // tutorial "Building a mesh" shows how to make a mesh.
@@ -932,7 +932,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in 2 × 2 quadrilaterals; the tutorial
     /// // "Building a mesh" shows how to make a mesh.
@@ -971,7 +971,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square as one quadrilateral; the tutorial "Building a
     /// // mesh" shows how to make a mesh.
@@ -1019,7 +1019,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `SurfaceMesh<f32>`, the icosahedron (20 flat triangles with their corners on the
     /// // unit sphere); the tutorial "Building a mesh" shows how to make a mesh.
@@ -1059,7 +1059,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `SurfaceMesh<f32>`, the icosahedron with half of its cells flipped; the tutorial
     /// // "Building a mesh" shows how to make a mesh.
@@ -1116,7 +1116,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // volume: a `VolumeMesh<f32>`, the unit cube in 2 × 2 × 2 hexahedra; the tutorial "Building
     /// // a mesh" shows how to make a mesh.
@@ -1161,7 +1161,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // head: a `VolumeMesh<f32>`, the unit cube in 48 tetrahedra of degree 2, whose boundary
     /// // facets carry the tags 100 and 101 alternately, named "boundary-100" and "boundary-101";
@@ -1224,7 +1224,7 @@ impl<F: Real, C: Comm> Mesh<F, D3, D3, C> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `VolumeMesh<f32>`, the unit cube as one hexahedron of degree 2; the tutorial
     /// // "Building a mesh" shows how to make a mesh.
@@ -1302,7 +1302,7 @@ where
 #[cfg(test)]
 mod tests {
     use crate::prelude::*;
-    use cubecl::prelude::Client;
+    use tetraloma_device::Client;
     use tetraloma_device::VECTOR_PAD;
 
     /// Two tagged triangles; every array has at most `VECTOR_PAD` entries, so each takes one

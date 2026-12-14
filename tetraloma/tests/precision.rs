@@ -5,8 +5,8 @@
 use crate::common;
 
 use common::*;
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_testing::{HostMesh, TOL_F32};
 
 /// Named fields, widened to f64, per block.

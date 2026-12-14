@@ -6,7 +6,7 @@
 //! and [`MeshBuilder::build_on`] distributes them: it partitions the cells, adds ghost cells,
 //! orders the owned cells and numbers everything.
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// Cells per side of the unit square.

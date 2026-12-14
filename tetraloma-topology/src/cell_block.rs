@@ -19,7 +19,7 @@ use tetraloma_parallel::{CommDyn, IndexMap};
 /// use tetraloma_parallel::{IndexMap, Serial};
 /// use tetraloma_topology::{CellBlock, encode_origin_ids};
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// let vertices = DeviceBuffer::from_host(&client, &[0u32, 1, 2]).unwrap();
 /// let block = CellBlock::<D2>::new(
@@ -63,7 +63,7 @@ impl<TD: TopoDim> CellBlock<TD> {
     /// use tetraloma_parallel::{IndexMap, Serial};
     /// use tetraloma_topology::{CellBlock, encode_origin_ids};
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // One tetrahedron with origin id 42 on the vertices 0–3.
     /// let block = CellBlock::<D3>::new(

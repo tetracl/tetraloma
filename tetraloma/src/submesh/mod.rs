@@ -18,6 +18,8 @@ mod tags;
 mod topology;
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, Real, debug_assert_bindings, histogram,
 };
@@ -121,11 +123,11 @@ pub(super) fn place(
     // buffers by the assertion above.
     unsafe {
         place_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             launch.cube_count,
             launch.cube_dim,
-            src.arg(),
-            dst.arg(),
+            src.as_cubecl()?.arg(),
+            dst.as_cubecl()?.arg(),
             fit(len)?,
             fit(base)?,
             launch.items_per_unit,
@@ -163,12 +165,12 @@ pub(super) fn gather_rows(
         // out[i · k + j] < n · k, its length.
         unsafe {
             rows_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                src.arg(),
-                parents.arg(),
-                out.arg(),
+                src.as_cubecl()?.arg(),
+                parents.as_cubecl()?.arg(),
+                out.as_cubecl()?.arg(),
                 fit(n)?,
                 fit(k)?,
                 fit(offset)?,
@@ -188,10 +190,10 @@ pub(super) fn iota(client: &Client, len: usize) -> Result<DeviceBuffer<u32>> {
         // SAFETY: the kernel writes out[i] for i < len, its length.
         unsafe {
             iota_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                out.arg(),
+                out.as_cubecl()?.arg(),
                 fit(len)?,
                 launch.items_per_unit,
             );
@@ -220,6 +222,9 @@ where
     TD::Lower: TopoDim,
 {
     let comm: &dyn CommDyn = &mesh.comm;
+    if let Some(t) = tags {
+        t.check_buffers(mesh.client())?;
+    }
     let fdim = TD::N - 1;
     if let Some(t) = tags
         && t.dim != fdim
@@ -510,7 +515,7 @@ where
 mod tests {
     use std::collections::{BTreeSet, HashMap};
 
-    use cubecl::prelude::Client;
+    use tetraloma_device::Client;
     use tetraloma_dims::{CellType, D2, D3, Dim, EmbeddedIn, TopoDim};
     use tetraloma_testing::HostMesh;
     use tetraloma_topology::{Topology, decode_origin_ids};

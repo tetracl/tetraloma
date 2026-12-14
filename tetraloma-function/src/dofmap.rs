@@ -4,8 +4,10 @@
 //! folding (`dofs`, `signs`, `dense_transforms`).
 
 use std::collections::HashMap;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings};
 use tetraloma_dims::CellType;
 use tetraloma_element::{BaseTransformation, Element, Generator};
@@ -609,12 +611,12 @@ pub(crate) fn build_continuous_block(
             // `num_cells * dim` u32s (written only when `c < num_cells`).
             unsafe {
                 fill_vertex_dofs_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count.clone(),
                     plan.cube_dim,
-                    vertices.data.arg(),
-                    slot_buf.arg(),
-                    dofs.arg(),
+                    vertices.data.as_cubecl()?.arg(),
+                    slot_buf.as_cubecl()?.arg(),
+                    dofs.as_cubecl()?.arg(),
                     num_cells_u32,
                     dim_u32,
                     vertices.stride,
@@ -684,15 +686,15 @@ pub(crate) fn build_continuous_block(
             // `c < num_cells`).
             unsafe {
                 fill_subentity_dofs_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count.clone(),
                     plan.cube_dim,
-                    prep.downward.data.arg(),
-                    perm_info.arg(),
-                    sub_meta_buf.arg(),
-                    perm_slots_buf.arg(),
-                    dofs.arg(),
-                    signs_buf.arg(),
+                    prep.downward.data.as_cubecl()?.arg(),
+                    perm_info.as_cubecl()?.arg(),
+                    sub_meta_buf.as_cubecl()?.arg(),
+                    perm_slots_buf.as_cubecl()?.arg(),
+                    dofs.as_cubecl()?.arg(),
+                    signs_buf.as_cubecl()?.arg(),
                     num_cells_u32,
                     dim_u32,
                     prep.downward.stride,
@@ -716,11 +718,11 @@ pub(crate) fn build_continuous_block(
             // `dofs` holds `num_cells * dim` u32s (written only when `c < num_cells`).
             unsafe {
                 fill_interior_dofs_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count.clone(),
                     plan.cube_dim,
-                    slot_buf.arg(),
-                    dofs.arg(),
+                    slot_buf.as_cubecl()?.arg(),
+                    dofs.as_cubecl()?.arg(),
                     num_cells_u32,
                     dim_u32,
                     fit_u32(k_int)?,

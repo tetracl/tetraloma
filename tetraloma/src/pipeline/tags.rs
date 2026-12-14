@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, SortKeys};
 use tetraloma_dims::TopoDim;
 use tetraloma_parallel::{CommDyn, CommExt};

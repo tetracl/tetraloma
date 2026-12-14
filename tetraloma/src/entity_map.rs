@@ -21,7 +21,7 @@ use tetraloma_topology::Result;
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // mesh: a `VolumeMesh<f32>`, the unit cube in six tetrahedra; the tutorial "Building a mesh"
 /// // shows how to make a mesh.
@@ -93,7 +93,7 @@ impl EntityMap {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in 2 × 2 quadrilaterals; the tutorial
     /// // "Building a mesh" shows how to make a mesh.
@@ -120,7 +120,7 @@ impl EntityMap {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in 2 × 2 quadrilaterals; the tutorial
     /// // "Building a mesh" shows how to make a mesh.
@@ -149,7 +149,7 @@ impl EntityMap {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in 2 × 2 quadrilaterals; the tutorial
     /// // "Building a mesh" shows how to make a mesh.
@@ -178,7 +178,7 @@ impl EntityMap {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in 2 × 2 quadrilaterals; the tutorial
     /// // "Building a mesh" shows how to make a mesh.
@@ -204,7 +204,7 @@ impl EntityMap {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in 2 × 2 quadrilaterals; the tutorial
     /// // "Building a mesh" shows how to make a mesh.
@@ -234,7 +234,7 @@ impl EntityMap {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in 2 × 2 quadrilaterals; the tutorial
     /// // "Building a mesh" shows how to make a mesh.

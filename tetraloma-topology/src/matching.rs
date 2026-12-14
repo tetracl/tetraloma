@@ -4,6 +4,7 @@
 
 use crate::{GridError, Result};
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, SortKeys, debug_assert_bindings, fill, pad_len,
     radix_sort_owned, unique_by_key,
@@ -139,7 +140,7 @@ impl<TD: TopoDim> Topology<TD> {
     /// use tetraloma_parallel::{IndexMap, Serial};
     /// use tetraloma_topology::{CellBlock, Topology, encode_origin_ids};
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // Two triangles sharing the edge (1, 2).
     /// let block = CellBlock::<D2>::new(
@@ -164,6 +165,7 @@ impl<TD: TopoDim> Topology<TD> {
     /// [Cells and entities]: https://tetracl.github.io/tetraloma/concepts/meshes.html#cells-and-entities
     pub fn match_entities(&self, dim: usize, keys: &SortKeys) -> Result<DeviceBuffer<u32>> {
         let client = self.client();
+        client.check_buffer(keys.words())?;
         let blocks = self.entity_blocks(dim)?;
         let n = keys.len();
         let mut out = DeviceBuffer::<u32>::uninit(client, n)?;
@@ -199,13 +201,13 @@ impl<TD: TopoDim> Topology<TD> {
         // combined planar buffer, and payload[i] only for i < total = payload.len().
         unsafe {
             combine_keys_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                block.vertices.data.arg(),
-                keys.words().arg(),
-                combined.words_mut().arg(),
-                payload.arg(),
+                block.vertices.data.as_cubecl()?.arg(),
+                keys.words().as_cubecl()?.arg(),
+                combined.words_mut().as_cubecl()?.arg(),
+                payload.as_cubecl()?.arg(),
                 fit(num_entities)?,
                 fit(n)?,
                 fit(pad_len(n)?)?,
@@ -225,13 +227,13 @@ impl<TD: TopoDim> Topology<TD> {
         // written exactly once, within `out` (n words).
         unsafe {
             resolve_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                sorted_payload.arg(),
-                unique.group.arg(),
-                unique.first.arg(),
-                out.arg(),
+                sorted_payload.as_cubecl()?.arg(),
+                unique.group.as_cubecl()?.arg(),
+                unique.first.as_cubecl()?.arg(),
+                out.as_cubecl()?.arg(),
                 fit(total)?,
                 fit(num_entities)?,
                 block.offset,

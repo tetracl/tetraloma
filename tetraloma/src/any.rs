@@ -25,7 +25,7 @@ use crate::Mesh;
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // planar: a `PlanarMesh<f32>`, the unit square as two triangles; the tutorial "Building a mesh"
 /// // shows how to make a mesh.
@@ -69,7 +69,7 @@ pub enum AnyMesh<F: Real, C: Comm = Serial> {
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // planar: a `PlanarMesh<f32>`, the unit square in 2 × 2 quadrilaterals; the tutorial "Building
 /// // a mesh" shows how to make a mesh.
@@ -105,7 +105,7 @@ impl<F: Real, C: Comm> AnyMesh<F, C> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // any: an `AnyMesh<f32>` that holds the unit cube as one hexahedron, as a reader returns a
     /// // mesh; the tutorial "Reading and writing files" shows how to read one.
@@ -136,7 +136,7 @@ impl<F: Real, C: Comm> AnyMesh<F, C> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // any: an `AnyMesh<f32>` that holds the unit cube as one hexahedron, as a reader returns a
     /// // mesh; the tutorial "Reading and writing files" shows how to read one.
@@ -159,7 +159,7 @@ impl<F: Real, C: Comm> AnyMesh<F, C> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // any: an `AnyMesh<f32>` that holds the unit cube as one hexahedron, as a reader returns a
     /// // mesh; the tutorial "Reading and writing files" shows how to read one.
@@ -193,7 +193,7 @@ impl<F: Real, C: Comm> AnyMesh<F, C> {
 ///     m.cell_blocks().iter().map(|b| b.index_map.num_local()).sum()
 /// }
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // any: an `AnyMesh<f32>` that holds the unit interval in three cells, as a reader returns a
 /// // mesh; the tutorial "Reading and writing files" shows how to read one.

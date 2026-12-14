@@ -29,7 +29,7 @@ same check of the triangle $(1, 0, 0)$, $(3, 0, 0)$, $(2, 2, 2)$ from
 [Geometric factors](geometric-factors.md) in both precisions, each with its own tolerance.
 
 ```rust
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// det J, the normal and the area of the triangle (1, 0, 0), (3, 0, 0), (2, 2, 2) in the
@@ -61,7 +61,7 @@ fn check<F: Real>(client: &Client, tol: f64) -> tetraloma::Result<()> {
 }
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 check::<f32>(&client, 1e-5)?;
 check::<f64>(&client, 1e-12)?;
 # Ok(()) }
@@ -121,7 +121,7 @@ stored relative to the origin, its area is correct to the f32 tolerance.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 let tri = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
@@ -170,7 +170,7 @@ differently.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let client = cubecl::Device::cpu()?.client();
+# let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 # let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
 // mesh: the triangle (1, 0, 0), (3, 0, 0), (2, 2, 2), as above
 # let mesh: SurfaceMesh<f32> = MeshBuilder::new(&client)

@@ -28,7 +28,7 @@ use crate::{EVector, GeometryBlock};
 /// use tetraloma_geometry::{CoordinateElement, Geometry, GeometryBlock, NodeFamily};
 /// use tetraloma_parallel::{IndexMap, Serial};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // Two nodes of a segment in the plane, relative to the origin (1, 2).
 /// let nodes = DeviceBuffer::from_host(&client, &[-0.5f32, 0.0, 0.5, 0.0]).unwrap();
@@ -85,7 +85,7 @@ where
     /// use tetraloma_geometry::{CoordinateElement, Geometry, GeometryBlock, NodeFamily};
     /// use tetraloma_parallel::{IndexMap, Serial};
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let element = CoordinateElement::<D1> { cell: Cell1::Interval, degree: 1, family: NodeFamily::Equispaced };
     /// let block = || GeometryBlock {
@@ -122,6 +122,7 @@ where
             });
         }
         for block in &blocks {
+            nodes.client().check_buffer(&block.dofmap.data)?;
             let k = block.nodes_per_cell();
             if block.dofmap.stride as usize != k || !block.dofmap.data.len().is_multiple_of(k) {
                 return Err(GridError::LengthMismatch {

@@ -15,7 +15,7 @@
 use std::any::Any;
 use std::fmt::Debug;
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{
     DeviceBuffer, DeviceScalar, KernelKind, Real, ReduceOp, SortKeys, copy, exclusive_scan, fill,
     gather, histogram, inclusive_scan, pack, radix_sort, reduce, segmented_reduce,

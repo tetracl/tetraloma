@@ -19,8 +19,10 @@
 //! matter, and the origin keeps the integrand small.
 
 use std::collections::BTreeMap;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::{
     DeviceBuffer, Real, ReduceOp, SortKeys, debug_assert_bindings, gather, pad_len, radix_sort,
     segmented_reduce, unique_by_key_runs,
@@ -328,14 +330,14 @@ where
         // writes flags[slot] < num_cells, flat's length.
         unsafe {
             flags_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                sorted.slots.arg(),
-                sorted.group.arg(),
-                flips.arg(),
-                state.arg(),
-                flat.arg(),
+                sorted.slots.as_cubecl()?.arg(),
+                sorted.group.as_cubecl()?.arg(),
+                flips.as_cubecl()?.arg(),
+                state.as_cubecl()?.arg(),
+                flat.as_cubecl()?.arg(),
                 fit(owned)?,
                 launch.items_per_unit,
             );
@@ -355,11 +357,11 @@ where
             // writes flags[c] < n.
             unsafe {
                 split_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    flat.arg(),
-                    flags.arg(),
+                    flat.as_cubecl()?.arg(),
+                    flags.as_cubecl()?.arg(),
                     fit(num_owned)?,
                     fit(offset)?,
                     launch.items_per_unit,
@@ -420,14 +422,14 @@ where
                 // (gdim + 1) num_cells, its length.
                 unsafe {
                     parts_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         launch.cube_count,
                         launch.cube_dim,
-                        r.x.arg(),
-                        r.j.arg(),
-                        pts.weights_device().arg(),
-                        state.arg(),
-                        out.arg(),
+                        r.x.as_cubecl()?.arg(),
+                        r.j.as_cubecl()?.arg(),
+                        pts.weights_device().as_cubecl()?.arg(),
+                        state.as_cubecl()?.arg(),
+                        out.as_cubecl()?.arg(),
                         fit(r.x_first)?,
                         fit(r.j_first)?,
                         fit(r.first)?,
@@ -520,14 +522,14 @@ fn per_label<F: Real, TD: TopoDim>(
             // (pad ≥ owned), slots at the same key, and open at the slot < num_cells.
             unsafe {
                 keys_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    state.arg(),
-                    table.data.arg(),
-                    keys.words_mut().arg(),
-                    slots.arg(),
-                    open.arg(),
+                    state.as_cubecl()?.arg(),
+                    table.data.as_cubecl()?.arg(),
+                    keys.words_mut().as_cubecl()?.arg(),
+                    slots.as_cubecl()?.arg(),
+                    open.as_cubecl()?.arg(),
                     fit(n)?,
                     k,
                     fit(slot_offset)?,
@@ -553,13 +555,13 @@ fn per_label<F: Real, TD: TopoDim>(
     // slots < num_cells (width per slot), and writes sums below width · num_labels.
     unsafe {
         label_sums_kernel::launch_unchecked::<F>(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             launch.cube_count,
             launch.cube_dim,
-            parts.arg(),
-            slots.arg(),
-            offsets.arg(),
-            sums.arg(),
+            parts.as_cubecl()?.arg(),
+            slots.as_cubecl()?.arg(),
+            offsets.as_cubecl()?.arg(),
+            sums.as_cubecl()?.arg(),
             fit(num_labels)?,
             launch.items_per_unit,
             width,

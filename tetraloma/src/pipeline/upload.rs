@@ -1,7 +1,7 @@
 //! Stage 9: the device-resident mesh of the stage-8 numbering (docs/design.md, "Parallel
 //! creation pipeline"; ADR-0026, item 14).
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, DeviceStrided, Real};
 use tetraloma_dims::{Dim, EmbeddedIn, TopoDim};
 use tetraloma_geometry::{CoordinateElement, Geometry, GeometryBlock};

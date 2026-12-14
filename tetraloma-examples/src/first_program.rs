@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// The rectangle [0, `LX`] × [0, `LY`].

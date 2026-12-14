@@ -74,8 +74,8 @@ fn finite_scale(want: &[f64]) -> f64 {
 /// Runs `f` in f32 and, where the device supports it, in f64 (the policy's entries differ per
 /// scalar size).
 fn each_precision(
-    f32_run: impl FnOnce(&cubecl::prelude::Client),
-    f64_run: impl FnOnce(&cubecl::prelude::Client),
+    f32_run: impl FnOnce(&tetraloma_device::Client),
+    f64_run: impl FnOnce(&tetraloma_device::Client),
 ) {
     let client = tetraloma_testing::test_client();
     f32_run(&client);
@@ -92,7 +92,7 @@ fn record_strategies_shows_the_policy() {
     each_precision(shows_the_policy::<f32>, shows_the_policy::<f64>);
 }
 
-fn shows_the_policy<F: Real>(client: &cubecl::prelude::Client) {
+fn shows_the_policy<F: Real>(client: &tetraloma_device::Client) {
     use StrategyFamily::*;
     let square = tetraloma_testing::square_box(Cell2::Quadrilateral, 2, 3)
         .build::<F, D2, D2>(client)
@@ -142,7 +142,7 @@ fn policy_matches_its_forced_choice_bitwise() {
     );
 }
 
-fn policy_matches_its_forced_choice<F: Real>(client: &cubecl::prelude::Client) {
+fn policy_matches_its_forced_choice<F: Real>(client: &tetraloma_device::Client) {
     let run = |s| {
         let mesh = tetraloma_testing::cube_box(Cell3::Hexahedron, 2, 2)
             .perturbed(0.05)
@@ -185,7 +185,7 @@ fn forced_loops_runs_loops() {
     each_precision(forced_loops::<f32>, forced_loops::<f64>);
 }
 
-fn forced_loops<F: Real>(client: &cubecl::prelude::Client) {
+fn forced_loops<F: Real>(client: &tetraloma_device::Client) {
     use StrategyFamily::*;
     let triangle = tetraloma_testing::square_box(Cell2::Triangle, 2, 2)
         .build::<F, D2, D2>(client)
@@ -261,7 +261,7 @@ fn forced_sumfact_runs_on_tensor_rules() {
 
 /// Sum-factorised X and J of perturbed hexahedra (both node families) and prisms at p = 3
 /// against `loops`, relative to the largest entry, within `tol`.
-fn sumfact_on_tensor_rules<F: Real>(client: &cubecl::prelude::Client, tol: f64) {
+fn sumfact_on_tensor_rules<F: Real>(client: &tetraloma_device::Client, tol: f64) {
     use StrategyFamily::*;
     for (cell, family) in [
         (Cell3::Hexahedron, NodeFamily::Equispaced),
@@ -371,7 +371,7 @@ fn forced_sumfact_runs_for_derived_factors_and_facet_rules() {
 /// det J, K and the facet normals of perturbed quadrilaterals, hexahedra and prisms, and det J,
 /// K and the normals of the mixed surface (its quadrilateral block), at p = 3, under `sumfact`
 /// against `loops`.
-fn derived_factors_and_facets<F: Real>(client: &cubecl::prelude::Client, tol: f64) {
+fn derived_factors_and_facets<F: Real>(client: &tetraloma_device::Client, tol: f64) {
     use StrategyFamily::*;
     fn codim0<F: Real, TD: TopoDim + Codim0<TD>>(mesh: &Mesh<F, TD, TD>) -> Quantities {
         let rule = QuadRule::for_grid(mesh, 6).unwrap();
@@ -448,7 +448,7 @@ fn forced_sumfact_pull_back_agrees_with_loops() {
 /// ξ and the last step of perturbed quadrilaterals, hexahedra (both node families), prisms and
 /// the mixed surface (its quadrilateral block, codimension 1) at p = 3, at the Gauss points of
 /// degree 6, under `sumfact` against `loops`; every point converges under both.
-fn sumfact_pull_backs<F: Real>(client: &cubecl::prelude::Client, tol: f64) {
+fn sumfact_pull_backs<F: Real>(client: &tetraloma_device::Client, tol: f64) {
     use StrategyFamily::*;
     fn pull_back<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
         mesh: &Mesh<F, TD, GD>,
@@ -500,7 +500,7 @@ fn sumfact_falls_back_to_loops_without_tensor_points() {
     each_precision(sumfact_fallback::<f32>, sumfact_fallback::<f64>);
 }
 
-fn sumfact_fallback<F: Real>(client: &cubecl::prelude::Client) {
+fn sumfact_fallback<F: Real>(client: &tetraloma_device::Client) {
     use StrategyFamily::*;
     let mesh = tetraloma_testing::cube_box(Cell3::Hexahedron, 1, 2)
         .with_node_family(NodeFamily::Gll)
@@ -523,7 +523,7 @@ fn overrides_nest_per_family() {
     each_precision(overrides_nest::<f32>, overrides_nest::<f64>);
 }
 
-fn overrides_nest<F: Real>(client: &cubecl::prelude::Client) {
+fn overrides_nest<F: Real>(client: &tetraloma_device::Client) {
     use StrategyFamily::*;
     let mesh = tetraloma_testing::square_box(Cell2::Triangle, 1, 2)
         .build::<F, D2, D2>(client)
@@ -559,7 +559,7 @@ fn records_nest_and_survive_panics() {
     each_precision(records_nest::<f32>, records_nest::<f64>);
 }
 
-fn records_nest<F: Real>(client: &cubecl::prelude::Client) {
+fn records_nest<F: Real>(client: &tetraloma_device::Client) {
     let mesh = tetraloma_testing::square_box(Cell2::Triangle, 1, 1)
         .build::<F, D2, D2>(client)
         .unwrap();
@@ -633,7 +633,7 @@ fn forced_shared_matches_the_kernels_it_stages_for() {
 /// the Gauss points of degree 6, `loops` on perturbed tetrahedra, at p = 3. Every family but
 /// the E-vector runs `shared`. The arithmetic is theirs, so the results are bitwise equal on
 /// the CPU runtime, and within `tol` of the largest entry elsewhere.
-fn shared_against_kernels<F: Real>(client: &cubecl::prelude::Client, tol: f64) {
+fn shared_against_kernels<F: Real>(client: &tetraloma_device::Client, tol: f64) {
     use StrategyFamily::*;
     fn quantities<F: Real>(mesh: &Mesh<F, D3, D3>) -> Quantities {
         let rule = QuadRule::for_grid(mesh, 6).unwrap();
@@ -708,7 +708,7 @@ fn shared_falls_back_to_loops_above_the_limit() {
     each_precision(shared_fallback::<f32>, shared_fallback::<f64>);
 }
 
-fn shared_fallback<F: Real>(client: &cubecl::prelude::Client) {
+fn shared_fallback<F: Real>(client: &tetraloma_device::Client) {
     use StrategyFamily::*;
     for cell in [Cell3::Hexahedron, Cell3::Tetrahedron] {
         let mesh = tetraloma_testing::cube_box(cell, 1, 2)
@@ -751,7 +751,7 @@ fn cooperative_falls_back_to_loops_above_the_limit() {
     each_precision(cooperative_fallback::<f32>, cooperative_fallback::<f64>);
 }
 
-fn cooperative_fallback<F: Real>(client: &cubecl::prelude::Client) {
+fn cooperative_fallback<F: Real>(client: &tetraloma_device::Client) {
     use StrategyFamily::*;
     use tetraloma_device::testing::{record_plans, with_properties, with_vector_size};
     use tetraloma_device::{DeviceClass, VectorSizeOverride};
@@ -874,7 +874,7 @@ fn forced_cooperative_is_independent_of_units_per_group() {
 /// CPU runtime, and within `tol` of the largest entry elsewhere; and within `tol` of `loops`
 /// everywhere (another summation order). Every family but the E-vector runs `cooperative`, the
 /// E-vector `loops`.
-fn cooperative_units<F: Real>(client: &cubecl::prelude::Client, tol: f64) {
+fn cooperative_units<F: Real>(client: &tetraloma_device::Client, tol: f64) {
     fn reference<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
         mesh: &Mesh<F, TD, GD>,
         x: &BlockFields<F, VecShape<GD>>,
@@ -946,7 +946,7 @@ fn cooperative_units<F: Real>(client: &cubecl::prelude::Client, tol: f64) {
 /// the device's own) at vector sizes 1 and the widest against one unit at vector size 1, and
 /// against `loops` (see [`cooperative_units`]).
 fn units_against_one<F, TD, GD>(
-    client: &cubecl::prelude::Client,
+    client: &tetraloma_device::Client,
     what: &str,
     mesh: &Mesh<F, TD, GD>,
     leaves: u32,
@@ -1104,7 +1104,7 @@ fn factor_plans_use_each_strategys_live() {
     each_precision(factor_live::<f32>, factor_live::<f64>);
 }
 
-fn factor_live<F: Real>(client: &cubecl::prelude::Client) {
+fn factor_live<F: Real>(client: &tetraloma_device::Client) {
     use tetraloma_device::DeviceClass;
     if DeviceClass::for_client(client) != DeviceClass::Cpu {
         eprintln!("factor_plans_use_each_strategys_live: not a CPU class; skipped");
@@ -1131,7 +1131,7 @@ fn factor_live<F: Real>(client: &cubecl::prelude::Client) {
 /// Checks the GeomFactors plans of J on `mesh` (p = 2) under each forced strategy; true if a
 /// strategy's plan has fewer lanes than `direct`'s.
 fn factor_live_on<F, TD, GD>(
-    client: &cubecl::prelude::Client,
+    client: &tetraloma_device::Client,
     mesh: &Mesh<F, TD, GD>,
     cell: tetraloma::CellType,
 ) -> bool

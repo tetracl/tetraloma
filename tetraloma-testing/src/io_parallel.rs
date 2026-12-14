@@ -29,8 +29,8 @@ use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 
 use crate::oracle::{Oracle, repo};
 use crate::parallel::{ClientKey, SerialCache, client_key, decode_ids, gather_to_root};

@@ -653,7 +653,6 @@ FOREIGN_SKIPPED: list[str] = []
 # The pages it may skip: items of crates outside the site that a re-export inlines. Any other
 # skipped page fails check (d), so a doc-build regression cannot drop items of the audited crates.
 FOREIGN_INLINED = {
-    "tetraloma_device/struct.Client.html",  # cubecl::prelude::Client
     "tetraloma_device/trait.CubeElement.html",  # cubecl::prelude::CubeElement
     "tetraloma_device/enum.ServerError.html",  # cubecl::server::ServerError
 }

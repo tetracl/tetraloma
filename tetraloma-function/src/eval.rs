@@ -3,6 +3,8 @@
 //! `FunctionEval` / `FunctionEvalComplex`).
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, FieldScalar, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
 };
@@ -1751,16 +1753,16 @@ pub(crate) fn eval_block<F: Real>(
                 // by `active`.
                 unsafe {
                     function_eval_direct_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        e_ch.data.vector_arg(n),
-                        tab.arg(),
-                        mat_buf.vector_arg(n),
-                        detj_buf.vector_arg(n),
-                        flags_buf.arg(),
-                        out_ch.data.vector_arg(n),
+                        e_ch.data.as_cubecl()?.vector_arg(n),
+                        tab.as_cubecl()?.arg(),
+                        mat_buf.as_cubecl()?.vector_arg(n),
+                        detj_buf.as_cubecl()?.vector_arg(n),
+                        flags_buf.as_cubecl()?.arg(),
+                        out_ch.data.as_cubecl()?.vector_arg(n),
                         e_offset,
                         e_stride,
                         mat_first_tile,
@@ -1785,16 +1787,16 @@ pub(crate) fn eval_block<F: Real>(
                 // to `last_tab = want_tab - 1 < shared_cap`.
                 unsafe {
                     function_eval_shared_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        e_ch.data.vector_arg(n),
-                        tab.arg(),
-                        mat_buf.vector_arg(n),
-                        detj_buf.vector_arg(n),
-                        flags_buf.arg(),
-                        out_ch.data.vector_arg(n),
+                        e_ch.data.as_cubecl()?.vector_arg(n),
+                        tab.as_cubecl()?.arg(),
+                        mat_buf.as_cubecl()?.vector_arg(n),
+                        detj_buf.as_cubecl()?.vector_arg(n),
+                        flags_buf.as_cubecl()?.arg(),
+                        out_ch.data.as_cubecl()?.vector_arg(n),
                         e_offset,
                         e_stride,
                         mat_first_tile,
@@ -1823,16 +1825,16 @@ pub(crate) fn eval_block<F: Real>(
                 // only `u == 0 && active` writes to `out`.
                 unsafe {
                     function_eval_cooperative_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        e_ch.data.vector_arg(n),
-                        tab.arg(),
-                        mat_buf.vector_arg(n),
-                        detj_buf.vector_arg(n),
-                        flags_buf.arg(),
-                        out_ch.data.vector_arg(n),
+                        e_ch.data.as_cubecl()?.vector_arg(n),
+                        tab.as_cubecl()?.arg(),
+                        mat_buf.as_cubecl()?.vector_arg(n),
+                        detj_buf.as_cubecl()?.vector_arg(n),
+                        flags_buf.as_cubecl()?.arg(),
+                        out_ch.data.as_cubecl()?.vector_arg(n),
                         e_offset,
                         e_stride,
                         mat_first_tile,
@@ -1855,16 +1857,16 @@ pub(crate) fn eval_block<F: Real>(
                 // SAFETY: as above for `loops` with runtime `dim_u32` and global `tab`.
                 unsafe {
                     function_eval_loops_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        e_ch.data.vector_arg(n),
-                        tab.arg(),
-                        mat_buf.vector_arg(n),
-                        detj_buf.vector_arg(n),
-                        flags_buf.arg(),
-                        out_ch.data.vector_arg(n),
+                        e_ch.data.as_cubecl()?.vector_arg(n),
+                        tab.as_cubecl()?.arg(),
+                        mat_buf.as_cubecl()?.vector_arg(n),
+                        detj_buf.as_cubecl()?.vector_arg(n),
+                        flags_buf.as_cubecl()?.arg(),
+                        out_ch.data.as_cubecl()?.vector_arg(n),
                         e_offset,
                         e_stride,
                         mat_first_tile,
@@ -1912,6 +1914,7 @@ fn evaluate_source_points<'p, G: DeviceGrid, S: Source<G>>(
         .ok_or(GridError::TooLarge)?;
     fit_u32(expected_l_len)?;
     let coeffs = source.coefficients();
+    client.check_buffer(coeffs)?;
     if coeffs.len() != expected_l_len {
         return Err(GridError::LengthMismatch {
             expected: expected_l_len,
@@ -1924,6 +1927,9 @@ fn evaluate_source_points<'p, G: DeviceGrid, S: Source<G>>(
     let mut shapes = Vec::with_capacity(cell_blocks.len());
     for cb in cell_blocks {
         let ps = point_sets(cb.cell)?;
+        if client.is_native_cpu() != ps.client().is_native_cpu() {
+            return Err(GridError::BackendMismatch);
+        }
         sets.push(ps);
         shapes.push((cb.index_map.num_local(), ps.len()));
     }
@@ -2036,12 +2042,12 @@ pub(crate) fn evaluate_source_facets<G: DeviceGrid, S: Source<G>>(
 
 #[cfg(test)]
 mod tests {
-    use cubecl::prelude::Client;
     use num_complex::Complex;
     use tetraloma::{
         Cell2, Cell3, D1, D2, D3, DeviceGrid, FacetQuadRule, Mesh, MeshBuilder, NodeFamily,
         OrientationRule, PlanarMesh, PointSet, QuadRule, QuadratureType,
     };
+    use tetraloma_device::Client;
     use tetraloma_device::{
         DeviceBuffer, FieldScalar, KernelKind, Real, VECTOR_PAD, VectorSizeOverride,
         testing::{
@@ -2151,6 +2157,7 @@ mod tests {
 
     fn vector_sizes(client: &Client, elem_bytes: usize) -> Vec<usize> {
         let mut sizes: Vec<usize> = client
+            .properties()
             .io_optimized_vector_sizes(elem_bytes)
             .filter(|&n| n.is_power_of_two() && n <= 16)
             .collect();

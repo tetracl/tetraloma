@@ -97,7 +97,8 @@ A device problem shows up when your program opens a device or creates its first 
 most likely to see. Calling `DeviceBuffer` methods or functions of
 [`tetraloma-device`](api/tetraloma_device/index.html) directly returns
 [`DeviceError`](api/tetraloma/enum.DeviceError.html), whose variants (`TooLarge`,
-`AllocationTooLarge`, `UnsupportedPrecision`, `LengthMismatch` and `Server`) match the `GridError`
+`AllocationTooLarge`, `UnsupportedPrecision`, `LengthMismatch`, `BackendMismatch`,
+`UnsupportedBackend` and `Server`) match the `GridError`
 variants of the same names and fields; `?` converts a `DeviceError` into `GridError` in functions
 returning `tetraloma::Result`.
 
@@ -148,6 +149,12 @@ call with each new cell type, degree or quadrature rule, is therefore slower tha
 Time a computation after a first run, not including it.
 
 ### Errors from the compute server
+
+For `DeviceError::BackendMismatch`, create the input and output buffers with the same client
+as the mesh, even for an empty selection. Buffers from distinct CubeCL servers produce
+`ServerError::ForeignHandle`. For `DeviceError::UnsupportedBackend`, check the operation
+named in the error. Custom CubeCL launches require a client whose `as_cubecl()` returns
+`Some` and buffers whose `as_cubecl()` returns a view.
 
 `GridError::Server` (or `DeviceError::Server` from a device-layer call, or `ParallelError::Server`
 from a halo exchange) passes on an error that the CubeCL runtime reported while it allocated

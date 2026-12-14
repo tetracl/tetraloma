@@ -1,6 +1,7 @@
 //! `EVector` and the EVector kernel (ADR-0012), generic over the vector size.
 
 use core::cell::OnceCell;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
 use tetraloma_device::{
@@ -340,13 +341,13 @@ pub(crate) fn build<F: Real>(
             // nodes).
             Strategy::Direct => unsafe {
                 evector_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    nodes.arg(),
-                    dofmap.arg(),
-                    chunk.data.vector_arg(n),
+                    nodes.as_cubecl()?.arg(),
+                    dofmap.as_cubecl()?.arg(),
+                    chunk.data.as_cubecl()?.vector_arg(n),
                     first_cell,
                     cells,
                     last_node,
@@ -361,13 +362,13 @@ pub(crate) fn build<F: Real>(
             // with nodes_per_cell passed at run time.
             Strategy::Loops => unsafe {
                 evector_loops_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    nodes.arg(),
-                    dofmap.arg(),
-                    chunk.data.vector_arg(n),
+                    nodes.as_cubecl()?.arg(),
+                    dofmap.as_cubecl()?.arg(),
+                    chunk.data.as_cubecl()?.vector_arg(n),
                     first_cell,
                     cells,
                     last_node,

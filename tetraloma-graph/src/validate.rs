@@ -1,8 +1,6 @@
 // Design: "Multilevel partitioning on devices", Quality & Limits; ADR-0090.
 //! Shared crate-private validation helpers for `tetraloma-graph`.
 
-use std::sync::Arc;
-
 use tetraloma_device::{Client, CubeElement, DeviceBuffer};
 
 use crate::{DeviceGraph, GraphError, Result};
@@ -39,14 +37,7 @@ pub(crate) fn check_same_device<T: CubeElement>(
     client: &Client,
     buf: &DeviceBuffer<T>,
 ) -> Result<()> {
-    if !Arc::ptr_eq(
-        &client.properties_shared(),
-        &buf.client().properties_shared(),
-    ) || client.service_id() != buf.client().service_id()
-    {
-        client.check([buf.handle()])?;
-    }
-    Ok(())
+    client.check_buffer(buf).map_err(GraphError::from)
 }
 
 /// Verifies that `g` lives on a single-rank communicator (`comm.size() == 1`) with no ghosts and

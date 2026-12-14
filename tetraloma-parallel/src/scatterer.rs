@@ -4,7 +4,6 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use tetraloma_device::{
     Client, CubeElement, DeviceBuffer, DeviceClass, DeviceScalar, ReduceOp, device_properties,
@@ -88,28 +87,14 @@ impl SharedIndices {
     }
 }
 
-/// Polls a device sync future to completion.
-fn poll_sync(
-    mut done: impl std::future::Future<Output = std::result::Result<(), tetraloma_device::ServerError>>
-    + Unpin,
-) -> Result<()> {
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    loop {
-        if let std::task::Poll::Ready(r) = std::pin::Pin::new(&mut done).poll(&mut cx) {
-            return r.map_err(ParallelError::from);
-        }
-        std::thread::yield_now();
-    }
-}
-
 /// Waits for the work queued on `client`.
 fn sync(client: &Client) -> Result<()> {
-    poll_sync(client.sync())
+    client.sync().map_err(ParallelError::from)
 }
 
 /// Whether two clients drive the same device server (they share its properties).
 fn same_device(a: &Client, b: &Client) -> bool {
-    Arc::ptr_eq(&a.properties_shared(), &b.properties_shared())
+    a.same_backend_domain(b)
 }
 
 // Design: "Transports"; ADR-0009, ADR-0026.
@@ -337,6 +322,7 @@ impl Scatterer {
     /// ```
     pub fn forward<T: CubeElement>(&self, x: &mut DeviceBuffer<T>) -> Result<()> {
         const { assert!(size_of::<T>().is_multiple_of(4), "forward moves u32 words") };
+        self.indices.send_idx.client().check_buffer(x)?;
         self.check_len(x.len())?;
         let e = &self.exchange;
         if e.forward.comm().is_none() {
@@ -443,6 +429,7 @@ impl Scatterer {
     ) -> Result<()> {
         let client = x.client().clone();
         let check_args = || -> Result<()> {
+            self.indices.send_idx.client().check_buffer(x)?;
             if !device_properties(&client).supports_type(T::cube_type()) {
                 return Err(ParallelError::UnsupportedPrecision {
                     scalar: T::type_name(),
@@ -456,7 +443,7 @@ impl Scatterer {
             let local = (|| -> Result<()> {
                 check_args()?;
                 if agree_comm.is_some() {
-                    poll_sync(client.sync_buffers([x.handle()]))?;
+                    client.sync_buffer(x)?;
                 }
                 Ok(())
             })();
@@ -482,7 +469,8 @@ impl Scatterer {
                 // On the CPU runtime `pack_own` runs right before the write-only received `unpack`
                 // into `all`, which would clear a deferred failure on `all`: check `own` and `all`
                 // while waiting for `unpack` (C24).
-                poll_sync(client.sync_buffers([own.handle(), all.handle()]))
+                client.sync_buffer(own)?;
+                client.sync_buffer(all).map_err(ParallelError::from)
             } else {
                 Ok(())
             }
@@ -518,12 +506,9 @@ impl Scatterer {
                     // (including zero-ghost ranks where `pack` returns early), `b.owned` (first
                     // written post-exchange), and `b.own`/`b.all` (including GPU `pack_own`
                     // outputs) before agreement.
-                    poll_sync(client.sync_buffers([
-                        x.handle(),
-                        b.owned.handle(),
-                        b.own.handle(),
-                        b.all.handle(),
-                    ]))?;
+                    for buf in [&*x, &b.owned, &b.own, &b.all] {
+                        client.sync_buffer(buf)?;
+                    }
                     (
                         checked_word_counts(&e.recv_counts, per_block)?,
                         checked_word_counts(&e.send_counts, per_block)?,
@@ -591,7 +576,7 @@ impl Scatterer {
                 unpack(&values, &self.indices.targets, self.block, x)?;
             }
             if agree_comm.is_some() {
-                poll_sync(client.sync_buffers([x.handle()]))?;
+                client.sync_buffer(x)?;
             }
             Ok(())
         })();
@@ -609,7 +594,7 @@ impl Scatterer {
     /// ```
     /// use tetraloma_parallel::{IndexMap, ParallelError, Serial, Transport};
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let scatterer = IndexMap::new(&Serial, 5)?.scatterer(&client, 1)?;
     /// assert_eq!(scatterer.transport(), Transport::HostStaged);

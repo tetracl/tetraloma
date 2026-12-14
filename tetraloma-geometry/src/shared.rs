@@ -17,6 +17,7 @@
 //! that of `loops` and `sumfact`, so the results are bitwise equal to theirs.
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::{KernelKind, LaunchPlan, device_properties};
 use tetraloma_dims::CellType;
 use tetraloma_topology::Result;

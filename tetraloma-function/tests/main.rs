@@ -1,8 +1,8 @@
 //! The integration tests of tetraloma-function, one module per file (Cargo.toml, [[test]]).
 
-use cubecl::prelude::Client;
 use num_complex::Complex;
 use tetraloma::{DeviceBuffer, DeviceGrid, Dim, EmbeddedIn, FieldScalar, Mesh, Real, TopoDim};
+use tetraloma_device::Client;
 use tetraloma_element::{Family, MapType, Variant};
 use tetraloma_function::{ElementFamily, FunctionSpace, GridFunction};
 use tetraloma_testing::{HostMesh, reference};

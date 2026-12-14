@@ -4,6 +4,8 @@
 
 use crate::{GridError, Result};
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, ReduceOp, SortKeys, debug_assert_bindings, fill, gather,
     radix_sort, scatter, segmented_reduce,
@@ -36,10 +38,10 @@ pub(crate) fn iota(client: &Client, len: usize) -> Result<DeviceBuffer<u32>> {
     // SAFETY: `out` holds `len` words, and the kernel writes only indices below `len`.
     unsafe {
         iota_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan.cube_count,
             plan.cube_dim,
-            out.arg(),
+            out.as_cubecl()?.arg(),
             n,
             plan.items_per_unit,
         );
@@ -103,11 +105,11 @@ pub(crate) fn one_word_keys(src: &DeviceBuffer<u32>) -> Result<SortKeys> {
         // kernel copies indices below `len`.
         unsafe {
             copy_words_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                src.arg(),
-                keys.words_mut().arg(),
+                src.as_cubecl()?.arg(),
+                keys.words_mut().as_cubecl()?.arg(),
                 fit(len)?,
                 launch.items_per_unit,
             );
@@ -145,11 +147,11 @@ pub(crate) fn touching_cells(
         // length of both.
         unsafe {
             occurrence_cells_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                payload.arg(),
-                values.arg(),
+                payload.as_cubecl()?.arg(),
+                values.as_cubecl()?.arg(),
                 fit(len)?,
                 fit(range.start)?,
                 fit(range.end())?,

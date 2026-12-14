@@ -8,6 +8,7 @@ use crate::common;
 use cubecl::ir::DeviceProperties;
 use cubecl::prelude::*;
 use proptest::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::testing::{
     with_cpu_block_bytes, with_cpu_units, with_performance_cores, with_properties, with_vector_size,
 };
@@ -659,12 +660,12 @@ fn run_group_tree<T: TestScalar + Float>(
     // indexed by UNIT_POS and by UNIT_POS + t within the unit's group.
     unsafe {
         group_tree_kernel::launch_unchecked::<T>(
-            client,
+            client.as_cubecl().unwrap(),
             plan.cube_count.clone(),
             plan.cube_dim,
             n,
-            x.vector_arg(n),
-            out.vector_arg(n),
+            x.as_cubecl().unwrap().vector_arg(n),
+            out.as_cubecl().unwrap().vector_arg(n),
             plan.num_vectors,
             plan.items_per_unit,
             plan.units_per_group,

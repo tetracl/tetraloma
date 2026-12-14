@@ -38,7 +38,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use cubecl::prelude::Client;
 use tetraloma::{
     CommDyn, CommExt, DType, DeviceBuffer, IndexMap, Neighbourhood, ReverseOp, ScatterNumeric,
 };
@@ -49,6 +48,7 @@ use tetraloma_bench::record::{
     write_records,
 };
 use tetraloma_bench::report::{M10_BEGIN_MARKER as BEGIN_MARKER, M10_END_MARKER as END_MARKER};
+use tetraloma_device::Client;
 use tetraloma_device::{check_precision, pack, unpack};
 
 const USAGE: &str = "usage: halo_exchange [--target NAME] [--types f32,f64] [--halos LIST] \

@@ -22,7 +22,7 @@ host:
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let rule = QuadRule::<f64, D2>::new(
     &client,
     &[Cell2::Triangle, Cell2::Quadrilateral],
@@ -96,7 +96,7 @@ host for inspection; a real program computes it in a kernel, as
 use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::quarter_annulus;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mesh: PlanarMesh<f64> = quarter_annulus(&client, 4, 1, 2)?;
 let rule = QuadRule::for_grid(&mesh, 16)?;
 let weights = rule.get(Cell2::Quadrilateral)?.weights();
@@ -133,7 +133,7 @@ and 8, from one cell in $r$ and two in $\theta$, and compares its area with $3\p
 use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::quarter_annulus;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let exact = 3.0 * std::f64::consts::PI / 4.0;
 let mut last = f64::INFINITY;
 for p in [1, 2, 4, 8] {
@@ -185,7 +185,7 @@ use tetraloma::prelude::*;
 use tetraloma::{PointSet, physical_points_block};
 use tetraloma_element::{Element, ElementKey, Family, Variant};
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
     .nodes(&[0.0, 0.0, 2.0, 0.0, 0.0, 2.0], None)
     .cell_block(

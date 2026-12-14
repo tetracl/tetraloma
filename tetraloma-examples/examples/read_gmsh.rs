@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh")),
         PathBuf::from,
     );
-    let client = device(0)?.client();
+    let client = device(0)?.client()?;
     read_gmsh::run(&client, &path)?;
     Ok(())
 }

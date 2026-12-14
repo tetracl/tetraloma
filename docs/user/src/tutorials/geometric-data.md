@@ -27,7 +27,7 @@ quarter annulus of [Higher-degree geometry](build-mesh.md#higher-degree-geometry
 use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::quarter_annulus;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mesh: PlanarMesh<f64> = quarter_annulus(&client, 2, 1, 2)?;
 let rule = QuadRule::for_grid(&mesh, 3)?; // 2 × 2 Gauss points on each quadrilateral
 let x = mesh.physical_points(&rule)?;
@@ -56,7 +56,7 @@ the edge vectors from vertex 0 to vertices 1 and 2, the same at every point:
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 // One triangle with the vertices (0, 0), (2, 0) and (1, 1).
 let triangle = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
@@ -97,7 +97,7 @@ triangle has area $1/2$:
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 // mesh: the triangle (0, 0), (2, 0), (1, 1) of the previous snippet.
 # let triangle = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
 # let mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
@@ -126,7 +126,7 @@ snippet below computes both for a triangle in 3D:
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 // One triangle in 3D with the vertices (0, 0, 0), (2, 0, 0) and (0, 1, 1).
 let triangle = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
@@ -170,7 +170,7 @@ a [`FacetQuadRule`](../api/tetraloma/struct.FacetQuadRule.html):
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let triangle = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
     degree: 1,

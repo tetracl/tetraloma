@@ -3,7 +3,7 @@
 use core::cell::RefCell;
 use std::collections::HashMap;
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, Real, check_precision};
 use tetraloma_dims::{CellType, TopoDim};
 use tetraloma_element::{Element, ElementKey};
@@ -52,7 +52,7 @@ type ElementTableCache<F> = HashMap<(ElementKey, u32, bool), DeviceBuffer<F>>;
 /// use tetraloma_dims::{Cell2, D2};
 /// use tetraloma_geometry::QuadRule;
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// let rule = QuadRule::<f32, D2>::gauss(&client, &[Cell2::Triangle], 2).unwrap();
 /// let ps = rule.get(Cell2::Triangle).unwrap();
@@ -198,7 +198,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// use tetraloma_dims::{Cell3, D3};
     /// use tetraloma_geometry::QuadRule;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = QuadRule::<f32, D3>::gauss(&client, &[Cell3::Prism], 1).unwrap();
     /// assert_eq!(rule.get(Cell3::Prism).unwrap().cell(), Cell3::Prism);
@@ -219,7 +219,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// use tetraloma_dims::{Cell1, D1};
     /// use tetraloma_geometry::QuadRule;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // Gauss–Legendre with 2 points is exact for degree 3.
     /// let rule = QuadRule::<f32, D1>::gauss(&client, &[Cell1::Interval], 3).unwrap();
@@ -241,7 +241,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// use tetraloma_dims::{Cell1, D1};
     /// use tetraloma_geometry::QuadRule;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = QuadRule::<f32, D1>::gauss(&client, &[Cell1::Interval], 1).unwrap();
     /// assert!(!rule.get(Cell1::Interval).unwrap().is_empty());
@@ -263,7 +263,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// use tetraloma_dims::{Cell2, D2};
     /// use tetraloma_geometry::QuadRule;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = QuadRule::<f32, D2>::gauss(&client, &[Cell2::Quadrilateral], 3).unwrap();
     /// let ps = rule.get(Cell2::Quadrilateral).unwrap();
@@ -287,7 +287,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// use tetraloma_dims::{Cell3, D3};
     /// use tetraloma_geometry::QuadRule;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = QuadRule::<f32, D3>::gauss(&client, &[Cell3::Tetrahedron], 2).unwrap();
     /// let volume: f64 = rule.get(Cell3::Tetrahedron).unwrap().weights().iter().sum();
@@ -310,7 +310,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// use tetraloma_dims::{Cell1, D1};
     /// use tetraloma_geometry::QuadRule;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = QuadRule::<f32, D1>::gauss(&client, &[Cell1::Interval], 1).unwrap();
     /// let ps = rule.get(Cell1::Interval).unwrap();
@@ -339,7 +339,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// use tetraloma_dims::{Cell2, D2};
     /// use tetraloma_geometry::{CoordinateElement, NodeFamily, QuadRule};
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = QuadRule::<f32, D2>::gauss(&client, &[Cell2::Triangle], 2).unwrap();
     /// let ps = rule.get(Cell2::Triangle).unwrap();
@@ -374,7 +374,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// use tetraloma_dims::{Cell2, D2};
     /// use tetraloma_geometry::{CoordinateElement, NodeFamily, QuadRule};
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = QuadRule::<f32, D2>::gauss(&client, &[Cell2::Quadrilateral], 3).unwrap();
     /// let ps = rule.get(Cell2::Quadrilateral).unwrap();
@@ -419,7 +419,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// use tetraloma_dims::{Cell2, D2};
     /// use tetraloma_geometry::PointSet;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // Two custom points on the reference triangle, without weights.
     /// let ps = PointSet::<f32, D2>::from_points(
@@ -479,7 +479,7 @@ impl<F: Real, TD: TopoDim> PointSet<F, TD> {
     /// use tetraloma_element::{Element, ElementKey, Family, Variant};
     /// use tetraloma_geometry::{NodeFamily, PointSet};
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let ps = PointSet::<f32, D2>::from_points(
     ///     &client,

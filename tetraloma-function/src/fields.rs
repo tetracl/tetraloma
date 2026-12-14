@@ -1,7 +1,7 @@
 // Design: section 26, section 29, Listing F2; ADR-0087.
 //! Evaluation operators (`Op`) and tiled point fields (`FunctionFields`).
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{Real, VectorPolicy};
 use tetraloma_element::MapType;
 use tetraloma_geometry::{DeviceGrid, QuadChunk, QuadRule, alloc_chunks, chunk_cells};
@@ -180,6 +180,9 @@ impl<F: Real> FunctionFields<F> {
         let mut shapes = Vec::with_capacity(grid.cell_blocks().len());
         for cb in grid.cell_blocks() {
             let ps = rule.get(cb.cell)?;
+            if grid.client().is_native_cpu() != ps.client().is_native_cpu() {
+                return Err(GridError::BackendMismatch);
+            }
             shapes.push((cb.index_map.num_local(), ps.len()));
         }
         Self::uninit_with_shapes(grid.client(), &shapes, components)
@@ -576,7 +579,7 @@ mod tests {
         }
     }
 
-    fn check_fields_round_trip<F: Real>(client: &cubecl::prelude::Client) {
+    fn check_fields_round_trip<F: Real>(client: &tetraloma_device::Client) {
         let mesh = mixed_box(2, 1).build::<F, D3, D3>(client).unwrap();
         let rule = QuadRule::for_grid(&mesh, 2).unwrap();
         let comps = 6;

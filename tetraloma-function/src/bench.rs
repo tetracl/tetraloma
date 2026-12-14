@@ -7,7 +7,7 @@
 //! pre-allocate meshes, spaces, E-vectors, tabulations and geometric factors outside the timed
 //! loop.
 
-use tetraloma_device::{DeviceBuffer, Real, VectorPolicy};
+use tetraloma_device::{Client, DeviceBuffer, Real, VectorPolicy};
 use tetraloma_dims::Dim;
 use tetraloma_geometry::{
     DeviceGrid, JacShape, PinvShape, QuadChunk, QuadField, QuadRule, ScalarShape, detj_block,
@@ -34,6 +34,13 @@ pub struct BenchEVector<F: Real> {
 }
 
 impl<F: Real> BenchEVector<F> {
+    fn check_buffers(&self, client: &Client) -> Result<()> {
+        for chunk in self.inner.blocks.iter().flatten() {
+            client.check_buffer(&chunk.data)?;
+        }
+        Ok(())
+    }
+
     /// Allocates an uninitialised device E-vector for every cell block of `space` (`parts = 1`
     /// real, `2` complex) so [`gather_into`] can time `FunctionGather` without device allocation
     /// in the timed call.
@@ -113,6 +120,7 @@ pub fn dof_transform<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     e_vec: &mut BenchEVector<G::F>,
 ) -> Result<()> {
+    e_vec.check_buffers(space.grid().client())?;
     apply_dof_transform(
         space,
         &mut e_vec.inner,
@@ -130,6 +138,8 @@ pub fn accumulate_into<G: DeviceGrid>(
     e_vec: &BenchEVector<G::F>,
     l_vec: &mut DeviceBuffer<G::F>,
 ) -> Result<()> {
+    space.grid().client().check_buffer(l_vec)?;
+    e_vec.check_buffers(space.grid().client())?;
     check_parts(e_vec.parts)?;
     let cell_blocks = space.grid().cell_blocks();
     if e_vec.inner.blocks.len() != cell_blocks.len() {
@@ -234,6 +244,9 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
         let mut shapes = Vec::with_capacity(cell_blocks.len());
         for cb in cell_blocks {
             let ps = rule.get(cb.cell)?;
+            if client.is_native_cpu() != ps.client().is_native_cpu() {
+                return Err(GridError::BackendMismatch);
+            }
             sets.push(ps);
             shapes.push((cb.index_map.num_local(), ps.len()));
         }
@@ -348,6 +361,11 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
         let grid = self.space.grid();
         let client = grid.client();
         let cell_blocks = grid.cell_blocks();
+        for b in 0..out.num_blocks() {
+            for chunk in out.block(b) {
+                client.check_buffer(&chunk.data)?;
+            }
+        }
         for (b, blk) in self.blocks.iter().enumerate() {
             let Some(blk) = blk else {
                 continue;
@@ -385,9 +403,9 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
 
 #[cfg(test)]
 mod tests {
-    use cubecl::prelude::Client;
     use num_complex::Complex;
     use tetraloma::{Cell2, Cell3, D1, D2, D3, Mesh, NodeFamily, QuadRule};
+    use tetraloma_device::Client;
     use tetraloma_device::{
         DeviceBuffer, FieldScalar, KernelKind, Real, VECTOR_PAD, check_precision,
         testing::record_plans,

@@ -17,12 +17,12 @@ use crate::common;
 
 use common::reference::{self, RefFactor};
 use common::*;
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
 use tetraloma::{
     FieldShape, QuadField, detj_block, facet_normals_block, jacobians_block, normals_block,
     physical_points_block, pseudo_inverse_block,
 };
+use tetraloma_device::Client;
 use tetraloma_device::testing::with_quad_tile;
 use tetraloma_device::{KernelKind, VectorPolicy};
 use tetraloma_geometry::testing::record_strategies;

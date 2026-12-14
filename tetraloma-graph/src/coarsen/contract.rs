@@ -2,6 +2,7 @@
 //! Deterministic single-device graph contraction kernels.
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     Client, DeviceBuffer, KernelKind, LaunchPlan, ReduceOp, SortKeys, debug_assert_bindings,
     exclusive_scan, gather, pad_len, radix_sort_owned, reduce, run_length, segmented_reduce,
@@ -318,12 +319,12 @@ pub(crate) fn number_leaders<'a>(
     // SAFETY: `partner`, `rep` and `is_leader` have `num_owned > 0` entries; all accesses stay in bounds.
     unsafe {
         leader_flags_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan.cube_count,
             plan.cube_dim,
-            partner.arg(),
-            rep.arg(),
-            is_leader.arg(),
+            partner.as_cubecl()?.arg(),
+            rep.as_cubecl()?.arg(),
+            is_leader.as_cubecl()?.arg(),
             num_owned as u32,
             plan.items_per_unit,
         );
@@ -387,14 +388,14 @@ pub(crate) fn contract_with_leaders(
     // `leader_scan[u] < n_coarse = coarse_vwgt.len()`.
     unsafe {
         coarse_vwgt_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_owned.cube_count,
             plan_owned.cube_dim,
-            graph.vwgt().arg(),
-            leaders.partner.arg(),
-            leaders.is_leader.arg(),
-            leaders.leader_scan.arg(),
-            coarse_vwgt.arg(),
+            graph.vwgt().as_cubecl()?.arg(),
+            leaders.partner.as_cubecl()?.arg(),
+            leaders.is_leader.as_cubecl()?.arg(),
+            leaders.leader_scan.as_cubecl()?.arg(),
+            coarse_vwgt.as_cubecl()?.arg(),
             n,
             last_local,
             last_coarse_v,
@@ -409,10 +410,10 @@ pub(crate) fn contract_with_leaders(
     // SAFETY: `coarse_global_ids` has `n_coarse > 0` entries; writes stay in `< n_coarse`.
     unsafe {
         iota_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_coarse.cube_count.clone(),
             plan_coarse.cube_dim,
-            coarse_global_ids.arg(),
+            coarse_global_ids.as_cubecl()?.arg(),
             nc,
             plan_coarse.items_per_unit,
         );
@@ -472,13 +473,13 @@ fn contract_edges(
     // and `keep` (`num_edges`) are all indexed within clamped bounds.
     unsafe {
         count_kept_edges_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_edges.cube_count.clone(),
             plan_edges.cube_dim,
-            graph.offsets().arg(),
-            graph.edges().arg(),
-            fine_to_coarse.arg(),
-            keep.arg(),
+            graph.offsets().as_cubecl()?.arg(),
+            graph.edges().as_cubecl()?.arg(),
+            fine_to_coarse.as_cubecl()?.arg(),
+            keep.as_cubecl()?.arg(),
             n,
             m,
             last_local,
@@ -501,15 +502,15 @@ fn contract_edges(
     // into `sort_keys` (`2 * pad_kept`) and `kept_w` (`m_kept`).
     unsafe {
         compact_edges_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_edges.cube_count,
             plan_edges.cube_dim,
-            graph.offsets().arg(),
-            graph.edges().arg(),
-            fine_to_coarse.arg(),
-            kept_offsets.arg(),
-            sort_keys.words().arg(),
-            kept_w.arg(),
+            graph.offsets().as_cubecl()?.arg(),
+            graph.edges().as_cubecl()?.arg(),
+            fine_to_coarse.as_cubecl()?.arg(),
+            kept_offsets.as_cubecl()?.arg(),
+            sort_keys.words().as_cubecl()?.arg(),
+            kept_w.as_cubecl()?.arg(),
             n,
             m,
             last_local,
@@ -544,12 +545,12 @@ fn contract_edges(
     // `n_coarse > 0` entries; sorted `cu` guarantees one writer per distinct `cu`.
     unsafe {
         row_bounds_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_mc.cube_count.clone(),
             plan_mc.cube_dim,
-            runs.keys.words().arg(),
-            row_start.arg(),
-            row_end.arg(),
+            runs.keys.words().as_cubecl()?.arg(),
+            row_start.as_cubecl()?.arg(),
+            row_end.as_cubecl()?.arg(),
             mc,
             last_e,
             last_v,
@@ -562,12 +563,12 @@ fn contract_edges(
     // SAFETY: `row_start`, `row_end` and `row_counts` each have `n_coarse > 0` entries.
     unsafe {
         row_counts_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_coarse.cube_count.clone(),
             plan_coarse.cube_dim,
-            row_start.arg(),
-            row_end.arg(),
-            row_counts.arg(),
+            row_start.as_cubecl()?.arg(),
+            row_end.as_cubecl()?.arg(),
+            row_counts.as_cubecl()?.arg(),
             n_coarse as u32,
             plan_coarse.items_per_unit,
         );
@@ -584,12 +585,12 @@ fn contract_edges(
     // `2 * m_coarse`; writes stay in `< 2 * m_coarse`.
     unsafe {
         interleave_edges_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_mc.cube_count,
             plan_mc.cube_dim,
-            runs.keys.words().arg(),
-            coarse_w.arg(),
-            coarse_edges.arg(),
+            runs.keys.words().as_cubecl()?.arg(),
+            coarse_w.as_cubecl()?.arg(),
+            coarse_edges.as_cubecl()?.arg(),
             mc,
             pad_unique,
             plan_mc.items_per_unit,

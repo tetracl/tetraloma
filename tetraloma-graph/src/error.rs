@@ -79,6 +79,10 @@ pub enum GraphError {
     },
     /// The compute server reported an error.
     Server(ServerError),
+    /// Buffers from different execution backends were used together.
+    BackendMismatch,
+    /// The named operation is unavailable on the selected backend.
+    UnsupportedBackend(&'static str),
     /// An index is not below the length it indexes.
     IndexOutOfRange {
         /// The offending index.
@@ -121,6 +125,8 @@ impl fmt::Display for GraphError {
             GraphError::LengthMismatch { expected, found } => {
                 write!(f, "length mismatch: expected {expected}, found {found}")
             }
+            GraphError::BackendMismatch => f.write_str("buffers belong to different backends"),
+            GraphError::UnsupportedBackend(op) => write!(f, "backend does not support {op}"),
             GraphError::Server(error) => write!(f, "compute server error: {error}"),
             GraphError::IndexOutOfRange { index, len } => {
                 write!(f, "index {index} is out of range for length {len}")
@@ -194,6 +200,8 @@ impl From<DeviceError> for GraphError {
                 GraphError::LengthMismatch { expected, found }
             }
             DeviceError::Server(error) => GraphError::Server(error),
+            DeviceError::BackendMismatch => GraphError::BackendMismatch,
+            DeviceError::UnsupportedBackend(op) => GraphError::UnsupportedBackend(op),
             // Required by `#[non_exhaustive]` across crates; adding a variant breaks
             // `tetraloma_device::device_error::tests::device_error_variant_list_is_exhaustive` in
             // `tetraloma-device`'s test build (it does not break this library build).
@@ -218,6 +226,8 @@ impl From<ParallelError> for GraphError {
                 GraphError::LengthMismatch { expected, found }
             }
             ParallelError::Server(error) => GraphError::Server(error),
+            ParallelError::BackendMismatch => GraphError::BackendMismatch,
+            ParallelError::UnsupportedBackend(op) => GraphError::UnsupportedBackend(op),
             ParallelError::IndexOutOfRange { index, len } => {
                 GraphError::IndexOutOfRange { index, len }
             }
@@ -280,6 +290,8 @@ mod tests {
             GraphError::RemoteFailure { .. } => 7,
             GraphError::PartitionerFailed { .. } => 8,
             GraphError::NeedsMpiCommunicator(_) => 9,
+            GraphError::BackendMismatch => 10,
+            GraphError::UnsupportedBackend(_) => 11,
         }
     }
 
@@ -305,6 +317,8 @@ mod tests {
                 code: -1,
             },
             GraphError::NeedsMpiCommunicator("ptscotch"),
+            GraphError::BackendMismatch,
+            GraphError::UnsupportedBackend("test"),
         ];
         for (expected, err) in variants.iter().enumerate() {
             assert_eq!(variant_index(err), expected);
@@ -620,6 +634,26 @@ mod tests {
         assert!(matches!(
             GraphError::from(PartitionError::RemoteFailure { rank: 46 }),
             GraphError::RemoteFailure { rank: 46 }
+        ));
+    }
+
+    #[test]
+    fn preserves_backend_errors() {
+        assert!(matches!(
+            GraphError::from(DeviceError::BackendMismatch),
+            GraphError::BackendMismatch
+        ));
+        assert!(matches!(
+            GraphError::from(DeviceError::UnsupportedBackend("copy")),
+            GraphError::UnsupportedBackend("copy")
+        ));
+        assert!(matches!(
+            GraphError::from(ParallelError::BackendMismatch),
+            GraphError::BackendMismatch
+        ));
+        assert!(matches!(
+            GraphError::from(ParallelError::UnsupportedBackend("copy")),
+            GraphError::UnsupportedBackend("copy")
         ));
     }
 }

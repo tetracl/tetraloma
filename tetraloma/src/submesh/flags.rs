@@ -11,6 +11,7 @@
 //! sign(λ); this is the sign of the dot product of rule 8, without its rounding.
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{DeviceBuffer, Real, debug_assert_bindings};
 use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
 use tetraloma_geometry::{FacetQuadRule, detj_block};
@@ -157,13 +158,13 @@ where
                     // inside the chunk's padded tiles, whose length fits u32 (checked above).
                     unsafe {
                         flags_kernel::launch_unchecked::<F>(
-                            client,
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                             launch.cube_count,
                             launch.cube_dim,
-                            cells.arg(),
-                            facets.arg(),
-                            chunk.data.arg(),
-                            flags.arg(),
+                            cells.as_cubecl()?.arg(),
+                            facets.as_cubecl()?.arg(),
+                            chunk.data.as_cubecl()?.arg(),
+                            flags.as_cubecl()?.arg(),
                             fit(n)?,
                             fit(cell_begin + chunk.first_cell)?,
                             fit(chunk.num_cells)?,

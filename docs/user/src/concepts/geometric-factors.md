@@ -48,7 +48,7 @@ system fixes the shape: a surface mesh in 3D gives `[[F; 3]; 2]` per point, and 
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 // The triangle (1, 0, 0), (3, 0, 0), (2, 2, 2) in 3D.
 let tri = CoordinateElement::<D2> {
@@ -104,7 +104,7 @@ $$
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let client = cubecl::Device::cpu()?.client();
+# let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 # let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
 // mesh: the triangle (1, 0, 0), (3, 0, 0), (2, 2, 2), as above
 # let mesh: SurfaceMesh<f64> = MeshBuilder::new(&client)
@@ -149,7 +149,7 @@ values, exists only in codimension 0 (see [Typed dimensions](typed-dimensions.md
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let client = cubecl::Device::cpu()?.client();
+# let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 # let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
 // mesh: the triangle (1, 0, 0), (3, 0, 0), (2, 2, 2), as above
 # let mesh: SurfaceMesh<f64> = MeshBuilder::new(&client)
@@ -213,7 +213,7 @@ pseudo-determinant times the area $1/2$ of the reference triangle.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let client = cubecl::Device::cpu()?.client();
+# let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 # let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
 // mesh: the triangle (1, 0, 0), (3, 0, 0), (2, 2, 2), as above
 # let mesh: SurfaceMesh<f64> = MeshBuilder::new(&client)
@@ -259,7 +259,7 @@ $|J_0 \times J_1| = \sqrt{\det(J^{\mathsf T} J)}$.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let client = cubecl::Device::cpu()?.client();
+# let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 # let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
 // mesh: the triangle (1, 0, 0), (3, 0, 0), (2, 2, 2), as above
 # let mesh: SurfaceMesh<f64> = MeshBuilder::new(&client)
@@ -308,7 +308,7 @@ the edge from $(2, 0)$ to $(0, 1)$.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 // The triangle (0, 0), (2, 0), (0, 1) in the plane.
 let tri = CoordinateElement::<D2> {

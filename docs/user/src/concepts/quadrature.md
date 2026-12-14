@@ -102,7 +102,7 @@ on the quadrilateral:
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 let rule = QuadRule::<f64, D2>::new(
     &client,
@@ -170,7 +170,7 @@ the facet's map, which is not part of the rule.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 // Two Gauss points on each of the triangle's three edges.
 let rule = FacetQuadRule::<f64, D2>::new(&client, &[Cell2::Triangle], 3, QuadratureType::Default)?;
@@ -239,7 +239,7 @@ $\phi_2 = \xi_1$. The host reads are there for inspection only.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 let p1 = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
@@ -379,7 +379,7 @@ points directly on the device; see
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 // A weightless custom point set on the reference triangle (centroid and one interior point).
 let ps = PointSet::<f64, D2>::from_points(

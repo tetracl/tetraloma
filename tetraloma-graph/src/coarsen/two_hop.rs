@@ -2,6 +2,7 @@
 //! Deterministic two-hop matching kernels.
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, SortKeys, debug_assert_bindings, exclusive_scan, pad_len,
     radix_sort_owned, unique_by_key_runs,
@@ -237,11 +238,11 @@ fn two_hop_match_with_gids(
     // SAFETY: `partner` and `unmatched_flag` have `num_owned > 0` entries; all accesses stay in bounds.
     unsafe {
         unmatched_flags_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_owned.cube_count.clone(),
             plan_owned.cube_dim,
-            partner.arg(),
-            unmatched_flag.arg(),
+            partner.as_cubecl()?.arg(),
+            unmatched_flag.as_cubecl()?.arg(),
             n,
             plan_owned.items_per_unit,
         );
@@ -254,14 +255,14 @@ fn two_hop_match_with_gids(
     // `best_nbr_gid` (`num_owned`) are all indexed within clamped bounds (`u_safe`, `v_safe`, `last_edge`).
     unsafe {
         heaviest_neighbour_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_owned.cube_count.clone(),
             plan_owned.cube_dim,
-            graph.offsets().arg(),
-            graph.edges().arg(),
-            partner.arg(),
-            global_ids.arg(),
-            best_nbr_gid.arg(),
+            graph.offsets().as_cubecl()?.arg(),
+            graph.edges().as_cubecl()?.arg(),
+            partner.as_cubecl()?.arg(),
+            global_ids.as_cubecl()?.arg(),
+            best_nbr_gid.as_cubecl()?.arg(),
             n,
             last_edge,
             last_local,
@@ -277,15 +278,15 @@ fn two_hop_match_with_gids(
     // each unmatched `u` writes a unique `pos < unmatched <= pad` in `sort_keys` (`2 * pad`) and `u_payload`.
     unsafe {
         compact_unmatched_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_owned.cube_count,
             plan_owned.cube_dim,
-            unmatched_flag.arg(),
-            compact_offsets.arg(),
-            best_nbr_gid.arg(),
-            global_ids.arg(),
-            sort_keys.words().arg(),
-            u_payload.arg(),
+            unmatched_flag.as_cubecl()?.arg(),
+            compact_offsets.as_cubecl()?.arg(),
+            best_nbr_gid.as_cubecl()?.arg(),
+            global_ids.as_cubecl()?.arg(),
+            sort_keys.words().as_cubecl()?.arg(),
+            u_payload.as_cubecl()?.arg(),
             n,
             pad,
             plan_owned.items_per_unit,
@@ -301,11 +302,11 @@ fn two_hop_match_with_gids(
     // SAFETY: both word buffers hold at least `unmatched` entries; accesses stay in `< unmatched`.
     unsafe {
         extract_word0_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_unmatched.cube_count.clone(),
             plan_unmatched.cube_dim,
-            sorted_keys.words().arg(),
-            best_nbr_keys.words().arg(),
+            sorted_keys.words().as_cubecl()?.arg(),
+            best_nbr_keys.words().as_cubecl()?.arg(),
             unmatched_u32,
             plan_unmatched.items_per_unit,
         );
@@ -324,15 +325,15 @@ fn two_hop_match_with_gids(
     // offsets `(start + 2k, start + 2k + 1)` give one writer per paired vertex in `partner`.
     unsafe {
         pair_two_hop_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan_unmatched.cube_count,
             plan_unmatched.cube_dim,
-            sorted_u.arg(),
-            unique.group.arg(),
-            run_offsets.arg(),
-            unique.keys.words().arg(),
-            graph.vwgt().arg(),
-            partner.arg(),
+            sorted_u.as_cubecl()?.arg(),
+            unique.group.as_cubecl()?.arg(),
+            run_offsets.as_cubecl()?.arg(),
+            unique.keys.words().as_cubecl()?.arg(),
+            graph.vwgt().as_cubecl()?.arg(),
+            partner.as_cubecl()?.arg(),
             unmatched_u32,
             last_unmatched,
             last_run,

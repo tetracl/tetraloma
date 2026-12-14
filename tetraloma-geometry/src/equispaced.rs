@@ -12,6 +12,7 @@
 //!    copy of the L-vector. Each node is written once: no atomics, bitwise deterministic.
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, SortKeys, debug_assert_bindings, radix_sort,
     unique_by_key,
@@ -137,7 +138,7 @@ fn fit(x: usize) -> Result<u32> {
 /// use tetraloma_geometry::equispaced_nodes;
 /// use tetraloma_refcell::lagrange_points;
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // One GLL interval of degree 4 on [0, 2]: its nodes are the GLL points, vertices first.
 /// let gll = lagrange_points(CellType::Interval, 4, NodeFamily::Gll).unwrap();
@@ -212,12 +213,12 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
         // plane of pad_len(total) ≥ total words, payload total elements.
         unsafe {
             occurrences_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count,
                 plan.cube_dim,
-                dofmap.arg(),
-                keys.words_mut().arg(),
-                payload.arg(),
+                dofmap.as_cubecl()?.arg(),
+                keys.words_mut().as_cubecl()?.arg(),
+                payload.as_cubecl()?.arg(),
                 fit(len)?,
                 fit(occ.start)?,
                 plan.items_per_unit,
@@ -284,13 +285,13 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
             // only for node < num_nodes = nodes.len() / G, within `out`.
             unsafe {
                 select_kernel::launch_unchecked::<G::F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
-                    unique.first.arg(),
-                    unique.keys.words().arg(),
-                    chunk.data.arg(),
-                    out.arg(),
+                    unique.first.as_cubecl()?.arg(),
+                    unique.keys.words().as_cubecl()?.arg(),
+                    chunk.data.as_cubecl()?.arg(),
+                    out.as_cubecl()?.arg(),
                     fit(count)?,
                     fit(start)?,
                     fit(end)?,

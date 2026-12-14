@@ -6,6 +6,8 @@
 //! sorted by (index, value).
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, ReduceOp, debug_assert_bindings, exclusive_scan, fill, reduce, scatter,
 };
@@ -110,12 +112,12 @@ fn restrict(
         // child[p] only for p < num_parents = child.len().
         unsafe {
             keep_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                tags.indices.arg(),
-                child.arg(),
-                keep.arg(),
+                tags.indices.as_cubecl()?.arg(),
+                child.as_cubecl()?.arg(),
+                keep.as_cubecl()?.arg(),
                 fit(len)?,
                 num_parents,
                 launch.items_per_unit,
@@ -139,15 +141,15 @@ fn restrict(
         // total, the length of both outputs.
         unsafe {
             restrict_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                tags.indices.arg(),
-                tags.values.arg(),
-                child.arg(),
-                pos.arg(),
-                indices.arg(),
-                out_values.arg(),
+                tags.indices.as_cubecl()?.arg(),
+                tags.values.as_cubecl()?.arg(),
+                child.as_cubecl()?.arg(),
+                pos.as_cubecl()?.arg(),
+                indices.as_cubecl()?.arg(),
+                out_values.as_cubecl()?.arg(),
                 fit(len)?,
                 num_parents,
                 launch.items_per_unit,
@@ -164,12 +166,12 @@ fn restrict(
             // length len.
             unsafe {
                 group_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    keep.arg(),
-                    tags.values.arg(),
-                    flags.arg(),
+                    keep.as_cubecl()?.arg(),
+                    tags.values.as_cubecl()?.arg(),
+                    flags.as_cubecl()?.arg(),
                     fit(len)?,
                     value,
                     launch.items_per_unit,
@@ -200,7 +202,7 @@ pub(crate) fn child_tags(
     map: &EntityMap,
     num_parents: usize,
     child_dim: usize,
-    client: &cubecl::prelude::Client,
+    client: &Client,
 ) -> Result<TagRegistry> {
     let pdim = map.parent_dim();
     let names: Vec<(String, usize, i32)> = parent

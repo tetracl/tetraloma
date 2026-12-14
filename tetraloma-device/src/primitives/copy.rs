@@ -1,5 +1,6 @@
 //! Copy (KernelKind::Copy), generic over the vector size.
 
+use crate::Client;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
@@ -40,7 +41,7 @@ fn copy_kernel<N: Size>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, copy};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let src = DeviceBuffer::from_host(&client, &[1.0f64, 2.0, 3.0]).unwrap();
 /// let mut dst = DeviceBuffer::<f64>::uninit(&client, 3).unwrap();
@@ -48,6 +49,7 @@ fn copy_kernel<N: Size>(
 /// assert_eq!(dst.to_host().unwrap(), vec![1.0, 2.0, 3.0]);
 /// ```
 pub fn copy<T: CubeElement>(src: &DeviceBuffer<T>, dst: &mut DeviceBuffer<T>) -> Result<()> {
+    src.client().check_buffer(dst)?;
     const { assert!(size_of::<T>().is_multiple_of(4), "copy moves u32 words") };
     if src.len() != dst.len() {
         return Err(DeviceError::LengthMismatch {
@@ -63,7 +65,12 @@ pub fn copy<T: CubeElement>(src: &DeviceBuffer<T>, dst: &mut DeviceBuffer<T>) ->
         .padded_len()
         .checked_mul(size_of::<T>() / 4)
         .ok_or(DeviceError::TooLarge)?;
-    launch_copy(src.client(), src.handle(), dst.handle(), words)
+    launch_copy(
+        src.client(),
+        src.as_cubecl()?.handle(),
+        dst.as_cubecl()?.handle(),
+        words,
+    )
 }
 
 /// Copies `words` u32 words from `src` to `dst`; `words` is a multiple of `VECTOR_PAD`.
@@ -84,7 +91,7 @@ fn launch_copy(client: &Client, src: &Handle, dst: &Handle, words: usize) -> Res
     // `num_vectors` is `words / n`. The kernel reads and writes only vectors below it.
     unsafe {
         copy_kernel::launch_unchecked(
-            client,
+            client.cubecl()?,
             plan.cube_count,
             plan.cube_dim,
             n,

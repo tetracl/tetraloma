@@ -8,6 +8,7 @@
 //! ADR-0039 item 6 for cells.
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, ReduceOp, debug_assert_bindings, exclusive_scan, gather,
     histogram, reduce,
@@ -103,11 +104,11 @@ pub(crate) fn tag_mask(tags: &MeshTags, num_entities: usize) -> Result<DeviceBuf
         // length of both.
         unsafe {
             indicator_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                counts.arg(),
-                mask.arg(),
+                counts.as_cubecl()?.arg(),
+                mask.as_cubecl()?.arg(),
                 fit(num_entities)?,
                 launch.items_per_unit,
             );
@@ -301,13 +302,13 @@ pub(crate) fn facet_mask(
         // again; both hold n words) and writes mask[i] and status[i] for i < n, their length.
         unsafe {
             facet_mask_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                counts.arg(),
-                tagged.unwrap_or(counts).arg(),
-                mask.arg(),
-                status.arg(),
+                counts.as_cubecl()?.arg(),
+                tagged.unwrap_or(counts).as_cubecl()?.arg(),
+                mask.as_cubecl()?.arg(),
+                status.as_cubecl()?.arg(),
                 fit(n)?,
                 launch.items_per_unit,
                 tagged.is_some(),
@@ -378,11 +379,11 @@ pub(crate) fn select(
             // tile the flat entities) and writes flags[i] for i < n, its length.
             unsafe {
                 block_flags_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count.clone(),
                     launch.cube_dim,
-                    mask.arg(),
-                    flags.arg(),
+                    mask.as_cubecl()?.arg(),
+                    flags.as_cubecl()?.arg(),
                     fit(n)?,
                     fit(block.offset)?,
                     launch.items_per_unit,
@@ -399,11 +400,11 @@ pub(crate) fn select(
             // writes the two words of `counts`.
             unsafe {
                 counts_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     one.cube_count,
                     one.cube_dim,
-                    pos.arg(),
-                    counts.arg(),
+                    pos.as_cubecl()?.arg(),
+                    counts.as_cubecl()?.arg(),
                     fit(num_owned)?,
                     fit(n)?,
                 );
@@ -418,12 +419,12 @@ pub(crate) fn select(
                 // parents[pos[i]] for flagged i, where pos[i] < pos[n] = total, its length.
                 unsafe {
                     compact_kernel::launch_unchecked(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         launch.cube_count,
                         launch.cube_dim,
-                        flags.arg(),
-                        pos.arg(),
-                        parents.arg(),
+                        flags.as_cubecl()?.arg(),
+                        pos.as_cubecl()?.arg(),
+                        parents.as_cubecl()?.arg(),
                         fit(n)?,
                         fit(block.offset)?,
                         launch.items_per_unit,
@@ -503,14 +504,14 @@ pub(super) fn restrict_rows(
                     // out[i · k + j] < n · k, its length.
                     unsafe {
                         facet_rows_kernel::launch_unchecked(
-                            client,
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                             launch.cube_count,
                             launch.cube_dim,
-                            cells.arg(),
-                            facets.arg(),
-                            rows.data.arg(),
-                            table.arg(),
-                            out.arg(),
+                            cells.as_cubecl()?.arg(),
+                            facets.as_cubecl()?.arg(),
+                            rows.data.as_cubecl()?.arg(),
+                            table.as_cubecl()?.arg(),
+                            out.as_cubecl()?.arg(),
                             fit(n)?,
                             fit(k)?,
                             rows.stride,
@@ -533,13 +534,13 @@ pub(super) fn restrict_rows(
                     // t[f · k + j] < stride, and write out[i · k + j] < n · k, its length.
                     unsafe {
                         facet_rows_comptime_kernel::launch_unchecked(
-                            client,
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                             launch.cube_count,
                             launch.cube_dim,
-                            cells.arg(),
-                            facets.arg(),
-                            rows.data.arg(),
-                            out.arg(),
+                            cells.as_cubecl()?.arg(),
+                            facets.as_cubecl()?.arg(),
+                            rows.data.as_cubecl()?.arg(),
+                            out.as_cubecl()?.arg(),
                             fit(n)?,
                             rows.stride,
                             fit(cell_begin)?,
@@ -614,14 +615,14 @@ pub(crate) fn facet_children<TD: TopoDim>(
             // out[2i + 1] < 2n, its length, and status words 0 and 1 + b < 1 + num_blocks.
             unsafe {
                 facet_ids_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    cells.arg(),
-                    facets.arg(),
-                    block.origin_ids.arg(),
-                    origin_ids.arg(),
-                    status.arg(),
+                    cells.as_cubecl()?.arg(),
+                    facets.as_cubecl()?.arg(),
+                    block.origin_ids.as_cubecl()?.arg(),
+                    origin_ids.as_cubecl()?.arg(),
+                    status.as_cubecl()?.arg(),
                     fit(n)?,
                     fit(cell_begin)?,
                     fit(cell_end)?,

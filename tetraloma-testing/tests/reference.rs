@@ -2,12 +2,12 @@
 //! factors and pull-back at p = 2 (and at p = 3 on GLL hexahedra), on every (TD, GD) pair,
 //! within the tolerance of the precision, relative per quantity over each block.
 
-use cubecl::prelude::Client;
 use tetraloma::{
     Cell2, Cell3, Codim0, Codim1, D1, D2, D3, DeviceGrid, Dim, EmbeddedIn, FacetQuadRule, Mesh,
     NodeFamily, PullBackOptions, QuadRule, Real, TopoDim, detj_block, facet_normals_block,
     jacobians_block, normals_block, physical_points_block, pseudo_inverse_block,
 };
+use tetraloma_device::Client;
 use tetraloma_testing::reference::{self, field_f64, rel_err, tolerance};
 use tetraloma_testing::{HostMesh, supports, test_client};
 

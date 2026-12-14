@@ -10,6 +10,7 @@
 
 use crate::{GridError, Result};
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, VECTOR_PAD, debug_assert_bindings, pad_len,
 };
@@ -262,12 +263,12 @@ pub(crate) fn permutation_info(
         // VECTOR_PAD, which n divides.
         unsafe {
             permutation_info_planes_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count,
                 plan.cube_dim,
                 n,
-                words.vector_arg(n),
-                out.vector_arg(n),
+                words.as_cubecl()?.vector_arg(n),
+                out.as_cubecl()?.vector_arg(n),
                 padded,
                 plan.num_vectors,
                 plan.items_per_unit,
@@ -286,13 +287,13 @@ pub(crate) fn permutation_info(
     // at least VECTOR_PAD words. No vertex index is trusted: Topology::new checks lengths only.
     unsafe {
         permutation_info_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan.cube_count,
             plan.cube_dim,
             n,
-            vertices.data.arg(),
-            ids.arg(),
-            out.vector_arg(n),
+            vertices.data.as_cubecl()?.arg(),
+            ids.as_cubecl()?.arg(),
+            out.as_cubecl()?.vector_arg(n),
             cells,
             last_vertex,
             plan.num_vectors,

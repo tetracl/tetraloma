@@ -172,7 +172,7 @@ pub(crate) fn tree_half(cube_dim: u32) -> u32 {
 /// ```
 /// use tetraloma_device::{DeviceBuffer, ReduceOp, reduce};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let x = DeviceBuffer::from_host(&client, &[3i32, -1, 4, 1, -5]).unwrap();
 /// assert_eq!(reduce(&x, ReduceOp::Sum).unwrap().to_host().unwrap(), vec![2]);
@@ -232,12 +232,12 @@ pub(crate) fn launch_reduce<T: DeviceScalar>(
     // has cube_dim entries, indexed by UNIT_POS < cube_dim.
     unsafe {
         reduce_kernel::launch_unchecked::<T>(
-            client,
+            client.cubecl()?,
             plan.cube_count.clone(),
             plan.cube_dim,
             n,
-            x.vector_arg(n),
-            partials.arg(),
+            x.as_cubecl()?.vector_arg(n),
+            partials.as_cubecl()?.arg(),
             len,
             plan.num_vectors,
             plan.items_per_unit,

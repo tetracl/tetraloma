@@ -7,7 +7,7 @@
 use tetraloma_examples::{build_mesh, device, has_f64};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let client = device(0)?.client();
+    let client = device(0)?.client()?;
     if has_f64(&client) {
         build_mesh::run::<f64>(&client)?;
     } else {

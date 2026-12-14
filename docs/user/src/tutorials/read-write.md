@@ -25,7 +25,7 @@ facets, edges or vertices. The snippet below reads the example file:
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 // `path` is the example file data/two_regions.msh of tetraloma-examples.
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh");
 let any: AnyMesh<f64> = gmsh::read(&client, Serial, path, GmshOptions::default())?;
@@ -77,7 +77,7 @@ mesh inside, whatever its type. A `match` on the variants handles the pairs one 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh");
 let any: AnyMesh<f64> = gmsh::read(&client, Serial, path, GmshOptions::default())?;
 
@@ -117,7 +117,7 @@ snippet below writes the example mesh and reads it back:
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh");
 let mesh: VolumeMesh<f64> = gmsh::read(&client, Serial, path, GmshOptions::default())?.try_into()?;
 
@@ -154,7 +154,7 @@ the order of the cell blocks. `.origin_ids(true)` adds every cell's origin id as
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh");
 let mesh: VolumeMesh<f64> = gmsh::read(&client, Serial, path, GmshOptions::default())?.try_into()?;
 
@@ -205,7 +205,7 @@ cell once. On one rank the result is a header with a single piece:
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh");
 let mesh: VolumeMesh<f64> = gmsh::read(&client, Serial, path, GmshOptions::default())?.try_into()?;
 

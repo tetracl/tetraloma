@@ -79,7 +79,7 @@ fn scatter_kernel<T: Numeric>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, gather};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let src = DeviceBuffer::from_host(&client, &[10.0f32, 20.0, 30.0]).unwrap();
 /// let idx = DeviceBuffer::from_host(&client, &[2u32, 0, 0, 1]).unwrap();
@@ -89,6 +89,7 @@ pub fn gather<T: DeviceScalar>(
     src: &DeviceBuffer<T>,
     idx: &DeviceBuffer<u32>,
 ) -> Result<DeviceBuffer<T>> {
+    src.client().check_buffer(idx)?;
     let client = src.client();
     if idx.len() == 0 {
         return DeviceBuffer::uninit(client, 0);
@@ -123,13 +124,13 @@ pub fn gather<T: DeviceScalar>(
     // `idx` hold arbitrary indices, which the clamp keeps in bounds too.
     unsafe {
         gather_kernel::launch_unchecked::<T>(
-            client,
+            client.cubecl()?,
             plan.cube_count,
             plan.cube_dim,
             n,
-            src.arg(),
-            idx.vector_arg(n),
-            out.vector_arg(n),
+            src.as_cubecl()?.arg(),
+            idx.as_cubecl()?.vector_arg(n),
+            out.as_cubecl()?.vector_arg(n),
             src_len,
             plan.num_vectors,
             plan.items_per_unit,
@@ -161,7 +162,7 @@ pub fn gather<T: DeviceScalar>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, scatter};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let src = DeviceBuffer::from_host(&client, &[1i32, 2, 3]).unwrap();
 /// let idx = DeviceBuffer::from_host(&client, &[3u32, 0, 7]).unwrap();
@@ -174,6 +175,8 @@ pub fn scatter<T: DeviceScalar>(
     idx: &DeviceBuffer<u32>,
     dst: &mut DeviceBuffer<T>,
 ) -> Result<()> {
+    src.client().check_buffer(idx)?;
+    src.client().check_buffer(dst)?;
     if idx.len() != src.len() {
         return Err(DeviceError::LengthMismatch {
             expected: src.len(),
@@ -202,12 +205,12 @@ pub fn scatter<T: DeviceScalar>(
     // writes dst[k] only for k < dst_len = dst.len().
     unsafe {
         scatter_kernel::launch_unchecked::<T>(
-            client,
+            client.cubecl()?,
             plan.cube_count,
             plan.cube_dim,
-            src.arg(),
-            idx.arg(),
-            dst.arg(),
+            src.as_cubecl()?.arg(),
+            idx.as_cubecl()?.arg(),
+            dst.as_cubecl()?.arg(),
             len,
             dst_len,
             plan.items_per_unit,

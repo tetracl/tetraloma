@@ -4,8 +4,8 @@
 use crate::common;
 
 use common::*;
-use cubecl::prelude::*;
 use proptest::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::*;
 use tetraloma_testing_base::primitive_checks::*;
 use tetraloma_testing_base::test_client;

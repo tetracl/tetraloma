@@ -3,6 +3,8 @@
 
 use crate::{GridError, Result};
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, DeviceCsr, DeviceStrided, KernelKind, LaunchPlan, Unique, debug_assert_bindings,
     gather, radix_sort_owned, scatter, unique_by_key_runs,
@@ -25,7 +27,7 @@ use crate::ownership::{Candidates, GHOST_CELL, Ownership, Sharing, SharingExchan
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // mesh: a `PlanarMesh<f32>`, the unit square in two triangles; the tutorial "Building a
 /// // mesh" shows how to make a mesh.
@@ -69,7 +71,7 @@ impl EntityBlock {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in two triangles; the tutorial "Building a
     /// // mesh" shows how to make a mesh.
@@ -105,7 +107,7 @@ impl EntityBlock {
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // mesh: a `PlanarMesh<f32>`, the unit square in two triangles; the tutorial "Building a
 /// // mesh" shows how to make a mesh.
@@ -149,7 +151,7 @@ impl Connectivity {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in two triangles; the tutorial "Building a
     /// // mesh" shows how to make a mesh.
@@ -406,8 +408,8 @@ fn release_pools(cx: &DimContext<'_>) {
     if cx.release {
         // CubeCL 0.11's `WgpuServer::memory_cleanup` does not submit or wait for queued passes
         // before freeing empty storage/uniform pages (docs/cubecl-upstream.md, C26).
-        let _ = cubecl::future::block_on(cx.client.sync());
-        let _ = cx.client.memory_cleanup();
+        let _ = cx.client.sync();
+        cx.client.memory_cleanup();
     }
 }
 
@@ -572,14 +574,14 @@ fn finish_type(cx: &DimContext<'_>, plan: &EmissionPlan, s: Option<Staged>) -> R
         // below count, within `vertices`' count · words entries.
         unsafe {
             head_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                unique.first.arg(),
-                rows.data.arg(),
-                ids.arg(),
-                old2new.arg(),
-                vertices.arg(),
+                unique.first.as_cubecl()?.arg(),
+                rows.data.as_cubecl()?.arg(),
+                ids.as_cubecl()?.arg(),
+                old2new.as_cubecl()?.arg(),
+                vertices.as_cubecl()?.arg(),
                 fit(count)?,
                 cx.last_vertex,
                 fit(range.start)?,
@@ -870,12 +872,12 @@ pub(crate) fn create_dimension(
             // (comptime slots).
             unsafe {
                 downward_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    types[p0].1.arg(),
-                    flat1.arg(),
-                    out.arg(),
+                    types[p0].1.as_cubecl()?.arg(),
+                    flat1.as_cubecl()?.arg(),
+                    out.as_cubecl()?.arg(),
                     fit(n)?,
                     fit(range(0).padded)?,
                     fit(range(0).start)?,

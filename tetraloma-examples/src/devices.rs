@@ -7,7 +7,8 @@ use std::error::Error;
 
 use cubecl::Device;
 use cubecl::device::{MetalDevice, WgpuDeviceKind};
-use cubecl::prelude::{Client, CubeElement};
+use cubecl::prelude::CubeElement;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// The environment variable that names the device of the `devices` program: `cpu`, `cuda`,
@@ -27,11 +28,11 @@ pub const DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 /// # Example
 ///
 /// ```
-/// let client = tetraloma_examples::devices::open("cpu", 0)?.client();
+/// let client = tetraloma_examples::devices::open("cpu", 0)?.client()?;
 /// assert_eq!(client.name(), "cpu");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub fn open(name: &str, gpu: usize) -> Result<Device, Box<dyn Error>> {
+pub fn open(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>> {
     let device = match name {
         // Every constructor exists in every build: a runtime the build does not link is
         // `DeviceUnavailable::NotLinked`, and `or_else` moves on to the next.
@@ -55,7 +56,7 @@ pub fn open(name: &str, gpu: usize) -> Result<Device, Box<dyn Error>> {
             .into());
         }
     };
-    Ok(device)
+    Ok(device.into())
 }
 // ANCHOR_END: open
 

@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let comm = Mpi::world(&universe);
     tetraloma_examples::check_world_size(&comm)?; // stop if each rank was started alone
     let gpu = local_gpu_index(&comm); // the node-local rank
-    let client = device(gpu)?.client();
+    let client = device(gpu)?.client()?;
     if has_f64(&client) {
         distributed_mesh::run::<f64, _>(&client, comm)?;
     } else {

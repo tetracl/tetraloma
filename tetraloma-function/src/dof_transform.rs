@@ -4,8 +4,10 @@
 //! and `RaviartThomas` elements at `p >= 2`, generic over the CubeCL vector size `N: Size`.
 
 use std::cell::OnceCell;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
 };
@@ -686,14 +688,14 @@ fn apply_dof_transform_chunks<F: Real>(
                 // never alias lane `0`.
                 unsafe {
                     dof_transform_direct_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        ch.data.vector_arg(n),
-                        perm_info.arg(),
-                        matrices.arg(),
-                        cache.face_slots.arg(),
+                        ch.data.as_cubecl()?.vector_arg(n),
+                        perm_info.as_cubecl()?.arg(),
+                        matrices.as_cubecl()?.arg(),
+                        cache.face_slots.as_cubecl()?.arg(),
                         first_cell,
                         last_cell,
                         width_u32,
@@ -711,14 +713,14 @@ fn apply_dof_transform_chunks<F: Real>(
                 // uniform control flow behind `sync_cube`, and `x_cap > k_face`.
                 unsafe {
                     dof_transform_shared_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        ch.data.vector_arg(n),
-                        perm_info.arg(),
-                        matrices.arg(),
-                        cache.face_slots.arg(),
+                        ch.data.as_cubecl()?.vector_arg(n),
+                        perm_info.as_cubecl()?.arg(),
+                        matrices.as_cubecl()?.arg(),
+                        cache.face_slots.as_cubecl()?.arg(),
                         first_cell,
                         last_cell,
                         width_u32,
@@ -737,14 +739,14 @@ fn apply_dof_transform_chunks<F: Real>(
                 // SAFETY: as above; `x_cap > k_face` keeps all local `x[j]` accesses in bounds.
                 unsafe {
                     dof_transform_loops_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        ch.data.vector_arg(n),
-                        perm_info.arg(),
-                        matrices.arg(),
-                        cache.face_slots.arg(),
+                        ch.data.as_cubecl()?.vector_arg(n),
+                        perm_info.as_cubecl()?.arg(),
+                        matrices.as_cubecl()?.arg(),
+                        cache.face_slots.as_cubecl()?.arg(),
                         first_cell,
                         last_cell,
                         width_u32,
@@ -764,8 +766,8 @@ fn apply_dof_transform_chunks<F: Real>(
 
 #[cfg(test)]
 mod tests {
-    use cubecl::prelude::Client;
     use tetraloma::{Cell3, D3, Mesh, NodeFamily};
+    use tetraloma_device::Client;
     use tetraloma_device::{
         DeviceBuffer, KernelKind, Real, VECTOR_PAD, VectorSizeOverride, copy,
         testing::{record_plans, with_kind_vector_size, with_properties},
@@ -811,6 +813,7 @@ mod tests {
 
     fn vector_sizes(client: &Client, elem_bytes: usize) -> Vec<usize> {
         let widest = client
+            .properties()
             .io_optimized_vector_sizes(elem_bytes)
             .next()
             .unwrap_or(1)

@@ -20,6 +20,7 @@
 //! device, which precisions it supports and when data moves between host and device.
 
 mod buffer;
+mod client;
 mod cores;
 mod device_error;
 mod plan;
@@ -32,13 +33,13 @@ pub mod testing;
 #[cfg(not(feature = "testing"))]
 mod testing;
 
-pub use buffer::{DeviceBuffer, DeviceCsr, DeviceStrided, VECTOR_PAD, pad_len};
+pub use buffer::{CubeclBufferView, DeviceBuffer, DeviceCsr, DeviceStrided, VECTOR_PAD, pad_len};
+pub use client::{AllocationId, Client, Device};
 // ADR-0026, item 12: re-exported for tetraloma-parallel, which has no cubecl dependency.
-/// CubeCL's client and element trait, re-exported: a [`Client`] drives one device, and
-/// [`CubeElement`] is a type that device buffers can hold. The chapter [Compute
+/// CubeCL's trait for types that device buffers can hold. The chapter [Compute
 /// devices](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time)
 /// shows how to get a client.
-pub use cubecl::prelude::{Client, CubeElement};
+pub use cubecl::prelude::CubeElement;
 // ADR-0076: re-exported for tetraloma-parallel's `ParallelError`, which has no cubecl dependency.
 /// CubeCL's compute-server error type, re-exported for callers that inspect server errors without
 /// depending on `cubecl` directly. See [Errors from the compute

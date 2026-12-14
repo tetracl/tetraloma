@@ -6,9 +6,9 @@ pub mod gmsh;
 pub mod reference;
 pub mod vtk;
 
-use cubecl::prelude::*;
 use tetraloma::prelude::*;
 use tetraloma::{FieldShape, VECTOR_PAD};
+use tetraloma_device::Client;
 use tetraloma_device::testing::{record_plans, with_vector_size};
 use tetraloma_device::{KernelKind, LaunchPlan, VectorSizeOverride};
 use tetraloma_refcell::{LagrangeElement, NodeFamily as RefFamily};
@@ -340,6 +340,7 @@ pub fn assert_bits<F: Real>(got: &[F], want: &[F], what: &str) {
 /// size for `elem_bytes`.
 pub fn vector_sizes(client: &Client, elem_bytes: usize, max: usize) -> Vec<usize> {
     let widest = client
+        .properties()
         .io_optimized_vector_sizes(elem_bytes)
         .next()
         .unwrap_or(1);

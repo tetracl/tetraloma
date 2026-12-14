@@ -139,6 +139,7 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
         values: DeviceBuffer<G::F>,
     ) -> Result<Self> {
         let expected = expected_len::<G, T>(space)?;
+        space.grid().client().check_buffer(&values)?;
         if values.len() != expected {
             return Err(GridError::LengthMismatch {
                 expected,
@@ -570,6 +571,7 @@ where
         }
         let expected = expected_len::<G, G::F>(space)?;
         let values = space.grid().nodes();
+        space.grid().client().check_buffer(values)?;
         if values.len() != expected {
             return Err(GridError::LengthMismatch {
                 expected,

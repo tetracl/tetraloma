@@ -6,6 +6,7 @@
 //! because child numbers grow with parent numbers on every owner.
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{DeviceBuffer, debug_assert_bindings};
 use tetraloma_parallel::{CommDyn, CommExt, IndexMap};
 use tetraloma_topology::{GridError, Result};
@@ -100,11 +101,11 @@ pub(crate) fn cell_map(
         // with q < num_local, within its 2 · num_local words.
         unsafe {
             owned_numbers_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                parents.arg(),
-                val.arg(),
+                parents.as_cubecl()?.arg(),
+                val.as_cubecl()?.arg(),
                 fit(num_owned)?,
                 fit(offset)?,
                 (begin >> 32) as u32,
@@ -130,12 +131,12 @@ pub(crate) fn cell_map(
         // out[3k + 2] < 3 · num_ghosts, its length.
         unsafe {
             ghost_numbers_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                parents.arg(),
-                val.arg(),
-                out.arg(),
+                parents.as_cubecl()?.arg(),
+                val.as_cubecl()?.arg(),
+                out.as_cubecl()?.arg(),
                 fit(num_ghosts)?,
                 fit(num_owned)?,
                 fit(offset)?,

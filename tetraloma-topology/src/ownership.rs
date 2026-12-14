@@ -10,6 +10,7 @@
 //! entities, each sends the global numbers to the other holders (forward direction).
 
 use std::collections::HashMap;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use crate::{GridError, Result};
 use cubecl::prelude::*;
@@ -240,12 +241,12 @@ pub(crate) fn candidates(
     // 0 of the padded allocation otherwise.
     unsafe {
         candidate_flags_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             launch.cube_count.clone(),
             launch.cube_dim,
-            keys.words().arg(),
-            flags.arg(),
-            is_candidate.arg(),
+            keys.words().as_cubecl()?.arg(),
+            flags.as_cubecl()?.arg(),
+            is_candidate.as_cubecl()?.arg(),
             fit(count)?,
             plane,
             last_vertex,
@@ -270,15 +271,15 @@ pub(crate) fn candidates(
     // vertex) or its padded allocation when there are no vertices.
     unsafe {
         candidate_rows_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             launch.cube_count,
             launch.cube_dim,
-            keys.words().arg(),
-            is_candidate.arg(),
-            pos.arg(),
-            mins.arg(),
-            ids.arg(),
-            out.arg(),
+            keys.words().as_cubecl()?.arg(),
+            is_candidate.as_cubecl()?.arg(),
+            pos.as_cubecl()?.arg(),
+            mins.as_cubecl()?.arg(),
+            ids.as_cubecl()?.arg(),
+            out.as_cubecl()?.arg(),
             fit(count)?,
             plane,
             last_vertex,

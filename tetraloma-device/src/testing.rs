@@ -12,8 +12,8 @@
 
 use std::sync::Arc;
 
+use crate::Client;
 use cubecl::ir::DeviceProperties;
-use cubecl::prelude::*;
 
 #[cfg(feature = "testing")]
 use std::cell::RefCell;
@@ -50,7 +50,7 @@ thread_local! {
 /// ```
 /// use tetraloma_device::device_properties;
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let props = device_properties(&client);
 /// assert_eq!(props.memory.max_page_size, client.properties().memory.max_page_size);
@@ -66,7 +66,10 @@ pub(crate) fn properties(client: &Client) -> Arc<DeviceProperties> {
     if let Some(props) = PROPERTIES.with(|p| p.borrow().clone()) {
         return props;
     }
-    client.properties_shared()
+    client
+        .as_cubecl()
+        .expect("pending M24.T2")
+        .properties_shared()
 }
 
 /// The scoped vector-size override of [`with_vector_size`], if any.
@@ -635,9 +638,9 @@ mod foreign_server {
 ///
 /// let real = tetraloma_testing_base::test_client();
 /// let other = foreign_client();
-/// assert_ne!(real.service_id(), other.service_id());
+/// assert!(!real.same_backend_domain(&other));
 /// ```
 #[cfg(feature = "testing")]
 pub fn foreign_client() -> Client {
-    foreign_server::client()
+    Client::from_cubecl(foreign_server::client())
 }

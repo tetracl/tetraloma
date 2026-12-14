@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_dims::{Cell2, Cell3, CellType};
 use tetraloma_refcell::sub_entities;
 use tetraloma_testing::parallel::{self, Case, Distribution, Family, GHOST_MODES, MeshCheck};

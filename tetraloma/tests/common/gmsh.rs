@@ -8,8 +8,8 @@ pub mod manifest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_topology::decode_origin_ids;
 
 #[allow(unused_imports)] // each test binary uses a subset

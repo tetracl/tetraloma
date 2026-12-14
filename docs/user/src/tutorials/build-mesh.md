@@ -51,7 +51,7 @@ square and reads back what the builder stored:
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
 let triangle = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
@@ -100,7 +100,7 @@ The snippet below checks the blocks of `two_blocks`. It calls the function from 
 use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::two_blocks;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mesh: PlanarMesh<f64> = two_blocks(&client)?;
 let blocks: Vec<(Cell2, usize)> = mesh
     .cell_blocks()
@@ -147,7 +147,7 @@ $3\pi/4$:
 use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::quarter_annulus;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mesh: PlanarMesh<f64> = quarter_annulus(&client, 2, 1, 2)?;
 // A grid of 3 × 5 nodes, each cell of degree 2 with 9 of them.
 assert_eq!(mesh.node_index_map().num_local(), 15);
@@ -179,7 +179,7 @@ type does not offer. On a device without `f64` support, an `f64` mesh is
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use tetraloma::prelude::*;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let triangle = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
     degree: 1,

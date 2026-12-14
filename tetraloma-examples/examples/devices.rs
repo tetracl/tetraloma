@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let name = std::env::var(devices::DEVICE_VAR).unwrap_or_default();
     // One process, so GPU 0; under MPI, local_gpu_index(&comm) gives each rank its own.
     let gpu = local_gpu_index(&Serial);
-    let client = devices::open(&name, gpu)?.client();
+    let client = devices::open(&name, gpu)?.client()?;
 
     // f64 where the device supports it, f32 otherwise.
     if tetraloma_examples::has_f64(&client) {

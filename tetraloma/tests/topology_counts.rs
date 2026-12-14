@@ -4,8 +4,8 @@
 use crate::common;
 
 use common::*;
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 
 const REFINEMENTS: [usize; 3] = [1, 2, 4];
 

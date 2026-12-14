@@ -1,6 +1,6 @@
 //! A boundary surface mesh with its normals, Jacobians and area (Listing B9).
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// Runs the example on `client`, in f64 where the device supports it and f32 otherwise.

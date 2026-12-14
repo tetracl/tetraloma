@@ -19,7 +19,7 @@
 //! ```
 //! use tetraloma::prelude::*;
 //!
-//! // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+//! // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 //! # let client = tetraloma_testing::test_client();
 //! // Node coordinates [node][2] in f64, and three node indices per triangle.
 //! let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
@@ -130,7 +130,10 @@ pub use tetraloma_comm::Mpi;
 pub use tetraloma_comm::{
     Comm, CommDyn, CommError, CommExt, CommScalar, DType, Neighbourhood, Serial, local_gpu_index,
 };
-pub use tetraloma_device::{DeviceBuffer, DeviceCsr, DeviceError, DeviceStrided, Real, VECTOR_PAD};
+pub use tetraloma_device::{
+    AllocationId, Client, CubeclBufferView, Device, DeviceBuffer, DeviceCsr, DeviceError,
+    DeviceStrided, Real, VECTOR_PAD,
+};
 pub use tetraloma_dims::{
     Cell1, Cell2, Cell3, CellType, Codim0, Codim1, D0, D1, D2, D3, Dim, EmbeddedIn, TopoDim,
 };

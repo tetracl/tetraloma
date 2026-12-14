@@ -82,6 +82,10 @@ pub enum ParallelError {
     },
     /// The compute server reported an error.
     Server(ServerError),
+    /// Buffers from different execution backends were used together.
+    BackendMismatch,
+    /// The named operation is unavailable on the selected backend.
+    UnsupportedBackend(&'static str),
     /// An index is not below the length it indexes.
     IndexOutOfRange {
         /// The offending index.
@@ -117,6 +121,8 @@ impl fmt::Display for ParallelError {
             ParallelError::LengthMismatch { expected, found } => {
                 write!(f, "length mismatch: expected {expected}, found {found}")
             }
+            ParallelError::BackendMismatch => f.write_str("buffers belong to different backends"),
+            ParallelError::UnsupportedBackend(op) => write!(f, "backend does not support {op}"),
             ParallelError::Server(error) => write!(f, "compute server error: {error}"),
             ParallelError::IndexOutOfRange { index, len } => {
                 write!(f, "index {index} is out of range for length {len}")
@@ -183,6 +189,8 @@ impl From<DeviceError> for ParallelError {
                 ParallelError::LengthMismatch { expected, found }
             }
             DeviceError::Server(error) => ParallelError::Server(error),
+            DeviceError::BackendMismatch => ParallelError::BackendMismatch,
+            DeviceError::UnsupportedBackend(op) => ParallelError::UnsupportedBackend(op),
             // Required by `#[non_exhaustive]` across crates; adding a variant breaks
             // `tetraloma_device::device_error::tests::device_error_variant_list_is_exhaustive` in
             // `tetraloma-device`'s test build (it does not break this library build).
@@ -211,11 +219,15 @@ mod tests {
             ParallelError::IndexOutOfRange { .. } => 5,
             ParallelError::MessageTooLarge { .. } => 6,
             ParallelError::RemoteFailure { .. } => 7,
+            ParallelError::BackendMismatch => 8,
+            ParallelError::UnsupportedBackend(_) => 9,
         }
     }
 
     #[test]
     fn parallel_error_variant_list_is_exhaustive() {
+        assert_eq!(variant_index(&ParallelError::BackendMismatch), 8);
+        assert_eq!(variant_index(&ParallelError::UnsupportedBackend("test")), 9);
         assert_eq!(variant_index(&ParallelError::TooLarge), 0);
         assert_eq!(
             variant_index(&ParallelError::Server(ServerError::TornDown)),
@@ -374,6 +386,18 @@ mod tests {
         assert!(matches!(
             ParallelError::from(DeviceError::Server(ServerError::TornDown)),
             ParallelError::Server(ServerError::TornDown)
+        ));
+    }
+
+    #[test]
+    fn preserves_backend_errors() {
+        assert!(matches!(
+            ParallelError::from(DeviceError::BackendMismatch),
+            ParallelError::BackendMismatch
+        ));
+        assert!(matches!(
+            ParallelError::from(DeviceError::UnsupportedBackend("copy")),
+            ParallelError::UnsupportedBackend("copy")
         ));
     }
 }

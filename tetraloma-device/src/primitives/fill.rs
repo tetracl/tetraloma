@@ -1,5 +1,6 @@
 //! Fill (KernelKind::Fill), generic over the vector size.
 
+use crate::Client;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
@@ -35,7 +36,7 @@ fn fill_kernel<T: Numeric + LaunchArg<RuntimeArg = T>, N: Size>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, fill};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let mut x = DeviceBuffer::<i32>::uninit(&client, 5).unwrap();
 /// fill(&mut x, -3).unwrap();
@@ -45,7 +46,7 @@ pub fn fill<T: DeviceScalar>(x: &mut DeviceBuffer<T>, v: T) -> Result<()> {
     if x.len() == 0 {
         return Ok(());
     }
-    launch_fill(x.client(), x.handle(), x.padded_len(), v)
+    launch_fill(x.client(), x.as_cubecl()?.handle(), x.padded_len(), v)
 }
 
 /// Writes `value` to all `padded` elements of `T` behind `handle`. Vectors are at most as wide
@@ -73,7 +74,7 @@ pub(crate) fn launch_fill<T: CubeElement + Numeric + LaunchArg<RuntimeArg = T>>(
     // vectors below `num_vectors`.
     unsafe {
         fill_kernel::launch_unchecked::<T>(
-            client,
+            client.cubecl()?,
             plan.cube_count,
             plan.cube_dim,
             n,

@@ -7,7 +7,7 @@
 use tetraloma_examples::{device, has_f64, iterate_cells};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let client = device(0)?.client();
+    let client = device(0)?.client()?;
     if has_f64(&client) {
         iterate_cells::run::<f64>(&client)?;
     } else {

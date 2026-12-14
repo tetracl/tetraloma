@@ -12,8 +12,8 @@ use common::gmsh::{
     temp_path,
 };
 use common::{client, name, tol};
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 
 /// Every mesh fixture builds, with the nodes of its D_TOP elements (the complete-P2 twin's
 /// count for serendipity files) and the cells of its D_TOP elements.

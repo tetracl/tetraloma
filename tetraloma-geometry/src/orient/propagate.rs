@@ -26,6 +26,8 @@
 //! non-orientable (the two cells of a facet carry one label after convergence).
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings, fill};
 use tetraloma_dims::TopoDim;
 use tetraloma_parallel::{CommDyn, CommExt, Scatterer};
@@ -271,12 +273,12 @@ impl Refresh<'_> {
             // 6 num_facets, values' length.
             unsafe {
                 values_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    neighbours.sides.arg(),
-                    state.arg(),
-                    values.arg(),
+                    neighbours.sides.as_cubecl()?.arg(),
+                    state.as_cubecl()?.arg(),
+                    values.as_cubecl()?.arg(),
                     fit(2 * num_facets)?,
                     launch.items_per_unit,
                 );
@@ -292,11 +294,11 @@ impl Refresh<'_> {
             // 4 (num_cells + num_facets) words.
             unsafe {
                 remote_slots_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    remote.arg(),
-                    state.arg(),
+                    remote.as_cubecl()?.arg(),
+                    state.as_cubecl()?.arg(),
                     fit(num_facets)?,
                     fit(neighbours.num_cells)?,
                     launch.items_per_unit,
@@ -319,11 +321,11 @@ impl Refresh<'_> {
                 // local cell of the block, and writes words[3 c + 2] < 3 n, words' length.
                 unsafe {
                     pack_kernel::launch_unchecked(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         launch.cube_count,
                         launch.cube_dim,
-                        state.arg(),
-                        words.arg(),
+                        state.as_cubecl()?.arg(),
+                        words.as_cubecl()?.arg(),
                         fit(owned)?,
                         fit(offset)?,
                         launch.items_per_unit,
@@ -340,11 +342,11 @@ impl Refresh<'_> {
                 // ghost cell of the block within the local cells.
                 unsafe {
                     unpack_kernel::launch_unchecked(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         launch.cube_count,
                         launch.cube_dim,
-                        words.arg(),
-                        state.arg(),
+                        words.as_cubecl()?.arg(),
+                        state.as_cubecl()?.arg(),
                         fit(n - owned)?,
                         fit(offset)?,
                         fit(owned)?,
@@ -405,11 +407,11 @@ pub(crate) fn propagate<TD: TopoDim>(
             // ids, and writes state[4 (offset + c) + 3] < 4 num_cells ≤ len.
             unsafe {
                 init_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    block.origin_ids.arg(),
-                    old.arg(),
+                    block.origin_ids.as_cubecl()?.arg(),
+                    old.as_cubecl()?.arg(),
                     fit(n)?,
                     fit(offset)?,
                     launch.items_per_unit,
@@ -467,13 +469,13 @@ fn round(
     // i) + 3] < 4 num_cells, and status[0] or status[1] (two words).
     unsafe {
         round_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             launch.cube_count,
             launch.cube_dim,
-            old.arg(),
-            new.arg(),
-            table.data.arg(),
-            status.arg(),
+            old.as_cubecl()?.arg(),
+            new.as_cubecl()?.arg(),
+            table.data.as_cubecl()?.arg(),
+            status.as_cubecl()?.arg(),
             fit(n)?,
             k,
             fit(offset)?,

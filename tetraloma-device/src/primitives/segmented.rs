@@ -55,7 +55,7 @@ fn segmented_kernel<T: Numeric>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, ReduceOp, segmented_reduce};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let values = DeviceBuffer::from_host(&client, &[1u32, 2, 3, 4, 5]).unwrap();
 /// let offsets = DeviceBuffer::from_host(&client, &[0u32, 2, 2, 5]).unwrap();
@@ -67,6 +67,7 @@ pub fn segmented_reduce<T: DeviceScalar>(
     offsets: &DeviceBuffer<u32>,
     op: ReduceOp,
 ) -> Result<DeviceBuffer<T>> {
+    values.client().check_buffer(offsets)?;
     let client = values.client();
     let segments = offsets.len().saturating_sub(1);
     let out = DeviceBuffer::<T>::uninit(client, segments)?;
@@ -82,12 +83,12 @@ pub fn segmented_reduce<T: DeviceScalar>(
     // out[s] only for s < num_segments = out.len().
     unsafe {
         segmented_kernel::launch_unchecked::<T>(
-            client,
+            client.cubecl()?,
             plan.cube_count,
             plan.cube_dim,
-            values.arg(),
-            offsets.arg(),
-            out.arg(),
+            values.as_cubecl()?.arg(),
+            offsets.as_cubecl()?.arg(),
+            out.as_cubecl()?.arg(),
             len,
             num_segments,
             plan.items_per_unit,

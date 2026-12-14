@@ -85,7 +85,7 @@ data; a program that computes on the mesh leaves it on the device.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 // The unit square as two P1 triangles; the nodes get the origin ids 10 to 13.
 let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
@@ -181,7 +181,7 @@ edge is stored from its lower origin id to its higher one.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let client = cubecl::Device::cpu()?.client();
+# let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 # let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
 # let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
 // mesh: the unit square as two triangles, node origin ids 10 to 13, as above

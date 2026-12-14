@@ -3,7 +3,7 @@
 //! The matching `harness = false` MPI targets live in `tetraloma-mpi-tests` (registered in
 //! M14.T4b and M14.T6) and call the same check functions in `tetraloma_testing::function_space`.
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_testing::{ThreadComm, function_space, test_client};
 
 const RANKS: [usize; 4] = [1, 2, 3, 4];

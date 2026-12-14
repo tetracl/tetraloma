@@ -1,6 +1,6 @@
 //! `DeviceGrid` (Listing B7; tetraloma-geometry, re-exported by tetraloma; ADR-0012).
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, Real};
 use tetraloma_dims::{Dim, EmbeddedIn, TopoDim};
 use tetraloma_parallel::{CommDyn, IndexMap};
@@ -53,7 +53,7 @@ pub trait DeviceGrid {
     /// The geometric dimension.
     type GD: Dim;
 
-    /// The CubeCL client of the device that holds the grid's arrays.
+    /// The tetraloma client of the device that holds the grid's arrays.
     ///
     /// Kernels that read the grid launch on it; see [Writing kernels] and [Compute devices].
     ///
@@ -266,7 +266,7 @@ pub trait DeviceGrid {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // The unit square as two triangles, with node origin ids 10 to 13.
     /// let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };

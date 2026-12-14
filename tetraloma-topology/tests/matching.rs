@@ -1,7 +1,7 @@
 //! `Topology::match_entities` (M4 T9, ADR-0022 item 4): every entity of every box matches
 //! itself, in any key order; absent keys, entity types the dimension lacks and empty key sets.
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, DeviceStrided, SortKeys};
 use tetraloma_dims::{Cell2, Cell3, CellType, D1, D2, D3, TopoDim};
 use tetraloma_parallel::{IndexMap, Serial};

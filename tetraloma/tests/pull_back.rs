@@ -5,9 +5,9 @@
 use crate::common;
 
 use common::*;
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
 use tetraloma::{physical_points_block, pull_back_block};
+use tetraloma_device::Client;
 use tetraloma_device::KernelKind;
 use tetraloma_device::testing::{with_properties, with_quad_tile};
 use tetraloma_testing::HostMesh;

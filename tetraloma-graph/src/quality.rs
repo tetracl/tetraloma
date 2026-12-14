@@ -2,6 +2,7 @@
 //! Device kernels for [`DeviceGraph::quality`].
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     Client, DeviceBuffer, KernelKind, LaunchPlan, ReduceOp as DeviceReduceOp,
     debug_assert_bindings, device_properties, reduce,
@@ -265,13 +266,13 @@ pub(crate) fn compute_edge_cut(
     // fit `max_shared_memory_size`.
     unsafe {
         edge_cut_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan.cube_count.clone(),
             plan.cube_dim,
-            offsets.arg(),
-            edges.arg(),
-            parts.arg(),
-            cube_partials.arg(),
+            offsets.as_cubecl()?.arg(),
+            edges.as_cubecl()?.arg(),
+            parts.as_cubecl()?.arg(),
+            cube_partials.as_cubecl()?.arg(),
             n,
             last_edge,
             last_local,
@@ -329,12 +330,12 @@ fn compute_part_weights_with_extra_cap(
         // indexed below `bins` and fits `max_shared_memory_size`.
         unsafe {
             part_weights_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count.clone(),
                 plan.cube_dim,
-                parts.arg(),
-                vwgt.arg(),
-                out.arg(),
+                parts.as_cubecl()?.arg(),
+                vwgt.as_cubecl()?.arg(),
+                out.as_cubecl()?.arg(),
                 n,
                 plan.items_per_unit,
                 chunk_start,

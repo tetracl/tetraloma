@@ -33,9 +33,8 @@ pub(crate) mod rendezvous;
 pub(crate) mod tags;
 pub(crate) mod upload;
 
-use cubecl::MemoryScope;
-use cubecl::prelude::Client;
 pub(crate) use tetraloma_comm::agree;
+use tetraloma_device::Client;
 use tetraloma_dims::CellType;
 use tetraloma_geometry::NodeFamily;
 
@@ -47,12 +46,11 @@ pub(crate) const MEMORY_LOG: &str = "tetraloma::memory";
 /// when that target is enabled.
 pub(crate) fn log_memory(client: &Client, stage: &str) {
     if log::log_enabled!(target: MEMORY_LOG, log::Level::Debug) {
-        let usage = client.memory_report(MemoryScope::Device).usage();
+        let (used, reserved) = client.memory_usage_bytes();
         log::debug!(
             target: MEMORY_LOG,
             "{stage}: pools in use {} B, reserved {} B",
-            usage.bytes_in_use,
-            usage.bytes_reserved
+            used, reserved
         );
     }
 }
@@ -65,8 +63,8 @@ pub(crate) fn log_memory(client: &Client, stage: &str) {
 pub(crate) fn release_pools(client: &Client, stage: &str) {
     // Sync before `memory_cleanup`: CubeCL 0.11's `WgpuServer::memory_cleanup` does not submit or
     // wait for queued passes before freeing pages (docs/cubecl-upstream.md, C26).
-    let _ = cubecl::future::block_on(client.sync());
-    let _ = client.memory_cleanup();
+    let _ = client.sync();
+    client.memory_cleanup();
     log_memory(client, stage);
 }
 

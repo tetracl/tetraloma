@@ -17,7 +17,7 @@ pub mod mesh;
 
 use std::collections::BTreeMap;
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{CpuUnits, DeviceClass, KernelKind, check_precision};
 
 use crate::candidates::{VectorConfig, candidate_kinds, cpu_grid, grid_omitted, vector_candidates};

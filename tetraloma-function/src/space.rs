@@ -3,8 +3,10 @@
 
 use std::cell::OnceCell;
 use std::sync::Arc;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings};
 use tetraloma_dims::{CellType, Dim};
 use tetraloma_element::{Element, Family, Variant};
@@ -64,10 +66,10 @@ fn build_dg_dofs(
         // indices `i < len`, and `plan` is a scalar launch covering `len` items.
         unsafe {
             fill_dg_dofs_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count,
                 plan.cube_dim,
-                out.arg(),
+                out.as_cubecl()?.arg(),
                 n,
                 owned_entries,
                 owned_offset,

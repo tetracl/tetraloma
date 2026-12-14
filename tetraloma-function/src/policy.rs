@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::DeviceClass;
 use tetraloma_dims::CellType;
 use tetraloma_geometry::policy::{

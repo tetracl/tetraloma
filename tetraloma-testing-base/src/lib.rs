@@ -29,6 +29,7 @@ use cubecl::Device;
 use cubecl::device::{DeviceUnavailable, MetalDevice, WgpuDeviceKind};
 use cubecl::prelude::*;
 use cubecl::server::{IoError, ServerError};
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, KernelKind, LaunchPlan, debug_assert_bindings};
 
 /// The environment variable that names the test device.
@@ -74,7 +75,7 @@ fn client_of(open: impl FnOnce(TestBackend) -> Result<Device, DeviceUnavailable>
         Err(message) => panic!("{message}"),
     };
     match open(backend) {
-        Ok(device) => device.client(),
+        Ok(device) => Client::from_cubecl(device.client()),
         Err(error) => panic!("{}", backend.unavailable(error)),
     }
 }
@@ -110,7 +111,7 @@ pub fn test_client_at(index: usize) -> Client {
 #[cfg(feature = "cpu")]
 pub fn cpu_client() -> Client {
     match Device::cpu() {
-        Ok(device) => device.client(),
+        Ok(device) => Client::from_cubecl(device.client()),
         Err(error) => panic!("{}", TestBackend::Cpu.unavailable(error)),
     }
 }
@@ -204,8 +205,10 @@ pub fn taint_buffer<T: CubeElement>(buf: &mut DeviceBuffer<T>) {
     let max_page =
         usize::try_from(client.properties().memory.max_page_size).unwrap_or(usize::MAX - 64);
     let bad_bytes = max_page.saturating_add(64);
-    let bad = client.empty(bad_bytes);
-    let src_err = client
+    let raw = client.as_cubecl().expect("taint requires CubeCL");
+    let view = buf.as_cubecl().unwrap();
+    let bad = raw.empty(bad_bytes);
+    let src_err = raw
         .check([&bad])
         .expect_err("expected oversized Client::empty to carry a deferred failure");
     let src_id = buffer_too_big_failure_id(&src_err).unwrap_or_else(|| {
@@ -220,16 +223,16 @@ pub fn taint_buffer<T: CubeElement>(buf: &mut DeviceBuffer<T>) {
     // comes from `LaunchPlan::elementwise` for 1 `u32` item (`items_per_unit >= 1`).
     unsafe {
         propagate_taint_kernel::launch_unchecked(
-            client,
+            raw,
             plan.cube_count,
             plan.cube_dim,
             BufferArg::from_raw_parts(bad, 1),
-            BufferArg::from_raw_parts(buf.handle().clone(), 1),
+            BufferArg::from_raw_parts(view.handle().clone(), 1),
             plan.items_per_unit,
         );
     }
-    let dst_err = client
-        .check([buf.handle()])
+    let dst_err = raw
+        .check([view.handle()])
         .expect_err("expected propagate_taint_kernel to attach deferred failure to target buffer");
     let dst_id = buffer_too_big_failure_id(&dst_err).unwrap_or_else(|| {
         panic!("expected BufferTooBig root on tainted target buffer, got: {dst_err}")

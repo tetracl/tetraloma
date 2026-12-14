@@ -21,7 +21,6 @@
 //! [`ThreadComm`](crate::ThreadComm) (1–4 ranks) and `tetraloma-mpi-tests` will run them on
 //! `Mpi` (M15.T3).
 
-use cubecl::prelude::Client;
 use tetraloma::{
     BaseTransformation, Cell2, Cell3, CellType, Comm, CommExt, Continuity, D2, D3, DeviceBuffer,
     DeviceGrid, Dim, Element, ElementFamily, ElementKey, ElementTabulation, EmbeddedIn,
@@ -29,6 +28,7 @@ use tetraloma::{
     GridFunction, MapType, Mesh, NodeFamily, Op, OrientationRule, QuadratureType, Real, Result,
     TopoDim, TransformationKind, Variant,
 };
+use tetraloma_device::Client;
 use tetraloma_refcell::{num_sub_entities, sub_entities, sub_entity_types, tdim, vertices};
 
 use crate::facet_rule::{FacetTopology, expected_interior_facets};
@@ -1090,12 +1090,12 @@ pub fn check_rt_continuity<C: Comm>(comm: &C, client: &Client) {
 
 #[cfg(test)]
 mod tests {
-    use cubecl::prelude::Client;
     use num_complex::Complex;
     use tetraloma::{
         Cell2, Cell3, Continuity, D1, D2, D3, ElementFamily, EmbeddedIn, Mesh, MeshBuilder,
         OrientationRule, PlanarMesh, TopoDim,
     };
+    use tetraloma_device::Client;
     use tetraloma_refcell::{DenseLu, gauss_rule};
 
     use super::*;

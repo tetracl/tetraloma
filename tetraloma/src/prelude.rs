@@ -17,7 +17,7 @@
 //! ```
 //! use tetraloma::prelude::*;
 //!
-//! // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+//! // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 //! # let client = tetraloma_testing::test_client();
 //! let seg = CoordinateElement::<D1> { cell: Cell1::Interval, degree: 1, family: NodeFamily::Equispaced };
 //! let mesh: Mesh<f32, D1, D1> = MeshBuilder::new(&client)
@@ -41,14 +41,14 @@ pub use crate::PtScotch;
 pub use crate::Scotch;
 pub use crate::{
     AnyMesh, AnyMeshRef, Block, BlockFields, Cell1, Cell2, Cell3, CellBlock, CellOrdering,
-    CellPoints, CellType, Codim, Codim0, Codim1, Comm, CommDyn, CommExt, CommScalar, ConnKey,
-    Connectivity, Continuity, CoordinateElement, CurveMesh, D0, D1, D2, D3, DType, DeviceBuffer,
-    DeviceGrid, Dim, DistGraph, DofMap, Element, ElementFamily, ElementKey, EmbeddedIn,
-    EntityBlock, EntityMap, FacetPointSet, FacetQuadRule, Family, FieldScalar, FunctionFields,
-    FunctionSpace, GhostMode, GmshOptions, GridError, GridFunction, GridFunctionRef, IndexMap,
-    MapType, Mesh, MeshBuilder, MeshTags, Neighbourhood, NodeFamily, Op, OrientationRule,
-    Partitioner, PlanarMesh, PointSet, PullBack, PullBackOptions, QuadField, QuadRule,
-    QuadratureType, Real, Result, ReverseOp, ScatterNumeric, Scatterer, Serial, Source,
+    CellPoints, CellType, Client, Codim, Codim0, Codim1, Comm, CommDyn, CommExt, CommScalar,
+    ConnKey, Connectivity, Continuity, CoordinateElement, CurveMesh, D0, D1, D2, D3, DType, Device,
+    DeviceBuffer, DeviceGrid, Dim, DistGraph, DofMap, Element, ElementFamily, ElementKey,
+    EmbeddedIn, EntityBlock, EntityMap, FacetPointSet, FacetQuadRule, Family, FieldScalar,
+    FunctionFields, FunctionSpace, GhostMode, GmshOptions, GridError, GridFunction,
+    GridFunctionRef, IndexMap, MapType, Mesh, MeshBuilder, MeshTags, Neighbourhood, NodeFamily, Op,
+    OrientationRule, Partitioner, PlanarMesh, PointSet, PullBack, PullBackOptions, QuadField,
+    QuadRule, QuadratureType, Real, Result, ReverseOp, ScatterNumeric, Scatterer, Serial, Source,
     SurfaceMesh, TagRegistry, TopoDim, Transport, Variant, VolumeMesh, VtkWriter, gmsh,
     local_gpu_index, vtk, with_mesh,
 };

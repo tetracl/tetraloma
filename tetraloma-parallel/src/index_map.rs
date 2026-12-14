@@ -461,7 +461,7 @@ impl IndexMap {
     /// ```
     /// use tetraloma_parallel::{IndexMap, ParallelError, Serial, Transport};
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let map = IndexMap::new(&Serial, 4)?;
     /// // Three values per index: arrays of 3 · 4 values.

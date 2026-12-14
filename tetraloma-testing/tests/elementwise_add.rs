@@ -9,6 +9,7 @@
 //! tolerances of docs/design.md, "Testing and validation".
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, KernelKind, LaunchPlan};
 use tetraloma_testing::test_client;
 
@@ -141,12 +142,12 @@ fn device_add<F: TestFloat>(client: &Client, a: &[F], b: &[F]) -> Vec<F> {
     // written buffer. The launch shape is the plan's, checked above to cover every index.
     unsafe {
         add_kernel::launch_unchecked::<F>(
-            client,
+            client.as_cubecl().unwrap(),
             plan.cube_count.clone(),
             plan.cube_dim,
-            a.arg(),
-            b.arg(),
-            out.arg(),
+            a.as_cubecl().unwrap().arg(),
+            b.as_cubecl().unwrap().arg(),
+            out.as_cubecl().unwrap().arg(),
             len_u32,
             plan.num_vectors,
             plan.items_per_unit,

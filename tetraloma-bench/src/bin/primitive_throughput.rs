@@ -17,8 +17,8 @@
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
-use cubecl::prelude::Client;
 use serde_json::{Value, json};
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, SortKeys, exclusive_scan, inclusive_scan, radix_sort};
 
 /// Seed of the random inputs.
@@ -218,7 +218,7 @@ fn time_runs<R>(
 }
 
 fn sync(client: &Client) -> Result<(), String> {
-    cubecl::future::block_on(client.sync()).map_err(|e| format!("sync: {e:?}"))
+    client.sync().map_err(|e| format!("sync: {e:?}"))
 }
 
 /// SplitMix64, a small deterministic generator.

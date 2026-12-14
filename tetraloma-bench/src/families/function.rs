@@ -10,13 +10,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use cubecl::prelude::Client;
 use num_complex::Complex;
 use tetraloma::{
     Cell2, Cell3, Codim0, Continuity, D1, D2, D3, DeviceBuffer, DeviceGrid, ElementFamily, Family,
     FieldScalar, FunctionFields, FunctionSpace, GridFunction, Mesh, NodeFamily, Op, QuadChunk,
     QuadRule, Real, TopoDim, VECTOR_PAD, Variant,
 };
+use tetraloma_device::Client;
 use tetraloma_device::testing::{record_plans, with_kind_vector_size};
 use tetraloma_device::{
     DeviceClass, KernelKind, VectorPolicy, VectorSizeOverride, check_precision,

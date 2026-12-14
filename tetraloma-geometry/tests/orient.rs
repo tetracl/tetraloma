@@ -8,8 +8,8 @@
 
 use std::collections::BTreeMap;
 
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::DeviceStrided;
 use tetraloma_geometry::{OrientationComponents, orientation_components, orientation_neighbours};
 use tetraloma_parallel::Comm;

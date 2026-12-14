@@ -5,8 +5,8 @@
 use crate::common;
 
 use common::*;
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::testing::with_properties;
 
 const N: usize = 22; // 968 triangles

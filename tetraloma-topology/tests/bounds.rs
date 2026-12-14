@@ -3,7 +3,7 @@
 //! memory out of bounds: every kernel clamps such an index to the last vertex, so the results
 //! equal those of the clamped rows and are deterministic.
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, DeviceStrided};
 use tetraloma_dims::{Cell2, Cell3, D2, D3, TopoDim};
 use tetraloma_parallel::{IndexMap, Serial};

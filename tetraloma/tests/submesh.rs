@@ -8,9 +8,9 @@ use std::collections::{BTreeSet, HashMap};
 use crate::common;
 
 use common::*;
-use cubecl::prelude::Client;
 use proptest::prelude::*;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_testing::parallel::{
     cell_centroids, check_entity_map, entity_rows, normals_and_flux,
 };

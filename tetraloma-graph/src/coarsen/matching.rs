@@ -2,6 +2,7 @@
 //! Deterministic 8-round heavy-edge matching kernels.
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, ReduceOp, debug_assert_bindings, fill, reduce,
 };
@@ -280,15 +281,15 @@ fn heavy_edge_match_with_gids(
         // `proposal` written only at `u < num_owned`).
         unsafe {
             propose_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count.clone(),
                 plan.cube_dim,
-                graph.offsets().arg(),
-                graph.edges().arg(),
-                graph.vwgt().arg(),
-                partner.arg(),
-                global_ids.arg(),
-                proposal.arg(),
+                graph.offsets().as_cubecl()?.arg(),
+                graph.edges().as_cubecl()?.arg(),
+                graph.vwgt().as_cubecl()?.arg(),
+                partner.as_cubecl()?.arg(),
+                global_ids.as_cubecl()?.arg(),
+                proposal.as_cubecl()?.arg(),
                 n,
                 last_edge,
                 last_local,
@@ -304,12 +305,12 @@ fn heavy_edge_match_with_gids(
         // clamp to `< num_owned` and writes occur only at `u < num_owned`, one writer per vertex.
         unsafe {
             commit_matches_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count.clone(),
                 plan.cube_dim,
-                proposal.arg(),
-                partner.arg(),
-                matched_flag.arg(),
+                proposal.as_cubecl()?.arg(),
+                partner.as_cubecl()?.arg(),
+                matched_flag.as_cubecl()?.arg(),
                 n,
                 last_local,
                 plan.items_per_unit,
@@ -476,11 +477,11 @@ mod tests {
         // SAFETY: `inputs` has `5 * cases.len()` entries and `out` has `cases.len()` entries.
         unsafe {
             mix_edge_hash_test_kernel::launch_unchecked(
-                &client,
+                client.as_cubecl().unwrap(),
                 plan.cube_count,
                 plan.cube_dim,
-                inputs.arg(),
-                out.arg(),
+                inputs.as_cubecl().unwrap().arg(),
+                out.as_cubecl().unwrap().arg(),
                 cases.len() as u32,
                 plan.items_per_unit,
             );

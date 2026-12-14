@@ -17,6 +17,7 @@ mod io_threads;
 mod kernel_invariance;
 mod manifold_factors;
 mod mixed_surface;
+mod native_cpu;
 mod orient;
 mod orient_threads;
 mod parallel_threads;

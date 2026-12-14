@@ -10,6 +10,7 @@
 //! parent's sharing neighbourhood, which holds every other holder of a local node.
 
 use std::collections::{BTreeMap, HashMap};
+use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings};
@@ -88,12 +89,12 @@ pub(crate) fn child_nodes<TD: TopoDim>(
             // a parent local node n < nn, so corner[2n] < 2 · nn, its length.
             unsafe {
                 corner_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    b.vertices.data.arg(),
-                    b.dofmap.data.arg(),
-                    corner.arg(),
+                    b.vertices.data.as_cubecl()?.arg(),
+                    b.dofmap.data.as_cubecl()?.arg(),
+                    corner.as_cubecl()?.arg(),
                     fit(len)?,
                     b.vertices.stride,
                     b.dofmap.stride,

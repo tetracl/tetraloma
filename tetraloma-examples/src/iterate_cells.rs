@@ -5,7 +5,7 @@
 //! (`to_host`, `read_node`) is for inspection: it copies the array to the host and waits for
 //! the device.
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// Builds a mesh in `F` on `client` and walks its blocks, cells, entities and connectivity, reading them back to the host for inspection.

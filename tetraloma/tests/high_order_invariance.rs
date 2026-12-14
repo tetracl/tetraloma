@@ -25,12 +25,12 @@
 use crate::common;
 
 use common::*;
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
 use tetraloma::{
     detj_block, facet_normals_block, jacobians_block, normals_block, physical_points_block,
     pseudo_inverse_block, pull_back_block,
 };
+use tetraloma_device::Client;
 use tetraloma_device::KernelKind;
 use tetraloma_device::testing::{with_properties, with_quad_tile};
 use tetraloma_testing::HostMesh;

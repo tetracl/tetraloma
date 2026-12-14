@@ -5,6 +5,7 @@
 #![allow(dead_code, unused_macros, unused_imports)]
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::testing::{record_plans, with_vector_size};
 use tetraloma_device::{KernelKind, LaunchPlan, VectorSizeOverride};
 
@@ -37,6 +38,7 @@ pub(crate) use tetraloma_testing_base::each_scalar;
 /// than the device's widest IO-optimized size for `elem_bytes`.
 pub fn vector_sizes(client: &Client, elem_bytes: usize) -> Vec<usize> {
     let widest = client
+        .properties()
         .io_optimized_vector_sizes(elem_bytes)
         .next()
         .unwrap_or(1);

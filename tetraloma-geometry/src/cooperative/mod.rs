@@ -31,6 +31,7 @@ pub(crate) mod factors;
 pub(crate) mod pull_back;
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceClass, KernelKind, LaunchPlan, VECTOR_PAD, device_properties};
 use tetraloma_topology::{GridError, Result};
 

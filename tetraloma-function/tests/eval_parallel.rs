@@ -4,7 +4,7 @@
 //! and `function_eval_rt`) live in `tetraloma-mpi-tests` (registered in M15.T3) and call the same
 //! check functions in `tetraloma_testing::function_eval`.
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_testing::{ThreadComm, function_eval, test_client};
 
 const RANKS: [usize; 4] = [1, 2, 3, 4];

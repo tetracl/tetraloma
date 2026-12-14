@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// The example file: the box [0, 2] × [0, 1]² in two regions, in ASCII.
