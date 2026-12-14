@@ -674,3 +674,20 @@ pub fn overrides_are_clear() -> bool {
         && PERFORMANCE_CORES.with_borrow(Option::is_none)
         && PLANS.with_borrow(Option::is_none)
 }
+
+#[cfg(all(test, feature = "testing"))]
+#[test]
+fn overrides_are_clear_tracks_every_scope() {
+    let props = tetraloma_testing_base::test_client().properties().clone();
+    let active = || assert!(!overrides_are_clear());
+    assert!(overrides_are_clear());
+    with_properties(props, active);
+    with_vector_size(VectorSizeOverride::Scalar, active);
+    with_kind_vector_size(KernelKind::Copy, VectorSizeOverride::Scalar, active);
+    with_quad_tile(8, active);
+    with_cpu_block_bytes(4096, active);
+    with_cpu_units(CpuUnits::Performance, active);
+    with_performance_cores(Some(1), active);
+    record_plans(active);
+    assert!(overrides_are_clear());
+}

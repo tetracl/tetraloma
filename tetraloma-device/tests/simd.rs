@@ -12,6 +12,22 @@ fn native_isa_matches_scalar_on_adversarial_and_masked_inputs() {
     #[cfg(target_arch = "aarch64")]
     assert_eq!(tier, "neon");
 
+    #[cfg(target_arch = "x86_64")]
+    {
+        let expected = if is_x86_feature_detected!("avx512f")
+            && is_x86_feature_detected!("avx512bw")
+            && is_x86_feature_detected!("avx512dq")
+            && is_x86_feature_detected!("avx512vl")
+        {
+            "avx512"
+        } else if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            "avx2-fma"
+        } else {
+            "scalar"
+        };
+        assert_eq!(tier, expected);
+    }
+
     macro_rules! compare {
         ($t:ty, $eval:ident) => {{
             let eps = <$t>::EPSILON;
@@ -24,7 +40,14 @@ fn native_isa_matches_scalar_on_adversarial_and_masked_inputs() {
                 [4.0, -3.0, 0.5],
             ];
             let lanes = simd_test::lanes(size_of::<$t>());
-            assert!(matches!(lanes, 1 | 2 | 4 | 8 | 16));
+            let expected_lanes = match tier {
+                "scalar" => 1,
+                "neon" => 16 / size_of::<$t>(),
+                "avx2-fma" => 32 / size_of::<$t>(),
+                "avx512" => 64 / size_of::<$t>(),
+                _ => panic!("unknown tier {tier}"),
+            };
+            assert_eq!(lanes, expected_lanes);
             for tile in [1, 2, 4, 8, 16] {
                 for valid in 0..=lanes.min(tile) {
                     for op in [

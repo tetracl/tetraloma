@@ -27,11 +27,11 @@ fn testing_hooks_resolve_on_calling_thread_for_native_cpu() {
     props.memory.max_page_size = 1 << 20;
     let mut dst = DeviceBuffer::<f32>::uninit(&client, 32768).unwrap();
     let mut out = dst.deep_clone().unwrap();
-    for width in [Scalar, Policy, Widest, Fixed(4)] {
+    for (width, value) in [(Scalar, 1.), (Policy, 2.), (Widest, 3.), (Fixed(4), 4.)] {
         let run = || {
             assert_eq!(device_properties(&client).memory.max_page_size, 1 << 20);
             assert_eq!(VectorPolicy::for_client(&client).quad_tile(4), 8);
-            fill(&mut dst, 3.0).unwrap();
+            fill(&mut dst, value).unwrap();
             copy(&dst, &mut out).unwrap();
             let observed = std::sync::atomic::AtomicBool::new(false);
             native_exec::par_chunks(&client, &[0u32; 16], 1, |_| {
@@ -51,7 +51,7 @@ fn testing_hooks_resolve_on_calling_thread_for_native_cpu() {
         assert!(overrides_are_clear());
         assert!(counts.native >= 2);
         assert_eq!(counts.cubecl, 0);
-        assert_eq!(out.to_host().unwrap(), vec![3.; 32768]);
+        assert_eq!(out.to_host().unwrap(), vec![value; 32768]);
         for kind in [KernelKind::Fill, KernelKind::Copy] {
             let plan = &plans.iter().find(|(k, _)| *k == kind).unwrap().1;
             assert_eq!(plan.cube_dim.num_elems(), 1);
@@ -59,13 +59,15 @@ fn testing_hooks_resolve_on_calling_thread_for_native_cpu() {
             let expected = match (kind, width) {
                 (KernelKind::Copy, _) | (_, Scalar) => 1,
                 (_, Fixed(_)) => 2,
-                _ => with_properties(props.clone(), || {
-                    with_vector_size(width, || {
-                        LaunchPlan::elementwise(&client, kind, 32768, 4, 16, 1)
-                            .unwrap()
-                            .vector_size
-                    })
-                }),
+                (_, Widest) => props
+                    .io_optimized_vector_sizes(4)
+                    .next()
+                    .unwrap_or(1)
+                    .min(2),
+                (_, Policy) => VectorPolicy::for_client(&client)
+                    .vector_size(kind, 4)
+                    .min(props.vector_sizes_in_registers(4, 1).next().unwrap_or(1))
+                    .min(2),
             };
             assert_eq!(plan.vector_size, expected);
         }

@@ -175,13 +175,24 @@ fn native_buffer_contract_and_exhaustive_error_wiring() {
         let independent = original.deep_clone().unwrap();
         assert_eq!(original.allocation_id(), alias.allocation_id());
         assert_ne!(original.allocation_id(), independent.allocation_id());
-        alias.write_host(&vec![42; n]).unwrap();
+        tetraloma_device::fill(&mut alias, 99).unwrap();
+        assert_eq!(
+            alias.read_padded_host().unwrap()[n..],
+            vec![if n == 0 { 0 } else { 99 }; padded - n]
+        );
+        let changed: Vec<_> = (0..n as u32).map(|i| i + 42).collect();
+        alias.write_host(&changed).unwrap();
+        assert_eq!(original.to_host().unwrap(), changed);
+        assert_eq!(
+            original.read_padded_host().unwrap()[n..],
+            vec![0; padded - n]
+        );
         copy(&original, &mut alias).unwrap();
         copy(&original, &mut dest).unwrap();
-        assert_eq!(dest.to_host().unwrap(), vec![42; n]);
+        assert_eq!(dest.to_host().unwrap(), changed);
         assert_eq!(
             cubecl::future::block_on(original.to_host_async()).unwrap(),
-            vec![42; n]
+            changed
         );
         assert_eq!(alias.read_padded_host().unwrap()[n..], vec![0; padded - n]);
         assert_eq!(independent.to_host().unwrap(), data);
@@ -315,7 +326,9 @@ fn native_topology_graph_and_tags_zero_cubecl_launches() {
             .to_host()
             .unwrap()
     };
-    let expected = matching(&tetraloma_testing::cubecl_cpu_client());
+    let reference = tetraloma_testing::cubecl_cpu_client();
+    let expected = matching(&reference);
+    let expected_topo = topology_snapshot::<f32>(&reference);
     let mut baseline = None;
     for threads in [
         None,
@@ -329,6 +342,7 @@ fn native_topology_graph_and_tags_zero_cubecl_launches() {
         let (snapshot, counts) = record_backend_launches(|| {
             assert_eq!(matching(&client), expected);
             let topo = topology_snapshot::<f32>(&client);
+            assert_eq!(topo, expected_topo);
             assert_eq!(topo, topology_snapshot::<f64>(&client));
             let tags = native_m24_mpi::check_mesh(&Serial, &client);
             let dg = DeviceGraph::from_graph(&client, &graph).unwrap();

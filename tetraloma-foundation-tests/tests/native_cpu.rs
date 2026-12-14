@@ -117,6 +117,40 @@ fn ordering(client: &Client) {
     }
 }
 
+// Each rank ghosts all of its peer's entries in reverse order. This makes the
+// packed halo itself span seven small chunks, without a quadratic reference.
+fn large_halo<T: TestScalar + tetraloma_parallel::ScatterNumeric>(
+    comm: &dyn tetraloma_parallel::CommDyn,
+    client: &Client,
+) {
+    use tetraloma_parallel::{IndexMap, ReverseOp};
+    let n = 7 * 4096 / size_of::<T>() - 1;
+    let rank = comm.rank();
+    let peer = 1 - rank;
+    let map = IndexMap::with_ghosts(
+        comm,
+        n,
+        (0..n).rev().map(|i| (peer * n + i) as i64).collect(),
+        vec![peer as i32; n],
+    )
+    .unwrap();
+    let exchange = map.scatterer(client, 1).unwrap();
+    let value = |r: usize, i: usize| T::of_i64((r * n + i + 1) as i64);
+    let mut want: Vec<_> = (0..n).map(|i| value(rank, i)).collect();
+    want.resize(2 * n, T::of_i64(0));
+    let mut data = upload(client, &want);
+    exchange.forward(&mut data).unwrap();
+    for i in 0..n {
+        want[n + i] = value(peer, n - 1 - i);
+    }
+    assert_bits(&data.to_host().unwrap(), &want, "large halo forward");
+    exchange.reverse(&mut data, ReverseOp::Add).unwrap();
+    for (i, v) in want[..n].iter_mut().enumerate() {
+        *v = T::of_i64(2 * (rank * n + i + 1) as i64);
+    }
+    assert_bits(&data.to_host().unwrap(), &want, "large halo reverse");
+}
+
 fn scatter_ranks(client: &Client, double: &Client, block_bytes: Option<usize>) {
     for n in 1..=4 {
         ThreadComm::run(n, |comm| {
@@ -125,6 +159,12 @@ fn scatter_ranks(client: &Client, double: &Client, block_bytes: Option<usize>) {
                 if n == 1 {
                     // With no peers both exchanges can legitimately be no-ops.
                     check_fill(client, 17);
+                }
+                if n == 2 {
+                    large_halo::<u32>(&comm, client);
+                    large_halo::<i32>(&comm, client);
+                    large_halo::<f32>(&comm, client);
+                    large_halo::<f64>(&comm, double);
                 }
                 for block in [1, 3] {
                     scatter_checks::check::<u32>(&comm, client, &layout, block);

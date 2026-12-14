@@ -89,7 +89,12 @@ pub fn check_all(comm: &impl Comm) {
     let client = Client::cpu().unwrap();
     let rank_thread = std::thread::current().id();
     let panic = catch_unwind(AssertUnwindSafe(|| {
-        native_exec::par_chunks(&client, &[0u32], 1, |_| {
+        let mut input = [0u32; 16];
+        input[0] = 1;
+        native_exec::par_chunks(&client, &input, 1, |chunk| {
+            if chunk[0] == 0 {
+                return;
+            }
             std::panic::panic_any(std::thread::current().id());
         });
     }))

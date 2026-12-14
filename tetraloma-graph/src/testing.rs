@@ -125,6 +125,35 @@ mod tests {
     };
 
     #[test]
+    fn path_fixture_has_one_cut_per_neighbour_pair() {
+        for ranks in 1..=3 {
+            tetraloma_testing_base::ThreadComm::run(ranks, |comm| {
+                let (graph, parts) = super::path_fixture(&test_client(), &comm).unwrap();
+                let q = graph.quality(&parts, 2).unwrap();
+                assert_eq!(q.edge_cut, (ranks - 1) as u64);
+                assert_eq!(
+                    q.part_weights,
+                    [ranks.div_ceil(2) as u64, (ranks / 2) as u64]
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn disjoint_pairs_gives_each_vertex_its_partner() {
+        let graph = to_host_graph(&super::disjoint_pairs(&test_client()).unwrap())
+            .unwrap()
+            .graph;
+        assert_eq!(graph.xadj, (0..=1024).collect::<Vec<_>>());
+        assert_eq!(
+            graph.adjncy,
+            (0..512)
+                .flat_map(|i| [2 * i + 1, 2 * i])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn pair_weight_cap_matches_section_34_formula() {
         // n_c = max(64 * nparts, 1024), W_c = ceil(3 * W / (2 * n_c)).
         assert_eq!(pair_weight_cap(0, 1), 0);
