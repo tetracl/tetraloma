@@ -82,11 +82,6 @@ fn test_device() -> String {
     std::env::var("TETRALOMA_TEST_DEVICE").unwrap_or_default()
 }
 
-/// Whether the device is the CPU runtime, where results are compared bitwise.
-fn on_cpu_runtime() -> bool {
-    matches!(test_device().as_str(), "" | "cpu")
-}
-
 /// Deterministic inputs whose sums mostly round, so the comparison checks the rounding.
 fn inputs<F: TestFloat>(len: usize) -> (Vec<F>, Vec<F>) {
     let a = (0..len)
@@ -160,7 +155,7 @@ fn device_add<F: TestFloat>(client: &Client, a: &[F], b: &[F]) -> Vec<F> {
 /// beyond `F::TOLERANCE` relative elsewhere.
 fn assert_matches<F: TestFloat>(got: &[F], want: &[F], len: usize) {
     assert_eq!(got.len(), want.len(), "{} length {len}", F::NAME);
-    let bitwise = on_cpu_runtime();
+    let bitwise = tetraloma_testing::bitwise_device();
     for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
         let ok = if bitwise {
             g.to_bits_u64() == w.to_bits_u64()
@@ -204,7 +199,7 @@ fn elementwise_add_f64() {
     let client = test_client();
     let supported = client.properties().supports_type(f64::cube_type());
     let device = test_device();
-    if matches!(device.as_str(), "" | "cpu" | "cuda") {
+    if tetraloma_testing::bitwise_device() || device == "cuda" {
         assert!(
             supported,
             "f64 must be supported on TETRALOMA_TEST_DEVICE={device:?}"

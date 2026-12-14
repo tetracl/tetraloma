@@ -110,6 +110,9 @@ pub mod simd_test {
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub mod native_exec {
+    /// Called from a rank thread, nonempty work runs on the client pool even
+    /// with one worker. A worker panic must unwind to the caller without
+    /// invoking the rank thread's abort hook (M24 A6).
     pub fn par_chunks<T: Sync>(
         _client: &crate::Client,
         _data: &[T],
