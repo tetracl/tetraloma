@@ -496,7 +496,7 @@ pub(crate) fn edge_children<F: Real, C: Comm>(
     tags: &MeshTags,
 ) -> Result<(ChildTopology<tetraloma_dims::D1>, Vec<ChildBlock>)> {
     let comm: &dyn CommDyn = &mesh.comm;
-    tags.check_buffers(mesh.client())?;
+    crate::pipeline::agree(comm, tags.check_buffers(mesh.client()))?;
     if tags.dim != 1 {
         return Err(GridError::DimensionMismatch {
             expected: (1, 3),

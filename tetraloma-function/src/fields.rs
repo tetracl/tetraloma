@@ -180,9 +180,7 @@ impl<F: Real> FunctionFields<F> {
         let mut shapes = Vec::with_capacity(grid.cell_blocks().len());
         for cb in grid.cell_blocks() {
             let ps = rule.get(cb.cell)?;
-            if grid.client().is_native_cpu() != ps.client().is_native_cpu() {
-                return Err(GridError::BackendMismatch);
-            }
+            crate::util::check_point_set_client(grid.client(), ps.client())?;
             shapes.push((cb.index_map.num_local(), ps.len()));
         }
         Self::uninit_with_shapes(grid.client(), &shapes, components)

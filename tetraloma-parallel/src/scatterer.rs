@@ -456,7 +456,8 @@ impl Scatterer {
         // The CPU runtime's workers spin on queued kernels whose predecessors are still running,
         // which stalls for whole time slices when ranks share the cores (C24): there each kernel
         // is waited for, and nothing is queued during the exchange.
-        let cpu = DeviceClass::for_client(&client) == DeviceClass::Cpu;
+        // Classify the scatterer's device before the input has passed check_args.
+        let cpu = DeviceClass::for_client(self.indices.send_idx.client()) == DeviceClass::Cpu;
         let step = || if cpu { sync(&client) } else { Ok(()) };
         let pack_own = |x: &DeviceBuffer<T>,
                         own: &mut DeviceBuffer<T>,

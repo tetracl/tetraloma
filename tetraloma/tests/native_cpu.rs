@@ -8,11 +8,18 @@ use tetraloma_testing::{square_box, test_client};
 
 #[test]
 fn owned_client_device_and_cubecl_buffer_view_interop() {
-    let device: Device = tetraloma::Device::from_cubecl(cubecl::Device::cpu().unwrap());
-    let cpu: Client = device.client().unwrap();
-    assert!(!cpu.is_native_cpu());
-    let selected = if std::env::var("TETRALOMA_TEST_DEVICE").as_deref() == Ok("native-cpu") {
-        cpu
+    let native = std::env::var("TETRALOMA_TEST_DEVICE").as_deref() == Ok("native-cpu");
+    let selected: Client = if native || tetraloma_testing::bitwise_device() {
+        let device: Device = tetraloma::Device::from_cubecl(cubecl::Device::cpu().unwrap());
+        let cpu = device.client().unwrap();
+        assert!(!cpu.is_native_cpu());
+        if native {
+            cpu
+        } else {
+            let selected = test_client();
+            assert!(cpu.same_backend_domain(&selected));
+            selected
+        }
     } else {
         test_client()
     };
@@ -74,6 +81,44 @@ fn empty_inputs_still_require_the_mesh_server() {
         mesh.cell_submesh(&tags),
         Err(GridError::Server(ServerError::ForeignHandle { .. }))
     ));
+}
+
+#[test]
+fn submesh_tag_errors_are_agreed_before_collectives() {
+    use tetraloma::CommDyn;
+    use tetraloma_device::{ServerError, testing::foreign_client};
+    use tetraloma_testing::ThreadComm;
+
+    ThreadComm::run(2, |comm| {
+        let rank = comm.rank();
+        let client = test_client();
+        let mesh: Mesh<f32, D3, D3, _> = MeshBuilder::new(&client).build_on(comm).unwrap();
+        let owner = if rank == 0 { foreign_client() } else { client };
+        // Facets and edges have not been created. All ranks must still agree
+        // on the buffer error before consulting that topology.
+        for dim in [2, 1, 3] {
+            let tags = MeshTags {
+                dim,
+                indices: DeviceBuffer::uninit(&owner, 0).unwrap(),
+                values: DeviceBuffer::uninit(&owner, 0).unwrap(),
+            };
+            let error = match dim {
+                2 => mesh.facet_submesh(&tags).err(),
+                1 => mesh.edge_submesh(&tags).err(),
+                _ => mesh.cell_submesh(&tags).err(),
+            };
+            match rank {
+                0 => assert!(matches!(
+                    error,
+                    Some(GridError::Server(ServerError::ForeignHandle { .. }))
+                )),
+                _ => assert!(
+                    matches!(error, Some(GridError::RemoteFailure { rank: 0 })),
+                    "{error:?}"
+                ),
+            }
+        }
+    });
 }
 
 #[test]

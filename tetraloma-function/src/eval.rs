@@ -1927,9 +1927,7 @@ fn evaluate_source_points<'p, G: DeviceGrid, S: Source<G>>(
     let mut shapes = Vec::with_capacity(cell_blocks.len());
     for cb in cell_blocks {
         let ps = point_sets(cb.cell)?;
-        if client.is_native_cpu() != ps.client().is_native_cpu() {
-            return Err(GridError::BackendMismatch);
-        }
+        crate::util::check_point_set_client(client, ps.client())?;
         sets.push(ps);
         shapes.push((cb.index_map.num_local(), ps.len()));
     }
@@ -2903,6 +2901,52 @@ mod tests {
                 &multi.to_host_cell_major(b).unwrap(),
                 &single.to_host_cell_major(b).unwrap(),
             );
+        }
+    }
+
+    #[test]
+    fn foreign_rule_is_rejected_before_value_dispatch_even_on_empty_blocks() {
+        let client = test_client();
+        let other = tetraloma_device::testing::foreign_client();
+        // The dummy server accepts uploads but advertises no arithmetic types.
+        let rule = with_properties(client.properties().clone(), || {
+            QuadRule::<f32, D2>::gauss(&other, &[Cell2::Triangle], 1).unwrap()
+        });
+        for n in [0, 1] {
+            let mesh = square_box(Cell2::Triangle, 1, 1)
+                .first_cells(n)
+                .build::<f32, D2, D2>(&client)
+                .unwrap();
+            let space = FunctionSpace::geometry(&mesh).unwrap();
+            let u = GridFunction::<_, f32>::zeros(&space).unwrap();
+            let (result, plans) = record_plans(|| u.evaluate(&rule, Op::Value));
+            assert!(matches!(result, Err(GridError::SpaceMismatch(_))));
+            assert!(plans.is_empty());
+            assert!(matches!(
+                crate::FunctionFields::uninit(&mesh, &rule, 1),
+                Err(GridError::SpaceMismatch(_))
+            ));
+            let local_rule = QuadRule::for_grid(&mesh, 1).unwrap();
+            #[cfg(feature = "bench")]
+            {
+                use crate::bench::EvalBench;
+                assert!(matches!(
+                    EvalBench::new(&space, u.coefficients(), 1, &rule, Op::Value),
+                    Err(GridError::SpaceMismatch(_))
+                ));
+                let foreign = DeviceBuffer::uninit(&other, 0).unwrap();
+                assert!(matches!(
+                    EvalBench::new(&space, &foreign, 1, &local_rule, Op::Value),
+                    Err(GridError::Server(
+                        tetraloma_device::ServerError::ForeignHandle { .. }
+                    ))
+                ));
+            }
+            let values = u.evaluate(&local_rule, Op::Value).unwrap();
+            assert!(matches!(
+                space.integrate_basis(&rule, &values, Op::Value),
+                Err(GridError::SpaceMismatch(_))
+            ));
         }
     }
 

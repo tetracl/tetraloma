@@ -547,6 +547,23 @@ mod tests {
 
     /// The `Display` lines of the M14 variants (ADR-0074, ADR-0085).
     #[test]
+    fn backend_errors_display_without_a_source() {
+        for (error, message) in [
+            (
+                GridError::BackendMismatch,
+                "buffers belong to different backends",
+            ),
+            (
+                GridError::UnsupportedBackend("copy"),
+                "backend does not support copy",
+            ),
+        ] {
+            assert_eq!(error.to_string(), message);
+            assert!(std::error::Error::source(&error).is_none());
+        }
+    }
+
+    #[test]
     fn m14_variants_display() {
         let cases = [
             (

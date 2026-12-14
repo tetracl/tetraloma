@@ -218,6 +218,7 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
         check_parts(parts)?;
         let grid = space.grid();
         let client = grid.client();
+        client.check_buffer(coefficients)?;
         let (td, gd) = (<G::TD as Dim>::N, <G::GD as Dim>::N);
         let map_type = effective_map_type(space);
         let mode = EvalMode::from_map_op(map_type, op, td, gd)?;
@@ -244,9 +245,7 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
         let mut shapes = Vec::with_capacity(cell_blocks.len());
         for cb in cell_blocks {
             let ps = rule.get(cb.cell)?;
-            if client.is_native_cpu() != ps.client().is_native_cpu() {
-                return Err(GridError::BackendMismatch);
-            }
+            crate::util::check_point_set_client(client, ps.client())?;
             sets.push(ps);
             shapes.push((cb.index_map.num_local(), ps.len()));
         }

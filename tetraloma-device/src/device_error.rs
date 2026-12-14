@@ -158,6 +158,14 @@ mod tests {
     fn device_error_display_error_and_from_server() {
         let cases = [
             (
+                DeviceError::BackendMismatch,
+                "buffers belong to different backends",
+            ),
+            (
+                DeviceError::UnsupportedBackend("copy"),
+                "backend does not support copy",
+            ),
+            (
                 DeviceError::TooLarge,
                 "a size or index does not fit its type",
             ),

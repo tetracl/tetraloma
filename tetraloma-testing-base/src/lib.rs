@@ -10,8 +10,8 @@
 //!
 //! This crate lives in the repository and is not published. It is for the developers of tetraloma
 //! to test the foundation crates (`tetraloma-device`, `tetraloma-parallel` and
-//! `tetraloma-foundation-tests`) without depending on a mesh crate. Application programs open
-//! devices directly through `cubecl::Device`, as [Compute devices] in the [user book] explains.
+//! `tetraloma-foundation-tests`) without depending on a mesh crate. Application programs wrap
+//! a `cubecl::Device` in `tetraloma::Device`, as [Compute devices] in the [user book] explains.
 //!
 //! [user book]: https://tetracl.github.io/tetraloma/
 //! [Compute devices]: https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time

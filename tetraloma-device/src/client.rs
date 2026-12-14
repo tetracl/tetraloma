@@ -313,6 +313,15 @@ mod tests {
         let other = foreign_client();
         let empty = DeviceBuffer::<u32>::uninit(&other, 0).unwrap();
         other.check_buffer(&empty).unwrap();
+        let native = Client(Arc::new(Backend::NativeCpu));
+        assert!(matches!(
+            native.check_buffer(&empty),
+            Err(DeviceError::BackendMismatch)
+        ));
+        assert!(matches!(
+            native.sync_buffer(&empty),
+            Err(DeviceError::BackendMismatch)
+        ));
         let mut dst = DeviceBuffer::<u32>::uninit(&client, 0).unwrap();
         assert!(matches!(
             crate::copy(&empty, &mut dst),
@@ -339,6 +348,11 @@ mod tests {
         let b = DeviceBuffer::<u32>::zeros(&client, 1).unwrap();
         client.sync_buffer(&b).unwrap();
         assert_eq!(b.to_host().unwrap(), [0]);
+        let foreign = DeviceBuffer::<u32>::uninit(&foreign_client(), 0).unwrap();
+        assert!(matches!(
+            client.sync_buffer(&foreign),
+            Err(DeviceError::Server(ServerError::ForeignHandle { .. }))
+        ));
     }
 
     #[test]
@@ -347,6 +361,7 @@ mod tests {
         let b = DeviceBuffer::from_host(&client, &[1u32; 16]).unwrap();
         client.sync().unwrap();
         let (used, reserved) = client.memory_usage_bytes();
+        assert!(used >= b.footprint_bytes());
         assert!(reserved >= used);
         assert_eq!(b.to_host().unwrap(), [1; 16]);
         drop(b);

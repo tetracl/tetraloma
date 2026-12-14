@@ -72,14 +72,10 @@ Clamp box
 cell with a margin of 0.1; a point whose preimage lies outside it does not converge.
 See [The iteration](concepts/pull-back.md#the-iteration).
 
-Client
+`Client`
 : A `tetraloma::Client` allocates buffers and submits work to a single device. Open it with
 `tetraloma::Device::client` or wrap a CubeCL connection with `Client::from_cubecl`.
 See [Opening a device](getting-started/first-program.md#opening-a-device).
-
-CubeclBufferView
-: A checked borrow of a device buffer for a [CubeCL kernel](tutorials/kernels.md#the-launch).
-Its `AllocationId` belongs to the underlying buffer and stays the same across shared views.
 
 Codimension
 : The geometric dimension minus the topological dimension, $g - t$. Codimension 0 covers planar
@@ -147,6 +143,10 @@ CubeCL
 : The Rust language extension and runtime in which tetraloma's kernels are written once and
 compiled for each backend.
 See [Installation](getting-started/installation.md#runtime-features-of-cubecl).
+
+`CubeclBufferView`
+: A checked borrow of a device buffer for a [CubeCL kernel](tutorials/kernels.md#the-launch).
+`DeviceBuffer::allocation_id()` identifies the underlying allocation across shared views.
 
 Degree
 : Of a coordinate element, the polynomial degree $p$ of the map from the reference cell; of a

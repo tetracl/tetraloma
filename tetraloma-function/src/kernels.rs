@@ -653,7 +653,6 @@ fn validate_gather_block<G: DeviceGrid>(
         )?;
         fit_u32(s.data.len())?;
     }
-    validate_evector_chunks(chunks, num_cells, dim, width)?;
     for ch in chunks {
         if ch.data.client().is_native_cpu() != client.is_native_cpu() {
             return Err(GridError::BackendMismatch);
@@ -669,6 +668,7 @@ fn validate_gather_block<G: DeviceGrid>(
             ));
         }
     }
+    validate_evector_chunks(chunks, num_cells, dim, width)?;
     if num_cells > 0 && dim > 0 && num_local_dofs == 0 {
         return Err(GridError::SpaceMismatch(
             "non-empty dofmap with zero local DOFs",
@@ -885,6 +885,10 @@ fn validate_accumulate_block<G: DeviceGrid>(
     width: usize,
     target_cells: usize,
 ) -> Result<()> {
+    let client = space.grid().client();
+    for chunk in chunks {
+        client.check_buffer(&chunk.data)?;
+    }
     let cb = &space.grid().cell_blocks()[b];
     let num_local_cells = cb.index_map.num_local();
     let num_local_dofs = space.index_map().num_local();
@@ -1034,6 +1038,7 @@ pub(crate) fn accumulate_owned_block_into<G: DeviceGrid>(
     parts: usize,
     l_vec: &mut DeviceBuffer<G::F>,
 ) -> Result<()> {
+    space.grid().client().check_buffer(l_vec)?;
     check_parts(parts)?;
     let cell_blocks = space.grid().cell_blocks();
     if b >= cell_blocks.len() {
@@ -2078,6 +2083,30 @@ mod tests {
         if supports::<f64>(&client) {
             run_accumulate_invariance::<f64>(&client);
         }
+    }
+
+    #[test]
+    fn accumulation_rejects_foreign_buffers_before_shape_checks() {
+        use tetraloma_device::{ServerError, testing::foreign_client};
+        let mesh: Mesh<f32, D1, D1> = interval_box(1, 1).build(&test_client()).unwrap();
+        let space = FunctionSpace::geometry(&mesh).unwrap();
+        let other = foreign_client();
+        let mut output = DeviceBuffer::uninit(&other, 0).unwrap();
+        assert!(matches!(
+            super::accumulate_owned_block_into(&space, 0, &[], 1, &mut output),
+            Err(GridError::Server(ServerError::ForeignHandle { .. }))
+        ));
+        let inputs = FunctionEVector {
+            blocks: vec![vec![QuadChunk {
+                first_cell: 0,
+                num_cells: 1,
+                data: output,
+            }]],
+        };
+        assert!(matches!(
+            accumulate_from_evector(&space, &inputs, 1),
+            Err(GridError::Server(ServerError::ForeignHandle { .. }))
+        ));
     }
 
     fn run_validation_padding_and_empty<F: Real>(client: &Client) {

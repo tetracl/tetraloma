@@ -136,6 +136,19 @@ pub(crate) fn scalar_plan(client: &Client, len: usize, elem_bytes: usize) -> Res
     )?)
 }
 
+/// A point set allocates tabulations on its own client, even for value-only evaluation.
+pub(crate) fn check_point_set_client(client: &Client, points: &Client) -> Result<()> {
+    if client.is_native_cpu() != points.is_native_cpu() {
+        return Err(GridError::BackendMismatch);
+    }
+    if !client.same_backend_domain(points) {
+        return Err(GridError::SpaceMismatch(
+            "point set does not belong to the grid's device",
+        ));
+    }
+    Ok(())
+}
+
 /// Validates that a real/complex scalar part count is 1 (real) or 2 (complex).
 pub(crate) fn check_parts(parts: usize) -> Result<()> {
     if parts == 1 || parts == 2 {

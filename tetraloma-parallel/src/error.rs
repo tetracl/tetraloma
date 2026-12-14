@@ -239,6 +239,14 @@ mod tests {
     fn parallel_error_display_error_and_from_server() {
         let cases = [
             (
+                ParallelError::BackendMismatch,
+                "buffers belong to different backends",
+            ),
+            (
+                ParallelError::UnsupportedBackend("copy"),
+                "backend does not support copy",
+            ),
+            (
                 ParallelError::TooLarge,
                 "a size or index does not fit its type",
             ),

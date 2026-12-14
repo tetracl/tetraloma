@@ -329,6 +329,14 @@ mod tests {
     fn graph_error_display_error_and_from_server() {
         let cases = [
             (
+                GraphError::BackendMismatch,
+                "buffers belong to different backends",
+            ),
+            (
+                GraphError::UnsupportedBackend("copy"),
+                "backend does not support copy",
+            ),
+            (
                 GraphError::TooLarge,
                 "a size or index does not fit its type",
             ),

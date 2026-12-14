@@ -223,7 +223,7 @@ where
 {
     let comm: &dyn CommDyn = &mesh.comm;
     if let Some(t) = tags {
-        t.check_buffers(mesh.client())?;
+        crate::pipeline::agree(comm, t.check_buffers(mesh.client()))?;
     }
     let fdim = TD::N - 1;
     if let Some(t) = tags

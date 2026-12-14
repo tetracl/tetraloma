@@ -1790,9 +1790,7 @@ fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
     let mut sets = Vec::with_capacity(cell_blocks.len());
     for (b, cb) in cell_blocks.iter().enumerate() {
         let ps = point_sets(cb.cell)?;
-        if client.is_native_cpu() != ps.client().is_native_cpu() {
-            return Err(GridError::BackendMismatch);
-        }
+        crate::util::check_point_set_client(client, ps.client())?;
         if ps.weights().len() != ps.len() {
             return Err(GridError::LengthMismatch {
                 expected: ps.len(),
