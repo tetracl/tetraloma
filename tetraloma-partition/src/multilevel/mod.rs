@@ -31,12 +31,15 @@ fn edge_weight(g: &Graph, idx: usize) -> u32 {
 /// drives every phase, so the same graph, part count and seed give the same partition on every
 /// platform, without global state or locks.
 ///
-/// Through [`Partitioner::partition`], `Multilevel` gathers the distributed graph on rank 0,
-/// scales non-negative `i64` vertex weights (even when their unscaled sum exceeds `i32::MAX`),
-/// partitions on rank 0 and scatters the destinations back, suiting meshes of up to about 10⁷
-/// cells. For standalone single-process graphs, [`partition_graph`](Multilevel::partition_graph)
-/// partitions a [`Graph`] directly without a communicator. See [Distributed meshes] and
-/// [Cargo features].
+/// Through [`Partitioner::partition`], `Multilevel` returns all zeros immediately after validation
+/// for `nparts == 1`, and for `nparts > 1` gathers the distributed graph on rank 0, scales
+/// non-negative `i64` vertex weights by their greatest common divisor (leaving all-zero weights
+/// unchanged, and if the total still exceeds `i32::MAX`, dividing by the smallest power of two
+/// that brings the total to at most `i32::MAX` after rounding each weight up), partitions on rank
+/// 0 and scatters the destinations back, suiting meshes of up to about 10⁷ cells. For standalone
+/// single-process graphs, [`partition_graph`](Multilevel::partition_graph) partitions a [`Graph`]
+/// directly without a communicator and uses its `u32` vertex weights as supplied, without rescaling.
+/// See [Distributed meshes] and [Cargo features].
 ///
 /// # Errors
 ///
@@ -117,6 +120,15 @@ impl Multilevel {
     }
 
     /// Assigns every vertex of the single-process graph `g` a part in `0..nparts`. Not collective.
+    ///
+    /// Uses `g`'s `u32` vertex weights as supplied without rescaling, whereas
+    /// [`Partitioner::partition`] (for `nparts > 1`) divides non-zero `DistGraph` vertex weights
+    /// by their greatest common divisor (leaving all-zero weights unchanged) and, if their total
+    /// still exceeds `i32::MAX`, by the smallest power of two that brings the total to at most
+    /// `i32::MAX` after rounding each weight up. Because the coarsening pair-weight cap and
+    /// balance bounds use integer ceilings, passing the same weights through `partition_graph` and
+    /// [`Partitioner::partition`] (or rescaling weights by a constant factor) can yield different
+    /// partitions on equivalent unscaled inputs.
     ///
     /// For `nparts == 1`, every vertex receives part `0` after `g` is validated. Parts may stay
     /// empty when `nparts` exceeds `g.num_vertices()`. See [Distributed meshes].

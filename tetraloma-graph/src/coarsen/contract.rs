@@ -9,6 +9,7 @@ use tetraloma_device::{
 use tetraloma_parallel::IndexMap;
 
 use super::UNMATCHED;
+use crate::validate::{check_len, validate_single_device};
 use crate::{DeviceGraph, GraphError, Result};
 
 /// Leader numbering produced before edge contraction so `coarsen_hierarchy` can discard stalled
@@ -275,14 +276,6 @@ fn interleave_edges_kernel(
     }
 }
 
-fn check_len(expected: usize, found: usize) -> Result<()> {
-    if found == expected {
-        Ok(())
-    } else {
-        Err(GraphError::LengthMismatch { expected, found })
-    }
-}
-
 fn to_u32(v: usize) -> Result<u32> {
     u32::try_from(v).map_err(|_| GraphError::TooLarge)
 }
@@ -351,10 +344,9 @@ pub(crate) fn contract_with_leaders(
     graph: &DeviceGraph,
     leaders: LeaderNumbering<'_>,
 ) -> Result<ContractedGraph> {
+    validate_single_device(graph)?;
     let client = graph.client();
-    debug_assert_eq!(graph.comm().size(), 1);
     let num_owned = graph.index_map().num_owned();
-    check_len(num_owned, graph.index_map().num_local())?;
     check_len(num_owned, leaders.partner.len())?;
     if num_owned > i32::MAX as usize {
         return Err(GraphError::TooLarge);
@@ -826,9 +818,10 @@ mod tests {
         };
         let dg_star = DeviceGraph::from_graph(&client, &star).unwrap();
         let w_cap = pair_weight_cap(dg_star.total_weight(), 8);
-        let mut hem = heavy_edge_match(&dg_star, w_cap, 0, 0).unwrap();
-        assert!(two_hop_match(&dg_star, &mut hem.partner, w_cap).unwrap());
-        let (c_star, _) = check(&dg_star, &hem.partner.to_host().unwrap(), true);
+        let hem = heavy_edge_match(&dg_star, w_cap, 0, 0).unwrap();
+        let (star_partner, star_triggered) = two_hop_match(&dg_star, hem, w_cap).unwrap();
+        assert!(star_triggered);
+        let (c_star, _) = check(&dg_star, &star_partner.to_host().unwrap(), true);
         assert_eq!(c_star.index_map().num_owned(), 5_001);
 
         // Multi-cube random weighted graph: Scalar vs Widest identity + LaunchPlan kind check.
@@ -836,10 +829,10 @@ mod tests {
         let dg = DeviceGraph::from_graph(&client, &random_graph(513, 1800, true, true, &mut rng))
             .unwrap();
         let w_cap_r = pair_weight_cap(dg.total_weight(), 4).max(150);
-        let mut m = heavy_edge_match(&dg, w_cap_r, 7, 1).unwrap();
-        two_hop_match(&dg, &mut m.partner, w_cap_r).unwrap();
+        let m = heavy_edge_match(&dg, w_cap_r, 7, 1).unwrap();
+        let (partner_r, _) = two_hop_match(&dg, m, w_cap_r).unwrap();
         let run = || {
-            let out = contract(&dg, &m.partner).unwrap();
+            let out = contract(&dg, &partner_r).unwrap();
             (
                 to_host_graph(&out.graph).unwrap(),
                 out.fine_to_coarse.to_host().unwrap(),
@@ -851,7 +844,7 @@ mod tests {
         assert_eq!((&sc_out, &sc_f2c), (&wi_out, &wi_f2c));
         let host_in = to_host_graph(&dg).unwrap();
         let (want_g, want_gids, want_f2c) =
-            host_contract(&host_in.graph, &m.partner.to_host().unwrap()).unwrap();
+            host_contract(&host_in.graph, &partner_r.to_host().unwrap()).unwrap();
         assert_eq!(
             (sc_out.graph, sc_out.global_ids, sc_f2c),
             (want_g, want_gids, want_f2c)

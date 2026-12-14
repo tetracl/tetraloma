@@ -217,7 +217,8 @@ impl DeviceGraph {
     ///   `nparts == 0` (`expected: 1, found: 0`).
     /// - [`GraphError::TooLarge`] if `nparts > 4096` or a launch size exceeds device limits.
     /// - [`GraphError::IndexOutOfRange`] if any entry of `parts` is `>= nparts`.
-    /// - [`GraphError::AllocationTooLarge`], [`GraphError::Server`] or
+    /// - [`GraphError::AllocationTooLarge`], [`GraphError::Server`] (including
+    ///   `ServerError::ForeignHandle` if `parts` lives on a different device client) or
     ///   [`GraphError::RemoteFailure`] on device or collective failure.
     ///
     /// # Example

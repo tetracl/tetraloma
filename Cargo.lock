@@ -4469,6 +4469,9 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cubecl",
+ "cubecl-common",
+ "cubecl-environment",
+ "cubecl-runtime",
  "libc",
  "num-complex 0.4.6",
  "proptest",

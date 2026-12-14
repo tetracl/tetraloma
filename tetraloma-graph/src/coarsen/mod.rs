@@ -6,14 +6,14 @@
 #![cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
 
 pub(crate) mod contract;
-#[allow(dead_code)] // `matched`, `rounds` and `mix_edge_hash` are tested directly.
+#[allow(dead_code)] // `rounds` and `mix_edge_hash` are tested directly.
 pub(crate) mod matching;
 pub(crate) mod two_hop;
 
 use tetraloma_device::DeviceBuffer;
 
-use crate::quality::MAX_PARTS;
-use crate::{DeviceGraph, GraphError, Result};
+use crate::validate::{validate_nparts, validate_single_device};
+use crate::{DeviceGraph, Result};
 
 /// Sentinel value in `partner` and `proposal` buffers indicating an unmatched vertex.
 pub(crate) const UNMATCHED: u32 = u32::MAX;
@@ -55,36 +55,6 @@ pub(crate) fn pair_weight_cap(total_weight: u64, nparts: usize) -> u32 {
     u32::try_from(cap).unwrap_or(u32::MAX)
 }
 
-fn validate_nparts(nparts: usize) -> Result<()> {
-    if nparts == 0 {
-        return Err(GraphError::LengthMismatch {
-            expected: 1,
-            found: 0,
-        });
-    }
-    if nparts > MAX_PARTS {
-        return Err(GraphError::TooLarge);
-    }
-    Ok(())
-}
-
-fn validate_single_device(g: &DeviceGraph) -> Result<()> {
-    let im = g.index_map();
-    if im.num_ghosts() != 0 {
-        return Err(GraphError::LengthMismatch {
-            expected: im.num_owned(),
-            found: im.num_local(),
-        });
-    }
-    if im.size_global() != im.num_owned() as i64 {
-        return Err(GraphError::LengthMismatch {
-            expected: im.num_owned(),
-            found: usize::try_from(im.size_global()).unwrap_or(usize::MAX),
-        });
-    }
-    Ok(())
-}
-
 /// Coarsens `g` by one level for `nparts` parts using `seed` and 0-based level index `level`.
 pub(crate) fn coarsen_level(
     g: &DeviceGraph,
@@ -95,9 +65,9 @@ pub(crate) fn coarsen_level(
     validate_nparts(nparts)?;
     validate_single_device(g)?;
     let w_cap = pair_weight_cap(g.total_weight(), nparts);
-    let mut matched = matching::heavy_edge_match(g, w_cap, seed, level)?;
-    let _ = two_hop::two_hop_match(g, &mut matched.partner, w_cap)?;
-    let contracted = contract::contract(g, &matched.partner)?;
+    let matched = matching::heavy_edge_match(g, w_cap, seed, level)?;
+    let (partner, _) = two_hop::two_hop_match(g, matched, w_cap)?;
+    let contracted = contract::contract(g, &partner)?;
     Ok(CoarseLevel {
         graph: contracted.graph,
         fine_to_coarse: contracted.fine_to_coarse,
@@ -113,7 +83,6 @@ pub(crate) fn coarsen_hierarchy(
     nparts: usize,
     seed: u32,
 ) -> Result<Vec<CoarseLevel>> {
-    validate_nparts(nparts)?;
     coarsen_hierarchy_to_target(g, nparts, seed, target_coarse_vertices(nparts))
 }
 
@@ -135,9 +104,9 @@ fn coarsen_hierarchy_to_target(
             break;
         }
         let level_idx = levels.len() as u32;
-        let mut matched = matching::heavy_edge_match(cur, w_cap, seed, level_idx)?;
-        let _ = two_hop::two_hop_match(cur, &mut matched.partner, w_cap)?;
-        let leaders = contract::number_leaders(cur.client(), &matched.partner)?;
+        let matched = matching::heavy_edge_match(cur, w_cap, seed, level_idx)?;
+        let (partner, _) = two_hop::two_hop_match(cur, matched, w_cap)?;
+        let leaders = contract::number_leaders(cur.client(), &partner)?;
         let n_coarse = leaders.n_coarse();
 
         // Discard stalled candidate levels without contracting edges (section 34, ADR-0090).
@@ -159,15 +128,20 @@ fn coarsen_hierarchy_to_target(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::rc::Rc;
+
     use proptest::prelude::*;
     use tetraloma_device::testing::{record_plans, with_vector_size};
     use tetraloma_device::{DeviceBuffer, KernelKind, VectorSizeOverride, gather};
+    use tetraloma_parallel::{CommDyn, IndexMap};
     use tetraloma_partition::Graph;
-    use tetraloma_testing_base::test_client;
+    use tetraloma_testing_base::{ThreadComm, test_client};
 
     use super::*;
+    use crate::GraphError;
     use crate::quality::tests::{Rng, undirected};
     use crate::testing::{HostGraph, to_host_graph};
+    use crate::validate::MAX_PARTS;
 
     pub(crate) fn weighted_grid(nx: u32, ny: u32) -> Graph {
         let n = (nx * ny) as usize;
@@ -431,6 +405,81 @@ pub(crate) mod tests {
                 .unwrap()
         };
         assert_eq!((path3_f2c(0), path3_f2c(1)), (vec![0, 1, 1], vec![0, 0, 1]));
+    }
+
+    #[test]
+    fn single_device_guards_reject_multi_rank_comm_even_when_one_rank_owns_all() {
+        let client = test_client();
+        let results = ThreadComm::run(2, |comm| {
+            let rank = comm.rank();
+            let owned = if rank == 0 { 3 } else { 0 };
+            let im = IndexMap::new(&comm, owned).unwrap();
+            let (offsets, edges, vwgt, gids, total_w, num_edges) = if rank == 0 {
+                (
+                    DeviceBuffer::from_host(&client, &[0_u32, 1, 2, 2]).unwrap(),
+                    DeviceBuffer::from_host(&client, &[1_u32, 1, 0, 1]).unwrap(),
+                    DeviceBuffer::from_host(&client, &[1_u32, 1, 1]).unwrap(),
+                    DeviceBuffer::from_host(&client, &[0_u32, 1, 2]).unwrap(),
+                    3_u64,
+                    2_usize,
+                )
+            } else {
+                (
+                    DeviceBuffer::zeros(&client, 1).unwrap(),
+                    DeviceBuffer::uninit(&client, 0).unwrap(),
+                    DeviceBuffer::uninit(&client, 0).unwrap(),
+                    DeviceBuffer::uninit(&client, 0).unwrap(),
+                    0_u64,
+                    0_usize,
+                )
+            };
+            let dg = DeviceGraph::from_parts(
+                client.clone(),
+                Rc::new(comm),
+                im,
+                offsets,
+                edges,
+                vwgt,
+                gids,
+                total_w,
+                num_edges,
+            );
+            let partner = DeviceBuffer::from_host(&client, &vec![UNMATCHED; owned]).unwrap();
+            let matching_for_th =
+                matching::HeavyEdgeMatching::from_host_for_test(&client, &vec![UNMATCHED; owned])
+                    .unwrap();
+            (
+                to_host_graph(&dg).err(),
+                coarsen_hierarchy(&dg, 2, 0).err(),
+                coarsen_level(&dg, 2, 0, 0).err(),
+                matching::heavy_edge_match(&dg, 10, 0, 0).err(),
+                two_hop::two_hop_match(&dg, matching_for_th, 10).err(),
+                contract::contract(&dg, &partner).err(),
+            )
+        });
+        for (rank, (host_err, hier_err, lvl_err, hem_err, th_err, con_err)) in
+            results.into_iter().enumerate()
+        {
+            for (label, err) in [
+                ("to_host_graph", host_err),
+                ("coarsen_hierarchy", hier_err),
+                ("coarsen_level", lvl_err),
+                ("heavy_edge_match", hem_err),
+                ("two_hop_match", th_err),
+                ("contract", con_err),
+            ] {
+                assert!(
+                    matches!(
+                        err,
+                        Some(GraphError::LengthMismatch {
+                            expected: 1,
+                            found: 2
+                        })
+                    ),
+                    "rank {rank} {label}: expected LengthMismatch(1, 2), got {err:?}"
+                );
+            }
+        }
     }
 
     fn snap_level(l: &CoarseLevel) -> (HostGraph, Vec<u32>, u32) {

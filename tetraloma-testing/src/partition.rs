@@ -273,8 +273,18 @@ pub fn num_cells_of(h: &HostMesh, cell: CellType) -> usize {
         .sum()
 }
 
-/// SplitMix64 step for deterministic test-graph generation.
-fn splitmix64(state: &mut u64) -> u64 {
+/// Advances a SplitMix64 generator state and returns the next deterministic `u64` value.
+///
+/// # Example
+///
+/// ```
+/// use tetraloma_testing::partition::splitmix64;
+///
+/// let mut s = 0_u64;
+/// assert_eq!(splitmix64(&mut s), 0xe220_a839_7b1d_cdaf);
+/// assert_eq!(splitmix64(&mut s), 0x6e78_9e6a_a1b9_65f4);
+/// ```
+pub fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *state;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

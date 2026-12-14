@@ -11,7 +11,9 @@ use tetraloma_device::{DeviceBuffer, gather};
 use tetraloma_graph::DeviceGraph;
 use tetraloma_graph::testing::{HostGraph, coarsen_hierarchy, pair_weight_cap, to_host_graph};
 use tetraloma_partition::Graph;
-use tetraloma_testing::partition::{m7_dual_graphs, random_symmetric_dist_graph, sha256_hex};
+use tetraloma_testing::partition::{
+    m7_dual_graphs, random_symmetric_dist_graph, sha256_hex, splitmix64,
+};
 use tetraloma_testing::test_client;
 
 fn dist_to_host_graph(g: &DistGraph) -> Graph {
@@ -65,14 +67,6 @@ fn grid_7pt_graph(nx: usize, ny: usize, nz: usize, vwgt: Option<Vec<u32>>) -> Gr
         vwgt,
         adjwgt: None,
     }
-}
-
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
 }
 
 fn weights_1_16(n: usize, mut seed: u64) -> Vec<u32> {

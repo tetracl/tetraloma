@@ -7,7 +7,8 @@
 use tetraloma_partition::Graph;
 
 pub use crate::coarsen::CoarseLevel;
-use crate::{DeviceGraph, GraphError, Result};
+use crate::validate::validate_single_device;
+use crate::{DeviceGraph, Result};
 
 /// A host read-back of a [`DeviceGraph`] together with each row's global vertex id.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,22 +22,11 @@ pub struct HostGraph {
 /// Reads a single-process [`DeviceGraph`] back to the host.
 ///
 /// The returned `graph.adjncy` holds local row indices `0..n` (matching [`Graph::validate`]);
-/// each entry `v`'s global vertex id is `global_ids[v as usize]`. Rejects any graph whose
-/// [`IndexMap`](tetraloma_parallel::IndexMap) has ghosts or does not own all global vertices.
+/// each entry `v`'s global vertex id is `global_ids[v as usize]`. Rejects any graph on a
+/// multi-rank communicator or whose [`IndexMap`](tetraloma_parallel::IndexMap) has ghosts or does
+/// not own all global vertices.
 pub fn to_host_graph(g: &DeviceGraph) -> Result<HostGraph> {
-    let im = g.index_map();
-    if im.num_ghosts() != 0 {
-        return Err(GraphError::LengthMismatch {
-            expected: im.num_owned(),
-            found: im.num_local(),
-        });
-    }
-    if im.size_global() != im.num_owned() as i64 {
-        return Err(GraphError::LengthMismatch {
-            expected: im.num_owned(),
-            found: usize::try_from(im.size_global()).unwrap_or(usize::MAX),
-        });
-    }
+    validate_single_device(g)?;
     let xadj = g.offsets().to_host()?;
     let edges = g.edges().to_host()?;
     let vwgt = g.vwgt().to_host()?;

@@ -148,11 +148,19 @@ which keeps the ghost layers and the halo exchanges small:
 
 - [`Multilevel`](../api/tetraloma/struct.Multilevel.html) is built in and needs no Cargo feature or
   external library (re-exported as `tetraloma::Multilevel`, not in `prelude`, and never chosen as a
-  default unless you pass it). It gathers the graph on rank 0 and runs sequential multilevel
+  default unless you pass it). Through `Partitioner::partition`, it returns zeros after validation
+  for `nparts == 1`, and for `nparts > 1` gathers the distributed graph on rank 0, scales non-zero
+  `i64` vertex weights by their greatest common divisor (leaving all-zero weights unchanged, and if
+  their total still exceeds $2^{31} - 1$, dividing by the smallest power of two that brings the
+  total to at most $2^{31} - 1$ after rounding each weight up), and runs sequential multilevel
   recursive bisection using exact integer arithmetic and a single seeded generator, so the same
   graph, part count and seed give the same partition on every platform; like the other rank-0
-  partitioners, it suits meshes of up to about $10^7$ cells. Its `partition_graph` method also
-  partitions a standalone [`Graph`](../api/tetraloma_partition/struct.Graph.html) on one process.
+  partitioners, it suits meshes of up to about $10^7$ cells. Its `partition_graph` method
+  partitions a standalone [`Graph`](../api/tetraloma_partition/struct.Graph.html) on one process
+  using its `u32` vertex weights as supplied, without rescaling; because the coarsening pair-weight
+  cap and balance bounds use integer ceilings, passing the same weights through `partition_graph`
+  and `Partitioner::partition` (or rescaling weights by a constant factor) can yield different
+  partitions on equivalent unscaled inputs.
 - [`Metis`](../api/tetraloma/struct.Metis.html) (feature `metis`) and
   [`Scotch`](../api/tetraloma/struct.Scotch.html) (feature `scotch`) gather the graph on rank 0
   and partition it there, which suits meshes of up to about $10^7$ cells;

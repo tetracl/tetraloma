@@ -3,11 +3,13 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::{
-    DeviceBuffer, KernelKind, LaunchPlan, ReduceOp, SortKeys, debug_assert_bindings,
-    exclusive_scan, pad_len, radix_sort_owned, reduce, unique_by_key_runs,
+    DeviceBuffer, KernelKind, LaunchPlan, SortKeys, debug_assert_bindings, exclusive_scan, pad_len,
+    radix_sort_owned, unique_by_key_runs,
 };
 
 use super::UNMATCHED;
+use super::matching::HeavyEdgeMatching;
+use crate::validate::{check_len, validate_single_device};
 use crate::{DeviceGraph, GraphError, Result};
 
 /// Marks each owned vertex as `1` if unmatched (`partner[u] == UNMATCHED`), else `0`.
@@ -182,41 +184,43 @@ fn pair_two_hop_kernel(
     }
 }
 
-fn check_len(expected: usize, found: usize) -> Result<()> {
-    if found == expected {
-        Ok(())
-    } else {
-        Err(GraphError::LengthMismatch { expected, found })
-    }
-}
-
-/// Runs section 34's deterministic two-hop matching pass in place on `partner` when strictly more
-/// than 25% of owned vertices remain unmatched (`4 * unmatched > n`).
+/// Consumes `matching` and runs section 34's deterministic two-hop matching pass in place on its
+/// `partner` buffer when strictly more than 25% of owned vertices remain unmatched
+/// (`4 * unmatched > n`).
 ///
-/// Returns `Ok(true)` when the 25% threshold triggers on a graph with edges, and `Ok(false)`
-/// otherwise.
+/// Consuming [`HeavyEdgeMatching`] keeps `unmatched` exact by construction without re-counting on
+/// the device or leaving a stale `matched` count afterwards. Returns the updated `partner` buffer
+/// and `true` when the 25% threshold triggers on a graph with edges (`false` otherwise).
 pub(crate) fn two_hop_match(
     graph: &DeviceGraph,
-    partner: &mut DeviceBuffer<u32>,
+    matching: HeavyEdgeMatching,
     w_cap: u32,
-) -> Result<bool> {
-    two_hop_match_with_gids(graph, graph.global_ids(), partner, w_cap)
+) -> Result<(DeviceBuffer<u32>, bool)> {
+    two_hop_match_with_gids(graph, graph.global_ids(), matching, w_cap)
 }
 
 fn two_hop_match_with_gids(
     graph: &DeviceGraph,
     global_ids: &DeviceBuffer<u32>,
-    partner: &mut DeviceBuffer<u32>,
+    matching: HeavyEdgeMatching,
     w_cap: u32,
-) -> Result<bool> {
+) -> Result<(DeviceBuffer<u32>, bool)> {
+    validate_single_device(graph)?;
+    let (partner, unmatched) = matching.into_partner_and_unmatched();
     let client = graph.client();
     let num_owned = graph.index_map().num_owned();
-    check_len(num_owned, graph.index_map().num_local())?;
     check_len(num_owned, global_ids.len())?;
     check_len(num_owned, partner.len())?;
+    debug_assert!(unmatched <= num_owned);
     let num_edges = graph.num_edges();
     if num_owned < 2 || num_edges == 0 {
-        return Ok(false);
+        return Ok((partner, false));
+    }
+    if (unmatched as u64) * 4 <= num_owned as u64 {
+        return Ok((partner, false));
+    }
+    if unmatched < 2 {
+        return Ok((partner, true));
     }
 
     let to_u32 = |v: usize| u32::try_from(v).map_err(|_| GraphError::TooLarge);
@@ -241,14 +245,6 @@ fn two_hop_match_with_gids(
             n,
             plan_owned.items_per_unit,
         );
-    }
-
-    let unmatched = reduce(&unmatched_flag, ReduceOp::Sum)?.to_host()?[0] as usize;
-    if (unmatched as u64) * 4 <= num_owned as u64 {
-        return Ok(false);
-    }
-    if unmatched < 2 {
-        return Ok(true);
     }
 
     let compact_offsets = exclusive_scan(&unmatched_flag)?;
@@ -345,7 +341,7 @@ fn two_hop_match_with_gids(
             plan_unmatched.items_per_unit,
         );
     }
-    Ok(true)
+    Ok((partner, true))
 }
 
 #[cfg(test)]
@@ -357,7 +353,7 @@ mod tests {
     use tetraloma_testing_base::test_client;
 
     use super::{two_hop_match, two_hop_match_with_gids};
-    use crate::coarsen::matching::heavy_edge_match;
+    use crate::coarsen::matching::{HeavyEdgeMatching, heavy_edge_match};
     use crate::coarsen::{UNMATCHED, pair_weight_cap};
     use crate::quality::tests::{Rng, random_graph, undirected};
     use crate::testing::to_host_graph;
@@ -413,17 +409,17 @@ mod tests {
         w_cap: u32,
     ) -> (Vec<u32>, bool) {
         let host = to_host_graph(dg).unwrap();
-        let mut partner = DeviceBuffer::from_host(dg.client(), initial).unwrap();
-        let (triggered, ref_gids) = match gids {
+        let matching = HeavyEdgeMatching::from_host_for_test(dg.client(), initial).unwrap();
+        let ((partner, triggered), ref_gids) = match gids {
             Some(g) => {
                 let dev_g = DeviceBuffer::from_host(dg.client(), g).unwrap();
                 (
-                    two_hop_match_with_gids(dg, &dev_g, &mut partner, w_cap).unwrap(),
+                    two_hop_match_with_gids(dg, &dev_g, matching, w_cap).unwrap(),
                     g,
                 )
             }
             None => (
-                two_hop_match(dg, &mut partner, w_cap).unwrap(),
+                two_hop_match(dg, matching, w_cap).unwrap(),
                 host.global_ids.as_slice(),
             ),
         };
@@ -469,8 +465,8 @@ mod tests {
         let dg = DeviceGraph::from_graph(&client, &star_graph(100_000)).unwrap();
         let w_cap = pair_weight_cap(dg.total_weight(), 8);
         let hem = heavy_edge_match(&dg, w_cap, 0, 0).unwrap();
-        assert_eq!(hem.matched, 2);
-        let (got, triggered) = check(&dg, &hem.partner.to_host().unwrap(), w_cap);
+        assert_eq!(hem.matched(), 2);
+        let (got, triggered) = check(&dg, &hem.partner_to_host().unwrap(), w_cap);
         let matched = got.iter().filter(|&&p| p != UNMATCHED).count();
         let unmatched = got.len() - matched;
         assert!(triggered && (matched, unmatched, matched / 2 + unmatched) == (100_000, 1, 50_001));
@@ -486,20 +482,16 @@ mod tests {
 
         // Empty graph launches zero kernels; all-isolated returns false; wrong partner len errors.
         let dg_empty = upload(&undirected(0, &[], None, false));
-        let mut p_empty = DeviceBuffer::<u32>::from_host(&client, &[]).unwrap();
-        let (t0, plans0) = record_plans(|| two_hop_match(&dg_empty, &mut p_empty, 10).unwrap());
+        let m_empty = HeavyEdgeMatching::from_host_for_test(&client, &[]).unwrap();
+        let ((_, t0), plans0) = record_plans(|| two_hop_match(&dg_empty, m_empty, 10).unwrap());
         assert!(!t0 && plans0.is_empty());
         assert_eq!(
             check(&upload(&undirected(6, &[], None, false)), &[U; 6], 10),
             (vec![U; 6], false)
         );
-        let mut bad_p = DeviceBuffer::<u32>::from_host(&client, &[U]).unwrap();
+        let bad_m = HeavyEdgeMatching::from_host_for_test(&client, &[U]).unwrap();
         assert!(matches!(
-            two_hop_match(
-                &upload(&undirected(2, &[(0, 1, 1)], None, true)),
-                &mut bad_p,
-                10
-            ),
+            two_hop_match(&upload(&undirected(2, &[(0, 1, 1)], None, true)), bad_m, 10),
             Err(GraphError::LengthMismatch {
                 expected: 2,
                 found: 1
@@ -509,6 +501,17 @@ mod tests {
         // Exact 25% boundary: 4*2 == 8 (false), 4*4 > 8 (true), 4*1 < 5 (false),
         // 4*1 > 3 (true, 0 pairs), 4*2 > 6 (true, pairs (4, 5)).
         let e8 = [(0, 1, 5), (2, 3, 5), (4, 5, 5), (0, 6, 5), (0, 7, 5)];
+        // Non-triggered threshold (`4 * unmatched <= n`) and `< 2` unmatched must launch no kernels.
+        let dg_e8 = upload(&undirected(8, &e8, None, true));
+        let m_below =
+            HeavyEdgeMatching::from_host_for_test(&client, &[1, 0, 3, 2, 5, 4, U, U]).unwrap();
+        let ((_, trig_below), plans_below) =
+            record_plans(|| two_hop_match(&dg_e8, m_below, 10).unwrap());
+        assert!(!trig_below && plans_below.is_empty());
+        let dg_3 = upload(&undirected(3, &[(0, 1, 5), (0, 2, 5)], None, true));
+        let m_one = HeavyEdgeMatching::from_host_for_test(&client, &[1, 0, U]).unwrap();
+        let ((_, trig_one), plans_one) = record_plans(|| two_hop_match(&dg_3, m_one, 10).unwrap());
+        assert!(trig_one && plans_one.is_empty());
         assert_eq!(
             check_u(&e8, &[1, 0, 3, 2, 5, 4, U, U]),
             (vec![1, 0, 3, 2, 5, 4, U, U], false)
