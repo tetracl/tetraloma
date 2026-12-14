@@ -1,6 +1,6 @@
 # ADR-0096: Remove CubeCL CPU backend at the end of M26
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-14
 Decision issue: #343
 Raised by: Maintainer request during M24 planning (PR #342)
@@ -62,4 +62,6 @@ Each edit to `docs/design.md` and `docs/roadmap.md` carries `(ADR-0096)`.
 
 ## Decision
 
-> (Pending maintainer decision.)
+> accept adr 96 with recommended option 2, 2026-12-14, said to the agent in a session.
+
+Option 2 applies as written. The design, roadmap and ADR index edits are applied in this pull request; `docs/plans/M24.md` (PR #342) is updated accordingly.
