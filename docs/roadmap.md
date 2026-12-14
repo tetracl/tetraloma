@@ -640,16 +640,16 @@ Acceptance:
 Out of scope: `tetraloma-function`, 3-platform CPU benchmarks, protected-policy regeneration and switching the default CPU backend (M26); any change to GPU kernel bodies.
 Runs: none
 
-## M26: Native SIMD CPU function kernels, CPU benchmarks and default switchover
+## M26: Native SIMD CPU function kernels, CPU benchmarks, default switchover and CubeCL CPU removal
 
 Depends on: M25
 Design: 7, 8, 14, 17, 18, 22, 23, 29
 Acceptance:
 - Under `TETRALOMA_TEST_DEVICE=native-cpu`, all M14 and M15 `tetraloma-function` acceptance tests (dofmaps, DG numbering, writer ranks, transpose, `FunctionGather`, `DofTransform`, `FunctionEval`, `FunctionEvalComplex`, `FunctionAccumulate`, `integrate_basis`, `evaluate_at`, `evaluate_facets`, halo/zero-tail, A1–A13) pass in f32 and f64 with zero CubeCL launches, bitwise identical across `Scalar` vs. native SIMD, 2 runs, 1 vs. 7 chunks and thread counts `1, 2, 4, N`, and across 1–4 ranks locally on Mac CPU and 2–16 ranks on two Kathleen nodes (ADR-0092).
 - `docs/perf/data/m26-cpu-*.json` and updated `docs/perf/{vectorization,high-order}.md` record 3-platform native CPU benchmarks (local Mac NEON, one Kathleen socket AVX-512, Locust Grace NEON) alongside a matched contemporary CubeCL CPU comparison and cold-start/test-suite turnaround times (ADR-0092).
-- `tetraloma-device/vector-policy.toml`, `tetraloma-geometry/degree-policy.toml` and `tetraloma-function/degree-policy.toml` hold updated `[Cpu]` native entries verified by independent `tetraloma-bench` tests, while `[Gpu]` sections stay byte-identical, `Interpolate` stays `[[1, "loops"]]` until M16, and frozen CubeCL CPU policy records and checks remain valid for optional `cubecl-cpu` (ADR-0092).
-- After maintainer sign-off on the benchmark report, default `Client::cpu()` switches to the native SIMD backend and `scripts/check-workspace-deps.sh` (with a negative control) verifies that the default workspace test dependency graph contains none of `cubecl-cpu`, `cubecl-llvm`, `llvm-sys`, `pliron-llvm` or `tracel-llvm-bundler` (ADR-0092).
-- A required opt-in `cubecl-cpu` CI job passes `tetraloma-examples` `custom_kernel` and CubeCL CPU strategy/interop tests, while default CI (`cpu`, `vulkan`, `mpi-mpich`, `mpi-openmpi`, `docs`), `scripts/check-user-docs.sh`, local Mac CPU/Metal/MPI, two-node Kathleen MPI and Locust CUDA all pass (ADR-0092).
+- `tetraloma-device/vector-policy.toml`, `tetraloma-geometry/degree-policy.toml` and `tetraloma-function/degree-policy.toml` hold updated `[Cpu]` native entries verified by independent `tetraloma-bench` tests, while `[Gpu]` sections stay byte-identical, `Interpolate` stays `[[1, "loops"]]` until M16, and historical M10c/M15/M26 CubeCL CPU records remain archived under `docs/perf/` (ADR-0092, ADR-0096).
+- After maintainer sign-off on the benchmark report, default `Client::cpu()` switches to the native SIMD backend, all CubeCL CPU runtime features, code paths and workarounds (`cubecl/cpu`, `TestBackend::CubeclCpu`, `cubecl_cpu_client()`, C14/C21/C24 CubeCL-CPU workarounds) are completely removed from the workspace, and `scripts/check-workspace-deps.sh` (with a negative control) verifies that the entire workspace dependency graph (including `--all-features`) contains none of `cubecl-cpu`, `cubecl-llvm`, `llvm-sys`, `pliron-llvm` or `tracel-llvm-bundler` (ADR-0092, ADR-0096).
+- `tetraloma-examples` `custom_kernel` and CubeCL GPU strategy/interop tests pass on GPU backends (hosted CI `vulkan` via `scripts/ci-vulkan.sh`, local Mac Metal, Locust CUDA), while default CI (`cpu`, `vulkan`, `mpi-mpich`, `mpi-openmpi`, `docs`), `scripts/check-user-docs.sh`, local Mac CPU/Metal/MPI (1–4 ranks), two-node Kathleen MPI and Locust CUDA all pass with zero GPU `#[cube]` kernel body changes (ADR-0092, ADR-0096).
 
 Out of scope: M16 interpolation; M17 sum-factorised evaluation; M21–M22 device refinement and distributed levels; SVE beyond 128-bit NEON; any change to GPU kernel bodies.
 Runs: local Mac CPU, one Kathleen socket and Locust Grace CPU for 3-platform benchmarks, plus two Kathleen nodes and Locust CUDA at the gate.
