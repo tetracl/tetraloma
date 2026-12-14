@@ -4,7 +4,7 @@
 //! and the points of a moved copy of a mesh show what the pull-back returns for points outside
 //! a cell. The reads of the results (`to_host_cell_major`) are for inspection.
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// Pulls points of a curved mesh in `F` on `client` back to reference coordinates and checks that the forward map returns them.

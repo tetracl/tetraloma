@@ -2,9 +2,9 @@
 //! at every tile width and chunking, and the E-vector against a host transpose of the
 //! L-vector with chunk boundaries on tile boundaries.
 
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
 use tetraloma::{JacShape, QuadField};
+use tetraloma_device::Client;
 use tetraloma_device::copy;
 use tetraloma_device::testing::with_properties;
 

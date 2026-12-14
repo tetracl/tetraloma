@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::Serial;
 use tetraloma_examples::{
     build_mesh, custom_kernel, devices, distributed_mesh, figures, first_program,

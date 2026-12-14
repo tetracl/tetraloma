@@ -2,9 +2,9 @@
 //! is constant and matches the host, and the facet normals of affine cells are their
 //! transformed reference normals.
 
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
 use tetraloma::{FieldShape, QuadField};
+use tetraloma_device::Client;
 use tetraloma_device::KernelKind;
 use tetraloma_testing::{HostMesh, TOL_F32, TOL_F64};
 

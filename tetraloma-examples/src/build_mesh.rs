@@ -7,7 +7,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// Builds meshes from host arrays in `F` on `client`: one cell type, several cell types, and higher-degree geometry, and checks their sizes and measures.

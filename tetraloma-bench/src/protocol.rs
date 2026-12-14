@@ -18,7 +18,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::testing::{
     record_plans, with_cpu_block_bytes, with_cpu_units, with_kind_vector_size,
     with_performance_cores, with_quad_tile,
@@ -392,7 +392,7 @@ fn timed_call(client: &Client, work: &mut dyn Workload) -> Result<Duration, Stri
 ///
 /// The runtime's error, as text.
 pub fn sync(client: &Client) -> Result<(), String> {
-    cubecl::future::block_on(client.sync()).map_err(|e| format!("sync: {e:?}"))
+    client.sync().map_err(|e| format!("sync: {e:?}"))
 }
 
 /// Vector sizes the sweep requests: 1, 2, 4, ... up to `VECTOR_PAD` on every device. A device

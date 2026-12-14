@@ -7,7 +7,7 @@
 use tetraloma_examples::{device, geometric_factors};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let client = device(0)?.client();
+    let client = device(0)?.client()?;
     geometric_factors::run(&client)?;
     Ok(())
 }

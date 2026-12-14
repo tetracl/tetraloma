@@ -1,12 +1,12 @@
 //! M15 strategy acceptance tests A12 and A13
 //! (docs/plans/M15.md; docs/design.md, section 29; ADR-0087).
 
-use cubecl::prelude::Client;
 use num_complex::Complex;
 use tetraloma::{
     Cell2, Cell3, Continuity, D1, D2, D3, DeviceGrid, Dim, EmbeddedIn, Family, FieldScalar,
     FunctionSpace, Mesh, NodeFamily, Op, QuadRule, Real, TopoDim, Variant,
 };
+use tetraloma_device::Client;
 use tetraloma_device::testing::{with_properties, with_vector_size};
 use tetraloma_device::{VECTOR_PAD, VectorPolicy, VectorSizeOverride};
 use tetraloma_function::testing::{

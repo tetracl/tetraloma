@@ -27,11 +27,11 @@ pub use surface::mixed_surface;
 
 use std::collections::HashSet;
 
-use cubecl::prelude::Client;
 use tetraloma::{
     CoordinateElement, Dim, EmbeddedIn, GridError, Mesh, MeshBuilder, NodeFamily, Real, Result,
     TopoDim,
 };
+use tetraloma_device::Client;
 use tetraloma_dims::CellType;
 
 use lattice::{PointGrid, SplitMix64};

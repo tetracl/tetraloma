@@ -1,8 +1,8 @@
 //! The erased layer (Listing B6, M3 T16): `TryFrom<AnyMesh>` succeeds only for the matching
 //! variant and gives `DimensionMismatch` otherwise; `with_mesh!` runs over every variant.
 
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 
 fn client() -> Client {
     tetraloma_testing::test_client()

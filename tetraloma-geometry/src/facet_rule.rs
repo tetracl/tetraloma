@@ -1,6 +1,6 @@
 //! `FacetPointSet` and `FacetQuadRule` (Listing B4b; ADR-0012).
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, Real, check_precision};
 use tetraloma_dims::{CellType, TopoDim};
 use tetraloma_refcell::{
@@ -28,7 +28,7 @@ use crate::{DeviceGrid, PointSet};
 /// use tetraloma_dims::{Cell2, D2};
 /// use tetraloma_geometry::FacetQuadRule;
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// let rule = FacetQuadRule::<f32, D2>::gauss(&client, &[Cell2::Triangle], 3).unwrap();
 /// let fps = rule.get(Cell2::Triangle).unwrap();
@@ -112,7 +112,7 @@ impl<F: Real, TD: TopoDim> FacetPointSet<F, TD> {
     /// use tetraloma_dims::{Cell3, D3};
     /// use tetraloma_geometry::FacetQuadRule;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = FacetQuadRule::<f32, D3>::gauss(&client, &[Cell3::Hexahedron], 1).unwrap();
     /// let fps = rule.get(Cell3::Hexahedron).unwrap();
@@ -137,7 +137,7 @@ impl<F: Real, TD: TopoDim> FacetPointSet<F, TD> {
     /// use tetraloma_dims::{Cell3, D3};
     /// use tetraloma_geometry::FacetQuadRule;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = FacetQuadRule::<f32, D3>::gauss(&client, &[Cell3::Prism], 1).unwrap();
     /// let offsets = rule.get(Cell3::Prism).unwrap().facet_offsets();
@@ -167,7 +167,7 @@ impl<F: Real, TD: TopoDim> FacetPointSet<F, TD> {
     /// use tetraloma_dims::{Cell1, D1};
     /// use tetraloma_geometry::FacetQuadRule;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = FacetQuadRule::<f32, D1>::gauss(&client, &[Cell1::Interval], 1).unwrap();
     /// let fps = rule.get(Cell1::Interval).unwrap();
@@ -201,7 +201,7 @@ impl<F: Real, TD: TopoDim> FacetPointSet<F, TD> {
 /// use tetraloma_dims::{Cell3, D3};
 /// use tetraloma_geometry::{FacetQuadRule, QuadratureType};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// let rule = FacetQuadRule::<f32, D3>::new(
 ///     &client,
@@ -246,7 +246,7 @@ impl<F: Real, TD: TopoDim> FacetQuadRule<F, TD> {
     /// use tetraloma_dims::{Cell2, D2};
     /// use tetraloma_geometry::{FacetQuadRule, QuadratureType};
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = FacetQuadRule::<f32, D2>::new(
     ///     &client,
@@ -293,7 +293,7 @@ impl<F: Real, TD: TopoDim> FacetQuadRule<F, TD> {
     /// use tetraloma_dims::{Cell3, D3};
     /// use tetraloma_geometry::FacetQuadRule;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = FacetQuadRule::<f32, D3>::gauss(&client, &[Cell3::Tetrahedron], 2).unwrap();
     /// let fps = rule.get(Cell3::Tetrahedron).unwrap();
@@ -353,7 +353,7 @@ impl<F: Real, TD: TopoDim> FacetQuadRule<F, TD> {
     /// use tetraloma_dims::{Cell2, D2};
     /// use tetraloma_geometry::FacetQuadRule;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = FacetQuadRule::<f32, D2>::gauss(&client, &[Cell2::Triangle], 1).unwrap();
     /// assert!(rule.get(Cell2::Triangle).is_ok());

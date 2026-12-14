@@ -1,7 +1,7 @@
 //! M2 acceptance: "with an injected limit, an allocation above `max_page_size` returns
 //! `AllocationTooLarge`", and "an f64 request on Metal returns `UnsupportedPrecision`".
 
-use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::testing::with_properties;
 use tetraloma_device::{DeviceBuffer, DeviceError, VECTOR_PAD, check_precision};
 use tetraloma_testing_base::{supports, test_client};

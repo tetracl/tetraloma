@@ -95,7 +95,7 @@ column of three entries), and checks the dimension constants.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 assert_eq!((CurveMesh::<f64>::TDIM, CurveMesh::<f64>::GDIM), (1, 3));
 assert_eq!((SurfaceMesh::<f64>::TDIM, SurfaceMesh::<f64>::GDIM), (2, 3));
@@ -145,7 +145,7 @@ Gmsh file.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let client = cubecl::Device::cpu()?.client();
+# let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 # let seg = CoordinateElement::<D1> { cell: Cell1::Interval, degree: 1, family: NodeFamily::Equispaced };
 // curve: the two intervals of length 5 and 12 in 3D, as above
 # let curve: CurveMesh<f64> = MeshBuilder::new(&client)

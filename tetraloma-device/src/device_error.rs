@@ -80,6 +80,10 @@ pub enum DeviceError {
     },
     /// The compute server reported an error.
     Server(ServerError),
+    /// Buffers from different execution backends were used together.
+    BackendMismatch,
+    /// The named operation is unavailable on the selected backend.
+    UnsupportedBackend(&'static str),
 }
 
 impl fmt::Display for DeviceError {
@@ -96,6 +100,8 @@ impl fmt::Display for DeviceError {
             DeviceError::LengthMismatch { expected, found } => {
                 write!(f, "length mismatch: expected {expected}, found {found}")
             }
+            DeviceError::BackendMismatch => f.write_str("buffers belong to different backends"),
+            DeviceError::UnsupportedBackend(op) => write!(f, "backend does not support {op}"),
             DeviceError::Server(error) => write!(f, "compute server error: {error}"),
         }
     }
@@ -133,11 +139,15 @@ mod tests {
             DeviceError::UnsupportedPrecision { .. } => 2,
             DeviceError::LengthMismatch { .. } => 3,
             DeviceError::Server(_) => 4,
+            DeviceError::BackendMismatch => 5,
+            DeviceError::UnsupportedBackend(_) => 6,
         }
     }
 
     #[test]
     fn device_error_variant_list_is_exhaustive() {
+        assert_eq!(variant_index(&DeviceError::BackendMismatch), 5);
+        assert_eq!(variant_index(&DeviceError::UnsupportedBackend("test")), 6);
         assert_eq!(variant_index(&DeviceError::TooLarge), 0);
         // Exercises the public `ServerError` re-export used by `tetraloma-parallel`.
         let err = DeviceError::Server(crate::ServerError::TornDown);
@@ -147,6 +157,14 @@ mod tests {
     #[test]
     fn device_error_display_error_and_from_server() {
         let cases = [
+            (
+                DeviceError::BackendMismatch,
+                "buffers belong to different backends",
+            ),
+            (
+                DeviceError::UnsupportedBackend("copy"),
+                "backend does not support copy",
+            ),
             (
                 DeviceError::TooLarge,
                 "a size or index does not fit its type",

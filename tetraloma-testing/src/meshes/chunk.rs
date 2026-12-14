@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use cubecl::prelude::Client;
 use tetraloma::{
     CoordinateElement, Dim, EmbeddedIn, MeshBuilder, NodeFamily, Real, Result, TopoDim,
 };
+use tetraloma_device::Client;
 use tetraloma_dims::CellType;
 
 use super::lattice::SplitMix64;

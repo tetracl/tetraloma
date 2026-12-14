@@ -1,6 +1,7 @@
 //! `measure_block` (Listing B11).
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{DeviceBuffer, KernelKind, LaunchPlan, Real, debug_assert_bindings};
 use tetraloma_dims::{Dim, EmbeddedIn, TopoDim};
 use tetraloma_topology::{GridError, Result};
@@ -83,11 +84,11 @@ fn sum<F: Real>(mut x: DeviceBuffer<F>) -> Result<f64> {
         // its len entries, and write out[i] < num_out, its length.
         unsafe {
             block_sum_kernel::launch_unchecked::<F>(
-                &client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count,
                 plan.cube_dim,
-                x.arg(),
-                out.arg(),
+                x.as_cubecl()?.arg(),
+                out.as_cubecl()?.arg(),
                 fit(x.len())?,
                 fit(num_out)?,
                 plan.items_per_unit,
@@ -151,6 +152,7 @@ where
         });
     }
     let client = g.client();
+    client.check_buffer(pts.weights_device())?;
     let owned = g.cell_blocks()[b].index_map.num_owned();
     if owned == 0 || pts.is_empty() {
         return Ok(0.0);
@@ -172,12 +174,12 @@ where
         // sums[first_cell + c] < owned, the length of `sums`.
         unsafe {
             cell_sums_kernel::launch_unchecked::<F>(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count,
                 plan.cube_dim,
-                chunk.data.arg(),
-                pts.weights_device().arg(),
-                sums.arg(),
+                chunk.data.as_cubecl()?.arg(),
+                pts.weights_device().as_cubecl()?.arg(),
+                sums.as_cubecl()?.arg(),
                 fit(chunk.first_cell)?,
                 fit(cells)?,
                 plan.items_per_unit,

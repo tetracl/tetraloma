@@ -5,6 +5,8 @@
 
 use crate::{GridError, Result};
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, SortKeys, VECTOR_PAD,
     debug_assert_bindings, pad_len,
@@ -193,13 +195,13 @@ pub(crate) fn emit_keys(
         // plane are multiples of VECTOR_PAD, which n divides.
         unsafe {
             topology_keys_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
                 n,
-                input.vector_arg(n),
-                keys.words_mut().vector_arg(n),
-                payload.vector_arg(n),
+                input.as_cubecl()?.vector_arg(n),
+                keys.words_mut().as_cubecl()?.vector_arg(n),
+                payload.as_cubecl()?.vector_arg(n),
                 fit(range.cells)?,
                 last_vertex,
                 fit(range.padded)?,
@@ -324,7 +326,11 @@ mod tests {
         use tetraloma_device::VectorSizeOverride;
         use tetraloma_device::testing::{record_plans, with_vector_size};
         let client = tetraloma_testing::test_client();
-        let widest = client.io_optimized_vector_sizes(4).next().unwrap_or(1);
+        let widest = client
+            .properties()
+            .io_optimized_vector_sizes(4)
+            .next()
+            .unwrap_or(1);
         for n in [1, 2, 4, 8, 16]
             .into_iter()
             .filter(|&n| n == 1 || n <= widest)

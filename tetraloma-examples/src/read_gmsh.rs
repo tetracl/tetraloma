@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// Reads the volume mesh in `path` on `client`, in f64 where the device supports it and f32

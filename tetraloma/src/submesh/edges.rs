@@ -12,6 +12,7 @@
 //!   closure map in the direction of the canonical rows (`closure::edge_table`).
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{DeviceBuffer, DeviceCsr, DeviceStrided, Real, debug_assert_bindings, fill};
 use tetraloma_dims::{CellType, D3};
 use tetraloma_geometry::NodeFamily;
@@ -277,15 +278,15 @@ fn edge_ids(
                 // out[2i], out[2i + 1] < 2n and bad[i] < n, the lengths.
                 unsafe {
                     edge_ids_kernel::launch_unchecked(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         launch.cube_count.clone(),
                         launch.cube_dim,
-                        up.offsets.arg(),
-                        up.indices.arg(),
-                        rows.data.arg(),
-                        block.origin_ids.arg(),
-                        ids.arg(),
-                        bad.arg(),
+                        up.offsets.as_cubecl()?.arg(),
+                        up.indices.as_cubecl()?.arg(),
+                        rows.data.as_cubecl()?.arg(),
+                        block.origin_ids.as_cubecl()?.arg(),
+                        ids.as_cubecl()?.arg(),
+                        bad.as_cubecl()?.arg(),
                         fit(n)?,
                         rows.stride,
                         fit(cell_begin)?,
@@ -311,12 +312,12 @@ fn edge_ids(
             // within the lengths.
             unsafe {
                 pair_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    ids.arg(),
-                    hi.arg(),
-                    lo.arg(),
+                    ids.as_cubecl()?.arg(),
+                    hi.as_cubecl()?.arg(),
+                    lo.as_cubecl()?.arg(),
                     fit(n)?,
                     launch.items_per_unit,
                     stage,
@@ -380,15 +381,15 @@ fn children(
                 // write first[i] and code[i] < n, the lengths.
                 unsafe {
                     first_cell_kernel::launch_unchecked(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         launch.cube_count.clone(),
                         launch.cube_dim,
-                        parents.arg(),
-                        up.offsets.arg(),
-                        up.indices.arg(),
-                        down.data.arg(),
-                        first.arg(),
-                        code.arg(),
+                        parents.as_cubecl()?.arg(),
+                        up.offsets.as_cubecl()?.arg(),
+                        up.indices.as_cubecl()?.arg(),
+                        down.data.as_cubecl()?.arg(),
+                        first.as_cubecl()?.arg(),
+                        code.as_cubecl()?.arg(),
                         fit(n)?,
                         down.stride,
                         fit(cell_begin)?,
@@ -416,14 +417,14 @@ fn children(
                 // status[1 + b] < 1 + num_blocks.
                 unsafe {
                     direction_kernel::launch_unchecked(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         launch.cube_count.clone(),
                         launch.cube_dim,
-                        first.arg(),
-                        code.arg(),
-                        block.vertices.data.arg(),
-                        rows.arg(),
-                        status.arg(),
+                        first.as_cubecl()?.arg(),
+                        code.as_cubecl()?.arg(),
+                        block.vertices.data.as_cubecl()?.arg(),
+                        rows.as_cubecl()?.arg(),
+                        status.as_cubecl()?.arg(),
                         fit(n)?,
                         block.vertices.stride,
                         fit(cell_begin)?,
@@ -441,12 +442,12 @@ fn children(
         // status[0].
         unsafe {
             overflow_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                parents.arg(),
-                bad.arg(),
-                status.arg(),
+                parents.as_cubecl()?.arg(),
+                bad.as_cubecl()?.arg(),
+                status.as_cubecl()?.arg(),
                 fit(n)?,
                 launch.items_per_unit,
             );
@@ -495,6 +496,7 @@ pub(crate) fn edge_children<F: Real, C: Comm>(
     tags: &MeshTags,
 ) -> Result<(ChildTopology<tetraloma_dims::D1>, Vec<ChildBlock>)> {
     let comm: &dyn CommDyn = &mesh.comm;
+    crate::pipeline::agree(comm, tags.check_buffers(mesh.client()))?;
     if tags.dim != 1 {
         return Err(GridError::DimensionMismatch {
             expected: (1, 3),

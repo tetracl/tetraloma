@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 use tetraloma::vtk::VtkScalar;
 

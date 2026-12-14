@@ -2,9 +2,9 @@
 //! Internal L-vector ↔ E-vector gather (`FunctionGather`) and accumulation (`FunctionAccumulate`)
 //! device kernels, generic over the CubeCL vector size `N: Size`.
 
-use std::sync::Arc;
-
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
 };
@@ -508,7 +508,7 @@ fn function_accumulate_strided_kernel<F: Float, N: Size>(
 
 /// Validates L-vector shape and returns `(width, last_dof)` for gather.
 fn same_device(a: &Client, b: &Client) -> bool {
-    Arc::ptr_eq(&a.properties_shared(), &b.properties_shared())
+    a.same_backend_domain(b)
 }
 
 fn validate_gather_lvec<G: DeviceGrid>(
@@ -516,6 +516,9 @@ fn validate_gather_lvec<G: DeviceGrid>(
     l_vec: &DeviceBuffer<G::F>,
     parts: usize,
 ) -> Result<(usize, u32)> {
+    if l_vec.client().is_native_cpu() != space.grid().client().is_native_cpu() {
+        return Err(GridError::BackendMismatch);
+    }
     check_parts(parts)?;
     if !same_device(l_vec.client(), space.grid().client()) {
         return Err(GridError::SpaceMismatch(
@@ -650,8 +653,10 @@ fn validate_gather_block<G: DeviceGrid>(
         )?;
         fit_u32(s.data.len())?;
     }
-    validate_evector_chunks(chunks, num_cells, dim, width)?;
     for ch in chunks {
+        if ch.data.client().is_native_cpu() != client.is_native_cpu() {
+            return Err(GridError::BackendMismatch);
+        }
         if !same_device(ch.data.client(), client) {
             return Err(GridError::SpaceMismatch(
                 "gather output chunk does not belong to the function space's device",
@@ -663,6 +668,7 @@ fn validate_gather_block<G: DeviceGrid>(
             ));
         }
     }
+    validate_evector_chunks(chunks, num_cells, dim, width)?;
     if num_cells > 0 && dim > 0 && num_local_dofs == 0 {
         return Err(GridError::SpaceMismatch(
             "non-empty dofmap with zero local DOFs",
@@ -740,14 +746,14 @@ fn launch_gather_block<G: DeviceGrid>(
                 // `num_local_dofs * width` entries with `dof <= last_dof = num_local_dofs - 1`.
                 unsafe {
                     function_gather_direct_kernel::launch_unchecked::<G::F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        l_vec.arg(),
-                        dm.dofs.data.arg(),
-                        signs_buf.arg(),
-                        chunk.data.vector_arg(n),
+                        l_vec.as_cubecl()?.arg(),
+                        dm.dofs.data.as_cubecl()?.arg(),
+                        signs_buf.as_cubecl()?.arg(),
+                        chunk.data.as_cubecl()?.vector_arg(n),
                         first_cell,
                         num_cells_u32,
                         last_dof,
@@ -773,14 +779,14 @@ fn launch_gather_block<G: DeviceGrid>(
                 // last_dof = num_local_dofs - 1`.
                 unsafe {
                     function_gather_kernel::launch_unchecked::<G::F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        l_vec.arg(),
-                        dm.dofs.data.arg(),
-                        signs_buf.arg(),
-                        chunk.data.vector_arg(n),
+                        l_vec.as_cubecl()?.arg(),
+                        dm.dofs.data.as_cubecl()?.arg(),
+                        signs_buf.as_cubecl()?.arg(),
+                        chunk.data.as_cubecl()?.vector_arg(n),
                         first_cell,
                         num_cells_u32,
                         last_dof,
@@ -879,6 +885,10 @@ fn validate_accumulate_block<G: DeviceGrid>(
     width: usize,
     target_cells: usize,
 ) -> Result<()> {
+    let client = space.grid().client();
+    for chunk in chunks {
+        client.check_buffer(&chunk.data)?;
+    }
     let cb = &space.grid().cell_blocks()[b];
     let num_local_cells = cb.index_map.num_local();
     let num_local_dofs = space.index_map().num_local();
@@ -966,15 +976,15 @@ fn launch_accumulate_block<G: DeviceGrid>(
             // ch.num_cells <= chunk_padded`).
             unsafe {
                 function_accumulate_scalar_width_kernel::launch_unchecked::<G::F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    ch.data.arg(),
-                    tb.offsets.arg(),
-                    tb.cells.arg(),
-                    tb.slots.arg(),
-                    l_vec.vector_arg(n),
+                    ch.data.as_cubecl()?.arg(),
+                    tb.offsets.as_cubecl()?.arg(),
+                    tb.cells.as_cubecl()?.arg(),
+                    tb.slots.as_cubecl()?.arg(),
+                    l_vec.as_cubecl()?.vector_arg(n),
                     first_cell,
                     end_cell,
                     chunk_padded,
@@ -993,15 +1003,15 @@ fn launch_accumulate_block<G: DeviceGrid>(
             // guard `raw_d < num_local_dofs`).
             unsafe {
                 function_accumulate_strided_kernel::launch_unchecked::<G::F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    ch.data.arg(),
-                    tb.offsets.arg(),
-                    tb.cells.arg(),
-                    tb.slots.arg(),
-                    l_vec.arg(),
+                    ch.data.as_cubecl()?.arg(),
+                    tb.offsets.as_cubecl()?.arg(),
+                    tb.cells.as_cubecl()?.arg(),
+                    tb.slots.as_cubecl()?.arg(),
+                    l_vec.as_cubecl()?.arg(),
                     first_cell,
                     end_cell,
                     chunk_padded,
@@ -1028,6 +1038,7 @@ pub(crate) fn accumulate_owned_block_into<G: DeviceGrid>(
     parts: usize,
     l_vec: &mut DeviceBuffer<G::F>,
 ) -> Result<()> {
+    space.grid().client().check_buffer(l_vec)?;
     check_parts(parts)?;
     let cell_blocks = space.grid().cell_blocks();
     if b >= cell_blocks.len() {
@@ -1135,8 +1146,8 @@ fn narrow_segments_probe_kernel<N: Size>(
 
 #[cfg(test)]
 mod tests {
-    use cubecl::prelude::Client;
     use tetraloma::{Cell2, Cell3, D1, D2, D3, Dim, EmbeddedIn, Mesh, NodeFamily, TopoDim};
+    use tetraloma_device::Client;
     use tetraloma_device::{
         DeviceBuffer, KernelKind, Real, VECTOR_PAD, VectorSizeOverride,
         testing::{record_plans, with_kind_vector_size, with_properties},
@@ -1573,6 +1584,7 @@ mod tests {
 
     fn vector_sizes(client: &Client, elem_bytes: usize) -> Vec<usize> {
         let widest = client
+            .properties()
             .io_optimized_vector_sizes(elem_bytes)
             .next()
             .unwrap_or(1)
@@ -2073,6 +2085,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn accumulation_rejects_foreign_buffers_before_shape_checks() {
+        use tetraloma_device::{ServerError, testing::foreign_client};
+        let mesh: Mesh<f32, D1, D1> = interval_box(1, 1).build(&test_client()).unwrap();
+        let space = FunctionSpace::geometry(&mesh).unwrap();
+        let other = foreign_client();
+        let mut output = DeviceBuffer::uninit(&other, 0).unwrap();
+        assert!(matches!(
+            super::accumulate_owned_block_into(&space, 0, &[], 1, &mut output),
+            Err(GridError::Server(ServerError::ForeignHandle { .. }))
+        ));
+        let inputs = FunctionEVector {
+            blocks: vec![vec![QuadChunk {
+                first_cell: 0,
+                num_cells: 1,
+                data: output,
+            }]],
+        };
+        assert!(matches!(
+            accumulate_from_evector(&space, &inputs, 1),
+            Err(GridError::Server(ServerError::ForeignHandle { .. }))
+        ));
+    }
+
     fn run_validation_padding_and_empty<F: Real>(client: &Client) {
         let eq = Variant::Nodal(NodeFamily::Equispaced);
         let mesh: Mesh<F, D1, D1> = interval_box(5, 1).build(client).unwrap();
@@ -2278,15 +2314,15 @@ mod tests {
                         // `num_dofs + 1` u32s, and `cells_dev` holds `last_entry + 1` u32s.
                         unsafe {
                             super::narrow_segments_probe_kernel::launch_unchecked(
-                                &client,
+                                client.as_cubecl().unwrap(),
                                 plan.cube_count,
                                 plan.cube_dim,
                                 plan.vector_size,
-                                off_dev.arg(),
-                                cells_dev.arg(),
-                                out_lo.vector_arg(plan.vector_size),
-                                out_len.vector_arg(plan.vector_size),
-                                out_max.arg(),
+                                off_dev.as_cubecl().unwrap().arg(),
+                                cells_dev.as_cubecl().unwrap().arg(),
+                                out_lo.as_cubecl().unwrap().vector_arg(plan.vector_size),
+                                out_len.as_cubecl().unwrap().vector_arg(plan.vector_size),
+                                out_max.as_cubecl().unwrap().arg(),
                                 fc,
                                 ec,
                                 num_dofs as u32,

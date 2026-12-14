@@ -2,7 +2,7 @@
 
 use core::marker::PhantomData;
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, Real, check_precision};
 use tetraloma_dims::TopoDim;
 use tetraloma_topology::{GridError, Result};
@@ -24,7 +24,7 @@ use tetraloma_topology::{GridError, Result};
 /// use tetraloma_dims::D2;
 /// use tetraloma_geometry::CellPoints;
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// let cells = DeviceBuffer::from_host(&client, &[0u32, 1]).unwrap();
 /// let coords = DeviceBuffer::from_host(&client, &[0.25f32, 0.25, 0.5, 0.25]).unwrap();
@@ -63,7 +63,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D2;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[0u32, 0, 1]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.1f32, 0.2, 0.3, 0.4, 0.5, 0.1]).unwrap();
@@ -78,6 +78,8 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
         cells: DeviceBuffer<u32>,
         points: DeviceBuffer<F>,
     ) -> Result<Self> {
+        client.check_buffer(&cells)?;
+        client.check_buffer(&points)?;
         check_precision::<F>(client)?;
         let expected = cells.len().checked_mul(TD::N).ok_or(GridError::TooLarge)?;
         if points.len() != expected {
@@ -105,7 +107,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D2;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[0u32]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.25f32, 0.25]).unwrap();
@@ -128,7 +130,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D1;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[0u32, 2]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.25f32, 0.75]).unwrap();
@@ -151,7 +153,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D2;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::<u32>::from_host(&client, &[]).unwrap();
     /// let points = DeviceBuffer::<f32>::from_host(&client, &[]).unwrap();
@@ -174,7 +176,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D1;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[1u32, 3]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.2f32, 0.8]).unwrap();
@@ -197,7 +199,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D2;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[0u32]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.25f32, 0.5]).unwrap();
@@ -220,7 +222,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D1;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[0u32]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.5f32]).unwrap();

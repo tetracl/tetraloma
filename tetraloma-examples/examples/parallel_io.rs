@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     std::fs::create_dir_all(&out_dir)?;
     let gpu = local_gpu_index(&comm); // the node-local rank
-    let client = device(gpu)?.client();
+    let client = device(gpu)?.client()?;
     if has_f64(&client) {
         parallel_io::run::<f64, _>(&client, comm, &out_dir)?;
     } else {

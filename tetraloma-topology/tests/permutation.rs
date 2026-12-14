@@ -1,8 +1,8 @@
 //! The PermutationInfo kernel (M3 T4) against the conformance fixtures and
 //! `tetraloma_refcell::orientation_bits`, on both id paths and at every vector size.
 
-use cubecl::prelude::Client;
 use proptest::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::testing::{record_plans, with_vector_size};
 use tetraloma_device::{DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, VectorSizeOverride};
 use tetraloma_dims::{CellType, D2, D3, TopoDim};
@@ -131,7 +131,11 @@ fn hi_words_decide_before_lo_words() {
 
 /// The vector sizes of the invariance tests: 1 and the larger powers of two the device offers.
 fn vector_sizes(client: &Client) -> Vec<usize> {
-    let widest = client.io_optimized_vector_sizes(4).next().unwrap_or(1);
+    let widest = client
+        .properties()
+        .io_optimized_vector_sizes(4)
+        .next()
+        .unwrap_or(1);
     let mut sizes = vec![1];
     sizes.extend([2, 4, 8, 16].into_iter().filter(|&n| n <= widest));
     sizes

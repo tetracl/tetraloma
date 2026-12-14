@@ -17,6 +17,7 @@
 //! their owners differently.
 
 use std::collections::HashMap;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings, exclusive_scan};
@@ -287,11 +288,11 @@ pub(crate) fn child_items(
                 // length.
                 unsafe {
                     mark_kernel::launch_unchecked(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         launch.cube_count,
                         launch.cube_dim,
-                        r.data.arg(),
-                        code.arg(),
+                        r.data.as_cubecl()?.arg(),
+                        code.as_cubecl()?.arg(),
                         fit(len)?,
                         last,
                         value,
@@ -311,10 +312,10 @@ pub(crate) fn child_items(
             // SAFETY: the kernel writes x[v] for v < nv, its length.
             unsafe {
                 ghost_ones_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    x.arg(),
+                    x.as_cubecl()?.arg(),
                     fit(nv)?,
                     fit(parent_map.num_owned())?,
                     launch.items_per_unit,
@@ -338,13 +339,13 @@ pub(crate) fn child_items(
         // read) and writes s[v] and u[v] for v < nv, the length of all four.
         unsafe {
             classify_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                code.arg(),
-                shared.as_ref().unwrap_or(&code).arg(),
-                s.arg(),
-                u.arg(),
+                code.as_cubecl()?.arg(),
+                shared.as_ref().unwrap_or(&code).as_cubecl()?.arg(),
+                s.as_cubecl()?.arg(),
+                u.as_cubecl()?.arg(),
                 fit(nv)?,
                 launch.items_per_unit,
                 shared.is_some(),
@@ -362,12 +363,12 @@ pub(crate) fn child_items(
         // writes the two words of `out`.
         unsafe {
             totals_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 one.cube_count,
                 one.cube_dim,
-                pos_s.arg(),
-                pos_u.arg(),
-                out.arg(),
+                pos_s.as_cubecl()?.arg(),
+                pos_u.as_cubecl()?.arg(),
+                out.as_cubecl()?.arg(),
                 fit(nv)?,
             );
         }
@@ -394,15 +395,15 @@ pub(crate) fn child_items(
         // used shared ones write row pos_s[v] < pos_s[nv] = num_shared of `out`, 5 words each.
         unsafe {
             shared_rows_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                code.arg(),
-                sh.arg(),
-                pos_s.arg(),
-                pos_u.arg(),
-                extra.arg(),
-                shared_rows.arg(),
+                code.as_cubecl()?.arg(),
+                sh.as_cubecl()?.arg(),
+                pos_s.as_cubecl()?.arg(),
+                pos_u.as_cubecl()?.arg(),
+                extra.as_cubecl()?.arg(),
+                shared_rows.as_cubecl()?.arg(),
                 fit(nv)?,
                 launch.items_per_unit,
             );
@@ -439,12 +440,12 @@ pub(crate) fn child_items(
         // (num_shared words), and write ghost[rows[5i]], a parent local item below nv.
         unsafe {
             ghost_places_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                shared_rows.arg(),
-                place.arg(),
-                ghost.arg(),
+                shared_rows.as_cubecl()?.arg(),
+                place.as_cubecl()?.arg(),
+                ghost.as_cubecl()?.arg(),
                 fit(num_shared)?,
                 launch.items_per_unit,
             );
@@ -460,12 +461,12 @@ pub(crate) fn child_items(
         // length.
         unsafe {
             owned_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count.clone(),
                 launch.cube_dim,
-                code.arg(),
-                ghost.arg(),
-                owned.arg(),
+                code.as_cubecl()?.arg(),
+                ghost.as_cubecl()?.arg(),
+                owned.as_cubecl()?.arg(),
                 fit(nv)?,
                 launch.items_per_unit,
             );
@@ -478,14 +479,14 @@ pub(crate) fn child_items(
         // length.
         unsafe {
             place_vertices_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                code.arg(),
-                ghost.arg(),
-                pos_o.arg(),
-                to_child.arg(),
-                to_parent.arg(),
+                code.as_cubecl()?.arg(),
+                ghost.as_cubecl()?.arg(),
+                pos_o.as_cubecl()?.arg(),
+                to_child.as_cubecl()?.arg(),
+                to_parent.as_cubecl()?.arg(),
                 fit(nv)?,
                 launch.items_per_unit,
             );

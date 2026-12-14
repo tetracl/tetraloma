@@ -69,7 +69,8 @@
 
 use cubecl::Device;
 use cubecl::device::DeviceUnavailable;
-use cubecl::prelude::{Client, CubeElement};
+use cubecl::prelude::CubeElement;
+use tetraloma::Client;
 
 #[cfg(doctest)]
 mod book;
@@ -104,11 +105,11 @@ pub mod vtk_output;
 ///
 /// ```
 /// // The default build links the CPU runtime only.
-/// let client = tetraloma_examples::device(0)?.client();
+/// let client = tetraloma_examples::device(0)?.client()?;
 /// println!("running on {}", client.name());
-/// # Ok::<(), cubecl::device::DeviceUnavailable>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub fn device(gpu: usize) -> Result<Device, DeviceUnavailable> {
+pub fn device(gpu: usize) -> Result<tetraloma::Device, DeviceUnavailable> {
     // One `cfg` per runtime feature: a runtime the build does not link is never tried.
     #[allow(unused_mut)]
     let mut device = Err(DeviceUnavailable::NotLinked(cubecl::device::RuntimeId::Cpu));
@@ -131,7 +132,7 @@ pub fn device(gpu: usize) -> Result<Device, DeviceUnavailable> {
         device = device.or_else(|_| Device::cpu());
     }
     let _ = gpu;
-    device
+    device.map(Into::into)
 }
 
 // The rank-count guard of ADR-0068.
@@ -166,10 +167,10 @@ pub fn check_world_size(comm: &tetraloma::Mpi) -> Result<(), String> {
 /// # Example
 ///
 /// ```
-/// let client = tetraloma_examples::device(0)?.client();
+/// let client = tetraloma_examples::device(0)?.client()?;
 /// let scalar = if tetraloma_examples::has_f64(&client) { "f64" } else { "f32" };
 /// println!("running in {scalar}");
-/// # Ok::<(), cubecl::device::DeviceUnavailable>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn has_f64(client: &Client) -> bool {
     client

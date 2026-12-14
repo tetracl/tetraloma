@@ -32,13 +32,13 @@ use std::any::Any;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use cubecl::prelude::Client;
 use tetraloma::{Cell3, D3, DeviceGrid, QuadRule, Real, VolumeMesh};
 use tetraloma_bench::families::Machine;
 use tetraloma_bench::families::degree::{box_cells, points_per_cell};
 use tetraloma_bench::families::mesh::{hexahedron_side, nearest_side, tetrahedron_side};
 use tetraloma_bench::protocol::{self, RUNS, Workload, measure};
 use tetraloma_bench::record::{LegacyClass, Measure, Scalar, ThroughputRecord, write_records};
+use tetraloma_device::Client;
 use tetraloma_device::testing::with_vector_size;
 use tetraloma_device::{KernelKind, VectorSizeOverride, check_precision};
 

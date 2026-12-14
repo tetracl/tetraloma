@@ -110,6 +110,10 @@ pub enum GridError {
     },
     /// The compute server reported an error.
     Server(ServerError),
+    /// Buffers from different execution backends were used together.
+    BackendMismatch,
+    /// The named operation is unavailable on the selected backend.
+    UnsupportedBackend(&'static str),
     /// The node family is not offered on this cell type (GLL is offered on every cell except
     /// pyramids).
     UnsupportedNodeFamily {
@@ -292,6 +296,8 @@ impl fmt::Display for GridError {
             GridError::LengthMismatch { expected, found } => {
                 write!(f, "length mismatch: expected {expected}, found {found}")
             }
+            GridError::BackendMismatch => f.write_str("buffers belong to different backends"),
+            GridError::UnsupportedBackend(op) => write!(f, "backend does not support {op}"),
             GridError::Server(error) => write!(f, "compute server error: {error}"),
             GridError::UnsupportedNodeFamily { cell, family } => {
                 write!(f, "node family {family} is not supported on {cell} cells")
@@ -444,6 +450,8 @@ impl From<DeviceError> for GridError {
                 GridError::LengthMismatch { expected, found }
             }
             DeviceError::Server(error) => GridError::Server(error),
+            DeviceError::BackendMismatch => GridError::BackendMismatch,
+            DeviceError::UnsupportedBackend(op) => GridError::UnsupportedBackend(op),
             // Required by `#[non_exhaustive]` across crates; adding a variant breaks
             // `tetraloma_device::device_error::tests::device_error_variant_list_is_exhaustive` in
             // `tetraloma-device`'s test build (it does not break this library build).
@@ -467,6 +475,8 @@ impl From<ParallelError> for GridError {
                 GridError::LengthMismatch { expected, found }
             }
             ParallelError::Server(error) => GridError::Server(error),
+            ParallelError::BackendMismatch => GridError::BackendMismatch,
+            ParallelError::UnsupportedBackend(op) => GridError::UnsupportedBackend(op),
             ParallelError::IndexOutOfRange { index, len } => {
                 GridError::IndexOutOfRange { index, len }
             }
@@ -484,7 +494,75 @@ impl From<ParallelError> for GridError {
 mod tests {
     use super::GridError;
 
+    // Keep the conversions into GridError in step with the foundation errors.
+    fn variant_index(error: &GridError) -> usize {
+        match error {
+            GridError::TooLarge => 0,
+            GridError::AllocationTooLarge { .. } => 1,
+            GridError::UnsupportedPrecision { .. } => 2,
+            GridError::LengthMismatch { .. } => 3,
+            GridError::Server(_) => 4,
+            GridError::UnsupportedNodeFamily { .. } => 5,
+            GridError::UnsupportedDegree { .. } => 6,
+            GridError::WrongCellDim { .. } => 7,
+            GridError::DimensionMismatch { .. } => 8,
+            GridError::EntitiesNotCreated(_) => 9,
+            GridError::ConnectivityNotCreated(_) => 10,
+            GridError::UnsupportedConnectivity(_) => 11,
+            GridError::DuplicateOriginId(_) => 12,
+            GridError::IndexOutOfRange { .. } => 13,
+            GridError::NodeRoleMismatch(_) => 14,
+            GridError::DuplicateCellBlock(_) => 15,
+            GridError::CellNotInRule(_) => 16,
+            GridError::NotYetImplemented(_) => 17,
+            GridError::UnmatchedTagElement { .. } => 18,
+            GridError::Io(_) => 19,
+            GridError::Parse { .. } => 20,
+            GridError::UnsupportedElementType { .. } => 21,
+            GridError::UnknownTag { .. } => 22,
+            GridError::MessageTooLarge { .. } => 23,
+            GridError::RemoteFailure { .. } => 24,
+            GridError::PartitionerFailed { .. } => 25,
+            GridError::NeedsMpiCommunicator(_) => 26,
+            GridError::NonManifold => 27,
+            GridError::InteriorFacet => 28,
+            GridError::NeedsReferencePoint => 29,
+            GridError::NonOrientable => 30,
+            GridError::UnsupportedQuadratureType { .. } => 31,
+            GridError::UnsupportedDerivativeOrder(_) => 32,
+            GridError::CellMismatch { .. } => 33,
+            GridError::UnsupportedElement { .. } => 34,
+            GridError::SpaceMismatch(_) => 35,
+            GridError::BackendMismatch => 36,
+            GridError::UnsupportedBackend(_) => 37,
+        }
+    }
+
+    #[test]
+    fn grid_error_variant_list_is_exhaustive() {
+        assert_eq!(variant_index(&GridError::BackendMismatch), 36);
+        assert_eq!(variant_index(&GridError::UnsupportedBackend("test")), 37);
+        assert_eq!(variant_index(&GridError::TooLarge), 0);
+    }
+
     /// The `Display` lines of the M14 variants (ADR-0074, ADR-0085).
+    #[test]
+    fn backend_errors_display_without_a_source() {
+        for (error, message) in [
+            (
+                GridError::BackendMismatch,
+                "buffers belong to different backends",
+            ),
+            (
+                GridError::UnsupportedBackend("copy"),
+                "backend does not support copy",
+            ),
+        ] {
+            assert_eq!(error.to_string(), message);
+            assert!(std::error::Error::source(&error).is_none());
+        }
+    }
+
     #[test]
     fn m14_variants_display() {
         let cases = [
@@ -744,5 +822,27 @@ mod tests {
             let g = GridError::from(e.clone());
             assert_eq!(g.to_string(), e.to_string());
         }
+    }
+
+    #[test]
+    fn preserves_backend_errors() {
+        use tetraloma_device::DeviceError;
+        use tetraloma_parallel::ParallelError;
+        assert!(matches!(
+            GridError::from(DeviceError::BackendMismatch),
+            GridError::BackendMismatch
+        ));
+        assert!(matches!(
+            GridError::from(DeviceError::UnsupportedBackend("copy")),
+            GridError::UnsupportedBackend("copy")
+        ));
+        assert!(matches!(
+            GridError::from(ParallelError::BackendMismatch),
+            GridError::BackendMismatch
+        ));
+        assert!(matches!(
+            GridError::from(ParallelError::UnsupportedBackend("copy")),
+            GridError::UnsupportedBackend("copy")
+        ));
     }
 }

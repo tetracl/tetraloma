@@ -4,8 +4,8 @@
 use crate::common;
 
 use common::*;
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 
 fn check<F: Real>(client: &Client) {
     for p in [1, 2, 3] {

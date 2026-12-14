@@ -1,6 +1,7 @@
 //! `GeomLayout` (Listing B5).
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, Real, VectorPolicy, debug_assert_bindings,
 };
@@ -503,6 +504,10 @@ where
     S: FieldShape,
 {
     let client = g.client();
+    client.check_buffer(pts.weights_device())?;
+    if let Some(extra) = extra {
+        client.check_buffer(extra)?;
+    }
     let gb = g.geometry_block(b);
     let tile = VectorPolicy::for_client(client).quad_tile(size_of::<F>());
     let layout = GeomLayout::new::<TD, GD>(&gb.element, pts.len(), tile);
@@ -603,15 +608,15 @@ where
             //   chunk's padded cells, at vector offsets below padded_cells · num_points · LEN / n.
             Strategy::Direct => unsafe {
                 factor_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    r.x.vector_arg(n),
-                    tab.arg(),
-                    extra.arg(),
-                    flags.arg(),
-                    r.out.vector_arg(n),
+                    r.x.as_cubecl()?.vector_arg(n),
+                    tab.as_cubecl()?.arg(),
+                    extra.as_cubecl()?.arg(),
+                    flags.as_cubecl()?.arg(),
+                    r.out.as_cubecl()?.vector_arg(n),
                     x_offset,
                     x_stride,
                     out_first_tile,
@@ -627,15 +632,15 @@ where
             // with K = nodes_per_cell and num_points passed at run time.
             Strategy::Loops => unsafe {
                 factor_loops_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    r.x.vector_arg(n),
-                    tab.arg(),
-                    extra.arg(),
-                    flags.arg(),
-                    r.out.vector_arg(n),
+                    r.x.as_cubecl()?.vector_arg(n),
+                    tab.as_cubecl()?.arg(),
+                    extra.as_cubecl()?.arg(),
+                    flags.as_cubecl()?.arg(),
+                    r.out.as_cubecl()?.vector_arg(n),
                     x_offset,
                     x_stride,
                     out_first_tile,
@@ -657,15 +662,15 @@ where
             // once (`PointSet::with_tensor` checks it), so the writes are those of `direct`.
             Strategy::SumFactorised => unsafe {
                 factor_sumfact_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    r.x.vector_arg(n),
-                    tab.arg(),
-                    extra.arg(),
-                    flags.arg(),
-                    r.out.vector_arg(n),
+                    r.x.as_cubecl()?.vector_arg(n),
+                    tab.as_cubecl()?.arg(),
+                    extra.as_cubecl()?.arg(),
+                    flags.as_cubecl()?.arg(),
+                    r.out.as_cubecl()?.vector_arg(n),
                     x_offset,
                     x_stride,
                     out_first_tile,
@@ -685,15 +690,15 @@ where
             // The plan has one unit per group, so its vectors are those of `elementwise`.
             Strategy::Shared if sumfact => unsafe {
                 factor_sumfact_shared_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    r.x.vector_arg(n),
-                    tab.arg(),
-                    extra.arg(),
-                    flags.arg(),
-                    r.out.vector_arg(n),
+                    r.x.as_cubecl()?.vector_arg(n),
+                    tab.as_cubecl()?.arg(),
+                    extra.as_cubecl()?.arg(),
+                    flags.as_cubecl()?.arg(),
+                    r.out.as_cubecl()?.vector_arg(n),
                     x_offset,
                     x_stride,
                     out_first_tile,
@@ -712,15 +717,15 @@ where
             // SAFETY: as for `loops`, with `tab` staged as for the `shared` kernel above.
             Strategy::Shared => unsafe {
                 factor_loops_shared_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    r.x.vector_arg(n),
-                    tab.arg(),
-                    extra.arg(),
-                    flags.arg(),
-                    r.out.vector_arg(n),
+                    r.x.as_cubecl()?.vector_arg(n),
+                    tab.as_cubecl()?.arg(),
+                    extra.as_cubecl()?.arg(),
+                    flags.as_cubecl()?.arg(),
+                    r.out.as_cubecl()?.vector_arg(n),
                     x_offset,
                     x_stride,
                     out_first_tile,
@@ -746,15 +751,15 @@ where
             // u + t of the same group.
             Strategy::Cooperative => unsafe {
                 factor_cooperative_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    r.x.vector_arg(n),
-                    tab.arg(),
-                    extra.arg(),
-                    flags.arg(),
-                    r.out.vector_arg(n),
+                    r.x.as_cubecl()?.vector_arg(n),
+                    tab.as_cubecl()?.arg(),
+                    extra.as_cubecl()?.arg(),
+                    flags.as_cubecl()?.arg(),
+                    r.out.as_cubecl()?.vector_arg(n),
                     x_offset,
                     x_stride,
                     out_first_tile,

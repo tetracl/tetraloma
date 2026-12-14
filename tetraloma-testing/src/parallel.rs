@@ -24,13 +24,13 @@ use std::hash::Hash;
 use std::mem::Discriminant;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-use cubecl::prelude::Client;
 use tetraloma::{
     Cell2, Cell3, CellOrdering, Codim1, Comm, CommDyn, CommExt, CommScalar, ConnKey, Connectivity,
     D1, D2, D3, DeviceBuffer, DeviceGrid, Dim, DistGraph, EmbeddedIn, EntityMap, GhostMode,
     GridError, IndexMap, Mesh, MeshTags, OrientationRule, PartitionError, Partitioner, QuadRule,
     Real, Result, ReverseOp, Serial, TopoDim,
 };
+use tetraloma_device::Client;
 use tetraloma_dims::CellType;
 
 use crate::{HostChunk, HostMesh, TOL_F32, TOL_F64, supports};
@@ -67,14 +67,13 @@ impl<K: Eq + Hash, V> Default for SerialCache<K, V> {
     }
 }
 
-/// Identifies the device server behind a [`Client`], retaining the shared `DeviceProperties`
-/// `Arc` so the allocation address cannot be freed and reused while cached.
+/// Identifies the device server behind a [`Client`], retaining a client so the allocation address cannot be freed and reused while cached.
 #[derive(Clone, Debug)]
-pub struct ClientKey(Arc<cubecl::ir::DeviceProperties>);
+pub struct ClientKey(Client);
 
 impl PartialEq for ClientKey {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        self.0.same_backend_domain(&other.0)
     }
 }
 
@@ -82,13 +81,13 @@ impl Eq for ClientKey {}
 
 impl Hash for ClientKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        (Arc::as_ptr(&self.0) as usize).hash(state);
+        self.0.domain_key().hash(state);
     }
 }
 
 /// Returns the [`ClientKey`] identifying `client`'s device server.
 pub fn client_key(client: &Client) -> ClientKey {
-    ClientKey(client.properties_shared())
+    ClientKey(client.clone())
 }
 
 /// Cheap host-mesh fingerprint `(num_cells, num_nodes, gdim)` included in cache keys where a

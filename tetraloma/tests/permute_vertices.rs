@@ -4,8 +4,8 @@
 
 use crate::common::{client, tol};
 
-use cubecl::prelude::Client;
 use tetraloma::{PointSet, physical_points_block, prelude::*};
+use tetraloma_device::Client;
 use tetraloma_refcell::{lagrange_points, permute_vertices, vertices};
 use tetraloma_testing::facet_rule::{cell_symmetries, interior_points};
 

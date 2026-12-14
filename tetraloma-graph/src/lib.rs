@@ -22,7 +22,7 @@
 //! use tetraloma_graph::{DeviceGraph, GraphError};
 //! use tetraloma_partition::Graph;
 //!
-//! // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+//! // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 //! # let client = tetraloma_testing_base::test_client();
 //! // Triangle 0 - 1 - 2 - 0 with unit vertex and edge weights.
 //! let g = Graph {

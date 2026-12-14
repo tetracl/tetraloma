@@ -12,6 +12,7 @@
 //!    copy of the L-vector. Each node is written once: no atomics, bitwise deterministic.
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, SortKeys, debug_assert_bindings, radix_sort,
     unique_by_key,
@@ -26,8 +27,9 @@ use crate::{DeviceGrid, PointSet, QuadField, VecShape};
 
 /// The occurrences of one GLL block: its local cells' dofmap rows, flat indices
 /// `start..start + len`, `len = cells · k`.
-struct Occurrences {
+struct Occurrences<'a> {
     block: usize,
+    dofmap: &'a DeviceBuffer<u32>,
     start: usize,
     len: usize,
     k: usize,
@@ -137,7 +139,7 @@ fn fit(x: usize) -> Result<u32> {
 /// use tetraloma_geometry::equispaced_nodes;
 /// use tetraloma_refcell::lagrange_points;
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // One GLL interval of degree 4 on [0, 2]: its nodes are the GLL points, vertices first.
 /// let gll = lagrange_points(CellType::Interval, 4, NodeFamily::Gll).unwrap();
@@ -158,8 +160,8 @@ fn fit(x: usize) -> Result<u32> {
 pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
     let client = grid.client();
     let nodes = grid.nodes();
+    client.check_buffer(nodes)?;
     let gdim = G::GD::N;
-    let out = nodes.deep_clone()?;
 
     // The GLL blocks' occurrences, in flat (block, cell, local node) order.
     let mut blocks = Vec::new();
@@ -169,6 +171,7 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
         if gb.element.family != NodeFamily::Gll {
             continue;
         }
+        client.check_buffer(&gb.dofmap.data)?;
         let k = gb.nodes_per_cell();
         let len = cell_block
             .index_map
@@ -186,12 +189,14 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
         }
         blocks.push(Occurrences {
             block: b,
+            dofmap: &gb.dofmap.data,
             start: total,
             len,
             k,
         });
         total = total.checked_add(len).ok_or(GridError::TooLarge)?;
     }
+    let out = nodes.deep_clone()?;
     if total == 0 {
         return Ok(out);
     }
@@ -204,7 +209,6 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
     let payload = DeviceBuffer::<u32>::uninit(client, total)?;
     for occ in &blocks {
         let len = occ.len;
-        let dofmap = &grid.geometry_block(occ.block).dofmap.data;
         let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
         debug_assert_bindings(client, 3);
         // SAFETY: the kernel touches i < len only: it reads dofmap[i] with len ≤ dofmap.len()
@@ -212,12 +216,12 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
         // plane of pad_len(total) ≥ total words, payload total elements.
         unsafe {
             occurrences_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count,
                 plan.cube_dim,
-                dofmap.arg(),
-                keys.words_mut().arg(),
-                payload.arg(),
+                occ.dofmap.as_cubecl()?.arg(),
+                keys.words_mut().as_cubecl()?.arg(),
+                payload.as_cubecl()?.arg(),
                 fit(len)?,
                 fit(occ.start)?,
                 plan.items_per_unit,
@@ -284,13 +288,13 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
             // only for node < num_nodes = nodes.len() / G, within `out`.
             unsafe {
                 select_kernel::launch_unchecked::<G::F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
-                    unique.first.arg(),
-                    unique.keys.words().arg(),
-                    chunk.data.arg(),
-                    out.arg(),
+                    unique.first.as_cubecl()?.arg(),
+                    unique.keys.words().as_cubecl()?.arg(),
+                    chunk.data.as_cubecl()?.arg(),
+                    out.as_cubecl()?.arg(),
                     fit(count)?,
                     fit(start)?,
                     fit(end)?,

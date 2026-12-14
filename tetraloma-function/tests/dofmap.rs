@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use cubecl::prelude::Client;
 use tetraloma::{
     Cell2, Cell3, CellType, Comm, ConnKey, Connectivity, CoordinateElement, D1, D2, D3, DeviceGrid,
     Dim, EmbeddedIn, GhostMode, IndexMap, Mesh, MeshBuilder, NodeFamily, Real, Serial, TopoDim,
 };
+use tetraloma_device::Client;
 use tetraloma_element::{BaseTransformation, Element, Family, Generator, Variant};
 use tetraloma_function::{Continuity, ElementFamily, FunctionSpace};
 use tetraloma_refcell::{num_sub_entities, sub_entity_types};

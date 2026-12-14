@@ -21,6 +21,8 @@
 //! every `GhostMode`.
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, DeviceCsr, DeviceStrided, KernelKind, LaunchPlan, ReduceOp,
     debug_assert_bindings, fill, reduce,
@@ -344,13 +346,13 @@ impl<'a> SideExchange<'a> {
                 // it writes out[2 w j + k] < 2 w n = words, exchanged's length.
                 unsafe {
                     contribute_kernel::launch_unchecked(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         launch.cube_count,
                         launch.cube_dim,
-                        counts.arg(),
-                        sides.arg(),
-                        values.arg(),
-                        exchanged.arg(),
+                        counts.as_cubecl()?.arg(),
+                        sides.as_cubecl()?.arg(),
+                        values.as_cubecl()?.arg(),
+                        exchanged.as_cubecl()?.arg(),
                         fit(n)?,
                         block.offset,
                         fit(block.index_map.num_owned())?,
@@ -370,11 +372,11 @@ impl<'a> SideExchange<'a> {
                 // remote's length.
                 unsafe {
                     remote_kernel::launch_unchecked(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         launch.cube_count,
                         launch.cube_dim,
-                        exchanged.arg(),
-                        remote.arg(),
+                        exchanged.as_cubecl()?.arg(),
+                        remote.as_cubecl()?.arg(),
                         fit(n)?,
                         block.offset,
                         fit(block.index_map.num_owned())?,
@@ -455,14 +457,14 @@ pub(crate) fn neighbours<TD: TopoDim>(
             // sides' length.
             unsafe {
                 sides_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    r.data.arg(),
-                    perm.unwrap_or(&r.data).arg(),
-                    up.offsets.arg(),
-                    up.indices.arg(),
-                    sides.arg(),
+                    r.data.as_cubecl()?.arg(),
+                    perm.unwrap_or(&r.data).as_cubecl()?.arg(),
+                    up.offsets.as_cubecl()?.arg(),
+                    up.indices.as_cubecl()?.arg(),
+                    sides.as_cubecl()?.arg(),
                     fit(len)?,
                     r.stride.max(1),
                     fit(cell_offset)?,
@@ -486,11 +488,11 @@ pub(crate) fn neighbours<TD: TopoDim>(
         // buffers' length.
         unsafe {
             direction_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                sides.arg(),
-                values.arg(),
+                sides.as_cubecl()?.arg(),
+                values.as_cubecl()?.arg(),
                 fit(2 * num_facets)?,
                 launch.items_per_unit,
             );
@@ -512,14 +514,14 @@ pub(crate) fn neighbours<TD: TopoDim>(
             // writes table[i].
             unsafe {
                 table_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    r.data.arg(),
-                    counts.arg(),
-                    sides.arg(),
-                    remote.arg(),
-                    data.arg(),
+                    r.data.as_cubecl()?.arg(),
+                    counts.as_cubecl()?.arg(),
+                    sides.as_cubecl()?.arg(),
+                    remote.as_cubecl()?.arg(),
+                    data.as_cubecl()?.arg(),
                     fit(len)?,
                     r.stride.max(1),
                     fit(cell_offset)?,

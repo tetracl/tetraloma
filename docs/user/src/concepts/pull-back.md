@@ -92,7 +92,7 @@ rounding.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 // An affine triangle (1, 0), (3, 1), (1, 2).
 let tri = CoordinateElement::<D2> {
@@ -153,7 +153,7 @@ $1.1$, and the last step stays near $4/3 - 1.1 \approx 0.23$.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 let tri = CoordinateElement::<D2> {
     cell: Cell2::Triangle,

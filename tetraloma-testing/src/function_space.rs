@@ -5,13 +5,13 @@
 //! `function_space_count_invariance`, `function_space_ghosts`, `function_space_writers` and
 //! `function_complex_halo`, registered in M14.T4b and M14.T6).
 
-use cubecl::prelude::Client;
 use num_complex::Complex;
 use tetraloma::{
     BaseTransformation, Cell2, Cell3, CellType, Comm, CommExt, ConnKey, Connectivity, D2, D3,
     DeviceBuffer, DeviceGrid, DeviceStrided, Dim, Element, EmbeddedIn, Family, Generator,
     GhostMode, IndexMap, Mesh, NodeFamily, Real, Serial, TopoDim, Variant,
 };
+use tetraloma_device::Client;
 use tetraloma_function::{Continuity, ElementFamily, FieldScalar, FunctionSpace, GridFunction};
 use tetraloma_refcell::{num_sub_entities, sub_entity_types};
 

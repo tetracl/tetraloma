@@ -4,6 +4,8 @@
 //! `FunctionAccumulate` → collective `reverse_add` + `zero_ghosts`).
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, VectorPolicy, debug_assert_bindings,
 };
@@ -1558,16 +1560,16 @@ pub(crate) fn integrate_block<F: Real>(
                 // clamps to `last_k = dim - 1`, and only `e_chunk` updates are guarded by `active`.
                 unsafe {
                     function_integrate_direct_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        val_ch.data.vector_arg(n),
-                        w_tab.arg(),
-                        mat_buf.vector_arg(n),
-                        detj_buf.vector_arg(n),
-                        flags_buf.arg(),
-                        e_ch.data.vector_arg(n),
+                        val_ch.data.as_cubecl()?.vector_arg(n),
+                        w_tab.as_cubecl()?.arg(),
+                        mat_buf.as_cubecl()?.vector_arg(n),
+                        detj_buf.as_cubecl()?.vector_arg(n),
+                        flags_buf.as_cubecl()?.arg(),
+                        e_ch.data.as_cubecl()?.vector_arg(n),
                         e_offset,
                         e_stride,
                         val_first_tile,
@@ -1592,16 +1594,16 @@ pub(crate) fn integrate_block<F: Real>(
                 // to `last_tab = want_tab - 1 < shared_cap`.
                 unsafe {
                     function_integrate_shared_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        val_ch.data.vector_arg(n),
-                        w_tab.arg(),
-                        mat_buf.vector_arg(n),
-                        detj_buf.vector_arg(n),
-                        flags_buf.arg(),
-                        e_ch.data.vector_arg(n),
+                        val_ch.data.as_cubecl()?.vector_arg(n),
+                        w_tab.as_cubecl()?.arg(),
+                        mat_buf.as_cubecl()?.vector_arg(n),
+                        detj_buf.as_cubecl()?.vector_arg(n),
+                        flags_buf.as_cubecl()?.arg(),
+                        e_ch.data.as_cubecl()?.vector_arg(n),
                         e_offset,
                         e_stride,
                         val_first_tile,
@@ -1631,16 +1633,16 @@ pub(crate) fn integrate_block<F: Real>(
                 // to `e_chunk`.
                 unsafe {
                     function_integrate_cooperative_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        val_ch.data.vector_arg(n),
-                        w_tab.arg(),
-                        mat_buf.vector_arg(n),
-                        detj_buf.vector_arg(n),
-                        flags_buf.arg(),
-                        e_ch.data.vector_arg(n),
+                        val_ch.data.as_cubecl()?.vector_arg(n),
+                        w_tab.as_cubecl()?.arg(),
+                        mat_buf.as_cubecl()?.vector_arg(n),
+                        detj_buf.as_cubecl()?.vector_arg(n),
+                        flags_buf.as_cubecl()?.arg(),
+                        e_ch.data.as_cubecl()?.vector_arg(n),
                         e_offset,
                         e_stride,
                         val_first_tile,
@@ -1663,16 +1665,16 @@ pub(crate) fn integrate_block<F: Real>(
                 // SAFETY: as above for `loops` with runtime `dim_u32` and global `w_tab`.
                 unsafe {
                     function_integrate_loops_kernel::launch_unchecked::<F>(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         plan.cube_count,
                         plan.cube_dim,
                         n,
-                        val_ch.data.vector_arg(n),
-                        w_tab.arg(),
-                        mat_buf.vector_arg(n),
-                        detj_buf.vector_arg(n),
-                        flags_buf.arg(),
-                        e_ch.data.vector_arg(n),
+                        val_ch.data.as_cubecl()?.vector_arg(n),
+                        w_tab.as_cubecl()?.arg(),
+                        mat_buf.as_cubecl()?.vector_arg(n),
+                        detj_buf.as_cubecl()?.vector_arg(n),
+                        flags_buf.as_cubecl()?.arg(),
+                        e_ch.data.as_cubecl()?.vector_arg(n),
                         e_offset,
                         e_stride,
                         val_first_tile,
@@ -1721,10 +1723,10 @@ pub(crate) fn integrate_block<F: Real>(
         // `(row, t)` destination for every active `idx < total_pad`.
         unsafe {
             pad_evector_tail_kernel::launch_unchecked::<F>(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count,
                 plan.cube_dim,
-                ch.data.arg(),
+                ch.data.as_cubecl()?.arg(),
                 padded_u32,
                 num_cells_u32,
                 tail_u32,
@@ -1788,6 +1790,7 @@ fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
     let mut sets = Vec::with_capacity(cell_blocks.len());
     for (b, cb) in cell_blocks.iter().enumerate() {
         let ps = point_sets(cb.cell)?;
+        crate::util::check_point_set_client(client, ps.client())?;
         if ps.weights().len() != ps.len() {
             return Err(GridError::LengthMismatch {
                 expected: ps.len(),
@@ -1809,6 +1812,9 @@ fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
             });
         }
         let per_cell = nq.checked_mul(comps).ok_or(GridError::TooLarge)?;
+        for chunk in values.block(b) {
+            client.check_buffer(&chunk.data)?;
+        }
         validate_values_chunks(values.block(b), num_local, per_cell, tile)?;
         sets.push(ps);
     }
@@ -1965,12 +1971,12 @@ pub(crate) fn integrate_basis<G: DeviceGrid>(
 mod tests {
     use std::f64::consts::PI;
 
-    use cubecl::prelude::Client;
     use num_complex::Complex;
     use tetraloma::{
         Cell1, Cell2, Cell3, D1, D2, D3, DeviceGrid, GhostMode, Mesh, MeshBuilder, NodeFamily,
         OrientationRule, PlanarMesh, PointSet, QuadRule, QuadratureType,
     };
+    use tetraloma_device::Client;
     use tetraloma_device::{
         DeviceBuffer, DeviceClass, FieldScalar, KernelKind, LaunchPlan, Real, VECTOR_PAD,
         VectorSizeOverride,
@@ -2088,6 +2094,7 @@ mod tests {
 
     fn vector_sizes(client: &Client, elem_bytes: usize) -> Vec<usize> {
         let mut sizes: Vec<usize> = client
+            .properties()
             .io_optimized_vector_sizes(elem_bytes)
             .filter(|&n| n.is_power_of_two() && n <= 16)
             .collect();
@@ -4271,11 +4278,7 @@ mod tests {
 
         // Drain queued kernels before a rank worker exits on an error path (C17).
         let drain = |client: &Client| {
-            let mut done = client.sync();
-            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            while done.as_mut().poll(&mut cx).is_pending() {
-                std::thread::yield_now();
-            }
+            let _ = client.sync();
         };
 
         // Case A: rank 1 passes malformed chunk metadata while rank 0 passes valid inputs.
@@ -4846,11 +4849,7 @@ mod tests {
             );
 
             // Drain queued device work before returning (C17).
-            let mut done = client.sync();
-            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            while !done.as_mut().poll(&mut cx).is_ready() {
-                std::thread::yield_now();
-            }
+            let _ = client.sync();
         }
 
         let client = test_client();

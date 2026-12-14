@@ -7,8 +7,8 @@
 use crate::common;
 
 use common::*;
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 
 const N: usize = 2;
 const AMPLITUDE: f64 = 0.05;

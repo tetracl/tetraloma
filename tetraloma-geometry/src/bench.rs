@@ -11,6 +11,8 @@
 //! the difference over 8 (ADR-0042, item 1).
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
 };
@@ -280,6 +282,7 @@ impl<F: Real> Interpolant<F> {
             });
         }
         let client = self.coefficients.client();
+        client.check_buffer(points)?;
         let out = DeviceBuffer::<F>::uninit(client, (1 + td) * stride)?;
         if stride == 0 {
             return Ok(out);
@@ -326,14 +329,14 @@ impl<F: Real> Interpolant<F> {
             // shared array has slots · units · round vectors, the bytes `per_group` checked.
             unsafe {
                 interpolant_cooperative_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    points.vector_arg(n),
-                    self.coefficients.arg(),
-                    self.rows.vector_arg(n),
-                    out.vector_arg(n),
+                    points.as_cubecl()?.vector_arg(n),
+                    self.coefficients.as_cubecl()?.arg(),
+                    self.rows.as_cubecl()?.vector_arg(n),
+                    out.as_cubecl()?.vector_arg(n),
                     rows,
                     rows,
                     plan.items_per_unit,
@@ -363,14 +366,14 @@ impl<F: Real> Interpolant<F> {
             // and nb + 1.
             unsafe {
                 interpolant_loops_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    points.vector_arg(n),
-                    self.coefficients.arg(),
-                    self.rows.vector_arg(n),
-                    out.vector_arg(n),
+                    points.as_cubecl()?.vector_arg(n),
+                    self.coefficients.as_cubecl()?.arg(),
+                    self.rows.as_cubecl()?.vector_arg(n),
+                    out.as_cubecl()?.vector_arg(n),
                     rows,
                     plan.num_vectors,
                     plan.items_per_unit,
@@ -393,13 +396,13 @@ impl<F: Real> Interpolant<F> {
         // `out` at d · stride / n + v < (1 + td) · stride / n, its length.
         unsafe {
             interpolant_kernel::launch_unchecked::<F>(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count,
                 plan.cube_dim,
                 n,
-                points.vector_arg(n),
-                self.coefficients.arg(),
-                out.vector_arg(n),
+                points.as_cubecl()?.vector_arg(n),
+                self.coefficients.as_cubecl()?.arg(),
+                out.as_cubecl()?.vector_arg(n),
                 rows,
                 plan.num_vectors,
                 plan.items_per_unit,

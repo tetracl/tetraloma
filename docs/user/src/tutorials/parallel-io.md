@@ -76,7 +76,7 @@ On one rank, use `Serial` as the communicator; the partitioner then has nothing 
 # use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh");
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let options = GmshOptions::default()
     .partitioner(Block)
     .ghosts(GhostMode::SharedFacet);
@@ -123,7 +123,7 @@ On rank 0, it reads the header back and checks that it lists one piece per rank 
 # use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh");
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 // path: tetraloma-examples/data/two_regions.msh
 let any: AnyMesh<f64> = gmsh::read(&client, Serial, path, GmshOptions::default())?;
 let mesh: VolumeMesh<f64> = any.try_into()?;

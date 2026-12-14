@@ -5,7 +5,7 @@
 //!
 //! This crate lives in the repository and is not published. It re-exports `tetraloma-testing-base`
 //! (and `tetraloma-comm-testing`) alongside the mesh generators and oracles for tests above the
-//! foundation. A program of your own opens its device through `cubecl::Device` and builds its
+//! foundation. A program of your own opens its device through `tetraloma::Device` and builds its
 //! meshes with the mesh builder or a file reader, as the [user book] shows from [A first program]
 //! on. The API examples name the test mesh each hidden line makes, so you can follow them without
 //! this crate.
@@ -40,6 +40,6 @@ pub use meshes::{
 pub use tetraloma_testing_base::cpu_client;
 pub use tetraloma_testing_base::{
     EXPECT_RANKS_VAR, TEST_DEVICE_VAR, TOL_F32, TOL_F64, ThreadComm, bitwise_device,
-    check_world_size, check_world_size_against, comm_checks, each_scalar, primitive_checks,
-    scatter_checks, supports, taint_buffer, test_client, test_client_at,
+    check_world_size, check_world_size_against, comm_checks, cubecl_test_device, each_scalar,
+    primitive_checks, scatter_checks, supports, taint_buffer, test_client, test_client_at,
 };

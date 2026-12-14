@@ -69,7 +69,7 @@ normal points away from $p$, so `AwayFrom(p)` leaves the flag clear and `Towards
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 let tri = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
@@ -141,7 +141,7 @@ computes the same word on the host.
 use tetraloma::prelude::*;
 use tetraloma_refcell::orientation_bits;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 assert_eq!(orientation_bits(CellType::Triangle, &[9, 30, 4]), 0b110);
 

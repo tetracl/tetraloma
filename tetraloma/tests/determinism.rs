@@ -5,8 +5,8 @@
 use crate::common;
 
 use common::*;
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_testing::HostMesh;
 
 /// Every topology array of `h` after creating all entities and connectivities.

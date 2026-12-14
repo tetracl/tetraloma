@@ -1,11 +1,11 @@
 //! M14 single-rank acceptance tests A6, A7, A8, A12 and A14 for `FunctionSpace` and
 //! `Mesh::create_entities_for`.
 
-use cubecl::prelude::Client;
 use tetraloma::{
     Cell2, Cell3, CellType, Comm, CommDyn, CoordinateElement, D1, D2, D3, DeviceGrid, Dim,
     EmbeddedIn, GhostMode, GridError, Mesh, MeshBuilder, NodeFamily, Real, TopoDim,
 };
+use tetraloma_device::Client;
 use tetraloma_element::{Family, MapType, Variant};
 use tetraloma_function::{Continuity, ElementFamily, FunctionSpace};
 use tetraloma_testing::{
@@ -254,10 +254,7 @@ fn check_geom_on_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
             (dm.dofs.stride, dm.dofs.data.len()),
             (gb.dofmap.stride, gb.dofmap.data.len())
         );
-        assert_eq!(
-            dm.dofs.data.handle().clone().binding().claim_key(),
-            gb.dofmap.data.handle().clone().binding().claim_key(),
-        );
+        assert_eq!(dm.dofs.data.allocation_id(), gb.dofmap.data.allocation_id(),);
         assert_eq!(
             dm.dofs.data.to_host().unwrap(),
             gb.dofmap.data.to_host().unwrap()
@@ -852,7 +849,7 @@ fn check_tagged_multirank<F: Real + tetraloma_function::FieldScalar<Real = F>>()
                     (
                         eb.index_map.owned_range(),
                         eb.index_map.size_global(),
-                        eb.vertices.data.handle().clone().binding().claim_key(),
+                        eb.vertices.data.allocation_id(),
                     )
                 })
                 .collect();
@@ -881,7 +878,7 @@ fn check_tagged_multirank<F: Real + tetraloma_function::FieldScalar<Real = F>>()
                     (
                         eb.index_map.owned_range(),
                         eb.index_map.size_global(),
-                        eb.vertices.data.handle().clone().binding().claim_key(),
+                        eb.vertices.data.allocation_id(),
                     )
                 })
                 .collect();

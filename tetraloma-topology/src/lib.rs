@@ -23,7 +23,7 @@
 //! ```
 //! use tetraloma::prelude::*;
 //!
-//! // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+//! // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 //! # let client = tetraloma_testing::test_client();
 //! // mesh: a `PlanarMesh<f32>`, the unit square in two triangles; the tutorial "Building a
 //! // mesh" shows how to make a mesh.

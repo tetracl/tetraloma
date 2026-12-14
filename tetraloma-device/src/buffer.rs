@@ -7,7 +7,7 @@ use cubecl::server::Handle;
 
 use crate::device_error::{DeviceError, Result};
 use crate::primitives::launch_fill;
-use crate::testing;
+use crate::{AllocationId, Client, testing};
 
 /// The padding of every device buffer: its allocation holds a multiple of `VECTOR_PAD` = 16
 /// elements, at least one block, so vectorised kernels need no scalar tail.
@@ -21,7 +21,7 @@ use crate::testing;
 /// ```
 /// use tetraloma_device::{DeviceBuffer, VECTOR_PAD};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let b = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
 /// assert_eq!(b.padded_len(), VECTOR_PAD);
@@ -47,13 +47,14 @@ pub const VECTOR_PAD: usize = 16;
 /// ```
 /// use tetraloma_device::DeviceBuffer;
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let b = DeviceBuffer::from_host(&client, &[1.5f32, 2.5]).unwrap();
 /// assert_eq!(b.len(), 2);
 /// assert_eq!(b.to_host().unwrap(), vec![1.5, 2.5]);
 /// ```
 pub struct DeviceBuffer<T: CubeElement> {
+    id: AllocationId,
     handle: Handle,
     len: usize,
     padded: usize,
@@ -78,7 +79,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::DeviceBuffer;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let b = DeviceBuffer::from_host(&client, &[7i32; 20]).unwrap();
     /// assert_eq!((b.len(), b.padded_len()), (20, 32));
@@ -88,7 +89,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
         let bytes = check_allocation::<T>(client, padded)?;
         let mut host = T::as_bytes(data).to_vec();
         host.resize(bytes, 0);
-        let handle = client.create_from_slice(&host);
+        let handle = client.cubecl()?.create_from_slice(&host);
         Ok(Self::new(handle, data.len(), padded, client))
     }
 
@@ -106,7 +107,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::{DeviceBuffer, VECTOR_PAD};
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let b = DeviceBuffer::<f32>::uninit(&client, 0).unwrap();
     /// assert_eq!((b.len(), b.padded_len()), (0, VECTOR_PAD));
@@ -114,7 +115,12 @@ impl<T: CubeElement> DeviceBuffer<T> {
     pub fn uninit(client: &Client, len: usize) -> Result<Self> {
         let padded = pad_len(len)?;
         let bytes = check_allocation::<T>(client, padded)?;
-        Ok(Self::new(client.empty(bytes), len, padded, client))
+        Ok(Self::new(
+            client.cubecl()?.empty(bytes),
+            len,
+            padded,
+            client,
+        ))
     }
 
     /// A buffer of `len` zeros, padding included, written on the device by a kernel: nothing is
@@ -130,7 +136,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::DeviceBuffer;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let z = DeviceBuffer::<f32>::zeros(&client, 3).unwrap();
     /// assert_eq!(z.to_host().unwrap(), vec![0.0; 3]);
@@ -152,14 +158,19 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::DeviceBuffer;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let a = DeviceBuffer::from_host(&client, &[1u32, 2]).unwrap();
     /// let b = a.share();
     /// assert_eq!(b.to_host().unwrap(), a.to_host().unwrap());
     /// ```
     pub fn share(&self) -> Self {
-        Self::new(self.handle.clone(), self.len, self.padded, &self.client)
+        Self {
+            id: self.id,
+            handle: self.handle.clone(),
+            client: self.client.clone(),
+            ..*self
+        }
     }
 
     /// An independent copy on the same device, made by a copy kernel without a round trip through
@@ -176,7 +187,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::DeviceBuffer;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let a = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
     /// let b = a.deep_clone().unwrap();
@@ -197,7 +208,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::DeviceBuffer;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// assert_eq!(DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap().len(), 3);
     /// assert_eq!(DeviceBuffer::<u32>::uninit(&client, 0).unwrap().len(), 0);
@@ -215,7 +226,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::{DeviceBuffer, VECTOR_PAD};
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// assert_eq!(DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap().padded_len(), VECTOR_PAD);
     /// assert_eq!(DeviceBuffer::<u32>::uninit(&client, 0).unwrap().padded_len(), VECTOR_PAD);
@@ -233,7 +244,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::{DeviceBuffer, VECTOR_PAD};
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let b = DeviceBuffer::<f64>::uninit(&client, 17).unwrap();
     /// assert_eq!(b.footprint_bytes(), 2 * VECTOR_PAD * 8);
@@ -253,7 +264,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::DeviceBuffer;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let a = DeviceBuffer::from_host(&client, &[1.0f32, 2.0]).unwrap();
     /// let shared = a.share();
@@ -263,27 +274,51 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     #[doc(hidden)]
     pub fn shares_allocation(&self, other: &Self) -> bool {
-        self.handle.service == other.handle.service
-            && self.handle.memory.descriptor().id == other.handle.memory.descriptor().id
+        self.id == other.id
     }
 
-    /// The CubeCL handle of the allocation, for CubeCL calls of your own; it keeps the allocation
-    /// alive ([Writing
-    /// kernels](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch)).
+    /// The [allocation identity](https://tetracl.github.io/tetraloma/devices.html#hostdevice-transfers)
+    /// shared by all views of this buffer.
     ///
     /// # Example
     ///
     /// ```
-    /// use tetraloma_device::DeviceBuffer;
-    ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
     /// # let client = tetraloma_testing_base::test_client();
-    /// let x = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
-    /// let bytes = client.read_one(x.handle().clone()).unwrap();
-    /// assert_eq!(bytes.len(), x.padded_len() * size_of::<u32>());
+    /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[0u32]).unwrap();
+    /// assert_ne!(b.allocation_id(), b.deep_clone().unwrap().allocation_id());
     /// ```
-    pub fn handle(&self) -> &Handle {
-        &self.handle
+    pub fn allocation_id(&self) -> AllocationId {
+        self.id
+    }
+
+    /// Borrows this allocation for a [CubeCL launch](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch).
+    /// Returns [`DeviceError::UnsupportedBackend`] for storage outside CubeCL.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # let client = tetraloma_testing_base::test_client();
+    /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[0u32]).unwrap();
+    /// assert_eq!(b.as_cubecl().unwrap().len(), 1);
+    /// ```
+    pub fn as_cubecl(&self) -> Result<CubeclBufferView<'_, T>> {
+        self.client.cubecl()?;
+        Ok(CubeclBufferView(self))
+    }
+
+    /// Test inspection of padding. Not stable API.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub fn read_padded_host(&self) -> Result<Vec<T>> {
+        let bytes = self.client.cubecl()?.read_one(self.handle.clone())?;
+        decode(&bytes, self.padded)
+    }
+
+    /// Test inspection of native alignment. Not stable API.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub fn native_data_ptr_align(&self) -> Option<usize> {
+        None
     }
 
     /// The client of the device the buffer lives on ([Host–device
@@ -294,7 +329,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::DeviceBuffer;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let x = DeviceBuffer::from_host(&client, &[1.0f32, 2.0]).unwrap();
     /// let y = DeviceBuffer::from_host(x.client(), &[3.0f32, 4.0]).unwrap();
@@ -318,13 +353,13 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::DeviceBuffer;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let b = DeviceBuffer::from_host(&client, &[3u32, 1, 4]).unwrap();
     /// assert_eq!(b.to_host().unwrap(), vec![3, 1, 4]);
     /// ```
     pub fn to_host(&self) -> Result<Vec<T>> {
-        let bytes = self.client.read_one(self.handle.clone())?;
+        let bytes = self.client.cubecl()?.read_one(self.handle.clone())?;
         decode(&bytes, self.len)
     }
 
@@ -350,7 +385,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::{DeviceBuffer, DeviceError};
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let mut b = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
     /// b.write_host(&[7, 8, 9]).unwrap();
@@ -374,9 +409,11 @@ impl<T: CubeElement> DeviceBuffer<T> {
         host.resize(padded, 0);
         let mut host = cubecl::bytes::Bytes::from_bytes_vec(host);
         if stages_in_pinned_memory(&self.client) {
-            self.client.staging(core::iter::once(&mut host), false);
+            self.client
+                .cubecl()?
+                .staging(core::iter::once(&mut host), false);
         }
-        self.client.write(&self.handle, host);
+        self.client.cubecl()?.write(&self.handle, host);
         Ok(())
     }
 
@@ -393,15 +430,91 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::DeviceBuffer;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let b = DeviceBuffer::from_host(&client, &[2.0f32, 4.0]).unwrap();
     /// let host = cubecl::future::block_on(b.to_host_async()).unwrap();
     /// assert_eq!(host, vec![2.0, 4.0]);
     /// ```
     pub async fn to_host_async(&self) -> Result<Vec<T>> {
-        let mut out = self.client.read_async(vec![self.handle.clone()]).await?;
+        let mut out = self
+            .client
+            .cubecl()?
+            .read_async(vec![self.handle.clone()])
+            .await?;
         decode(&out.remove(0), self.len)
+    }
+
+    fn new(handle: Handle, len: usize, padded: usize, client: &Client) -> Self {
+        Self {
+            id: AllocationId::new(),
+            handle,
+            len,
+            padded,
+            client: client.clone(),
+            _t: PhantomData,
+        }
+    }
+}
+
+/// A checked view for [CubeCL kernels](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch).
+/// The view borrows the buffer without copying its data.
+///
+/// # Example
+///
+/// ```
+/// # let client = tetraloma_testing_base::test_client();
+/// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[1u32]).unwrap();
+/// let view = b.as_cubecl().unwrap();
+/// assert_eq!(view.padded_len(), 16);
+/// ```
+pub struct CubeclBufferView<'a, T: CubeElement>(&'a DeviceBuffer<T>);
+
+#[allow(clippy::len_without_is_empty)]
+impl<T: CubeElement> CubeclBufferView<'_, T> {
+    /// The [logical length](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch) in elements.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # let client = tetraloma_testing_base::test_client();
+    /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[1u32]).unwrap();
+    /// assert_eq!(b.as_cubecl().unwrap().len(), 1);
+    /// ```
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The [allocation length](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch) including padding.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # let client = tetraloma_testing_base::test_client();
+    /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[1u32]).unwrap();
+    /// assert_eq!(b.as_cubecl().unwrap().padded_len(), 16);
+    /// ```
+    pub fn padded_len(&self) -> usize {
+        self.0.padded_len()
+    }
+
+    /// The CubeCL handle of the allocation, for CubeCL calls of your own; it keeps the allocation
+    /// alive ([Writing
+    /// kernels](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch)).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma_device::DeviceBuffer;
+    ///
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// # let client = tetraloma_testing_base::test_client();
+    /// let x = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
+    /// let bytes = client.as_cubecl().unwrap().read_one(x.as_cubecl().unwrap().handle().clone()).unwrap();
+    /// assert_eq!(bytes.len(), x.padded_len() * size_of::<u32>());
+    /// ```
+    pub fn handle(&self) -> &Handle {
+        &self.0.handle
     }
 
     /// The buffer as a kernel argument of scalars, for a kernel of your own that takes it as `&[T]`
@@ -419,16 +532,16 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::DeviceBuffer;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let b = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
     /// // SAFETY: the argument is not passed to a kernel.
-    /// let _arg = unsafe { b.arg() };
+    /// let _arg = unsafe { b.as_cubecl().unwrap().arg() };
     /// ```
     pub unsafe fn arg(&self) -> BufferArg {
         // SAFETY: the handle holds `padded >= len` elements of `T`; the caller keeps the kernel
         // within them.
-        unsafe { BufferArg::from_raw_parts(self.handle.clone(), self.len) }
+        unsafe { BufferArg::from_raw_parts(self.handle().clone(), self.len()) }
     }
 
     /// The buffer as a kernel argument of vectors of `n` lanes, for a kernel of your own that
@@ -445,27 +558,32 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// ```
     /// use tetraloma_device::DeviceBuffer;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let b = DeviceBuffer::from_host(&client, &[0.5f32; 40]).unwrap();
     /// // SAFETY: the argument is not passed to a kernel.
-    /// let _arg = unsafe { b.vector_arg(4) };
+    /// let _arg = unsafe { b.as_cubecl().unwrap().vector_arg(4) };
     /// ```
     pub unsafe fn vector_arg(&self, n: usize) -> BufferArg {
         debug_assert!(n.is_power_of_two() && VECTOR_PAD.is_multiple_of(n));
         // SAFETY: the handle holds `padded` elements of `T`, a whole number of vectors of `n`
         // lanes since `n` divides VECTOR_PAD; the caller keeps the kernel within them.
-        unsafe { BufferArg::from_raw_parts(self.handle.clone(), self.padded / n) }
+        unsafe { BufferArg::from_raw_parts(self.handle().clone(), self.padded_len() / n) }
     }
 
-    fn new(handle: Handle, len: usize, padded: usize, client: &Client) -> Self {
-        Self {
-            handle,
-            len,
-            padded,
-            client: client.clone(),
-            _t: PhantomData,
-        }
+    // Safety: the kernel must stay within the padded allocation in vectors of n words.
+    pub(crate) unsafe fn word_arg(&self, n: usize) -> BufferArg {
+        let words = self.0.footprint_bytes() / size_of::<u32>();
+        debug_assert!(words.is_multiple_of(n));
+        // SAFETY: the allocation holds words/n vectors, and the caller bounds access.
+        unsafe { BufferArg::from_raw_parts(self.handle().clone(), words / n) }
+    }
+
+    pub(crate) fn subrange(&self, start: u64, trim_end: u64) -> Handle {
+        self.handle()
+            .clone()
+            .offset_start(start)
+            .offset_end(trim_end)
     }
 }
 
@@ -555,7 +673,7 @@ fn decode<T: CubeElement>(bytes: &[u8], len: usize) -> Result<Vec<T>> {
 /// ```
 /// use tetraloma_device::{DeviceBuffer, DeviceStrided};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let triangles = DeviceStrided { data: DeviceBuffer::from_host(&client, &[0u32, 1, 2, 1, 3, 2]).unwrap(), stride: 3 };
 /// assert_eq!(triangles.data.len() / triangles.stride as usize, 2);
@@ -579,7 +697,7 @@ pub struct DeviceStrided<T: CubeElement> {
 /// ```
 /// use tetraloma_device::{DeviceBuffer, DeviceCsr};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let csr = DeviceCsr {
 ///     offsets: DeviceBuffer::from_host(&client, &[0u32, 2, 3]).unwrap(),
@@ -655,7 +773,7 @@ mod tests {
     /// the memory held other values before (a released buffer of the same size).
     #[test]
     fn write_host_zeroes_the_padding() {
-        let client = tetraloma_testing_base::test_client();
+        let client = crate::client::test_client();
         for len in [1, 5, VECTOR_PAD, VECTOR_PAD + 3] {
             let padded = pad_len(len).unwrap();
             drop(DeviceBuffer::from_host(&client, &vec![u32::MAX; padded]).unwrap());
@@ -663,8 +781,7 @@ mod tests {
             let data: Vec<u32> = (1..=len as u32).collect();
             b.write_host(&data).unwrap();
             b.write_host(&data).unwrap();
-            let bytes = client.read_one(b.handle().clone()).unwrap();
-            let words = decode::<u32>(&bytes, padded).unwrap();
+            let words = b.read_padded_host().unwrap();
             assert_eq!(&words[..len], &data[..], "len {len}");
             assert!(words[len..].iter().all(|&w| w == 0), "len {len}: {words:?}");
         }
@@ -674,7 +791,7 @@ mod tests {
     /// CUDA and HIP, not the CPU runtime, Metal or Vulkan.
     #[test]
     fn write_host_stages_only_where_staging_pins() {
-        let client = tetraloma_testing_base::test_client();
+        let client = crate::client::test_client();
         let device = std::env::var(tetraloma_testing_base::TEST_DEVICE_VAR).unwrap_or_default();
         assert_eq!(
             stages_in_pinned_memory(&client),
@@ -685,20 +802,37 @@ mod tests {
     }
 
     #[test]
+    fn read_padded_host_and_alignment_verify_native_storage() {
+        let client = crate::client::test_client();
+        let b = DeviceBuffer::from_host(&client, &[42u32]).unwrap();
+        assert_eq!(b.native_data_ptr_align(), None);
+        let padded = b.read_padded_host().unwrap();
+        assert_eq!(padded.len(), VECTOR_PAD);
+        assert_eq!(padded[0], 42);
+        assert!(padded[1..].iter().all(|&x| x == 0));
+    }
+
+    #[test]
     fn empty_buffer_allocates_one_block() {
-        let client = tetraloma_testing_base::test_client();
+        let client = crate::client::test_client();
         let b = DeviceBuffer::<f32>::uninit(&client, 0).unwrap();
         assert_eq!(b.len(), 0);
         assert_eq!(b.padded_len(), VECTOR_PAD);
-        assert_eq!(b.handle().size_in_used(), (VECTOR_PAD * 4) as u64);
+        assert_eq!(
+            b.as_cubecl().unwrap().handle().size_in_used(),
+            (VECTOR_PAD * 4) as u64
+        );
         let b = DeviceBuffer::<u32>::from_host(&client, &[]).unwrap();
         assert_eq!(b.to_host().unwrap(), Vec::<u32>::new());
-        assert_eq!(b.handle().size_in_used(), (VECTOR_PAD * 4) as u64);
+        assert_eq!(
+            b.as_cubecl().unwrap().handle().size_in_used(),
+            (VECTOR_PAD * 4) as u64
+        );
     }
 
     #[test]
     fn shares_allocation_detects_shared_vs_distinct_buffers() {
-        let client = tetraloma_testing_base::test_client();
+        let client = crate::client::test_client();
         let a = DeviceBuffer::from_host(&client, &[1.0f32, 2.0, 3.0]).unwrap();
         let a_shared = a.share();
         let a_cloned = a.deep_clone().unwrap();

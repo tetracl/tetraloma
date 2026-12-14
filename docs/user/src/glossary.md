@@ -72,9 +72,9 @@ Clamp box
 cell with a margin of 0.1; a point whose preimage lies outside it does not converge.
 See [The iteration](concepts/pull-back.md#the-iteration).
 
-Client
-: The CubeCL handle of one device, which owns its memory and launches its kernels. You get it
-with `cubecl::Device::cpu()?.client()` or the constructor of another backend.
+`Client`
+: A `tetraloma::Client` allocates buffers and submits work to a single device. Open it with
+`tetraloma::Device::client` or wrap a CubeCL connection with `Client::from_cubecl`.
 See [Opening a device](getting-started/first-program.md#opening-a-device).
 
 Codimension
@@ -143,6 +143,10 @@ CubeCL
 : The Rust language extension and runtime in which tetraloma's kernels are written once and
 compiled for each backend.
 See [Installation](getting-started/installation.md#runtime-features-of-cubecl).
+
+`CubeclBufferView`
+: A checked borrow of a device buffer for a [CubeCL kernel](tutorials/kernels.md#the-launch).
+`DeviceBuffer::allocation_id()` identifies the underlying allocation across shared views.
 
 Degree
 : Of a coordinate element, the polynomial degree $p$ of the map from the reference cell; of a

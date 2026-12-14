@@ -1,8 +1,8 @@
 //! `PointSet`, `QuadRule` and `FacetQuadRule` (M3 T11): reference volumes, mixed meshes, errors,
 //! the tabulation cache and layouts, and agreement of the facet rules with tetraloma-refcell.
 
-use cubecl::prelude::Client;
 use tetraloma::DeviceGrid;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceScalar, Real};
 use tetraloma_dims::{Cell1, Cell2, Cell3, CellType, D1, D2, D3, TopoDim};
 use tetraloma_element::{Element, ElementError, ElementKey, Family, Variant};

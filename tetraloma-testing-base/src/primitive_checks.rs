@@ -7,6 +7,7 @@
 use std::fmt::Debug;
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::copy;
 use tetraloma_device::*;
 

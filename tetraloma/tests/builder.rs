@@ -1,8 +1,8 @@
 //! `MeshBuilder` and `Mesh` (M3 T6): input checks, numbering (pipeline stage 8), the origin and
 //! `read_node` round trip, `try_clone`, and `boundary` until M9.
 
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_topology::decode_origin_ids;
 
 const TRI: CoordinateElement<D2> = CoordinateElement {

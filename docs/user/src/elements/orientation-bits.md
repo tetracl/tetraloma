@@ -150,7 +150,7 @@ use tetraloma::prelude::*;
 use tetraloma_refcell::orientation_bits;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let coords = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 let ids = [40, 7, 23, 15];
 let tet = CoordinateElement::<D3> {

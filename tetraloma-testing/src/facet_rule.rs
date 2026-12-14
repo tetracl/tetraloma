@@ -4,12 +4,12 @@
 //! `tetraloma/tests/facet_rule_permutation.rs` runs [`check`] on [`ThreadComm`](crate::ThreadComm)
 //! (1–4 ranks); `tetraloma-mpi-tests` runs it on `Mpi` (target `facet_rule_permutation`).
 
-use cubecl::prelude::Client;
 use tetraloma::{
     Cell3, Comm, CommExt, ConnKey, Connectivity, D2, D3, DeviceGrid, Dim, EmbeddedIn,
     FacetPointSet, FacetQuadRule, GhostMode, Mesh, NodeFamily, QuadratureType, Real, TopoDim,
     physical_points_block,
 };
+use tetraloma_device::Client;
 use tetraloma_dims::CellType;
 use tetraloma_refcell::{
     lagrange_points, num_sub_entities, permute_vertices, quadrature_rule, rule_permutation,

@@ -4,8 +4,8 @@
 //! blocks come back bitwise unchanged; the result is bitwise reproducible, and the same at tile
 //! widths 1 and 16 (bitwise on the CPU runtime, within the tolerance on GPUs).
 
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::testing::with_quad_tile;
 use tetraloma_geometry::equispaced_nodes;
 use tetraloma_refcell::{LagrangeElement, lagrange_points};

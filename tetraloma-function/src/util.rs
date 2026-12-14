@@ -2,8 +2,10 @@
 //! `tetraloma-function`.
 
 use std::any::Any;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, Real, debug_assert_bindings,
 };
@@ -70,14 +72,7 @@ pub(crate) fn reverse_add_agreed<F: Real>(
 /// Drains queued work on `buf`'s client and checks `buf` for any buffer-attached launch failure
 /// without pulling data to the host.
 pub(crate) fn sync_buffer<F: Real>(buf: &DeviceBuffer<F>) -> Result<()> {
-    let mut done = buf.client().sync_buffers([buf.handle()]);
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    loop {
-        if let std::task::Poll::Ready(r) = done.as_mut().poll(&mut cx) {
-            return r.map_err(GridError::from);
-        }
-        std::thread::yield_now();
-    }
+    buf.client().sync_buffer(buf).map_err(GridError::from)
 }
 
 /// Zeroes the ghost tail (`num_owned * width .. (num_owned + num_ghosts) * width`) of `values`
@@ -111,10 +106,10 @@ pub(crate) fn zero_ghosts<F: Real>(
     // scalar launch over `count`.
     unsafe {
         zero_tail_kernel::launch_unchecked::<F>(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan.cube_count,
             plan.cube_dim,
-            values.arg(),
+            values.as_cubecl()?.arg(),
             start_u32,
             count_u32,
             plan.items_per_unit,
@@ -139,6 +134,19 @@ pub(crate) fn scalar_plan(client: &Client, len: usize, elem_bytes: usize) -> Res
         1,
         1,
     )?)
+}
+
+/// A point set allocates tabulations on its own client, even for value-only evaluation.
+pub(crate) fn check_point_set_client(client: &Client, points: &Client) -> Result<()> {
+    if client.is_native_cpu() != points.is_native_cpu() {
+        return Err(GridError::BackendMismatch);
+    }
+    if !client.same_backend_domain(points) {
+        return Err(GridError::SpaceMismatch(
+            "point set does not belong to the grid's device",
+        ));
+    }
+    Ok(())
 }
 
 /// Validates that a real/complex scalar part count is 1 (real) or 2 (complex).

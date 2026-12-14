@@ -99,7 +99,7 @@ mod tests {
     use tetraloma_parallel::{IndexMap, Serial};
 
     /// The topology of the P1 mixed box, with its node ids as vertex ids.
-    fn mixed_topology(client: &cubecl::prelude::Client) -> Topology<D3> {
+    fn mixed_topology(client: &tetraloma_device::Client) -> Topology<D3> {
         let h = tetraloma_testing::mixed_box(2, 1).with_shuffled_ids(7);
         let blocks = h
             .blocks

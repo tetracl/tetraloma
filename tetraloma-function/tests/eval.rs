@@ -3,7 +3,6 @@
 
 use std::f64::consts::PI;
 
-use cubecl::prelude::Client;
 use num_complex::Complex;
 use tetraloma::{
     Cell2, Cell3, CellPoints, Continuity, D1, D2, D3, DeviceBuffer, DeviceGrid, Dim, EmbeddedIn,
@@ -11,6 +10,7 @@ use tetraloma::{
     MapType, Mesh, NodeFamily, Op, OrientationRule, QuadRule, QuadratureType, Real, TopoDim,
     Variant,
 };
+use tetraloma_device::Client;
 use tetraloma_device::testing::with_vector_size;
 use tetraloma_device::{DeviceClass, VectorSizeOverride};
 use tetraloma_function::testing::{

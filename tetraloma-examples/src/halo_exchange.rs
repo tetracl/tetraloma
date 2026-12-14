@@ -1,6 +1,6 @@
 //! `forward` and `reverse` on a mesh's node index map (Listing B13).
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// Runs the halo exchange of a distributed mesh on `comm`: one value per node and component

@@ -34,6 +34,7 @@ where
     C: Comm,
 {
     let comm: &dyn CommDyn = &mesh.comm;
+    crate::pipeline::agree(comm, tags.check_buffers(mesh.client()))?;
     if tags.dim != TD::N {
         return Err(GridError::DimensionMismatch {
             expected: (TD::N, GD::N),

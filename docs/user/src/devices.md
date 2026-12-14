@@ -1,8 +1,8 @@
 # Compute devices
 
 tetraloma runs on every device that CubeCL supports, and no tetraloma type names a backend. A
-program picks a device at run time through `cubecl::Device`, gets its client, and passes the
-client to the functions that create meshes and buffers. This chapter describes each backend, how
+program picks a runtime through `cubecl::Device` and wraps the result in a `tetraloma::Device`.
+Its `client()?` returns the `tetraloma::Client` you pass to mesh and buffer constructors. This chapter describes each backend, how
 to choose one, which precisions it supports, how MPI ranks share GPUs, when data moves between
 host and device, and which performance settings you can change.
 
@@ -96,7 +96,7 @@ six buffers each and no 64-bit or floating-point atomics, so they fit WebGPU-cla
 
 ## Choosing a device at run time
 
-Each `Device` constructor exists in every build. When the build does not link a runtime, the
+Each `cubecl::Device` constructor exists in every build. When the build does not link a runtime, the
 constructor returns `DeviceUnavailable::NotLinked`; when the machine has no such device, it
 returns `DeviceUnavailable::NoSuchDevice`. A program can therefore try the devices it prefers in
 turn, and the same source works with any set of features. In a build with only the CPU runtime,
@@ -112,11 +112,20 @@ let device = Device::cuda(0)
     .or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice))
     .or_else(|_| Device::metal_msl(WgpuDeviceKind::DefaultDevice))
     .or_else(|_| Device::cpu())?;
-let client = device.client();
+let client = tetraloma::Device::from_cubecl(device).client()?;
 println!("running on {}", client.name());
 # Ok(())
 # }
 ```
+
+If you already have a CubeCL client, wrap it with `tetraloma::Client::from_cubecl(raw)`.
+Cloning the wrapper shares the connection. Use `client.as_cubecl()` to borrow the underlying
+client for a [custom kernel](tutorials/kernels.md#the-launch). The CubeCL CPU runtime uses
+this same interface, so `client.is_native_cpu()` returns `false` on that runtime too.
+
+Use the same client for all buffers in an operation. Mixing backends produces
+`DeviceError::BackendMismatch`. An operation that requires a different backend returns
+`DeviceError::UnsupportedBackend` with the operation name.
 
 The program `devices` goes one step further and reads the device's name from the environment
 variable `TETRALOMA_TEST_DEVICE`, which tetraloma's own tests use for the same purpose. Its
@@ -165,7 +174,7 @@ To support every device, write the mesh code generic over the scalar and choose 
 device's properties:
 
 ```rust
-use cubecl::prelude::{Client, CubeElement};
+use cubecl::prelude::CubeElement;
 use tetraloma::prelude::*;
 
 /// The length of [0, 2] as a mesh of two intervals, computed in `F`.
@@ -179,7 +188,7 @@ fn length<F: Real>(client: &Client) -> tetraloma::Result<f64> {
 }
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let has_f64 = client.properties().supports_type(<f64 as CubeElement>::cube_type());
 // The CPU runtime supports f64; Metal does not.
 assert!(has_f64);
@@ -210,7 +219,8 @@ let comm = Serial;
 let gpu = local_gpu_index(&comm);
 assert_eq!(gpu, 0);
 // GPU `gpu` of this node, or the CPU runtime where there is no CUDA GPU.
-let client = Device::cuda(gpu).or_else(|_| Device::cpu())?.client();
+let device = Device::cuda(gpu).or_else(|_| Device::cpu())?;
+let client = tetraloma::Device::from(device).client()?;
 println!("rank {} runs on {}", comm.rank(), client.name());
 # Ok(())
 # }
@@ -239,6 +249,11 @@ The data of a mesh stays on the device, and tetraloma copies between host and de
 you ask for it or where it cannot be avoided. Every copy blocks until it is done, so a copy inside
 a loop over cells is slow; copy whole arrays once instead.
 
+To check whether two buffers share storage, compare their `allocation_id()` values.
+A call to `share()` preserves the `AllocationId`, while `deep_clone()?` creates a new allocation.
+For CubeCL interoperation, `buffer.as_cubecl()?` borrows a `CubeclBufferView` without copying.
+Its `handle()` gives access to the CubeCL allocation.
+
 These calls copy:
 
 - **Mesh creation** uploads the input arrays once. Reading a file reads it on the host and uploads
@@ -265,7 +280,7 @@ Buffers are created, written and read like this:
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 // Host to device.
 let mut values = DeviceBuffer::from_host(&client, &[1.0f64, 2.0, 3.0])?;
 // Overwrite on the device from the host; the length must match.

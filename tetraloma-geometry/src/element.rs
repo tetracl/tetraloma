@@ -51,7 +51,7 @@ pub struct CoordinateElement<TD: TopoDim> {
 /// use tetraloma_dims::{Cell1, D1};
 /// use tetraloma_geometry::{CoordinateElement, GeometryBlock, NodeFamily};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // Two quadratic intervals: nodes (0, 2, 1) and (2, 4, 3), endpoints first.
 /// let element = CoordinateElement::<D1> { cell: Cell1::Interval, degree: 2, family: NodeFamily::Equispaced };

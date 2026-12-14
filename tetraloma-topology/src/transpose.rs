@@ -10,6 +10,8 @@
 
 use crate::{GridError, Result};
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, debug_assert_bindings, pad_len,
 };
@@ -129,11 +131,11 @@ pub(crate) fn vertices(
     // and writes `out` at j · padded + c < nv · padded = words, its length; words fits in u32.
     unsafe {
         transpose_vertices_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan.cube_count.clone(),
             plan.cube_dim,
-            rows.data.arg(),
-            out.arg(),
+            rows.data.as_cubecl()?.arg(),
+            out.as_cubecl()?.arg(),
             num_cells,
             padded,
             plan.items_per_unit,
@@ -176,12 +178,12 @@ pub(crate) fn origin_ids(
     // p < planes, below words = planes · padded, its length; words fits in u32.
     unsafe {
         transpose_ids_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan.cube_count.clone(),
             plan.cube_dim,
-            rows.data.arg(),
-            ids.arg(),
-            out.arg(),
+            rows.data.as_cubecl()?.arg(),
+            ids.as_cubecl()?.arg(),
+            out.as_cubecl()?.arg(),
             num_cells,
             last_vertex,
             padded,

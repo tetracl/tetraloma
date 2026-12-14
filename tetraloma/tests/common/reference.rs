@@ -354,15 +354,15 @@ fn run<G: DeviceGrid>(
     // num_cells · num_points · len, the length of `out`.
     unsafe {
         reference_kernel::launch_unchecked::<G::F>(
-            client,
+            client.as_cubecl().unwrap(),
             plan.cube_count,
             plan.cube_dim,
-            g.nodes().arg(),
-            gb.dofmap.data.arg(),
-            tab.arg(),
-            extra.arg(),
-            flags.arg(),
-            out.arg(),
+            g.nodes().as_cubecl().unwrap().arg(),
+            gb.dofmap.data.as_cubecl().unwrap().arg(),
+            tab.as_cubecl().unwrap().arg(),
+            extra.as_cubecl().unwrap().arg(),
+            flags.as_cubecl().unwrap().arg(),
+            out.as_cubecl().unwrap().arg(),
             num_cells as u32,
             plan.items_per_unit,
             l,

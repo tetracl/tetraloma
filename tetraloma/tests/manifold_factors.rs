@@ -6,9 +6,9 @@
 use crate::common;
 
 use common::*;
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
 use tetraloma::{facet_normals_block, physical_points_block};
+use tetraloma_device::Client;
 use tetraloma_testing::HostMesh;
 
 const DEGREE: u32 = 4;

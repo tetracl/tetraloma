@@ -3,6 +3,7 @@
 //! parent's origin, so that child coordinates are bitwise the parent's.
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{DeviceBuffer, DeviceStrided, Real, debug_assert_bindings, gather};
 use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
 use tetraloma_geometry::{CoordinateElement, Geometry, GeometryBlock, NodeFamily};
@@ -124,12 +125,12 @@ where
         // writes out[i · gd + g] < n · gd, its length.
         unsafe {
             gather_nodes_kernel::launch_unchecked::<F>(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                nodes.arg(),
-                node_to_parent.arg(),
-                child_nodes.arg(),
+                nodes.as_cubecl()?.arg(),
+                node_to_parent.as_cubecl()?.arg(),
+                child_nodes.as_cubecl()?.arg(),
                 fit(n)?,
                 fit(gd)?,
                 launch.items_per_unit,

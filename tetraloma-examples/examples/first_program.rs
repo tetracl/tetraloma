@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PathBuf::from,
     );
     std::fs::create_dir_all(&out_dir)?;
-    let client = device(0)?.client();
+    let client = device(0)?.client()?;
     if has_f64(&client) {
         first_program::run::<f64>(&client, &out_dir)?;
     } else {

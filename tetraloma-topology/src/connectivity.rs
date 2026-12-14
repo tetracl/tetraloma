@@ -4,6 +4,8 @@
 
 use crate::{GridError, Result};
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, DeviceCsr, DeviceStrided, KernelKind, LaunchPlan, debug_assert_bindings,
     exclusive_scan, histogram, radix_sort,
@@ -70,12 +72,12 @@ pub(crate) fn upward(
             // entities and cells at base + i < base + len ≤ total, their length.
             unsafe {
                 pairs_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    d.data.arg(),
-                    entities.arg(),
-                    cells.arg(),
+                    d.data.as_cubecl()?.arg(),
+                    entities.as_cubecl()?.arg(),
+                    cells.as_cubecl()?.arg(),
                     fit(len)?,
                     last_entity,
                     fit(k)?,

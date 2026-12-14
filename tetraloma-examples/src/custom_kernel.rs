@@ -7,7 +7,9 @@
 //! over every `Mesh<F, TD, GD, C>` and checks ∫ 1 against `measure`; `run` calls it through
 //! `with_mesh!` on three meshes whose integrals are known.
 
-use cubecl::prelude::{Client, CubeCount, CubeDim};
+use cubecl::prelude::{CubeCount, CubeDim};
+use tetraloma::Client;
+use tetraloma::DeviceError::UnsupportedBackend;
 use tetraloma::detj_block;
 use tetraloma::prelude::*;
 
@@ -186,15 +188,15 @@ pub fn integrate<G: DeviceGrid>(grid: &G, degree: u32) -> tetraloma::Result<[f64
             // 2 · owned.
             unsafe {
                 kernel::integrate_kernel::launch_unchecked::<G::F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     cube_count,
                     cube_dim,
-                    grid.nodes().arg(),
-                    geometry.dofmap.data.arg(),
-                    phi.arg(),
-                    chunk.data.arg(),
-                    consts.arg(),
-                    sums.arg(),
+                    grid.nodes().as_cubecl()?.arg(),
+                    geometry.dofmap.data.as_cubecl()?.arg(),
+                    phi.as_cubecl()?.arg(),
+                    chunk.data.as_cubecl()?.arg(),
+                    consts.as_cubecl()?.arg(),
+                    sums.as_cubecl()?.arg(),
                     first,
                     num_cells,
                     cells_per_unit,

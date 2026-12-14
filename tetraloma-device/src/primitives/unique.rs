@@ -164,7 +164,7 @@ fn offsets_kernel(starts: &[u32], offsets: &mut [u32], len: u32, items_per_unit:
 /// ```
 /// use tetraloma_device::{Runs, SortKeys, run_length};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let Runs { keys, offsets } = run_length(&SortKeys::from_host(&client, &[7, 7, 9], 1).unwrap()).unwrap();
 /// assert_eq!(keys.to_host().unwrap(), vec![7, 9]);
@@ -193,7 +193,7 @@ pub struct Runs {
 /// ```
 /// use tetraloma_device::{SortKeys, run_length};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let keys = SortKeys::from_host(&client, &[4, 4, 4, 1, 4, 4], 1).unwrap();
 /// let runs = run_length(&keys).unwrap();
@@ -223,13 +223,13 @@ pub fn run_length(keys: &SortKeys) -> Result<Runs> {
     // and offsets at r <= runs, within its runs + 1 elements.
     unsafe {
         runs_kernel::launch_unchecked(
-            client,
+            client.cubecl()?,
             plan.cube_count,
             plan.cube_dim,
-            keys.words().arg(),
-            starts.arg(),
-            out_keys.words().arg(),
-            offsets.arg(),
+            keys.words().as_cubecl()?.arg(),
+            starts.as_cubecl()?.arg(),
+            out_keys.words().as_cubecl()?.arg(),
+            offsets.as_cubecl()?.arg(),
             to_u32(len)?,
             to_u32(pad_len(len)?)?,
             to_u32(pad_len(runs)?)?,
@@ -252,7 +252,7 @@ pub fn run_length(keys: &SortKeys) -> Result<Runs> {
 /// ```
 /// use tetraloma_device::{DeviceBuffer, SortKeys, Unique, unique_by_key};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let sorted = SortKeys::from_host(&client, &[1, 1, 5, 5, 5, 8], 1).unwrap();
 /// let payload = DeviceBuffer::from_host(&client, &[10u32, 11, 12, 13, 14, 15]).unwrap();
@@ -289,7 +289,7 @@ pub struct Unique {
 /// ```
 /// use tetraloma_device::{DeviceBuffer, SortKeys, unique_by_key};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let keys = SortKeys::from_host(&client, &[2, 2, 5, 7, 7, 7], 1).unwrap();
 /// let payload = DeviceBuffer::from_host(&client, &[10u32, 11, 12, 13, 14, 15]).unwrap();
@@ -315,7 +315,7 @@ pub fn unique_by_key(sorted: &SortKeys, payload: &DeviceBuffer<u32>) -> Result<U
 /// ```
 /// use tetraloma_device::{DeviceBuffer, SortKeys, unique_by_key_runs};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let keys = SortKeys::from_host(&client, &[2, 2, 5, 7, 7, 7], 1).unwrap();
 /// let payload = DeviceBuffer::from_host(&client, &[10u32, 11, 12, 13, 14, 15]).unwrap();
@@ -343,11 +343,11 @@ pub fn unique_by_key_runs(
     // written at r <= runs, within its runs + 1 elements.
     unsafe {
         offsets_kernel::launch_unchecked(
-            client,
+            client.cubecl()?,
             plan.cube_count,
             plan.cube_dim,
-            starts.arg(),
-            offsets.arg(),
+            starts.as_cubecl()?.arg(),
+            offsets.as_cubecl()?.arg(),
             to_u32(sorted.len())?,
             plan.items_per_unit,
         );
@@ -360,6 +360,7 @@ type Numbering = (LaunchPlan, DeviceBuffer<u32>);
 
 /// [`unique_by_key`], with the numbering of its runs (`None` for empty keys).
 fn groups(sorted: &SortKeys, payload: &DeviceBuffer<u32>) -> Result<(Unique, Option<Numbering>)> {
+    sorted.words().client().check_buffer(payload)?;
     let len = sorted.len();
     if payload.len() != len {
         return Err(DeviceError::LengthMismatch {
@@ -386,15 +387,15 @@ fn groups(sorted: &SortKeys, payload: &DeviceBuffer<u32>) -> Result<(Unique, Opt
     // i < len = payload.len() = group.len(), and first[r] only for r < runs = first.len().
     unsafe {
         unique_kernel::launch_unchecked(
-            client,
+            client.cubecl()?,
             plan.cube_count.clone(),
             plan.cube_dim,
-            sorted.words().arg(),
-            starts.arg(),
-            payload.arg(),
-            keys.words().arg(),
-            first.arg(),
-            group.arg(),
+            sorted.words().as_cubecl()?.arg(),
+            starts.as_cubecl()?.arg(),
+            payload.as_cubecl()?.arg(),
+            keys.words().as_cubecl()?.arg(),
+            first.as_cubecl()?.arg(),
+            group.as_cubecl()?.arg(),
             to_u32(len)?,
             to_u32(pad_len(len)?)?,
             to_u32(pad_len(runs)?)?,
@@ -421,11 +422,11 @@ fn number_runs(keys: &SortKeys) -> Result<(LaunchPlan, DeviceBuffer<u32>, usize)
     // (or i for i = 0) below num_words · pad, and flags[i] within its len elements.
     unsafe {
         flags_kernel::launch_unchecked(
-            client,
+            client.cubecl()?,
             plan.cube_count.clone(),
             plan.cube_dim,
-            keys.words().arg(),
-            flags.arg(),
+            keys.words().as_cubecl()?.arg(),
+            flags.as_cubecl()?.arg(),
             len_u32,
             pad,
             to_u32(keys.num_words())?,
@@ -452,13 +453,14 @@ fn read_u32(x: &DeviceBuffer<u32>, i: usize) -> Result<u32> {
     };
     let size = bytes_of(x.padded_len())?;
     let start = bytes_of(i)?;
-    let handle = x.handle().clone().offset_start(start).offset_end(
+    let handle = x.as_cubecl()?.subrange(
+        start,
         start
             .checked_add(size_of::<u32>() as u64)
             .and_then(|end| size.checked_sub(end))
             .expect("read_u32: the index is within the padded length"),
     );
-    let bytes = x.client().read_one(handle)?;
+    let bytes = x.client().cubecl()?.read_one(handle)?;
     let word: [u8; 4] = bytes[..4].try_into().expect("a 4-byte read");
     Ok(u32::from_ne_bytes(word))
 }

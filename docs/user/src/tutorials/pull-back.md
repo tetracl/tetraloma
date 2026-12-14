@@ -28,7 +28,7 @@ square:
 use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::unit_square;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mesh: PlanarMesh<f64> = unit_square(&client)?;
 let rule = QuadRule::for_grid(&mesh, 1)?; // one point: the centre of each cell
 let x = mesh.physical_points(&rule)?;
@@ -76,7 +76,7 @@ at all, nothing converges:
 use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::unit_square;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mesh: PlanarMesh<f64> = unit_square(&client)?;
 let x = mesh.physical_points(&QuadRule::for_grid(&mesh, 1)?)?;
 

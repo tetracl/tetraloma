@@ -120,7 +120,7 @@ affine map sends it to the mean of the physical vertices.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 
 // One triangle with vertices (1, 0), (3, 1) and (1, 2).
 let tri = CoordinateElement::<D2> {

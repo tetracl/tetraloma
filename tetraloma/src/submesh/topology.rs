@@ -3,6 +3,7 @@
 //! the `EntityMap`.
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, SortKeys, debug_assert_bindings, gather, radix_sort,
 };
@@ -47,12 +48,12 @@ pub(crate) fn gather_pairs(
         // below ids.len() by the caller's contract; it writes out[2i + w] < 2n, its length.
         unsafe {
             gather_pairs_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 launch.cube_count,
                 launch.cube_dim,
-                ids.arg(),
-                map.arg(),
-                out.arg(),
+                ids.as_cubecl()?.arg(),
+                map.as_cubecl()?.arg(),
+                out.as_cubecl()?.arg(),
                 fit(n)?,
                 launch.items_per_unit,
             );

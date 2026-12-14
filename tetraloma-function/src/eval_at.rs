@@ -3,8 +3,10 @@
 //! (`basis::expansion_loops`) and per-point geometric factors (`cell_points_factors`).
 
 use std::cell::OnceCell;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::{
     DeviceBuffer, FieldScalar, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
 };
@@ -524,13 +526,13 @@ fn eval_at_block<F: Real>(
             // with `v < sub_padded / n`. Inactive lanes clamp `v` to `0` and guard only stores.
             unsafe {
                 element_polyset_coeffs_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
                     n,
-                    e_ch.data.vector_arg(n),
-                    elem_c.arg(),
-                    func_a_ch.vector_arg(n),
+                    e_ch.data.as_cubecl()?.vector_arg(n),
+                    elem_c.as_cubecl()?.arg(),
+                    func_a_ch.as_cubecl()?.vector_arg(n),
                     fit_u32(off / n)?,
                     fit_u32(e_stride_cells / n)?,
                     fit_u32(sub_padded / n)?,
@@ -646,15 +648,15 @@ fn eval_at_block<F: Real>(
             // `0` and guard only stores by `active`.
             unsafe {
                 eval_at_kernel::launch_unchecked::<F>(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     eval_plan.cube_count,
                     eval_plan.cube_dim,
                     n,
-                    a_pts.vector_arg(n),
-                    points.arg(),
-                    mat_buf.vector_arg(n),
-                    det_buf.vector_arg(n),
-                    out_ch.data.vector_arg(n),
+                    a_pts.as_cubecl()?.vector_arg(n),
+                    points.as_cubecl()?.arg(),
+                    mat_buf.as_cubecl()?.vector_arg(n),
+                    det_buf.as_cubecl()?.vector_arg(n),
+                    out_ch.data.as_cubecl()?.vector_arg(n),
                     sub_first_u32,
                     sub_last_u32,
                     a_stride,
@@ -692,6 +694,9 @@ pub(crate) fn evaluate_source_at<G: DeviceGrid, S: Source<G>>(
     let space = source.space();
     let grid = space.grid();
     let client = grid.client();
+    client.check_buffer(points.cells())?;
+    client.check_buffer(points.points())?;
+    client.check_buffer(source.coefficients())?;
     let (td, gd) = (<G::TD as Dim>::N, <G::GD as Dim>::N);
     let map_type = effective_map_type(space);
     let mode = EvalMode::from_map_op(map_type, op, td, gd)?;
@@ -800,11 +805,11 @@ pub(crate) fn evaluate_source_at<G: DeviceGrid, S: Source<G>>(
 mod tests {
     use std::cell::OnceCell;
 
-    use cubecl::prelude::Client;
     use num_complex::Complex;
     use tetraloma::{
         Cell2, Cell3, D2, D3, DeviceGrid, Mesh, NodeFamily, OrientationRule, QuadRule,
     };
+    use tetraloma_device::Client;
     use tetraloma_device::testing::{
         record_plans, with_properties, with_quad_tile, with_vector_size,
     };

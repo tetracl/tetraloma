@@ -115,7 +115,7 @@ so the area is $\tfrac12 + \tfrac{2}{15}$:
 use tetraloma::prelude::*;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let text = "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n\
 $Nodes\n1 6 1 6\n2 1 0 6\n1\n2\n3\n4\n5\n6\n\
 0 0 0\n1 0 0\n0 1 0\n0.5 0 0\n0.6 0.6 0\n0 0.5 0\n$EndNodes\n\

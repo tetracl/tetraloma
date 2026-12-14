@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::{ConnKey, GridError, Result};
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, DeviceStrided};
 use tetraloma_dims::{CellType, TopoDim};
 use tetraloma_parallel::{CommDyn, IndexMap};
@@ -41,7 +41,7 @@ pub(crate) fn clone_strided(s: &DeviceStrided<u32>) -> Result<DeviceStrided<u32>
 /// use tetraloma_parallel::{IndexMap, Serial};
 /// use tetraloma_topology::{CellBlock, Topology, encode_origin_ids};
 ///
-/// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // Two triangles sharing the edge (1, 2).
 /// let block = CellBlock::<D2>::new(
@@ -105,7 +105,7 @@ impl<TD: TopoDim> Topology<TD> {
     /// use tetraloma_parallel::{IndexMap, Serial};
     /// use tetraloma_topology::{CellBlock, GridError, Topology, encode_origin_ids};
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let block = || -> Result<CellBlock<D2>, GridError> {
     ///     Ok(CellBlock::new(
@@ -144,7 +144,7 @@ impl<TD: TopoDim> Topology<TD> {
                 found: vertex_origin_ids.len(),
             });
         }
-        check_cell_blocks(&cell_blocks)?;
+        check_cell_blocks(client, &cell_blocks)?;
         let ids_fit_u32 = origin_ids_fit_u32(vertex_origin_ids);
         let ids = DeviceBuffer::from_host(client, &encode_origin_ids(vertex_origin_ids))?;
         Self::assemble(client, cell_blocks, vertex_index_map, ids, ids_fit_u32)
@@ -198,6 +198,7 @@ impl<TD: TopoDim> Topology<TD> {
         vertex_index_map: IndexMap,
         vertex_origin_ids: DeviceBuffer<u32>,
     ) -> Result<Self> {
+        client.check_buffer(&vertex_origin_ids)?;
         let words = vertex_index_map
             .num_local()
             .checked_mul(2)
@@ -208,7 +209,7 @@ impl<TD: TopoDim> Topology<TD> {
                 found: vertex_origin_ids.len(),
             });
         }
-        check_cell_blocks(&cell_blocks)?;
+        check_cell_blocks(client, &cell_blocks)?;
         Self::assemble(
             client,
             cell_blocks,
@@ -577,7 +578,7 @@ impl<TD: TopoDim> Topology<TD> {
     /// use tetraloma_parallel::{IndexMap, Serial};
     /// use tetraloma_topology::{CellBlock, GridError, Topology, VertexSharers, encode_origin_ids};
     ///
-    /// // client: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let block = CellBlock::<D1>::new(
     ///     Cell1::Interval,
@@ -638,6 +639,7 @@ impl<TD: TopoDim> Topology<TD> {
     /// have one word per local cell of block `b`.
     #[doc(hidden)]
     pub fn set_cell_flags(&mut self, b: usize, flags: DeviceBuffer<u32>) -> Result<()> {
+        self.client.check_buffer(&flags)?;
         let len = self.cell_blocks.len();
         let block = self
             .cell_blocks
@@ -1052,8 +1054,11 @@ impl<TD: TopoDim> Topology<TD> {
 }
 
 /// The length checks of [`Topology::new`] on the cell blocks.
-fn check_cell_blocks<TD: TopoDim>(cell_blocks: &[CellBlock<TD>]) -> Result<()> {
+fn check_cell_blocks<TD: TopoDim>(client: &Client, cell_blocks: &[CellBlock<TD>]) -> Result<()> {
     for block in cell_blocks {
+        client.check_buffer(&block.vertices.data)?;
+        client.check_buffer(&block.origin_ids)?;
+        client.check_buffer(&block.flags)?;
         let cell: CellType = block.cell.into();
         let nv = tetraloma_refcell::vertices(cell).len();
         let rows = block.index_map.num_local();

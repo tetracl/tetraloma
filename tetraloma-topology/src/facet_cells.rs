@@ -11,6 +11,8 @@
 
 use crate::{ConnKey, GridError, Result};
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, debug_assert_bindings, histogram,
 };
@@ -215,6 +217,9 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
             found: rows.len(),
         });
     }
+    for row in rows {
+        client.check_buffer(&row.data)?;
+    }
     let client = client.clone();
     let num_facets = facet_blocks
         .iter()
@@ -244,11 +249,11 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
             // first) and writes out[base + i] < base + len ≤ owned_len, its length.
             unsafe {
                 owned_entries_kernel::launch_unchecked(
-                    &client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    r.data.arg(),
-                    entries.arg(),
+                    r.data.as_cubecl()?.arg(),
+                    entries.as_cubecl()?.arg(),
                     fit(len)?,
                     fit(base)?,
                     last,
@@ -276,11 +281,11 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
             // both buffers' length.
             unsafe {
                 shift_kernel::launch_unchecked(
-                    &client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    entries.arg(),
-                    shifted.arg(),
+                    entries.as_cubecl()?.arg(),
+                    shifted.as_cubecl()?.arg(),
                     fit(owned_len)?,
                     block.offset,
                     launch.items_per_unit,
@@ -301,11 +306,11 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
             // flat facets).
             unsafe {
                 place_kernel::launch_unchecked(
-                    &client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    local.arg(),
-                    counts.arg(),
+                    local.as_cubecl()?.arg(),
+                    counts.as_cubecl()?.arg(),
                     fit(n)?,
                     block.offset,
                     launch.items_per_unit,
@@ -330,13 +335,13 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
             // their length.
             unsafe {
                 single_cell_kernel::launch_unchecked(
-                    &client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     launch.cube_count,
                     launch.cube_dim,
-                    r.data.arg(),
-                    counts.arg(),
-                    cell.arg(),
-                    local_facet.arg(),
+                    r.data.as_cubecl()?.arg(),
+                    counts.as_cubecl()?.arg(),
+                    cell.as_cubecl()?.arg(),
+                    local_facet.as_cubecl()?.arg(),
                     fit(len)?,
                     r.stride.max(1),
                     fit(cell_offset)?,

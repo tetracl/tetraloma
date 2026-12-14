@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PathBuf::from,
     );
     std::fs::create_dir_all(&out_dir)?;
-    let client = device(0)?.client();
+    let client = device(0)?.client()?;
     vtk_output::run(&client, &out_dir)?;
     Ok(())
 }

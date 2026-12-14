@@ -118,7 +118,7 @@ The snippet below reads the nodes of the unit square of
 use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::unit_square;
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mesh: PlanarMesh<f64> = unit_square(&client)?;
 
 // For inspection: all nodes at once, relative to the origin ...

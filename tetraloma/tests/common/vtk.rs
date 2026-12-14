@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread::ThreadId;
 
-use cubecl::prelude::Client;
 use serde_json::Value;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_io::vtk::{DataArray, DataValues, VtuFile, parse_vtu};
 use tetraloma_testing::HostMesh;
 

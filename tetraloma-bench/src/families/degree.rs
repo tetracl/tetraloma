@@ -52,13 +52,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use cubecl::prelude::Client;
 use tetraloma::{
     Cell2, Cell3, Codim0, Codim1, D1, D2, D3, DeviceBuffer, DeviceGrid, Dim, EmbeddedIn,
     FacetQuadRule, FieldShape, Mesh, NodeFamily, PullBackOptions, QuadField, QuadRule, Real,
     TopoDim, VECTOR_PAD, detj_block, facet_normals_block, jacobians_block, normals_block,
     physical_points_block, pseudo_inverse_block, pull_back_block,
 };
+use tetraloma_device::Client;
 use tetraloma_device::testing::{record_plans, with_kind_vector_size};
 use tetraloma_device::{KernelKind, VectorPolicy, VectorSizeOverride, check_precision};
 use tetraloma_dims::CellType;

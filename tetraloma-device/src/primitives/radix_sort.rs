@@ -399,7 +399,7 @@ enum Scheme {
 /// ```
 /// use tetraloma_device::{DeviceBuffer, SortKeys, radix_sort};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// // Keys of two words, key-major: (1, 5), (0, 9), (1, 2), (0, 9).
 /// let keys = SortKeys::from_host(&client, &[1, 5, 0, 9, 1, 2, 0, 9], 2).unwrap();
@@ -430,7 +430,7 @@ pub fn radix_sort(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, SortKeys, radix_sort_owned};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let keys = SortKeys::from_host(&client, &[1, 5, 0, 9, 1, 2, 0, 9], 2).unwrap();
 /// let payload = DeviceBuffer::from_host(&client, &[0u32, 1, 2, 3]).unwrap();
@@ -460,6 +460,7 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
         Source::Borrowed(k, p) => (*k, *p),
         Source::Owned(k, p) => (k, p),
     };
+    keys.words().client().check_buffer(payload)?;
     let len = keys.len();
     if payload.len() != len {
         return Err(DeviceError::LengthMismatch {
@@ -540,12 +541,12 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
         unsafe {
             match scheme {
                 Scheme::Blocks { chunk_digits } => sort_digits_blocks_kernel::launch_unchecked(
-                    client,
+                    client.cubecl()?,
                     plan.cube_count.clone(),
                     plan.cube_dim,
                     n,
-                    src_keys.words().vector_arg(n),
-                    counts.arg(),
+                    src_keys.words().as_cubecl()?.vector_arg(n),
+                    counts.as_cubecl()?.arg(),
                     plane / n_u32,
                     shift,
                     len_u32,
@@ -556,12 +557,12 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
                     chunk_digits,
                 ),
                 Scheme::Split => sort_digits_kernel::launch_unchecked(
-                    client,
+                    client.cubecl()?,
                     plan.cube_count.clone(),
                     plan.cube_dim,
                     n,
-                    src_keys.words().vector_arg(n),
-                    counts.arg(),
+                    src_keys.words().as_cubecl()?.vector_arg(n),
+                    counts.as_cubecl()?.arg(),
                     plane / n_u32,
                     shift,
                     len_u32,
@@ -587,14 +588,14 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
         unsafe {
             match scheme {
                 Scheme::Blocks { chunk_digits } => scatter_blocks_kernel::launch_unchecked(
-                    client,
+                    client.cubecl()?,
                     plan.cube_count.clone(),
                     plan.cube_dim,
-                    src_keys.words().arg(),
-                    src_payload.arg(),
-                    offsets.arg(),
-                    dst_keys.words().arg(),
-                    dst_payload.arg(),
+                    src_keys.words().as_cubecl()?.arg(),
+                    src_payload.as_cubecl()?.arg(),
+                    offsets.as_cubecl()?.arg(),
+                    dst_keys.words().as_cubecl()?.arg(),
+                    dst_payload.as_cubecl()?.arg(),
                     len_u32,
                     pad_u32,
                     num_words_u32,
@@ -606,15 +607,15 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
                     chunk_digits,
                 ),
                 Scheme::Split => scatter_split_kernel::launch_unchecked(
-                    client,
+                    client.cubecl()?,
                     plan.cube_count.clone(),
                     plan.cube_dim,
                     n,
-                    src_keys.words().arg(),
-                    src_payload.arg(),
-                    offsets.arg(),
-                    dst_keys.words().arg(),
-                    dst_payload.arg(),
+                    src_keys.words().as_cubecl()?.arg(),
+                    src_payload.as_cubecl()?.arg(),
+                    offsets.as_cubecl()?.arg(),
+                    dst_keys.words().as_cubecl()?.arg(),
+                    dst_payload.as_cubecl()?.arg(),
                     len_u32,
                     pad_u32,
                     num_words_u32,

@@ -131,7 +131,7 @@ fn check_packed(packed: usize, num_idx: usize, block: usize) -> Result<()> {
 /// ```
 /// use tetraloma_device::{DeviceBuffer, pack};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// // Three blocks of two values.
 /// let src = DeviceBuffer::from_host(&client, &[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
@@ -146,6 +146,8 @@ pub fn pack<T: CubeElement>(
     block: usize,
     out: &mut DeviceBuffer<T>,
 ) -> Result<()> {
+    src.client().check_buffer(idx)?;
+    src.client().check_buffer(out)?;
     const { assert!(size_of::<T>().is_multiple_of(4), "pack moves u32 words") };
     if block == 0 {
         return Err(DeviceError::LengthMismatch {
@@ -163,7 +165,7 @@ pub fn pack<T: CubeElement>(
     if src_blocks == 0 {
         // Every index is past the end: zeros, padding included.
         let padded = words::<T>(out.padded_len())?;
-        return launch_fill::<u32>(client, out.handle(), padded as usize, 0);
+        return launch_fill::<u32>(client, out.as_cubecl()?.handle(), padded as usize, 0);
     }
     let block_words = words::<T>(block)?;
     let src_blocks = u32::try_from(src_blocks).map_err(|_| DeviceError::TooLarge)?;
@@ -189,16 +191,13 @@ pub fn pack<T: CubeElement>(
     // src_blocks · block_words = the words of `src`, which is not empty.
     unsafe {
         pack_kernel::launch_unchecked(
-            client,
+            client.cubecl()?,
             plan.cube_count,
             plan.cube_dim,
             n,
-            BufferArg::from_raw_parts(
-                src.handle().clone(),
-                src.padded_len() * (size_of::<T>() / 4),
-            ),
-            idx.arg(),
-            BufferArg::from_raw_parts(out.handle().clone(), out_words / n),
+            src.as_cubecl()?.word_arg(1),
+            idx.as_cubecl()?.arg(),
+            out.as_cubecl()?.word_arg(n),
             total,
             block_words,
             num_idx,
@@ -236,7 +235,7 @@ pub fn pack<T: CubeElement>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, unpack};
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let packed = DeviceBuffer::from_host(&client, &[7i32, 8, 9, 10]).unwrap();
 /// let idx = DeviceBuffer::from_host(&client, &[2u32, 0]).unwrap();
@@ -250,6 +249,8 @@ pub fn unpack<T: CubeElement>(
     block: usize,
     dst: &mut DeviceBuffer<T>,
 ) -> Result<()> {
+    packed.client().check_buffer(idx)?;
+    packed.client().check_buffer(dst)?;
     const { assert!(size_of::<T>().is_multiple_of(4), "unpack moves u32 words") };
     if block == 0 {
         return Err(DeviceError::LengthMismatch {
@@ -302,16 +303,13 @@ pub fn unpack<T: CubeElement>(
     // words of `dst`, which is not empty.
     unsafe {
         unpack_kernel::launch_unchecked(
-            client,
+            client.cubecl()?,
             plan.cube_count,
             plan.cube_dim,
             n,
-            BufferArg::from_raw_parts(packed.handle().clone(), packed_words / n),
-            idx.arg(),
-            BufferArg::from_raw_parts(
-                dst.handle().clone(),
-                dst.padded_len() * (size_of::<T>() / 4),
-            ),
+            packed.as_cubecl()?.word_arg(n),
+            idx.as_cubecl()?.arg(),
+            dst.as_cubecl()?.word_arg(1),
             total,
             block_words,
             dst_blocks,

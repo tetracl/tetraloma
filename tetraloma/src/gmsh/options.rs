@@ -85,7 +85,7 @@ impl GmshOptions {
     ///
     /// // path: a planar mesh of triangles, a test file of tetraloma-io.
     /// let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tetraloma-io/tests/fixtures/gmsh/triangle_p1.msh");
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let any = gmsh::read::<f32, _>(&client, Serial, path, GmshOptions::default().gdim(3))?;
     /// assert_eq!((any.tdim(), any.gdim()), (2, 3));
@@ -126,7 +126,7 @@ impl GmshOptions {
     /// // path: the rectangle [0, 2] × [0, 1] in two regions, a test file of tetraloma-io.
     /// let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tetraloma-io/tests/fixtures/gmsh/two_regions_p1.msh");
     /// let areas = ThreadComm::run(2, |comm| {
-    ///     // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    ///     // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     ///     # let client = tetraloma_testing::test_client();
     ///     let options = GmshOptions::default().partitioner(Block).ghosts(GhostMode::SharedFacet);
     ///     let mesh = PlanarMesh::<f32, ThreadComm>::try_from(gmsh::read(&client, comm, path, options)?)?;
@@ -203,7 +203,7 @@ impl GmshOptions {
     ///
     /// // path: a box of mixed cell types, a test file of tetraloma-io.
     /// let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tetraloma-io/tests/fixtures/gmsh/hybrid_p1.msh");
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let options = GmshOptions::default().ordering(CellOrdering::Hilbert);
     /// let mesh = VolumeMesh::<f32>::try_from(gmsh::read(&client, Serial, path, options)?)?;

@@ -52,7 +52,7 @@ fn owned_cells<G: DeviceGrid>(grid: &G) -> usize {
     grid.cell_blocks().iter().map(|block| block.index_map.num_owned()).sum()
 }
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mut mesh: PlanarMesh<f64> = two_blocks(&client)?;
 assert_eq!(owned_cells(&mesh), 3);
 // Six nodes of two coordinates, relative to the centre (1, 1/2) of the bounding box.
@@ -95,7 +95,7 @@ use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::two_blocks;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mesh: PlanarMesh<f64> = two_blocks(&client)?;
 let rule = QuadRule::for_grid(&mesh, 2)?;
 
@@ -161,7 +161,7 @@ use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::two_blocks;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mesh: PlanarMesh<f64> = two_blocks(&client)?;
 let rule = QuadRule::for_grid(&mesh, 2)?;
 let detj = mesh.detj(&rule)?;
@@ -241,7 +241,10 @@ $\det J$ field, and reads the per-cell integrals back once per block:
 {{#include ../../../../tetraloma-examples/src/custom_kernel.rs:integrate}}
 ```
 
-`launch_unchecked` and `DeviceBuffer::arg` are `unsafe`: the kernel does not check its indices,
+Borrow the CubeCL client with `client.as_cubecl()` and the buffers with
+`buffer.as_cubecl()?`. Each `CubeclBufferView` supplies `arg()` for scalar kernels and
+`vector_arg(n)` for vectors of `n` lanes. The view checks that the buffer uses CubeCL.
+Both argument constructors and `launch_unchecked` are `unsafe`. The kernel does not check its indices,
 so you must show that every read and write stays inside its buffer, as the `SAFETY` comment
 does. Buffers are padded to a multiple of 16 values, and a field's chunk to whole tiles, so
 reads up to the end of the last tile are allowed.
@@ -288,7 +291,7 @@ use tetraloma_examples::build_mesh::unit_square;
 use tetraloma_examples::custom_kernel::integrate;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 let mut square: PlanarMesh<f64> = unit_square(&client)?;
 // ∫ 1 = 1 and ∫ x² + y² = 2/3 over the square.
 let [area, r2] = integrate(&square, 2)?;
@@ -336,7 +339,7 @@ where
     Ok(normals.blocks.iter().map(|f| f.num_cells() * f.num_points()).sum())
 }
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 // One triangle in 3D; a rule of degree 1 has one point on it.
 let triangle = CoordinateElement::<D2> {
     cell: Cell2::Triangle,

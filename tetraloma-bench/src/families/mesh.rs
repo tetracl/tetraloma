@@ -25,13 +25,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use cubecl::prelude::Client;
 use tetraloma::{
     Cell2, Cell3, CellBlock, CellType, D2, D3, DeviceBuffer, DeviceGrid, DeviceStrided, EmbeddedIn,
     FieldShape, IndexMap, Mesh, PullBackOptions, QuadField, QuadRule, Real, ScalarShape, Serial,
     TopoDim, VECTOR_PAD, VecShape, detj_block, jacobians_block, physical_points_block,
     pseudo_inverse_block, pull_back_block,
 };
+use tetraloma_device::Client;
 use tetraloma_device::KernelKind;
 use tetraloma_refcell::{gauss_rule, orientation_bits, sub_entities};
 use tetraloma_testing::HostMesh;

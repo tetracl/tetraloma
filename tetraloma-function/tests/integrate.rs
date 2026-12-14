@@ -1,13 +1,13 @@
 //! M15 basis-integration acceptance tests A8 and A9
 //! (docs/plans/M15.md; docs/design.md, section 29; ADR-0087).
 
-use cubecl::prelude::Client;
 use num_complex::Complex;
 use tetraloma::{
     Cell2, Cell3, Continuity, D1, D2, D3, DeviceGrid, Dim, EmbeddedIn, Family, FieldScalar,
     FunctionFields, FunctionSpace, GhostMode, MapType, Mesh, NodeFamily, Op, OrientationRule,
     QuadRule, Real, TopoDim, Variant,
 };
+use tetraloma_device::Client;
 use tetraloma_parallel::{CommDyn, CommExt};
 use tetraloma_testing::{
     ThreadComm, cube_box, function_eval, interval_box, mixed_box, reference, sphere, square_box,

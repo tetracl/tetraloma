@@ -1,6 +1,6 @@
 //! Geometric factors at p = 1, 4 and 8 on a curved sphere.
 
-use cubecl::prelude::Client;
+use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// The degrees of the example.

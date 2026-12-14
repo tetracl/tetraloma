@@ -10,8 +10,8 @@
 //!
 //! This crate lives in the repository and is not published. It is for the developers of tetraloma
 //! to test the foundation crates (`tetraloma-device`, `tetraloma-parallel` and
-//! `tetraloma-foundation-tests`) without depending on a mesh crate. Application programs open
-//! devices directly through `cubecl::Device`, as [Compute devices] in the [user book] explains.
+//! `tetraloma-foundation-tests`) without depending on a mesh crate. Application programs wrap
+//! a `cubecl::Device` in `tetraloma::Device`, as [Compute devices] in the [user book] explains.
 //!
 //! [user book]: https://tetracl.github.io/tetraloma/
 //! [Compute devices]: https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time
@@ -29,6 +29,7 @@ use cubecl::Device;
 use cubecl::device::{DeviceUnavailable, MetalDevice, WgpuDeviceKind};
 use cubecl::prelude::*;
 use cubecl::server::{IoError, ServerError};
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, KernelKind, LaunchPlan, debug_assert_bindings};
 
 /// The environment variable that names the test device.
@@ -62,19 +63,34 @@ pub const TEST_DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 /// assert!(properties.hardware.max_bindings >= 6);
 /// ```
 pub fn test_client() -> Client {
-    client_of(|backend| backend.device())
+    Client::from_cubecl(cubecl_test_device().client())
 }
 
-/// The client of the device `open` gives for the backend `TETRALOMA_TEST_DEVICE` names, or the
-/// panic of [`test_client`].
-fn client_of(open: impl FnOnce(TestBackend) -> Result<Device, DeviceUnavailable>) -> Client {
+/// The CubeCL device selected by [`test_client`], for testing device conversions.
+///
+/// # Panics
+///
+/// As [`test_client`] when the selected backend is unavailable.
+///
+/// # Example
+///
+/// ```
+/// let raw = tetraloma_testing_base::cubecl_test_device();
+/// let client = tetraloma_device::Device::from(raw).client().unwrap();
+/// assert!(client.same_backend_domain(&tetraloma_testing_base::test_client()));
+/// ```
+pub fn cubecl_test_device() -> Device {
+    open_device(TestBackend::device)
+}
+
+fn open_device(open: impl FnOnce(TestBackend) -> Result<Device, DeviceUnavailable>) -> Device {
     let value = std::env::var(TEST_DEVICE_VAR).ok();
     let backend = match TestBackend::parse(value.as_deref()) {
         Ok(backend) => backend,
         Err(message) => panic!("{message}"),
     };
     match open(backend) {
-        Ok(device) => device.client(),
+        Ok(device) => device,
         Err(error) => panic!("{}", backend.unavailable(error)),
     }
 }
@@ -95,7 +111,8 @@ fn client_of(open: impl FnOnce(TestBackend) -> Result<Device, DeviceUnavailable>
 /// assert!(client.properties().hardware.max_bindings >= 6);
 /// ```
 pub fn test_client_at(index: usize) -> Client {
-    client_of(|backend| backend.device_at(index))
+    let device = open_device(|backend| backend.device_at(index));
+    Client::from_cubecl(device.client())
 }
 
 /// The client of the CPU runtime, whatever `TETRALOMA_TEST_DEVICE` says: the f64 side of f32-vs-f64
@@ -110,7 +127,7 @@ pub fn test_client_at(index: usize) -> Client {
 #[cfg(feature = "cpu")]
 pub fn cpu_client() -> Client {
     match Device::cpu() {
-        Ok(device) => device.client(),
+        Ok(device) => Client::from_cubecl(device.client()),
         Err(error) => panic!("{}", TestBackend::Cpu.unavailable(error)),
     }
 }
@@ -204,8 +221,10 @@ pub fn taint_buffer<T: CubeElement>(buf: &mut DeviceBuffer<T>) {
     let max_page =
         usize::try_from(client.properties().memory.max_page_size).unwrap_or(usize::MAX - 64);
     let bad_bytes = max_page.saturating_add(64);
-    let bad = client.empty(bad_bytes);
-    let src_err = client
+    let raw = client.as_cubecl().expect("taint requires CubeCL");
+    let view = buf.as_cubecl().unwrap();
+    let bad = raw.empty(bad_bytes);
+    let src_err = raw
         .check([&bad])
         .expect_err("expected oversized Client::empty to carry a deferred failure");
     let src_id = buffer_too_big_failure_id(&src_err).unwrap_or_else(|| {
@@ -220,16 +239,16 @@ pub fn taint_buffer<T: CubeElement>(buf: &mut DeviceBuffer<T>) {
     // comes from `LaunchPlan::elementwise` for 1 `u32` item (`items_per_unit >= 1`).
     unsafe {
         propagate_taint_kernel::launch_unchecked(
-            client,
+            raw,
             plan.cube_count,
             plan.cube_dim,
             BufferArg::from_raw_parts(bad, 1),
-            BufferArg::from_raw_parts(buf.handle().clone(), 1),
+            BufferArg::from_raw_parts(view.handle().clone(), 1),
             plan.items_per_unit,
         );
     }
-    let dst_err = client
-        .check([buf.handle()])
+    let dst_err = raw
+        .check([view.handle()])
         .expect_err("expected propagate_taint_kernel to attach deferred failure to target buffer");
     let dst_id = buffer_too_big_failure_id(&dst_err).unwrap_or_else(|| {
         panic!("expected BufferTooBig root on tainted target buffer, got: {dst_err}")

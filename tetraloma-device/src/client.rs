@@ -1,0 +1,370 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+use cubecl::{MemoryScope, future::block_on, ir::DeviceProperties, prelude::Client as CubeClient};
+
+use crate::{CubeElement, DeviceBuffer, DeviceError, Result};
+
+/// Identifies one live allocation across [buffer views](https://tetracl.github.io/tetraloma/devices.html#hostdevice-transfers).
+/// Sharing preserves this identity. Copying into new storage creates a fresh one.
+///
+/// # Example
+///
+/// ```
+/// # let client = tetraloma_testing_base::test_client();
+/// let a = tetraloma_device::DeviceBuffer::from_host(&client, &[1u32]).unwrap();
+/// let id: tetraloma_device::AllocationId = a.allocation_id();
+/// assert_eq!(id, a.share().allocation_id());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AllocationId(u64);
+
+impl AllocationId {
+    pub(crate) fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |i| i.checked_add(1))
+                .expect("allocation IDs exhausted"),
+        )
+    }
+}
+
+/// A [compute device](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time)
+/// chosen at run time. Use a CubeCL device to open a client.
+///
+/// # Example
+///
+/// ```
+/// let device = tetraloma_device::Device::from(cubecl::Device::cpu().unwrap());
+/// let client = device.client().unwrap();
+/// assert!(!client.is_native_cpu());
+/// ```
+#[non_exhaustive]
+#[derive(Clone, Debug)]
+pub enum Device {
+    #[doc(hidden)]
+    Cpu,
+    #[doc(hidden)]
+    CpuWithThreads(usize),
+    /// A device opened by a linked CubeCL runtime.
+    CubeCl(cubecl::Device),
+}
+
+impl From<cubecl::Device> for Device {
+    fn from(device: cubecl::Device) -> Self {
+        Self::CubeCl(device)
+    }
+}
+
+impl Device {
+    /// Selects a [CubeCL device](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// let device = tetraloma_device::Device::from_cubecl(cubecl::Device::cpu().unwrap());
+    /// assert!(device.client().is_ok());
+    /// ```
+    pub fn from_cubecl(device: cubecl::Device) -> Self {
+        device.into()
+    }
+
+    /// Opens a [client](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time)
+    /// for submitting work to this device.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// let device = tetraloma_device::Device::from(cubecl::Device::cpu().unwrap());
+    /// assert!(device.client().unwrap().as_cubecl().is_some());
+    /// ```
+    pub fn client(&self) -> Result<Client> {
+        match self {
+            Self::CubeCl(device) => Ok(Client::from_cubecl(device.client())),
+            Self::Cpu => Client::cpu(),
+            Self::CpuWithThreads(n) => Client::cpu_with_threads(*n),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn cpu() -> Self {
+        unimplemented!("pending M24.T2")
+    }
+
+    #[doc(hidden)]
+    pub fn cpu_with_threads(_: usize) -> Self {
+        unimplemented!("pending M24.T2")
+    }
+}
+
+enum Backend {
+    CubeCl(CubeClient),
+    #[allow(dead_code)]
+    NativeCpu,
+}
+
+/// A shared connection to one [compute device](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time).
+/// Cloning a client keeps the same backend and allocation domain.
+///
+/// # Example
+///
+/// ```
+/// let client = tetraloma_device::Client::from_cubecl(cubecl::Device::cpu().unwrap().client());
+/// assert_eq!(client.clone().name(), client.name());
+/// ```
+#[derive(Clone)]
+pub struct Client(Arc<Backend>);
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("name", &self.name())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Client {
+    #[doc(hidden)]
+    pub fn cpu() -> Result<Self> {
+        unimplemented!("pending M24.T2")
+    }
+
+    #[doc(hidden)]
+    pub fn cpu_with_threads(_: usize) -> Result<Self> {
+        unimplemented!("pending M24.T2")
+    }
+
+    /// Wraps an existing [CubeCL connection](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// let raw = cubecl::Device::cpu().unwrap().client();
+    /// let client = tetraloma_device::Client::from_cubecl(raw.clone());
+    /// assert_eq!(client.name(), raw.name());
+    /// ```
+    pub fn from_cubecl(client: CubeClient) -> Self {
+        Self(Arc::new(Backend::CubeCl(client)))
+    }
+
+    /// Borrows the underlying client for [custom kernels](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch).
+    /// Returns `None` for backends outside CubeCL.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # let client = tetraloma_testing_base::test_client();
+    /// assert_eq!(client.as_cubecl().unwrap().name(), client.name());
+    /// ```
+    pub fn as_cubecl(&self) -> Option<&CubeClient> {
+        match &*self.0 {
+            Backend::CubeCl(client) => Some(client),
+            Backend::NativeCpu => None,
+        }
+    }
+
+    pub(crate) fn cubecl(&self) -> Result<&CubeClient> {
+        self.as_cubecl()
+            .ok_or(DeviceError::UnsupportedBackend("CubeCL"))
+    }
+
+    /// Whether work runs directly on the host. The [CubeCL CPU runtime](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time)
+    /// returns `false` here.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # let client = tetraloma_testing_base::test_client();
+    /// assert!(!client.is_native_cpu());
+    /// ```
+    pub fn is_native_cpu(&self) -> bool {
+        matches!(*self.0, Backend::NativeCpu)
+    }
+
+    /// The name of the [runtime](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # let client = tetraloma_testing_base::test_client();
+    /// assert!(!client.name().is_empty());
+    /// ```
+    pub fn name(&self) -> &'static str {
+        match &*self.0 {
+            Backend::CubeCl(c) => c.name(),
+            Backend::NativeCpu => "native-cpu",
+        }
+    }
+
+    /// The [device's capabilities](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time)
+    /// and memory limits.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # let client = tetraloma_testing_base::test_client();
+    /// assert!(client.properties().memory.max_page_size > 0);
+    /// ```
+    pub fn properties(&self) -> &DeviceProperties {
+        match &*self.0 {
+            Backend::CubeCl(c) => c.properties(),
+            Backend::NativeCpu => unimplemented!("pending M24.T2"),
+        }
+    }
+
+    /// Waits for queued [device work](https://tetracl.github.io/tetraloma/devices.html#hostdevice-transfers)
+    /// and reports any synchronisation failure.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # let client = tetraloma_testing_base::test_client();
+    /// client.sync().unwrap();
+    /// ```
+    pub fn sync(&self) -> Result<()> {
+        if let Some(c) = self.as_cubecl() {
+            block_on(c.sync())?;
+        }
+        Ok(())
+    }
+
+    /// Internal compatibility check before dispatch. Not stable API.
+    #[doc(hidden)]
+    pub fn check_buffer<T: CubeElement>(&self, buf: &DeviceBuffer<T>) -> Result<()> {
+        if !self.same_backend_domain(buf.client()) {
+            if self.is_native_cpu() != buf.client().is_native_cpu() {
+                return Err(DeviceError::BackendMismatch);
+            }
+            self.cubecl()?.check([buf.as_cubecl()?.handle()])?;
+        }
+        Ok(())
+    }
+
+    /// Waits for work and checks deferred buffer errors. Not stable API.
+    #[doc(hidden)]
+    pub fn sync_buffer<T: CubeElement>(&self, buf: &DeviceBuffer<T>) -> Result<()> {
+        self.check_buffer(buf)?;
+        if let Some(c) = self.as_cubecl() {
+            block_on(c.sync_buffers([buf.as_cubecl()?.handle()]))?;
+        }
+        Ok(())
+    }
+
+    /// Releases unused pages on a best-effort basis. Not stable API.
+    #[doc(hidden)]
+    pub fn memory_cleanup(&self) {
+        if let Some(c) = self.as_cubecl() {
+            let _ = c.memory_cleanup();
+        }
+    }
+
+    /// In-use and reserved pool bytes for diagnostics. Not stable API.
+    #[doc(hidden)]
+    pub fn memory_usage_bytes(&self) -> (usize, usize) {
+        let usage = self
+            .as_cubecl()
+            .expect("pending M24.T2")
+            .memory_report(MemoryScope::Device)
+            .usage();
+        (usage.bytes_in_use as usize, usage.bytes_reserved as usize)
+    }
+
+    /// Tests storage compatibility independently of policy overrides. Not stable API.
+    #[doc(hidden)]
+    pub fn same_backend_domain(&self, other: &Self) -> bool {
+        match (self.as_cubecl(), other.as_cubecl()) {
+            (Some(a), Some(b)) => {
+                std::ptr::eq(a.properties(), b.properties()) && a.service_id() == b.service_id()
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Hash key for caches that retain a client. Not stable API.
+    #[doc(hidden)]
+    pub fn domain_key(&self) -> usize {
+        self.as_cubecl()
+            .map_or(0, |c| std::ptr::from_ref(c.properties()) as usize)
+    }
+}
+
+// The unit-test crate and the copy linked into testing-base have distinct Client types.
+#[cfg(test)]
+pub(crate) fn test_client() -> Client {
+    Client::from_cubecl(
+        tetraloma_testing_base::test_client()
+            .as_cubecl()
+            .unwrap()
+            .clone(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ServerError, testing::foreign_client};
+
+    #[test]
+    fn check_buffer_enforces_backend_and_server_identity() {
+        let client = test_client();
+        let other = foreign_client();
+        let empty = DeviceBuffer::<u32>::uninit(&other, 0).unwrap();
+        other.check_buffer(&empty).unwrap();
+        let native = Client(Arc::new(Backend::NativeCpu));
+        assert!(matches!(
+            native.check_buffer(&empty),
+            Err(DeviceError::BackendMismatch)
+        ));
+        assert!(matches!(
+            native.sync_buffer(&empty),
+            Err(DeviceError::BackendMismatch)
+        ));
+        let mut dst = DeviceBuffer::<u32>::uninit(&client, 0).unwrap();
+        assert!(matches!(
+            crate::copy(&empty, &mut dst),
+            Err(DeviceError::Server(ServerError::ForeignHandle { .. }))
+        ));
+        assert!(matches!(
+            client.check_buffer(&empty),
+            Err(DeviceError::Server(ServerError::ForeignHandle { .. }))
+        ));
+    }
+
+    #[test]
+    fn same_backend_domain_matches_rules() {
+        let client = test_client();
+        let alias = Client::from_cubecl(client.as_cubecl().unwrap().clone());
+        assert!(client.same_backend_domain(&alias));
+        assert_eq!(client.domain_key(), alias.domain_key());
+        assert!(!client.same_backend_domain(&foreign_client()));
+    }
+
+    #[test]
+    fn sync_buffer_drains_work() {
+        let client = test_client();
+        let b = DeviceBuffer::<u32>::zeros(&client, 1).unwrap();
+        client.sync_buffer(&b).unwrap();
+        assert_eq!(b.to_host().unwrap(), [0]);
+        let foreign = DeviceBuffer::<u32>::uninit(&foreign_client(), 0).unwrap();
+        assert!(matches!(
+            client.sync_buffer(&foreign),
+            Err(DeviceError::Server(ServerError::ForeignHandle { .. }))
+        ));
+    }
+
+    #[test]
+    fn memory_usage_and_cleanup_track_allocations() {
+        let client = test_client();
+        let b = DeviceBuffer::from_host(&client, &[1u32; 16]).unwrap();
+        client.sync().unwrap();
+        let (used, reserved) = client.memory_usage_bytes();
+        assert!(used >= b.footprint_bytes());
+        assert!(reserved >= used);
+        assert_eq!(b.to_host().unwrap(), [1; 16]);
+        drop(b);
+        client.memory_cleanup();
+    }
+}

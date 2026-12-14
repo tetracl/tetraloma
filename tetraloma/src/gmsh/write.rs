@@ -49,7 +49,7 @@ use crate::{AnyMeshRef, Mesh, MeshTags};
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a mesh" shows how
 /// // to build one.
@@ -287,7 +287,7 @@ impl GmshWriter {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit interval as 4 cells; the tutorial "Building a mesh" shows how to build
     /// // one.
@@ -322,7 +322,7 @@ impl GmshWriter {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a mesh" shows how
     /// // to build one.
@@ -357,7 +357,7 @@ impl GmshWriter {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a mesh" shows how
     /// // to build one.
@@ -415,7 +415,7 @@ impl GmshWriter {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit cube as tetrahedra of degree 2; the tutorial "Building a mesh" shows how
     /// // to build one.
@@ -515,7 +515,7 @@ impl GmshWriter {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // any: the unit interval as 4 cells, as an `AnyMesh`.
     /// # let any = AnyMesh::Curve1(tetraloma_testing::interval_box(4, 1).build::<f32, D1, D1>(&client)?);

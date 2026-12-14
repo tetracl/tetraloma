@@ -478,7 +478,7 @@ mod tests {
     }
 
     /// The curved meshes build in `F`.
-    fn curved_meshes_build_in<F: tetraloma::Real>(client: &cubecl::prelude::Client) {
+    fn curved_meshes_build_in<F: tetraloma::Real>(client: &tetraloma_device::Client) {
         use tetraloma::prelude::*;
         let s = sphere(1, 2).build::<F, D2, D3>(client).expect("sphere");
         assert_eq!((s.tdim(), s.gdim()), (2, 3));
@@ -492,7 +492,7 @@ mod tests {
         assert_eq!((b.tdim(), b.gdim()), (3, 3));
         // Nothing above reads the device: wait for the builds' launches, so that no kernel
         // compile is still running when the process exits (docs/cubecl-upstream.md C17).
-        cubecl::future::block_on(client.sync()).expect("sync");
+        client.sync().expect("sync");
     }
 
     #[test]

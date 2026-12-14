@@ -14,7 +14,7 @@
 use std::ops::Range;
 use std::path::Path;
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{Real, check_precision};
 use tetraloma_dims::{CellType, D1, D2, D3, Dim, EmbeddedIn, TopoDim};
 use tetraloma_geometry::{CoordinateElement, NodeFamily};
@@ -538,7 +538,7 @@ where
 ///
 /// // path: the rectangle [0, 2] × [0, 1] in two regions, a test file of tetraloma-io.
 /// let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tetraloma-io/tests/fixtures/gmsh/two_regions_p1.msh");
-/// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// let any: AnyMesh<f32> = gmsh::read(&client, Serial, path, GmshOptions::default())?;
 /// let mesh = PlanarMesh::<f32>::try_from(any)?;
@@ -561,7 +561,7 @@ where
 /// // path: a box of mixed cell types, a test file of tetraloma-io.
 /// let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tetraloma-io/tests/fixtures/gmsh/hybrid_p1.msh");
 /// let owned = ThreadComm::run(3, |comm| {
-///     // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+///     // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
 ///     # let client = tetraloma_testing::test_client();
 ///     let options = GmshOptions::default().ghosts(GhostMode::SharedFacet);
 ///     let mesh = VolumeMesh::<f32, ThreadComm>::try_from(gmsh::read(&client, comm.clone(), path, options)?)?;

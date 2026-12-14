@@ -8,8 +8,8 @@
 use crate::common;
 
 use common::*;
-use cubecl::prelude::Client;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_testing::{HostBlock, HostMesh};
 
 /// One cell per permutation of the reference vertices of `cell`, P1, node ids `0..V + shift`.

@@ -2,6 +2,7 @@
 //! `direct` (p ≤ 4) and `loops` (p ≤ 8; docs/plans/M9h.md, T6b).
 
 use cubecl::prelude::*;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::testing::{record_plans, with_vector_size};
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, VectorSizeOverride,
@@ -168,14 +169,14 @@ fn evaluate<F: Real>(
         // reads its vectors (j nb + k) · VECTOR_PAD / n for j, k < nb.
         unsafe {
             lagrange_loops_kernel::launch_unchecked::<F>(
-                &client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count,
                 plan.cube_dim,
                 n,
-                rows.vector_arg(n),
-                c.arg(),
-                crows.vector_arg(n),
-                out.vector_arg(n),
+                rows.as_cubecl()?.vector_arg(n),
+                c.as_cubecl()?.arg(),
+                crows.as_cubecl()?.vector_arg(n),
+                out.as_cubecl()?.vector_arg(n),
                 (padded / n) as u32,
                 plan.num_vectors,
                 plan.items_per_unit,
@@ -197,13 +198,13 @@ fn evaluate<F: Real>(
     // padded / n.
     unsafe {
         lagrange_kernel::launch_unchecked::<F>(
-            &client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             plan.cube_count,
             plan.cube_dim,
             n,
-            rows.vector_arg(n),
-            c.arg(),
-            out.vector_arg(n),
+            rows.as_cubecl()?.vector_arg(n),
+            c.as_cubecl()?.arg(),
+            out.as_cubecl()?.vector_arg(n),
             (padded / n) as u32,
             plan.num_vectors,
             plan.items_per_unit,
@@ -398,6 +399,7 @@ fn loops_agrees_with_direct() {
 fn vector_size_independent<F: Real>(tol: f64, s: Strategy) {
     let client = tetraloma_testing::test_client();
     let widest = client
+        .properties()
         .io_optimized_vector_sizes(size_of::<F>())
         .next()
         .unwrap_or(1);

@@ -31,8 +31,8 @@ area. The chapter [A first program](getting-started/first-program.md) explains e
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-// A CubeCL client of the CPU runtime.
-let client = cubecl::Device::cpu()?.client();
+// A tetraloma client for the CubeCL CPU runtime.
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 // The unit square as two triangles with straight sides.
 let p1 = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
 let mesh: PlanarMesh<f64> = MeshBuilder::new(&client)

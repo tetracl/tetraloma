@@ -1,7 +1,7 @@
 //! `Geometry` and `GeometryBlock` (M3 T5): uploads, origin, relative coordinates, checks and
 //! deep copies.
 
-use cubecl::prelude::Client;
+use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, DeviceStrided, Real};
 use tetraloma_dims::{Cell2, D2, D3};
 use tetraloma_geometry::{CoordinateElement, Geometry, GeometryBlock, NodeFamily};

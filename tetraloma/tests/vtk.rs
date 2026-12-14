@@ -19,9 +19,9 @@ use common::vtk::{
     parse_file, reference_cells, same_bits, variant, write_case,
 };
 use common::{build, client, name};
-use cubecl::prelude::Client;
 use serde_json::Value;
 use tetraloma::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_io::vtk::VtuFile;
 use tetraloma_testing::HostMesh;
 use tetraloma_testing::oracle::Oracle;

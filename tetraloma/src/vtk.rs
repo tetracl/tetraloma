@@ -19,7 +19,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use tetraloma_device::{DeviceBuffer, Real};
+use tetraloma_device::{Client, CubeElement, DeviceBuffer, Real};
 use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
 use tetraloma_geometry::DeviceGrid;
 use tetraloma_io::vtk::{
@@ -150,19 +150,15 @@ fn write_file(path: &Path, f: impl FnOnce(&mut dyn Write) -> Result<()>) -> Resu
     out.flush().map_err(io)
 }
 
-/// The number of values of `data`.
-fn data_len(data: sealed::DataRef<'_>) -> usize {
-    match data {
-        sealed::DataRef::F32(b) => b.len(),
-        sealed::DataRef::F64(b) => b.len(),
-        sealed::DataRef::I32(b) => b.len(),
-        sealed::DataRef::U32(b) => b.len(),
-    }
+/// Validate the attachment against the mesh before any collective or download.
+fn data_len<T: CubeElement>(client: &Client, data: &DeviceBuffer<T>) -> Result<usize> {
+    client.check_buffer(data)?;
+    Ok(data.len())
 }
 
 /// `LengthMismatch` unless every array of `arrays` has `entries · components` values and at
 /// least one component.
-fn check_lengths(arrays: &[Attached<'_>], entries: usize) -> Result<()> {
+fn check_lengths(client: &Client, arrays: &[Attached<'_>], entries: usize) -> Result<()> {
     for (_, data, components) in arrays {
         if *components == 0 {
             return Err(GridError::LengthMismatch {
@@ -173,7 +169,12 @@ fn check_lengths(arrays: &[Attached<'_>], entries: usize) -> Result<()> {
         let expected = entries
             .checked_mul(*components)
             .ok_or(GridError::TooLarge)?;
-        let found = data_len(*data);
+        let found = match data {
+            sealed::DataRef::F32(b) => data_len(client, b)?,
+            sealed::DataRef::F64(b) => data_len(client, b)?,
+            sealed::DataRef::I32(b) => data_len(client, b)?,
+            sealed::DataRef::U32(b) => data_len(client, b)?,
+        };
         if found != expected {
             return Err(GridError::LengthMismatch { expected, found });
         }
@@ -342,7 +343,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -394,7 +395,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -439,7 +440,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as two triangles of degree 2; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -469,7 +470,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -506,7 +507,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -556,7 +557,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -585,7 +586,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -619,7 +620,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as two triangles; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -662,7 +663,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -719,7 +720,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // scalp: the unit sphere as 20 triangles of degree 2; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -749,8 +750,8 @@ impl<'a> VtkWriter<'a> {
             .try_fold(0usize, |n, b| n.checked_add(b.index_map.num_local()))
             .ok_or(GridError::TooLarge)
             .and_then(|num_cells| {
-                check_lengths(&self.point_data, num_points)?;
-                check_lengths(&self.cell_data, num_cells)?;
+                check_lengths(mesh.client(), &self.point_data, num_points)?;
+                check_lengths(mesh.client(), &self.cell_data, num_cells)?;
                 #[cfg(feature = "hdf5")]
                 if self.kind == Kind::Vtkhdf && self.zlib {
                     return Err(GridError::NotYetImplemented("compressed VTKHDF"));
@@ -952,7 +953,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // client: a device client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // any: the unit interval as 4 cells of degree 3, as an `AnyMesh`.
     /// # let any = AnyMesh::Curve1(tetraloma_testing::interval_box(4, 3).build::<f32, D1, D1>(&client)?);

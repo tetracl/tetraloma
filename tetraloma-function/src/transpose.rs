@@ -3,6 +3,8 @@
 //! (`build_writers`), shared by discontinuous, continuous and geometry spaces.
 
 use cubecl::prelude::*;
+use tetraloma_device::Client;
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, ReduceOp, SortKeys, debug_assert_bindings, exclusive_scan,
     histogram, radix_sort, segmented_reduce,
@@ -243,12 +245,12 @@ pub(crate) fn build_transposed_block(
     // elements. The kernel accesses `i < num_entries`, `c < num_cells`, and `k < dim <= dofs_stride`.
     unsafe {
         pack_dof_entries_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             pack_plan.cube_count,
             pack_plan.cube_dim,
-            dofs.data.arg(),
-            keys.words_mut().arg(),
-            payload.arg(),
+            dofs.data.as_cubecl()?.arg(),
+            keys.words_mut().as_cubecl()?.arg(),
+            payload.as_cubecl()?.arg(),
             num_entries_u32,
             dim_u32,
             dofs.stride,
@@ -268,11 +270,11 @@ pub(crate) fn build_transposed_block(
         // `num_entries` elements; the kernel copies `i < num_entries`.
         unsafe {
             copy_prefix_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 copy_plan.cube_count,
                 copy_plan.cube_dim,
-                keys.words().arg(),
-                compact.arg(),
+                keys.words().as_cubecl()?.arg(),
+                compact.as_cubecl()?.arg(),
                 num_entries_u32,
                 copy_plan.items_per_unit,
             );
@@ -299,13 +301,13 @@ pub(crate) fn build_transposed_block(
     // `k / 32 < signs_stride`; when false, `signs_buf` is never read.
     unsafe {
         unpack_transposed_kernel::launch_unchecked(
-            client,
+            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
             unpack_plan.cube_count,
             unpack_plan.cube_dim,
-            sorted_entries.arg(),
-            signs_buf.arg(),
-            cells.arg(),
-            slots.arg(),
+            sorted_entries.as_cubecl()?.arg(),
+            signs_buf.as_cubecl()?.arg(),
+            cells.as_cubecl()?.arg(),
+            slots.as_cubecl()?.arg(),
             num_entries_u32,
             dim_u32,
             signs_stride,
@@ -411,12 +413,12 @@ pub(crate) fn build_writers(
         // u32s; the kernel accesses `i < num_entries`, and all writer ranks stay below `u32::MAX`.
         unsafe {
             writer_ranks_kernel::launch_unchecked(
-                client,
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 rank_plan.cube_count,
                 rank_plan.cube_dim,
-                b.transposed.cells.arg(),
-                b.transposed.slots.arg(),
-                ranks.arg(),
+                b.transposed.cells.as_cubecl()?.arg(),
+                b.transposed.slots.as_cubecl()?.arg(),
+                ranks.as_cubecl()?.arg(),
                 fit_u32(num_entries)?,
                 fit_u32(b.dim)?,
                 fit_u32(b.num_owned_cells)?,
@@ -436,11 +438,11 @@ pub(crate) fn build_writers(
                 // accesses `i < num_local_dofs`.
                 unsafe {
                     min_inplace_kernel::launch_unchecked(
-                        client,
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         min_plan.cube_count,
                         min_plan.cube_dim,
-                        acc.arg(),
-                        block_min.arg(),
+                        acc.as_cubecl()?.arg(),
+                        block_min.as_cubecl()?.arg(),
                         num_local_dofs_u32,
                         min_plan.items_per_unit,
                     );
@@ -471,12 +473,12 @@ pub(crate) fn build_writers(
             // holds `num_local_dofs >= num_owned_dofs` u32s so `dof < num_owned_dofs` is in bounds.
             unsafe {
                 fill_writers_bitset_kernel::launch_unchecked(
-                    client,
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                     plan.cube_count,
                     plan.cube_dim,
-                    b.dofs.data.arg(),
-                    min_ranks.arg(),
-                    out.arg(),
+                    b.dofs.data.as_cubecl()?.arg(),
+                    min_ranks.as_cubecl()?.arg(),
+                    out.as_cubecl()?.arg(),
                     fit_u32(total_words)?,
                     w_stride,
                     b.dofs.stride,
@@ -500,8 +502,8 @@ pub(crate) fn build_writers(
 
 #[cfg(test)]
 mod tests {
-    use cubecl::prelude::Client;
     use tetraloma::{D3, Mesh, Real};
+    use tetraloma_device::Client;
     use tetraloma_device::{DeviceBuffer, DeviceStrided};
     use tetraloma_element::{Family, Variant};
     use tetraloma_geometry::DeviceGrid;

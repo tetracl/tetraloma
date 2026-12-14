@@ -51,7 +51,7 @@ pub struct Quality {
 /// use tetraloma_graph::{DeviceGraph, GraphError};
 /// use tetraloma_partition::Graph;
 ///
-/// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// // Path 0 - 1 - 2 with edge weights 4 and 7.
 /// let g = Graph {
@@ -102,7 +102,7 @@ impl DeviceGraph {
     /// use tetraloma_graph::{DeviceGraph, GraphError};
     /// use tetraloma_partition::Graph;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let g = Graph {
     ///     xadj: vec![0, 1, 2],
@@ -189,7 +189,7 @@ impl DeviceGraph {
     /// use tetraloma_graph::{DeviceGraph, GraphError};
     /// use tetraloma_partition::Graph;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let g = Graph { xadj: vec![0, 1, 2], adjncy: vec![1, 0], vwgt: None, adjwgt: None };
     /// let dg = DeviceGraph::from_graph(&client, &g)?;
@@ -228,7 +228,7 @@ impl DeviceGraph {
     /// use tetraloma_graph::{DeviceGraph, GraphError, Quality};
     /// use tetraloma_partition::Graph;
     ///
-    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// // Path 0 - 1 - 2 with vertex weights [3, 5, 2] and edge weights 4 and 7.
     /// let g = Graph {

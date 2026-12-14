@@ -64,7 +64,7 @@ the CPU runtime and confirms that your setup builds and runs:
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-let client = cubecl::Device::cpu()?.client();
+let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
 println!("tetraloma runs on {}", client.name());
 assert_eq!(client.name(), "cpu");
 
