@@ -204,7 +204,7 @@ read-only subagents.
 
 ## Reviewers
 
-Task reviews, plan reviews and both gate passes use Codex Astra at high
+Task reviews, plan reviews and both gate passes use agy Neon at high
 effort, each reviewer in a fresh read-only context, one per reviewer and
 round, given the brief, the commit, the base branch and the pull request
 description as a file. Start each reviewer in its own dedicated Rex window
@@ -220,7 +220,7 @@ the maintainer before starting any further round — every additional
 substantive review round beyond round 2 requires explicit maintainer
 approval in the session.
 
-If Codex Astra cannot be started, use the strongest read-only reviewer
+If agy Neon cannot be started, use the strongest read-only reviewer
 available and say so in the review comment.
 
 A plan pull request is reviewed with the brief
