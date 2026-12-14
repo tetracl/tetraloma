@@ -65,6 +65,55 @@ pub fn coarsen_hierarchy(g: &DeviceGraph, nparts: usize, seed: u32) -> Result<Ve
     crate::coarsen::coarsen_hierarchy(g, nparts, seed)
 }
 
+/// One vertex per rank of a path, with alternating parts. This exercises
+/// collective quality before the distributed graph constructor is available.
+pub fn path_fixture(
+    client: &tetraloma_device::Client,
+    comm: &dyn tetraloma_parallel::CommDyn,
+) -> Result<(DeviceGraph, tetraloma_device::DeviceBuffer<u32>)> {
+    use tetraloma_device::DeviceBuffer;
+    use tetraloma_parallel::IndexMap;
+    let rank = comm.rank();
+    let peers: Vec<_> = (0..comm.size())
+        .filter(|&i| rank.abs_diff(i) == 1)
+        .collect();
+    let map = IndexMap::with_ghosts(
+        comm,
+        1,
+        peers.iter().map(|&i| i as i64).collect(),
+        peers.iter().map(|&i| i as i32).collect(),
+    )?;
+    let ids: Vec<_> = std::iter::once(rank as u32)
+        .chain(peers.iter().map(|&i| i as u32))
+        .collect();
+    let edges: Vec<_> = (1..ids.len() as u32).flat_map(|i| [i, 1]).collect();
+    let parts: Vec<_> = ids.iter().map(|i| i % 2).collect();
+    let graph = DeviceGraph::from_parts(
+        client.clone(),
+        comm.duplicate(),
+        map,
+        DeviceBuffer::from_host(client, &[0, peers.len() as u32])?,
+        DeviceBuffer::from_host(client, &edges)?,
+        DeviceBuffer::from_host(client, &vec![1; ids.len()])?,
+        DeviceBuffer::from_host(client, &ids)?,
+        1,
+        peers.len(),
+    );
+    Ok((graph, DeviceBuffer::from_host(client, &parts)?))
+}
+
+/// Independent unit edges whose endpoints all fit the pair-weight cap.
+pub fn disjoint_pairs(client: &tetraloma_device::Client) -> Result<DeviceGraph> {
+    DeviceGraph::from_graph(
+        client,
+        &Graph {
+            xadj: (0..=1024).collect(),
+            adjncy: (0..1024).map(|i| i ^ 1).collect(),
+            ..Graph::default()
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use tetraloma_partition::Graph;

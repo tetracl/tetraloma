@@ -51,3 +51,71 @@ pub use policy::{CpuUnits, DeviceClass, KernelKind, VectorPolicy, VectorSizeOver
 pub use precision::{FieldScalar, Real, check_precision};
 pub use primitives::*;
 pub use testing::device_properties;
+
+/// Test entry points for comparing Scalar and runtime-selected SIMD. Not stable API.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub mod simd_test {
+    #[derive(Debug, Copy, Clone)]
+    pub enum Op {
+        Splat,
+        LoadStore,
+        Add,
+        Sub,
+        Mul,
+        Div,
+        Fma,
+        MulThenAdd,
+        Sqrt,
+        Min,
+        Max,
+        Abs,
+        Lt,
+        Le,
+        Eq,
+        Select,
+        ReduceAdd,
+        ReduceMin,
+        ReduceMax,
+    }
+
+    pub fn active_tier() -> &'static str {
+        unimplemented!("pending M24.T1")
+    }
+
+    pub fn lanes(_element_bytes: usize) -> usize {
+        unimplemented!("pending M24.T1")
+    }
+
+    // Process 16 triples in tiles, masking the last register of each tile to
+    // 'valid' lanes. The scalar reference uses the same logical mask.
+    macro_rules! entry {
+        ($name:ident, $t:ty) => {
+            pub fn $name(
+                _tier: &str,
+                _op: Op,
+                _data: &[[$t; 3]; 16],
+                _tile: usize,
+                _valid: usize,
+            ) -> [$t; 16] {
+                unimplemented!("pending M24.T1")
+            }
+        };
+    }
+    entry!(eval_f32, f32);
+    entry!(eval_f64, f64);
+}
+
+/// Temporary entry to exercise worker isolation and panic propagation. Not stable API.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub mod native_exec {
+    pub fn par_chunks<T: Sync>(
+        _client: &crate::Client,
+        _data: &[T],
+        _size: usize,
+        _f: impl Fn(&[T]) + Sync,
+    ) {
+        unimplemented!("pending M24.T2")
+    }
+}

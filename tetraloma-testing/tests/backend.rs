@@ -5,7 +5,8 @@
 //!
 //! | `TETRALOMA_TEST_DEVICE` | `client.name()` | Source (cubecl-*-0.11.0) |
 //! | --- | --- | --- |
-//! | unset, empty or `cpu` | `cpu` | cubecl-cpu, `src/runtime.rs` |
+//! | unset, empty, `cpu` or `cubecl-cpu` | `cpu` | cubecl-cpu, `src/runtime.rs` |
+//! | `native-cpu` | `native-cpu` | built-in host backend |
 //! | `cuda` | `cuda` | cubecl-cuda, `src/runtime.rs` |
 //! | `hip` | `hip` | cubecl-hip, `src/runtime.rs` |
 //! | `vulkan` | `wgpu<spirv>` | cubecl-wgpu, `runtime_name` in `src/runtime.rs` |
@@ -23,7 +24,8 @@ use tetraloma_testing::{TEST_DEVICE_VAR, test_client};
 /// The names `client.name()` may return for a `TETRALOMA_TEST_DEVICE` value.
 fn expected_names(device: &str) -> &'static [&'static str] {
     match device {
-        "" | "cpu" => &["cpu"],
+        "" | "cpu" | "cubecl-cpu" => &["cpu"],
+        "native-cpu" => &["native-cpu"],
         "cuda" => &["cuda"],
         "hip" => &["hip"],
         "vulkan" => &["wgpu<spirv>"],
@@ -38,6 +40,12 @@ fn expected_names(device: &str) -> &'static [&'static str] {
 fn test_client_matches_requested_backend() {
     let device = std::env::var(TEST_DEVICE_VAR).unwrap_or_default();
     let client = test_client();
+    assert_eq!(client.is_native_cpu(), device == "native-cpu");
+    assert_eq!(
+        tetraloma_testing::bitwise_device(),
+        matches!(device.as_str(), "" | "cpu" | "cubecl-cpu" | "native-cpu")
+    );
+    assert!(client.same_backend_domain(&tetraloma_testing::test_client_at(0)));
     let name = client.name();
     println!("{TEST_DEVICE_VAR}={device:?}: client.name() = {name:?}");
     let expected = expected_names(&device);

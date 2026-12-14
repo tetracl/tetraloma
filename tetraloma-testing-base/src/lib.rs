@@ -39,7 +39,8 @@ pub const TEST_DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 ///
 /// | `TETRALOMA_TEST_DEVICE` | Device | Feature of tetraloma-testing-base |
 /// | --- | --- | --- |
-/// | unset, empty or `cpu` | `Device::cpu()` | `cpu` (default) |
+/// | unset, empty, `cpu` or `cubecl-cpu` | `Device::cpu()` | `cpu` (default) |
+/// | `native-cpu` | `Client::cpu()` | built in |
 /// | `cuda` | `Device::cuda(0)` | `cuda` |
 /// | `hip` | `Device::rocm(0)` | `hip` |
 /// | `vulkan` | `Device::vulkan(WgpuDeviceKind::DefaultDevice)` | `vulkan` |
@@ -63,14 +64,14 @@ pub const TEST_DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 /// assert!(properties.hardware.max_bindings >= 6);
 /// ```
 pub fn test_client() -> Client {
-    Client::from_cubecl(cubecl_test_device().client())
+    test_client_at(0)
 }
 
 /// The CubeCL device selected by [`test_client`], for testing device conversions.
 ///
 /// # Panics
 ///
-/// As [`test_client`] when the selected backend is unavailable.
+/// As [`test_client`] when unavailable, and for `native-cpu` which has no CubeCL device.
 ///
 /// # Example
 ///
@@ -80,19 +81,12 @@ pub fn test_client() -> Client {
 /// assert!(client.same_backend_domain(&tetraloma_testing_base::test_client()));
 /// ```
 pub fn cubecl_test_device() -> Device {
-    open_device(TestBackend::device)
+    selected_backend().open_cubecl(0)
 }
 
-fn open_device(open: impl FnOnce(TestBackend) -> Result<Device, DeviceUnavailable>) -> Device {
+fn selected_backend() -> TestBackend {
     let value = std::env::var(TEST_DEVICE_VAR).ok();
-    let backend = match TestBackend::parse(value.as_deref()) {
-        Ok(backend) => backend,
-        Err(message) => panic!("{message}"),
-    };
-    match open(backend) {
-        Ok(device) => device,
-        Err(error) => panic!("{}", backend.unavailable(error)),
-    }
+    TestBackend::parse(value.as_deref()).unwrap_or_else(|message| panic!("{message}"))
 }
 
 /// The client of GPU `index` of the backend `TETRALOMA_TEST_DEVICE` names, for a rank that opens
@@ -111,8 +105,11 @@ fn open_device(open: impl FnOnce(TestBackend) -> Result<Device, DeviceUnavailabl
 /// assert!(client.properties().hardware.max_bindings >= 6);
 /// ```
 pub fn test_client_at(index: usize) -> Client {
-    let device = open_device(|backend| backend.device_at(index));
-    Client::from_cubecl(device.client())
+    match selected_backend() {
+        TestBackend::NativeCpu => Client::cpu()
+            .unwrap_or_else(|e| panic!("{TEST_DEVICE_VAR}=native-cpu: DeviceUnavailable: {e}")),
+        backend => Client::from_cubecl(backend.open_cubecl(index).client()),
+    }
 }
 
 /// The client of the CPU runtime, whatever `TETRALOMA_TEST_DEVICE` says: the f64 side of f32-vs-f64
@@ -126,10 +123,19 @@ pub fn test_client_at(index: usize) -> Client {
 /// ```
 #[cfg(feature = "cpu")]
 pub fn cpu_client() -> Client {
-    match Device::cpu() {
-        Ok(device) => Client::from_cubecl(device.client()),
-        Err(error) => panic!("{}", TestBackend::Cpu.unavailable(error)),
-    }
+    cubecl_cpu_client()
+}
+
+/// Explicit CubeCL CPU reference, independent of the selected test backend.
+///
+/// ```
+/// let reference = tetraloma_testing_base::cubecl_cpu_client();
+/// assert_eq!(reference.name(), "cpu");
+/// assert!(reference.as_cubecl().is_some());
+/// ```
+#[cfg(feature = "cpu")]
+pub fn cubecl_cpu_client() -> Client {
+    Client::from_cubecl(TestBackend::CubeclCpu.open_cubecl(0).client())
 }
 
 /// Relative tolerance of f32 results (docs/design.md, "Testing and validation").
@@ -151,7 +157,10 @@ pub const TOL_F64: f64 = 1e-12;
 /// ```
 pub fn bitwise_device() -> bool {
     let value = std::env::var(TEST_DEVICE_VAR).ok();
-    TestBackend::parse(value.as_deref()) == Ok(TestBackend::Cpu)
+    matches!(
+        TestBackend::parse(value.as_deref()),
+        Ok(TestBackend::CubeclCpu | TestBackend::NativeCpu)
+    )
 }
 
 /// Whether the device supports `T` in any way (`DeviceProperties::supports_type`).
@@ -262,7 +271,8 @@ pub fn taint_buffer<T: CubeElement>(buf: &mut DeviceBuffer<T>) {
 /// A backend `TETRALOMA_TEST_DEVICE` can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TestBackend {
-    Cpu,
+    CubeclCpu,
+    NativeCpu,
     Cuda,
     Hip,
     Vulkan,
@@ -272,8 +282,9 @@ enum TestBackend {
 }
 
 impl TestBackend {
-    const ALL: [TestBackend; 7] = [
-        TestBackend::Cpu,
+    const ALL: [TestBackend; 8] = [
+        TestBackend::CubeclCpu,
+        TestBackend::NativeCpu,
         TestBackend::Cuda,
         TestBackend::Hip,
         TestBackend::Vulkan,
@@ -282,10 +293,11 @@ impl TestBackend {
         TestBackend::Wgpu,
     ];
 
-    /// The value of `TETRALOMA_TEST_DEVICE`, which is also the name of the cargo feature.
+    /// The value of `TETRALOMA_TEST_DEVICE`.
     fn name(self) -> &'static str {
         match self {
-            TestBackend::Cpu => "cpu",
+            TestBackend::CubeclCpu => "cubecl-cpu",
+            TestBackend::NativeCpu => "native-cpu",
             TestBackend::Cuda => "cuda",
             TestBackend::Hip => "hip",
             TestBackend::Vulkan => "vulkan",
@@ -298,8 +310,8 @@ impl TestBackend {
     /// The backend `value` names; unset or empty is the CPU runtime.
     fn parse(value: Option<&str>) -> Result<TestBackend, String> {
         let value = value.unwrap_or("");
-        if value.is_empty() {
-            return Ok(TestBackend::Cpu);
+        if matches!(value, "" | "cpu") {
+            return Ok(TestBackend::CubeclCpu);
         }
         TestBackend::ALL
             .into_iter()
@@ -307,16 +319,24 @@ impl TestBackend {
             .ok_or_else(|| {
                 let names: Vec<_> = TestBackend::ALL.iter().map(|b| b.name()).collect();
                 format!(
-                    "{TEST_DEVICE_VAR}={value}: DeviceUnavailable: unknown device, expected one of {}",
+                    "{TEST_DEVICE_VAR}={value}: DeviceUnavailable: unknown device, expected one of cpu, {}",
                     names.join(", ")
                 )
             })
     }
 
+    fn open_cubecl(self, index: usize) -> Device {
+        self.device_at(index)
+            .unwrap_or_else(|error| panic!("{}", self.unavailable(error)))
+    }
+
     /// The first device of this backend.
     fn device(self) -> Result<Device, DeviceUnavailable> {
         match self {
-            TestBackend::Cpu => Device::cpu(),
+            TestBackend::CubeclCpu => Device::cpu(),
+            TestBackend::NativeCpu => {
+                panic!("{TEST_DEVICE_VAR}=native-cpu: DeviceUnavailable: no CubeCL device")
+            }
             TestBackend::Cuda => Device::cuda(0),
             TestBackend::Hip => Device::rocm(0),
             TestBackend::Vulkan => Device::vulkan(WgpuDeviceKind::DefaultDevice),
@@ -338,10 +358,11 @@ impl TestBackend {
     /// The panic message when the device cannot be opened.
     fn unavailable(self, error: DeviceUnavailable) -> String {
         let name = self.name();
+        let feature = if self == Self::CubeclCpu { "cpu" } else { name };
         match error {
             DeviceUnavailable::NotLinked(_) => format!(
-                "{TEST_DEVICE_VAR}={name} needs --features tetraloma-testing-base/{name} \
-                 (or tetraloma-testing/{name}, which forwards to it) \
+                "{TEST_DEVICE_VAR}={name} needs --features tetraloma-testing-base/{feature} \
+                 (or tetraloma-testing/{feature}, which forwards to it) \
                  (DeviceUnavailable: {error})"
             ),
             DeviceUnavailable::NoSuchDevice { .. } => {
@@ -358,8 +379,14 @@ mod tests {
 
     #[test]
     fn unset_and_empty_are_the_cpu_runtime() {
-        assert_eq!(TestBackend::parse(None), Ok(TestBackend::Cpu));
-        assert_eq!(TestBackend::parse(Some("")), Ok(TestBackend::Cpu));
+        assert_eq!(TestBackend::parse(None), Ok(TestBackend::CubeclCpu));
+        for name in ["", "cpu", "cubecl-cpu"] {
+            assert_eq!(TestBackend::parse(Some(name)), Ok(TestBackend::CubeclCpu));
+        }
+        assert_eq!(
+            TestBackend::parse(Some("native-cpu")),
+            Ok(TestBackend::NativeCpu)
+        );
     }
 
     #[test]
@@ -424,7 +451,7 @@ mod tests {
     #[test]
     #[cfg(feature = "cpu")]
     fn the_cpu_device_opens() {
-        assert!(TestBackend::Cpu.device().is_ok());
+        assert!(TestBackend::CubeclCpu.device().is_ok());
     }
 
     #[test]
