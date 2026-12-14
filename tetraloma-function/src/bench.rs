@@ -17,12 +17,15 @@ use tetraloma_topology::{GridError, Result};
 
 use crate::dof_transform::{TransformDirection, apply_dof_transform};
 use crate::eval::{EvalLayout, EvalMode, effective_map_type, eval_block};
-use crate::kernels::{FunctionEVector, accumulate_owned_block_into, gather_to_evector};
+use crate::kernels::{
+    FunctionEVector, accumulate_owned_block_into, alloc_evector, gather_to_evector,
+    gather_to_evector_into,
+};
 use crate::util::{check_parts, fit_u32};
 use crate::{FunctionFields, FunctionSpace, Op};
 
-/// Opaque device E-vector handle returned by [`gather`] and consumed by [`dof_transform`] and
-/// [`accumulate_into`].
+/// Opaque device E-vector handle returned by [`BenchEVector::uninit`] and [`gather`], filled by
+/// [`gather_into`], and consumed by [`dof_transform`] and [`accumulate_into`].
 ///
 /// Not part of the stable API.
 pub struct BenchEVector<F: Real> {
@@ -31,6 +34,19 @@ pub struct BenchEVector<F: Real> {
 }
 
 impl<F: Real> BenchEVector<F> {
+    /// Allocates an uninitialised device E-vector for every cell block of `space` (`parts = 1`
+    /// real, `2` complex) so [`gather_into`] can time `FunctionGather` without device allocation
+    /// in the timed call.
+    ///
+    /// Not part of the stable API.
+    pub fn uninit<G: DeviceGrid<F = F>>(
+        space: &FunctionSpace<'_, G>,
+        parts: usize,
+    ) -> Result<Self> {
+        let inner = alloc_evector(space, parts)?;
+        Ok(Self { inner, parts })
+    }
+
     /// E-vector chunks of cell block `b` (for warm-up verification).
     pub fn block(&self, b: usize) -> &[QuadChunk<F>] {
         &self.inner.blocks[b]
@@ -63,8 +79,8 @@ impl<F: Real> BenchEVector<F> {
     }
 }
 
-/// Gathers L-vector `coefficients` (`parts = 1` real, `2` complex) into a device E-vector,
-/// launching only `FunctionGather`.
+/// Gathers L-vector `coefficients` (`parts = 1` real, `2` complex) into a newly allocated device
+/// E-vector, launching only `FunctionGather`.
 ///
 /// Not part of the stable API.
 pub fn gather<G: DeviceGrid>(
@@ -74,6 +90,19 @@ pub fn gather<G: DeviceGrid>(
 ) -> Result<BenchEVector<G::F>> {
     let inner = gather_to_evector(space, coefficients, parts)?;
     Ok(BenchEVector { inner, parts })
+}
+
+/// Gathers L-vector `coefficients` into a pre-allocated device E-vector `out` (created by
+/// [`BenchEVector::uninit`] for the same space and `parts`), launching only `FunctionGather` with
+/// no device allocation.
+///
+/// Not part of the stable API.
+pub fn gather_into<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    coefficients: &DeviceBuffer<G::F>,
+    out: &mut BenchEVector<G::F>,
+) -> Result<()> {
+    gather_to_evector_into(space, coefficients, out.parts, &mut out.inner)
 }
 
 /// Applies the forward dense DOF transformation `M_c` in-place to `e_vec`, launching only
@@ -330,10 +359,9 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
                 .map(|f| f.chunks())
                 .or_else(|| blk.pinv.as_ref().map(|f| f.chunks()));
             let detj_chunks = blk.detj.as_ref().map(|f| f.chunks());
-            let flags = self
-                .layout
-                .surface_signed()
-                .then_some(&cell_blocks[b].flags);
+            // Always pass `&cell_blocks[b].flags` so `eval_block` reuses it as the unread `u32`
+            // binding when `!self.layout.surface_signed()` instead of allocating a dummy buffer.
+            let flags = Some(&cell_blocks[b].flags);
             eval_block(
                 client,
                 dm.element.key().cell,
@@ -359,7 +387,7 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
 mod tests {
     use cubecl::prelude::Client;
     use num_complex::Complex;
-    use tetraloma::{Cell2, Cell3, D2, D3, Mesh, NodeFamily, QuadRule};
+    use tetraloma::{Cell2, Cell3, D1, D2, D3, Mesh, NodeFamily, QuadRule};
     use tetraloma_device::{
         DeviceBuffer, FieldScalar, KernelKind, Real, VECTOR_PAD, check_precision,
         testing::record_plans,
@@ -367,7 +395,7 @@ mod tests {
     use tetraloma_dims::CellType;
     use tetraloma_element::{BaseTransformation, Element, Family, Generator, Variant};
     use tetraloma_testing::{
-        bitwise_device, cube_box, square_box, test_client, with_permuted_vertices,
+        bitwise_device, cube_box, interval_box, square_box, test_client, with_permuted_vertices,
     };
 
     use super::*;
@@ -471,21 +499,33 @@ mod tests {
             .collect();
         let real_buf = DeviceBuffer::from_host(client, &real_vals).unwrap();
 
-        // FunctionGather
+        // FunctionGather (allocating `gather` and pre-allocated `BenchEVector::uninit` +
+        // `gather_into`).
         let (e_vec, plans) = record_plans(|| gather(&space, &real_buf, 1).unwrap());
         assert_eq!(e_vec.parts(), 1);
+        assert!(!plans.is_empty());
+        assert!(plans.iter().all(|(k, _)| *k == KernelKind::FunctionGather));
+        let mut pre_ev = BenchEVector::uninit(&space, 1).unwrap();
+        let (res, plans) = record_plans(|| gather_into(&space, &real_buf, &mut pre_ev));
+        res.unwrap();
+        assert_eq!(pre_ev.parts(), 1);
         assert!(!plans.is_empty());
         assert!(plans.iter().all(|(k, _)| *k == KernelKind::FunctionGather));
         let dofs_host = space.dofmap(0).dofs.data.to_host().unwrap();
         let dim = space.dofmap(0).element.dim();
         let ch = &e_vec.block(0)[0];
         let e_host = ch.data.to_host().unwrap();
+        let pre_host = pre_ev.block(0)[0].data.to_host().unwrap();
         let stride = ch.num_cells.next_multiple_of(VECTOR_PAD);
         for c in 0..ch.num_cells {
             for k in 0..dim {
                 let want = real_vals[dofs_host[c * dim + k] as usize];
                 assert_eq!(
                     e_host[k * stride + c].widen().to_bits(),
+                    want.widen().to_bits()
+                );
+                assert_eq!(
+                    pre_host[k * stride + c].widen().to_bits(),
                     want.widen().to_bits()
                 );
             }
@@ -549,6 +589,45 @@ mod tests {
             }
         }
 
+        // Complex pre-allocated `gather_into` checked against an independent host oracle, then
+        // reused with shifted coefficients to verify complete overwrite.
+        let mut pre_cx = BenchEVector::uninit(&space, 2).unwrap();
+        let (res, plans) = record_plans(|| gather_into(&space, &cx_buf, &mut pre_cx));
+        res.unwrap();
+        assert_eq!(pre_cx.parts(), 2);
+        assert!(!plans.is_empty());
+        assert!(plans.iter().all(|(k, _)| *k == KernelKind::FunctionGather));
+        let pre_cx_host = pre_cx.block(0)[0].data.to_host().unwrap();
+        for c in 0..ch.num_cells {
+            for k in 0..dim {
+                let d = dofs_host[c * dim + k] as usize;
+                for p in 0..2 {
+                    let want = cx_vals[2 * d + p];
+                    let got = pre_cx_host[(k * 2 + p) * stride + c];
+                    assert_eq!(got.widen().to_bits(), want.widen().to_bits());
+                }
+            }
+        }
+        let cx_vals2: Vec<F> = cx_vals
+            .iter()
+            .map(|v| F::narrow(v.widen() + 3.25))
+            .collect();
+        let cx_buf2 = DeviceBuffer::from_host(client, &cx_vals2).unwrap();
+        let retained_cx = pre_cx.block(0)[0].data.share();
+        gather_into(&space, &cx_buf2, &mut pre_cx).unwrap();
+        let pre_cx_host2 = retained_cx.to_host().unwrap();
+        for c in 0..stride {
+            let src_c = c.min(ch.num_cells - 1);
+            for k in 0..dim {
+                let d = dofs_host[src_c * dim + k] as usize;
+                for p in 0..2 {
+                    let want = cx_vals2[2 * d + p];
+                    let got = pre_cx_host2[(k * 2 + p) * stride + c];
+                    assert_eq!(got.widen().to_bits(), want.widen().to_bits());
+                }
+            }
+        }
+
         // FunctionAccumulate
         let mut l_out = DeviceBuffer::<F>::zeros(client, n_dofs).unwrap();
         let (res, plans) = record_plans(|| accumulate_into(&space, &e_vec, &mut l_out));
@@ -591,14 +670,56 @@ mod tests {
             .collect();
         let tet_buf = DeviceBuffer::from_host(client, &tet_vals).unwrap();
         let base_ev = gather(&tet_space, &tet_buf, 1).unwrap();
+        let mut pre_tet = BenchEVector::uninit(&tet_space, 1).unwrap();
+        gather_into(&tet_space, &tet_buf, &mut pre_tet).unwrap();
         let mut work_ev = base_ev.deep_clone().unwrap();
         let (res, plans) = record_plans(|| dof_transform(&tet_space, &mut work_ev));
         res.unwrap();
         assert!(!plans.is_empty());
         assert!(plans.iter().all(|(k, _)| *k == KernelKind::DofTransform));
         let base_host = base_ev.block(0)[0].data.to_host().unwrap();
+        let pre_tet_host = pre_tet.block(0)[0].data.to_host().unwrap();
         let work_host = work_ev.block(0)[0].data.to_host().unwrap();
         let num_tet = tet.cell_blocks()[0].index_map.num_local();
+        let tet_stride = num_tet.next_multiple_of(VECTOR_PAD);
+        let tet_dm = tet_space.dofmap(0);
+        let tet_dim = tet_dm.element.dim();
+        let tet_dofs = tet_dm.dofs.data.to_host().unwrap();
+        let tet_dofs_stride = tet_dm.dofs.stride as usize;
+        let tet_signs = tet_dm
+            .signs
+            .as_ref()
+            .map(|s| (s.stride as usize, s.data.to_host().unwrap()));
+        assert!(
+            tet_signs.is_some(),
+            "permuted N1curl p=2 tet space must carry folded edge signs"
+        );
+        let check_tet_gather = |got_host: &[F], coeffs: &[F]| {
+            for c in 0..tet_stride {
+                let src_c = c.min(num_tet - 1);
+                for k in 0..tet_dim {
+                    let d = tet_dofs[src_c * tet_dofs_stride + k] as usize;
+                    let neg = tet_signs
+                        .as_ref()
+                        .is_some_and(|(ss, sw)| ((sw[src_c * ss + (k / 32)] >> (k % 32)) & 1) != 0);
+                    let want = if neg { -coeffs[d] } else { coeffs[d] };
+                    let idx = k * tet_stride + c;
+                    assert_eq!(got_host[idx].widen().to_bits(), want.widen().to_bits());
+                }
+            }
+        };
+        check_tet_gather(&base_host, &tet_vals);
+        check_tet_gather(&pre_tet_host, &tet_vals);
+        // Reuse `pre_tet` with shifted coefficients to confirm complete overwrite with signs.
+        let tet_vals2: Vec<F> = tet_vals
+            .iter()
+            .map(|v| F::narrow(v.widen() + 2.5))
+            .collect();
+        let tet_buf2 = DeviceBuffer::from_host(client, &tet_vals2).unwrap();
+        let retained_tet = pre_tet.block(0)[0].data.share();
+        gather_into(&tet_space, &tet_buf2, &mut pre_tet).unwrap();
+        let pre_tet_host2 = retained_tet.to_host().unwrap();
+        check_tet_gather(&pre_tet_host2, &tet_vals2);
         let perm_host = tet.permutation_info(0).unwrap().to_host().unwrap();
         let want_tet = host_forward_dof_transform(
             &tet_space.dofmap(0).element,
@@ -618,7 +739,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             "permuted tet mesh must exercise non-identity dense face transforms"
         );
-        let tet_stride = num_tet.next_multiple_of(VECTOR_PAD);
         for k in 0..tet_space.dofmap(0).element.dim() {
             for c in 0..num_tet {
                 let idx = k * tet_stride + c;
@@ -716,12 +836,48 @@ mod tests {
             }
         }
 
-        // Error paths: bad parts and length mismatches.
+        // Error paths: bad parts, length mismatches, mismatched pre-allocated E-vectors and
+        // aliased input/output buffers.
+        assert!(BenchEVector::uninit(&space, 0).is_err());
+        assert!(BenchEVector::uninit(&space, 3).is_err());
         assert!(gather(&space, &real_buf, 0).is_err());
         assert!(gather(&space, &real_buf, 3).is_err());
+        assert!(gather_into(&space, &real_buf, &mut pre_cx).is_err());
         assert!(EvalBench::new(&space, &real_buf, 2, &rule, Op::Value).is_err());
         let mut short = DeviceBuffer::<F>::zeros(client, 1).unwrap();
+        assert!(matches!(
+            gather(&space, &short, 1),
+            Err(GridError::LengthMismatch { .. })
+        ));
+        assert!(matches!(
+            gather_into(&space, &short, &mut pre_ev),
+            Err(GridError::LengthMismatch { .. })
+        ));
+        let p1 = ElementFamily {
+            family: Family::Lagrange,
+            degree: 1,
+            variant: Variant::Nodal(NodeFamily::Gll),
+            map: None,
+        };
+        let p1_space = FunctionSpace::new(&tri, p1, Continuity::Continuous, &[]).unwrap();
+        let mut p1_ev = BenchEVector::uninit(&p1_space, 1).unwrap();
+        assert!(gather_into(&space, &real_buf, &mut p1_ev).is_err());
         assert!(accumulate_into(&space, &e_vec, &mut short).is_err());
+
+        // Equal-length DG interval (16 cells × 2 DOFs = 32 scalars in both L-vector and E-vector):
+        // passing a shared view of an output chunk as `coefficients` must be rejected.
+        let dg_mesh: Mesh<F, D1, D1> = interval_box(16, 1).build(client).unwrap();
+        let dg_space = FunctionSpace::new(&dg_mesh, p1, Continuity::Discontinuous, &[]).unwrap();
+        let mut dg_ev = BenchEVector::uninit(&dg_space, 1).unwrap();
+        assert_eq!(
+            dg_ev.block(0)[0].data.len(),
+            dg_space.index_map().num_local()
+        );
+        let aliased = dg_ev.block(0)[0].data.share();
+        assert!(matches!(
+            gather_into(&dg_space, &aliased, &mut dg_ev),
+            Err(GridError::SpaceMismatch(_))
+        ));
     }
 
     #[test]

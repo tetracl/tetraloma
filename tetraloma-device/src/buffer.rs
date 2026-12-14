@@ -244,6 +244,29 @@ impl<T: CubeElement> DeviceBuffer<T> {
         self.padded * size_of::<T>()
     }
 
+    /// Whether `self` and `other` refer to the same underlying device allocation (for example via
+    /// [`share`](Self::share)). Not part of the stable API; exposed for workspace crates that
+    /// reject aliased input and output device buffers (dependency rule 7).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetraloma_device::DeviceBuffer;
+    ///
+    /// // `client`: a CubeCL client, for example `cubecl::Device::cpu()?.client()`.
+    /// # let client = tetraloma_testing_base::test_client();
+    /// let a = DeviceBuffer::from_host(&client, &[1.0f32, 2.0]).unwrap();
+    /// let shared = a.share();
+    /// let copy = a.deep_clone().unwrap();
+    /// assert!(a.shares_allocation(&shared));
+    /// assert!(!a.shares_allocation(&copy));
+    /// ```
+    #[doc(hidden)]
+    pub fn shares_allocation(&self, other: &Self) -> bool {
+        self.handle.service == other.handle.service
+            && self.handle.memory.descriptor().id == other.handle.memory.descriptor().id
+    }
+
     /// The CubeCL handle of the allocation, for CubeCL calls of your own; it keeps the allocation
     /// alive ([Writing
     /// kernels](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch)).
@@ -671,5 +694,19 @@ mod tests {
         let b = DeviceBuffer::<u32>::from_host(&client, &[]).unwrap();
         assert_eq!(b.to_host().unwrap(), Vec::<u32>::new());
         assert_eq!(b.handle().size_in_used(), (VECTOR_PAD * 4) as u64);
+    }
+
+    #[test]
+    fn shares_allocation_detects_shared_vs_distinct_buffers() {
+        let client = tetraloma_testing_base::test_client();
+        let a = DeviceBuffer::from_host(&client, &[1.0f32, 2.0, 3.0]).unwrap();
+        let a_shared = a.share();
+        let a_cloned = a.deep_clone().unwrap();
+        let b = DeviceBuffer::from_host(&client, &[1.0f32, 2.0, 3.0]).unwrap();
+        assert!(a.shares_allocation(&a));
+        assert!(a.shares_allocation(&a_shared));
+        assert!(a_shared.shares_allocation(&a));
+        assert!(!a.shares_allocation(&a_cloned));
+        assert!(!a.shares_allocation(&b));
     }
 }
