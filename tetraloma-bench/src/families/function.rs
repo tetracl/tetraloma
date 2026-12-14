@@ -23,7 +23,9 @@ use tetraloma_device::{
 };
 use tetraloma_dims::CellType;
 use tetraloma_element::{BaseTransformation, Element, Generator, MapType};
-use tetraloma_function::bench::{BenchEVector, EvalBench, accumulate_into, dof_transform, gather};
+use tetraloma_function::bench::{
+    BenchEVector, EvalBench, accumulate_into, dof_transform, gather, gather_into,
+};
 use tetraloma_function::testing::{
     FunctionStrategyFamily, Strategy, StrategyOverride, record_strategies, with_strategy,
 };
@@ -593,8 +595,12 @@ impl PointCtx<'_> {
                         fam,
                         move || {
                             let sampled_cells = sample(num_cells);
-                            // Rotate coefficient values in `reset` so recycled pool memory from
-                            // an earlier strategy can never pass the bitwise warm-up check.
+                            let ev_out = Rc::new(RefCell::new(
+                                BenchEVector::uninit(space_r, 1).map_err(err_str)?,
+                            ));
+                            let (ev_run, ev_chk) = (ev_out.clone(), ev_out);
+                            // Rotate coefficient values in `reset` so stale values in `ev_out`
+                            // from an earlier strategy can never pass the bitwise warm-up check.
                             struct GatherInput<F: Real> {
                                 epoch: usize,
                                 host: Vec<f64>,
@@ -620,11 +626,12 @@ impl PointCtx<'_> {
                                 run: Box::new(move || {
                                     let s = st2.borrow();
                                     let buf = s.device.as_ref().ok_or("no gather input buffer")?;
-                                    let ev = gather(space_r, buf, 1).map_err(err_str)?;
-                                    Ok(Box::new(ev))
+                                    let mut ev = ev_run.borrow_mut();
+                                    gather_into(space_r, buf, &mut ev).map_err(err_str)?;
+                                    Ok(Box::new(()))
                                 }),
-                                check: Box::new(move |out| {
-                                    let ev = downcast::<BenchEVector<F>>(out)?;
+                                check: Box::new(move |_| {
+                                    let ev = ev_chk.borrow();
                                     let s = st3.borrow();
                                     check_gather::<F>(
                                         ev.block(0),
@@ -1327,12 +1334,6 @@ fn kernel_cache(machine: &Machine) -> String {
 
 fn err_str(e: impl core::fmt::Display) -> String {
     e.to_string()
-}
-
-fn downcast<T: 'static>(out: Box<dyn Any>) -> Result<T, String> {
-    out.downcast::<T>()
-        .map(|b| *b)
-        .map_err(|_| "unexpected output".to_owned())
 }
 
 fn lagrange_element(cell: CellType, degree: u32) -> ElementFamily {

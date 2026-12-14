@@ -51,20 +51,7 @@ pub enum Op {
 /// `map_type` in dimension `(td, gd)`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn op_value_size(map_type: MapType, op: Op, td: usize, gd: usize) -> Result<usize> {
-    if td == 0 || td > gd || gd > 3 {
-        return Err(GridError::SpaceMismatch("unsupported (TD, GD) dimensions"));
-    }
-    match (map_type, op) {
-        (MapType::Identity | MapType::L2Piola, Op::Value)
-        | (MapType::ContravariantPiola, Op::Div) => Ok(1),
-        (MapType::Identity, Op::Grad)
-        | (MapType::CovariantPiola | MapType::ContravariantPiola, Op::Value) => Ok(gd),
-        (MapType::CovariantPiola, Op::Curl) if td == 2 => Ok(1),
-        (MapType::CovariantPiola, Op::Curl) if td == 3 => Ok(3),
-        _ => Err(GridError::SpaceMismatch(
-            "operator is not supported for this map type and dimension",
-        )),
-    }
+    Ok(crate::eval::EvalMode::from_map_op(map_type, op, td, gd)?.op_val_size(gd))
 }
 
 /// Validates that `op` applies to `map_type` in topological dimension `td` and geometric
@@ -75,7 +62,7 @@ pub(crate) fn op_value_size(map_type: MapType, op: Op, td: usize, gd: usize) -> 
 /// Returns [`GridError::SpaceMismatch`] when `(map_type, op, td, gd)` is unsupported.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn validate_op(map_type: MapType, op: Op, td: usize, gd: usize) -> Result<()> {
-    op_value_size(map_type, op, td, gd).map(|_| ())
+    crate::eval::EvalMode::from_map_op(map_type, op, td, gd).map(|_| ())
 }
 
 struct FieldBlock<F: Real> {

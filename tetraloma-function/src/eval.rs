@@ -35,8 +35,9 @@ pub(crate) enum EvalMode {
 
 impl EvalMode {
     pub(crate) fn from_map_op(map_type: MapType, op: Op, td: usize, gd: usize) -> Result<Self> {
-        // Validate `(map_type, op, td, gd)` through the canonical table in `fields.rs`.
-        let _ = crate::fields::op_value_size(map_type, op, td, gd)?;
+        if td == 0 || td > gd || gd > 3 {
+            return Err(GridError::SpaceMismatch("unsupported (TD, GD) dimensions"));
+        }
         match (map_type, op) {
             (MapType::Identity, Op::Value) => Ok(Self::IdentityValue),
             (MapType::L2Piola, Op::Value) => Ok(Self::L2PiolaValue),
@@ -1626,35 +1627,28 @@ pub(crate) fn eval_block<F: Real>(
         Ok(Some(want_tab))
     })?;
 
-    let dummy_f = if !needs_mat || !needs_detj {
-        Some(DeviceBuffer::<F>::uninit(client, 1)?)
-    } else {
-        None
-    };
-    let dummy_flags = if !layout.surface_signed() {
-        Some(DeviceBuffer::<u32>::uninit(client, 1)?)
-    } else {
-        None
+    // Reuse the caller-supplied `cb.flags` (non-empty on every real mesh) when `!surface_signed()`;
+    // only direct unit tests that pass `flags: None` fall back to a 1-element placeholder.
+    let fallback_flags = match flags {
+        Some(fl) if fl.len() > 0 => None,
+        _ => Some(DeviceBuffer::<u32>::uninit(client, 1)?),
     };
 
-    let mut slices: Vec<&[QuadChunk<F>]> = Vec::with_capacity(4);
-    slices.push(e_chunks);
-    slices.push(&*out_chunks);
-    let mat_idx = if let Some(mc) = mat_chunks.filter(|_| needs_mat) {
-        let i = slices.len();
-        slices.push(mc);
-        Some(i)
-    } else {
-        None
-    };
-    let detj_idx = if let Some(dc) = detj_chunks.filter(|_| needs_detj) {
-        let i = slices.len();
-        slices.push(dc);
-        Some(i)
-    } else {
-        None
-    };
-    let ranges = chunk_pairs_raw(&slices, tile);
+    let mut slices: [&[QuadChunk<F>]; 4] = [e_chunks, &*out_chunks, &[], &[]];
+    let mut n_slices = 2usize;
+    let mat_idx = mat_chunks.filter(|_| needs_mat).map(|mc| {
+        let i = n_slices;
+        slices[i] = mc;
+        n_slices += 1;
+        i
+    });
+    let detj_idx = detj_chunks.filter(|_| needs_detj).map(|dc| {
+        let i = n_slices;
+        slices[i] = dc;
+        n_slices += 1;
+        i
+    });
+    let ranges = chunk_pairs_raw(&slices[..n_slices], tile, None);
 
     let dim_u32 = fit_u32(dim)?;
     let nq_u32 = fit_u32(num_points)?;
@@ -1663,15 +1657,14 @@ pub(crate) fn eval_block<F: Real>(
     let tab_len = fit_u32(want_tab)?;
     let last_tab = fit_u32(want_tab - 1)?;
     let live = layout.mode.live_vectors(layout.tdim, layout.gdim);
-    let flags_buf = if layout.surface_signed() {
-        flags.unwrap()
-    } else {
-        dummy_flags.as_ref().unwrap()
-    };
+    let flags_buf = flags
+        .filter(|fl| fl.len() > 0)
+        .unwrap_or_else(|| fallback_flags.as_ref().unwrap());
 
-    for r in ranges {
-        let e_ch = &e_chunks[r.chunks[0]];
-        let out_ch = &out_chunks[r.chunks[1]];
+    for r in &ranges {
+        let chunks = r.chunks();
+        let e_ch = &e_chunks[chunks[0]];
+        let out_ch = &out_chunks[chunks[1]];
         let e_stride_cells = e_ch
             .num_cells
             .checked_next_multiple_of(VECTOR_PAD)
@@ -1679,17 +1672,20 @@ pub(crate) fn eval_block<F: Real>(
 
         let (mat_buf, mat_first_tile) = match (mat_chunks, mat_idx) {
             (Some(mc), Some(idx)) => {
-                let ch = &mc[r.chunks[idx]];
+                let ch = &mc[chunks[idx]];
                 (&ch.data, fit_u32((r.first_cell - ch.first_cell) / tile)?)
             }
-            _ => (dummy_f.as_ref().unwrap(), 0u32),
+            // Comptime-dead binding when `!needs_mat`: reuse read-only `e_ch.data` (non-empty and
+            // `VECTOR_PAD`-aligned) instead of allocating a dummy buffer per block.
+            _ => (&e_ch.data, 0u32),
         };
         let (detj_buf, detj_first_tile) = match (detj_chunks, detj_idx) {
             (Some(dc), Some(idx)) => {
-                let ch = &dc[r.chunks[idx]];
+                let ch = &dc[chunks[idx]];
                 (&ch.data, fit_u32((r.first_cell - ch.first_cell) / tile)?)
             }
-            _ => (dummy_f.as_ref().unwrap(), 0u32),
+            // Comptime-dead binding when `!needs_detj`: reuse read-only `e_ch.data`.
+            _ => (&e_ch.data, 0u32),
         };
 
         let (plan, shared_cap, group) = match strategy {
@@ -1997,7 +1993,9 @@ fn evaluate_source_points<'p, G: DeviceGrid, S: Source<G>>(
             .map(|f| f.chunks())
             .or_else(|| pinv.as_ref().map(|f| f.chunks()));
         let detj_chunks = detj.as_ref().map(|f| f.chunks());
-        let flags = layout.surface_signed().then_some(&cb.flags);
+        // Always pass `&cb.flags` so `eval_block` reuses it as the unread `u32` binding when
+        // `!layout.surface_signed()` instead of allocating a dummy buffer.
+        let flags = Some(&cb.flags);
 
         eval_block(
             client,
