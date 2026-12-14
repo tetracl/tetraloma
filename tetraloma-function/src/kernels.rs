@@ -2,6 +2,8 @@
 //! Internal L-vector ↔ E-vector gather (`FunctionGather`) and accumulation (`FunctionAccumulate`)
 //! device kernels, generic over the CubeCL vector size `N: Size`.
 
+use std::sync::Arc;
+
 use cubecl::prelude::*;
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
@@ -505,12 +507,21 @@ fn function_accumulate_strided_kernel<F: Float, N: Size>(
 }
 
 /// Validates L-vector shape and returns `(width, last_dof)` for gather.
+fn same_device(a: &Client, b: &Client) -> bool {
+    Arc::ptr_eq(&a.properties_shared(), &b.properties_shared())
+}
+
 fn validate_gather_lvec<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     l_vec: &DeviceBuffer<G::F>,
     parts: usize,
 ) -> Result<(usize, u32)> {
     check_parts(parts)?;
+    if !same_device(l_vec.client(), space.grid().client()) {
+        return Err(GridError::SpaceMismatch(
+            "gather input coefficients do not belong to the function space's device",
+        ));
+    }
     let num_local_dofs = space.index_map().num_local();
     let width = space
         .block_size()
@@ -532,222 +543,50 @@ fn validate_gather_lvec<G: DeviceGrid>(
     Ok((width, fit_u32(num_local_dofs)?.saturating_sub(1)))
 }
 
-fn gather_block_inner<G: DeviceGrid>(
+fn alloc_evector_block<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     b: usize,
-    l_vec: &DeviceBuffer<G::F>,
     width: usize,
-    last_dof: u32,
-    dummy_signs: &mut Option<DeviceBuffer<u32>>,
 ) -> Result<Vec<QuadChunk<G::F>>> {
     let client = space.grid().client();
-    let num_local_dofs = space.index_map().num_local();
     let cb = &space.grid().cell_blocks()[b];
     let dm = space.dofmap(b);
     let num_cells = cb.index_map.num_local();
     let dim = dm.element.dim();
-    check_strided(&dm.dofs, num_cells, dim, "invalid dofmap stride or length")?;
-    fit_u32(dm.dofs.data.len())?;
-    if let Some(s) = &dm.signs {
-        check_strided(
-            s,
-            num_cells,
-            dim.div_ceil(32),
-            "invalid signs stride or length",
-        )?;
-        fit_u32(s.data.len())?;
-    }
     let per_cell = dim.checked_mul(width).ok_or(GridError::TooLarge)?;
     if num_cells == 0 || dim == 0 {
         return Ok(Vec::new());
     }
-    if num_local_dofs == 0 {
-        return Err(GridError::SpaceMismatch(
-            "non-empty dofmap with zero local DOFs",
-        ));
-    }
-
     let per_chunk = chunk_cells::<G::F>(client, per_cell, VECTOR_PAD)?;
-    let chunks = alloc_chunks::<G::F>(client, num_cells, per_cell, VECTOR_PAD, per_chunk)?;
-    let (signs_buf, signs_stride, has_signs) = match &dm.signs {
-        Some(s) => (&s.data, s.stride, true),
-        None => {
-            let buf: &DeviceBuffer<u32> = match dummy_signs {
-                Some(b) => b,
-                None => dummy_signs.insert(DeviceBuffer::<u32>::uninit(client, 1)?),
-            };
-            (buf, 0u32, false)
-        }
-    };
-    let num_cells_u32 = fit_u32(num_cells)?;
-    let dim_u32 = fit_u32(dim)?;
-    let width_u32 = fit_u32(width)?;
-    let degree = dm.element.key().degree;
-    let strategy = choose(
-        client,
-        FunctionStrategyFamily::FunctionGather,
-        dm.element.key().cell,
-        degree,
-        size_of::<G::F>(),
-        || Ok(None),
-    )?;
-    for chunk in &chunks {
-        if chunk.num_cells == 0 {
-            continue;
-        }
-        let padded = chunk
-            .num_cells
-            .checked_next_multiple_of(VECTOR_PAD)
-            .ok_or(GridError::TooLarge)?;
-        fit_u32(chunk.data.len())?;
-        let plan = LaunchPlan::elementwise(
-            client,
-            KernelKind::FunctionGather,
-            padded,
-            size_of::<G::F>(),
-            VECTOR_PAD,
-            2,
-        )?;
-        let n = plan.vector_size;
-        let stride_vectors = fit_u32(padded / n)?;
-        let first_cell = fit_u32(chunk.first_cell)?;
-        debug_assert_bindings(client, 4);
-        record_launch(FunctionStrategyFamily::FunctionGather, strategy);
-        match strategy {
-            Strategy::Direct => {
-                debug_assert!(degree <= DIRECT_MAX_DEGREE);
-                // SAFETY: `chunk.data` holds `padded * dim * width` elements with `padded` a
-                // multiple of `VECTOR_PAD` and hence of `n`; inactive lanes clamp `v` to `0`
-                // (`num_vectors = stride_vectors >= 1`), `w_safe <= width - 1`, and only stores
-                // are guarded by `active` (`k < dim`, `w_safe < width`). `dofs` has at least
-                // `num_cells * dofs_stride` entries (`c <= num_cells - 1`, `k < dim <=
-                // dofs_stride`), `signs` has at least `num_cells * signs_stride` entries when
-                // `has_signs` (unread otherwise), and `l_vec` has `num_local_dofs * width`
-                // entries with `dof <= last_dof = num_local_dofs - 1`.
-                unsafe {
-                    function_gather_direct_kernel::launch_unchecked::<G::F>(
-                        client,
-                        plan.cube_count,
-                        plan.cube_dim,
-                        n,
-                        l_vec.arg(),
-                        dm.dofs.data.arg(),
-                        signs_buf.arg(),
-                        chunk.data.vector_arg(n),
-                        first_cell,
-                        num_cells_u32,
-                        last_dof,
-                        dm.dofs.stride,
-                        signs_stride,
-                        width_u32,
-                        stride_vectors,
-                        plan.num_vectors,
-                        plan.items_per_unit,
-                        dim,
-                        has_signs,
-                    );
-                }
-            }
-            _ => {
-                // SAFETY: `chunk.data` holds `padded * dim * width` elements with `padded` a
-                // multiple of `VECTOR_PAD` and hence of `n`; the kernel writes vectors `(k * width
-                // + w) * stride_vectors + v` for `v < num_vectors = padded / n`, `k < dim` and
-                // `w < width`. `dofs` has at least `num_cells * dofs_stride` entries (`c <=
-                // num_cells - 1`, `k < dim <= dofs_stride`), `signs` has at least `num_cells *
-                // signs_stride` entries when `has_signs` (unread otherwise), and `l_vec` has
-                // `num_local_dofs * width` entries with `dof <= last_dof = num_local_dofs - 1`.
-                unsafe {
-                    function_gather_kernel::launch_unchecked::<G::F>(
-                        client,
-                        plan.cube_count,
-                        plan.cube_dim,
-                        n,
-                        l_vec.arg(),
-                        dm.dofs.data.arg(),
-                        signs_buf.arg(),
-                        chunk.data.vector_arg(n),
-                        first_cell,
-                        num_cells_u32,
-                        last_dof,
-                        dm.dofs.stride,
-                        signs_stride,
-                        dim_u32,
-                        width_u32,
-                        stride_vectors,
-                        plan.num_vectors,
-                        plan.items_per_unit,
-                        has_signs,
-                    );
-                }
-            }
-        }
-    }
-    Ok(chunks)
+    alloc_chunks::<G::F>(client, num_cells, per_cell, VECTOR_PAD, per_chunk)
 }
 
-/// Gathers L-vector coefficients `[dof][component][part]` for a single cell block `b`, applying
-/// folded `DofMap::signs` when present.
-pub(crate) fn gather_block_to_evector<G: DeviceGrid>(
+/// Allocates an uninitialised chunked E-vector for every cell block of `space`.
+pub(crate) fn alloc_evector<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
-    b: usize,
-    l_vec: &DeviceBuffer<G::F>,
-    parts: usize,
-) -> Result<Vec<QuadChunk<G::F>>> {
-    if b >= space.grid().cell_blocks().len() {
-        return Err(GridError::SpaceMismatch("cell block index out of range"));
-    }
-    let (width, last_dof) = validate_gather_lvec(space, l_vec, parts)?;
-    let mut dummy_signs = None;
-    gather_block_inner(space, b, l_vec, width, last_dof, &mut dummy_signs)
-}
-
-/// Gathers L-vector coefficients `[dof][component][part]` into a chunked E-vector, applying folded
-/// `DofMap::signs` when present.
-pub(crate) fn gather_to_evector<G: DeviceGrid>(
-    space: &FunctionSpace<'_, G>,
-    l_vec: &DeviceBuffer<G::F>,
     parts: usize,
 ) -> Result<FunctionEVector<G::F>> {
-    let (width, last_dof) = validate_gather_lvec(space, l_vec, parts)?;
+    check_parts(parts)?;
+    let width = space
+        .block_size()
+        .checked_mul(parts)
+        .ok_or(GridError::TooLarge)?;
     let n_blocks = space.grid().cell_blocks().len();
     let mut blocks = Vec::with_capacity(n_blocks);
-    let mut dummy_signs: Option<DeviceBuffer<u32>> = None;
     for b in 0..n_blocks {
-        blocks.push(gather_block_inner(
-            space,
-            b,
-            l_vec,
-            width,
-            last_dof,
-            &mut dummy_signs,
-        )?);
+        blocks.push(alloc_evector_block(space, b, width)?);
     }
     Ok(FunctionEVector { blocks })
 }
 
-/// Validates transposed block shape and that `chunks` contiguously cover `0..target_cells`.
-fn validate_accumulate_block<G: DeviceGrid>(
-    space: &FunctionSpace<'_, G>,
-    b: usize,
-    chunks: &[QuadChunk<G::F>],
-    width: usize,
+/// Validates that E-vector `chunks` contiguously cover `0..target_cells` with `VECTOR_PAD`-aligned
+/// `dim * width` chunk lengths.
+fn validate_evector_chunks<F: Real>(
+    chunks: &[QuadChunk<F>],
     target_cells: usize,
+    dim: usize,
+    width: usize,
 ) -> Result<()> {
-    let cb = &space.grid().cell_blocks()[b];
-    let num_local_cells = cb.index_map.num_local();
-    let num_local_dofs = space.index_map().num_local();
-    let offsets_len = num_local_dofs.checked_add(1).ok_or(GridError::TooLarge)?;
-    let dim = space.dofmap(b).element.dim();
-    let tb = space.transposed(b);
-    let num_entries = num_local_cells
-        .checked_mul(dim)
-        .ok_or(GridError::TooLarge)?;
-    if tb.offsets.len() != offsets_len
-        || tb.cells.len() != num_entries
-        || tb.slots.len() != num_entries
-    {
-        return Err(GridError::SpaceMismatch("transposed block shape mismatch"));
-    }
     let per_cell = dim.checked_mul(width).ok_or(GridError::TooLarge)?;
     if target_cells == 0 || dim == 0 {
         if chunks.iter().any(|ch| ch.num_cells != 0) {
@@ -785,6 +624,277 @@ fn validate_accumulate_block<G: DeviceGrid>(
         ));
     }
     Ok(())
+}
+
+fn validate_gather_block<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    b: usize,
+    l_vec: &DeviceBuffer<G::F>,
+    width: usize,
+    chunks: &[QuadChunk<G::F>],
+) -> Result<usize> {
+    let client = space.grid().client();
+    let num_local_dofs = space.index_map().num_local();
+    let cb = &space.grid().cell_blocks()[b];
+    let dm = space.dofmap(b);
+    let num_cells = cb.index_map.num_local();
+    let dim = dm.element.dim();
+    check_strided(&dm.dofs, num_cells, dim, "invalid dofmap stride or length")?;
+    fit_u32(dm.dofs.data.len())?;
+    if let Some(s) = &dm.signs {
+        check_strided(
+            s,
+            num_cells,
+            dim.div_ceil(32),
+            "invalid signs stride or length",
+        )?;
+        fit_u32(s.data.len())?;
+    }
+    validate_evector_chunks(chunks, num_cells, dim, width)?;
+    for ch in chunks {
+        if !same_device(ch.data.client(), client) {
+            return Err(GridError::SpaceMismatch(
+                "gather output chunk does not belong to the function space's device",
+            ));
+        }
+        if l_vec.shares_allocation(&ch.data) {
+            return Err(GridError::SpaceMismatch(
+                "gather output chunk must not alias input coefficients",
+            ));
+        }
+    }
+    if num_cells > 0 && dim > 0 && num_local_dofs == 0 {
+        return Err(GridError::SpaceMismatch(
+            "non-empty dofmap with zero local DOFs",
+        ));
+    }
+    Ok(num_cells)
+}
+
+fn launch_gather_block<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    b: usize,
+    num_cells: usize,
+    l_vec: &DeviceBuffer<G::F>,
+    width: usize,
+    last_dof: u32,
+    chunks: &mut [QuadChunk<G::F>],
+) -> Result<()> {
+    let client = space.grid().client();
+    let dm = space.dofmap(b);
+    let dim = dm.element.dim();
+    if num_cells == 0 || dim == 0 {
+        return Ok(());
+    }
+
+    let (signs_buf, signs_stride, has_signs) = match &dm.signs {
+        Some(s) => (&s.data, s.stride, true),
+        // Reuse read-only `dm.dofs.data` (non-empty `DeviceBuffer<u32>`) when signs are absent so
+        // `FunctionGather` never allocates a per-block dummy device buffer.
+        None => (&dm.dofs.data, 0u32, false),
+    };
+    let num_cells_u32 = fit_u32(num_cells)?;
+    let dim_u32 = fit_u32(dim)?;
+    let width_u32 = fit_u32(width)?;
+    let degree = dm.element.key().degree;
+    let strategy = choose(
+        client,
+        FunctionStrategyFamily::FunctionGather,
+        dm.element.key().cell,
+        degree,
+        size_of::<G::F>(),
+        || Ok(None),
+    )?;
+    for chunk in chunks.iter_mut() {
+        if chunk.num_cells == 0 {
+            continue;
+        }
+        let padded = chunk
+            .num_cells
+            .checked_next_multiple_of(VECTOR_PAD)
+            .ok_or(GridError::TooLarge)?;
+        fit_u32(chunk.data.len())?;
+        let plan = LaunchPlan::elementwise(
+            client,
+            KernelKind::FunctionGather,
+            padded,
+            size_of::<G::F>(),
+            VECTOR_PAD,
+            2,
+        )?;
+        let n = plan.vector_size;
+        let stride_vectors = fit_u32(padded / n)?;
+        let first_cell = fit_u32(chunk.first_cell)?;
+        debug_assert_bindings(client, 4);
+        record_launch(FunctionStrategyFamily::FunctionGather, strategy);
+        match strategy {
+            Strategy::Direct => {
+                debug_assert!(degree <= DIRECT_MAX_DEGREE);
+                // SAFETY: `chunk.data` holds `padded * dim * width` elements with `padded` a
+                // multiple of `VECTOR_PAD` and hence of `n`; inactive lanes clamp `v` to `0`
+                // (`num_vectors = stride_vectors >= 1`), `w_safe <= width - 1`, and only stores
+                // are guarded by `active` (`k < dim`, `w_safe < width`). `dofs` has at least
+                // `num_cells * dofs_stride` entries (`c <= num_cells - 1`, `k < dim <=
+                // dofs_stride`), `signs` has at least `num_cells * signs_stride` entries when
+                // `has_signs` (reusing read-only `dofs` unread otherwise), and `l_vec` has
+                // `num_local_dofs * width` entries with `dof <= last_dof = num_local_dofs - 1`.
+                unsafe {
+                    function_gather_direct_kernel::launch_unchecked::<G::F>(
+                        client,
+                        plan.cube_count,
+                        plan.cube_dim,
+                        n,
+                        l_vec.arg(),
+                        dm.dofs.data.arg(),
+                        signs_buf.arg(),
+                        chunk.data.vector_arg(n),
+                        first_cell,
+                        num_cells_u32,
+                        last_dof,
+                        dm.dofs.stride,
+                        signs_stride,
+                        width_u32,
+                        stride_vectors,
+                        plan.num_vectors,
+                        plan.items_per_unit,
+                        dim,
+                        has_signs,
+                    );
+                }
+            }
+            _ => {
+                // SAFETY: `chunk.data` holds `padded * dim * width` elements with `padded` a
+                // multiple of `VECTOR_PAD` and hence of `n`; the kernel writes vectors `(k * width
+                // + w) * stride_vectors + v` for `v < num_vectors = padded / n`, `k < dim` and
+                // `w < width`. `dofs` has at least `num_cells * dofs_stride` entries (`c <=
+                // num_cells - 1`, `k < dim <= dofs_stride`), `signs` has at least `num_cells *
+                // signs_stride` entries when `has_signs` (reusing read-only `dofs` unread
+                // otherwise), and `l_vec` has `num_local_dofs * width` entries with `dof <=
+                // last_dof = num_local_dofs - 1`.
+                unsafe {
+                    function_gather_kernel::launch_unchecked::<G::F>(
+                        client,
+                        plan.cube_count,
+                        plan.cube_dim,
+                        n,
+                        l_vec.arg(),
+                        dm.dofs.data.arg(),
+                        signs_buf.arg(),
+                        chunk.data.vector_arg(n),
+                        first_cell,
+                        num_cells_u32,
+                        last_dof,
+                        dm.dofs.stride,
+                        signs_stride,
+                        dim_u32,
+                        width_u32,
+                        stride_vectors,
+                        plan.num_vectors,
+                        plan.items_per_unit,
+                        has_signs,
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Gathers L-vector coefficients `[dof][component][part]` for a single cell block `b`, applying
+/// folded `DofMap::signs` when present.
+pub(crate) fn gather_block_to_evector<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    b: usize,
+    l_vec: &DeviceBuffer<G::F>,
+    parts: usize,
+) -> Result<Vec<QuadChunk<G::F>>> {
+    if b >= space.grid().cell_blocks().len() {
+        return Err(GridError::SpaceMismatch("cell block index out of range"));
+    }
+    let (width, last_dof) = validate_gather_lvec(space, l_vec, parts)?;
+    let mut chunks = alloc_evector_block(space, b, width)?;
+    let num_cells = validate_gather_block(space, b, l_vec, width, &chunks)?;
+    launch_gather_block(space, b, num_cells, l_vec, width, last_dof, &mut chunks)?;
+    Ok(chunks)
+}
+
+/// Gathers L-vector coefficients `[dof][component][part]` into pre-allocated chunked E-vector
+/// `out`, applying folded `DofMap::signs` when present.
+pub(crate) fn gather_to_evector_into<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    l_vec: &DeviceBuffer<G::F>,
+    parts: usize,
+    out: &mut FunctionEVector<G::F>,
+) -> Result<()> {
+    let (width, last_dof) = validate_gather_lvec(space, l_vec, parts)?;
+    let n_blocks = space.grid().cell_blocks().len();
+    if out.blocks.len() != n_blocks {
+        return Err(GridError::SpaceMismatch(
+            "E-vector block count does not match function space",
+        ));
+    }
+    let mut block_cells = Vec::with_capacity(n_blocks);
+    for b in 0..n_blocks {
+        block_cells.push(validate_gather_block(
+            space,
+            b,
+            l_vec,
+            width,
+            &out.blocks[b],
+        )?);
+    }
+    for (b, num_cells) in block_cells.into_iter().enumerate() {
+        launch_gather_block(
+            space,
+            b,
+            num_cells,
+            l_vec,
+            width,
+            last_dof,
+            &mut out.blocks[b],
+        )?;
+    }
+    Ok(())
+}
+
+/// Gathers L-vector coefficients `[dof][component][part]` into a chunked E-vector, applying folded
+/// `DofMap::signs` when present.
+pub(crate) fn gather_to_evector<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    l_vec: &DeviceBuffer<G::F>,
+    parts: usize,
+) -> Result<FunctionEVector<G::F>> {
+    // Validate `parts` and `l_vec` before allocating output chunks.
+    validate_gather_lvec(space, l_vec, parts)?;
+    let mut out = alloc_evector(space, parts)?;
+    gather_to_evector_into(space, l_vec, parts, &mut out)?;
+    Ok(out)
+}
+
+/// Validates transposed block shape and that `chunks` contiguously cover `0..target_cells`.
+fn validate_accumulate_block<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    b: usize,
+    chunks: &[QuadChunk<G::F>],
+    width: usize,
+    target_cells: usize,
+) -> Result<()> {
+    let cb = &space.grid().cell_blocks()[b];
+    let num_local_cells = cb.index_map.num_local();
+    let num_local_dofs = space.index_map().num_local();
+    let offsets_len = num_local_dofs.checked_add(1).ok_or(GridError::TooLarge)?;
+    let dim = space.dofmap(b).element.dim();
+    let tb = space.transposed(b);
+    let num_entries = num_local_cells
+        .checked_mul(dim)
+        .ok_or(GridError::TooLarge)?;
+    if tb.offsets.len() != offsets_len
+        || tb.cells.len() != num_entries
+        || tb.slots.len() != num_entries
+    {
+        return Err(GridError::SpaceMismatch("transposed block shape mismatch"));
+    }
+    validate_evector_chunks(chunks, target_cells, dim, width)
 }
 
 /// Launches `FunctionAccumulate` for validated `chunks` of block `b`, accumulating into `l_vec`.
@@ -2273,6 +2383,117 @@ mod tests {
         check_chunk_narrowing_regimes::<f32>(&client);
         if supports::<f64>(&client) {
             check_chunk_narrowing_regimes::<f64>(&client);
+        }
+    }
+
+    /// Regression for PR #338 R3-1: a custom `DeviceGrid` that swaps `cell_blocks()` to a larger
+    /// block after validation must not make `gather_to_evector_into` re-query `cell_blocks()` at
+    /// dispatch time and read past the validated dofmap.
+    #[test]
+    fn gather_uses_validated_cell_count_for_changing_grid_view() {
+        use std::cell::Cell;
+        use tetraloma::CommDyn;
+        use tetraloma_dims::Dim;
+        use tetraloma_geometry::{EVector, GeometryBlock};
+        use tetraloma_parallel::IndexMap;
+        use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock, Result};
+
+        use super::{alloc_evector, gather_to_evector_into};
+
+        struct ChangingBlockGrid {
+            small: Mesh<f32, D1, D1>,
+            large: Mesh<f32, D1, D1>,
+            calls: Cell<usize>,
+            switch_at: Cell<usize>,
+        }
+
+        impl DeviceGrid for ChangingBlockGrid {
+            type F = f32;
+            type TD = D1;
+            type GD = D1;
+            fn client(&self) -> &Client {
+                self.small.client()
+            }
+            fn comm(&self) -> &dyn CommDyn {
+                self.small.comm()
+            }
+            fn cell_blocks(&self) -> &[CellBlock<D1>] {
+                let n = self.calls.get();
+                self.calls.set(n + 1);
+                if n >= self.switch_at.get() {
+                    self.large.cell_blocks()
+                } else {
+                    self.small.cell_blocks()
+                }
+            }
+            fn geometry_block(&self, b: usize) -> &GeometryBlock<D1> {
+                self.small.geometry_block(b)
+            }
+            fn nodes(&self) -> &DeviceBuffer<f32> {
+                self.small.nodes()
+            }
+            fn origin(&self) -> <D1 as Dim>::Array<f64> {
+                self.small.origin()
+            }
+            fn evector(&self, b: usize) -> Result<&EVector<f32>> {
+                self.small.evector(b)
+            }
+            fn node_index_map(&self) -> &IndexMap {
+                self.small.node_index_map()
+            }
+            fn vertex_index_map(&self) -> &IndexMap {
+                self.small.vertex_index_map()
+            }
+            fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
+                self.small.vertex_origin_ids()
+            }
+            fn entity_blocks(&self, dim: usize) -> Result<&[EntityBlock]> {
+                self.small.entity_blocks(dim)
+            }
+            fn connectivity(&self, key: ConnKey) -> Result<&Connectivity> {
+                self.small.connectivity(key)
+            }
+            fn permutation_info(&self, b: usize) -> Option<&DeviceBuffer<u32>> {
+                self.small.permutation_info(b)
+            }
+        }
+
+        let client = test_client();
+        let grid = ChangingBlockGrid {
+            small: interval_box(8, 1).build(&client).unwrap(),
+            large: interval_box(16, 1).build(&client).unwrap(),
+            calls: Cell::new(0),
+            switch_at: Cell::new(usize::MAX),
+        };
+        let p1 = ef(Family::Lagrange, 1, Variant::Nodal(NodeFamily::Equispaced));
+        let space = FunctionSpace::new(&grid, p1, Continuity::Discontinuous, &[]).unwrap();
+        let mut out = alloc_evector(&space, 1).unwrap();
+        let coeffs: Vec<f32> = (0..space.index_map().num_local())
+            .map(|d| 1.0 + d as f32 * 0.25)
+            .collect();
+        let l_vec = DeviceBuffer::from_host(&client, &coeffs).unwrap();
+
+        // Switch `cell_blocks()` to the 16-cell block immediately after `gather_to_evector_into`
+        // reads the block count (call 0) and validates block 0 (call 1).
+        grid.calls.set(0);
+        grid.switch_at.set(2);
+        gather_to_evector_into(&space, &l_vec, 1, &mut out).unwrap();
+        assert_eq!(
+            grid.calls.get(),
+            2,
+            "gather_to_evector_into must not re-query cell_blocks() at dispatch time"
+        );
+
+        let got = out.blocks[0][0].data.to_host().unwrap();
+        let dofs = space.dofmap(0).dofs.data.to_host().unwrap();
+        let dim = space.dofmap(0).element.dim();
+        assert_eq!(got.len(), dim * VECTOR_PAD);
+        for c in 0..VECTOR_PAD {
+            let src_c = c.min(7);
+            for k in 0..dim {
+                let want = coeffs[dofs[src_c * dim + k] as usize];
+                assert_eq!(got[k * VECTOR_PAD + c].to_bits(), want.to_bits());
+            }
         }
     }
 }

@@ -73,40 +73,155 @@ pub fn alloc_chunks<F: Real>(
 // Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
 /// A tile-aligned cell range lying inside one chunk of every intersected chunk slice.
 ///
-/// Not part of the stable API; exposed for workspace crates that intersect chunked device buffers.
+/// Borrowed from [`ChunkRanges`]; copying a range copies only its metadata and slice reference
+/// (no per-range heap allocation).
+///
+/// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
 #[doc(hidden)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChunkRange {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkRange<'a> {
     /// Global index of the range's first cell.
     pub first_cell: usize,
     /// Number of actual (unpadded) cells in the range.
     pub num_cells: usize,
     /// `num_cells` rounded up to a whole multiple of `tile`.
     pub padded_cells: usize,
+    /// Covering chunk indices for the intersected slices (in input order).
+    chunks: &'a [usize],
+}
+
+impl<'a> ChunkRange<'a> {
     /// Index of the covering chunk in each input slice (in input order).
-    pub chunks: Vec<usize>,
+    pub fn chunks(&self) -> &'a [usize] {
+        self.chunks
+    }
+}
+
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
+/// Owned result of [`chunk_pairs_raw`]: stores all range headers and flat covering chunk indices
+/// for arbitrary slice arity without per-range heap allocations.
+///
+/// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChunkRanges {
+    spans: Vec<(usize, usize, usize)>,
+    chunks: Vec<usize>,
+    arity: usize,
+}
+
+impl ChunkRanges {
+    fn empty(arity: usize) -> Self {
+        Self {
+            spans: Vec::new(),
+            chunks: Vec::new(),
+            arity,
+        }
+    }
+
+    /// Number of intersected cell ranges.
+    pub fn len(&self) -> usize {
+        self.spans.len()
+    }
+
+    /// Whether no ranges were produced (zero target cells).
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+
+    /// Returns range `idx`, or `None` if out of bounds.
+    pub fn get(&self, idx: usize) -> Option<ChunkRange<'_>> {
+        let &(first_cell, num_cells, padded_cells) = self.spans.get(idx)?;
+        let start = idx * self.arity;
+        Some(ChunkRange {
+            first_cell,
+            num_cells,
+            padded_cells,
+            chunks: &self.chunks[start..start + self.arity],
+        })
+    }
+
+    /// Iterates over the intersected ranges in cell order.
+    pub fn iter(&self) -> ChunkRangesIter<'_> {
+        ChunkRangesIter {
+            ranges: self,
+            pos: 0,
+        }
+    }
+}
+
+/// Zero-allocation iterator over [`ChunkRanges`].
+///
+/// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct ChunkRangesIter<'a> {
+    ranges: &'a ChunkRanges,
+    pos: usize,
+}
+
+impl<'a> Iterator for ChunkRangesIter<'a> {
+    type Item = ChunkRange<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let item = self.ranges.get(self.pos)?;
+        self.pos += 1;
+        Some(item)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let rem = self.ranges.spans.len().saturating_sub(self.pos);
+        (rem, Some(rem))
+    }
+}
+
+impl ExactSizeIterator for ChunkRangesIter<'_> {}
+
+impl<'a> IntoIterator for &'a ChunkRanges {
+    type Item = ChunkRange<'a>;
+    type IntoIter = ChunkRangesIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }
 
 // Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
 /// Tile-aligned cell ranges that each lie inside one chunk of every slice in `slices`, in cell
 /// order.
 ///
-/// Every slice in `slices` must partition the same contiguous cell range `0..num_cells` without
-/// gaps or overlaps, with every chunk starting on a multiple of `tile` and every non-final chunk
-/// having a non-zero multiple of `tile` cells. Under this contract, only the final range can have
+/// Every slice in `slices` must partition a contiguous cell range `0..slice_total` without gaps
+/// or overlaps, with every chunk starting on a multiple of `tile` and every non-final chunk
+/// having a non-zero multiple of `tile` cells. When `limit` is `None`, every slice must cover the
+/// same total cell count and ranges cover `0..total`; only the final range can have
 /// `padded_cells > num_cells`, and its padding stays inside the trailing padding of every slice's
-/// last chunk.
+/// covering chunk. When `limit` is `Some(max_cells)`, every slice must cover at least `max_cells`
+/// cells and ranges cover the owned prefix `0..max_cells`; the final range's `padded_cells` still
+/// fits within every covering chunk's allocation, but lanes in `max_cells..first_cell +
+/// padded_cells` may overlap live cells beyond the prefix (such as ghost cells) in slices longer
+/// than `max_cells`, so any kernel writing to a longer slice must mask writes beyond `max_cells`.
 ///
 /// # Panics
 ///
-/// Panics if `tile == 0` or any slice violates the contiguous, tile-aligned partition contract.
+/// Panics if `tile == 0`, `slices.is_empty()` with `limit > Some(0)`, or any slice violates the
+/// contiguous, tile-aligned partition or coverage contract.
 ///
 /// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
 #[doc(hidden)]
-pub fn chunk_pairs_raw<F: Real>(slices: &[&[QuadChunk<F>]], tile: usize) -> Vec<ChunkRange> {
+pub fn chunk_pairs_raw<F: Real>(
+    slices: &[&[QuadChunk<F>]],
+    tile: usize,
+    limit: Option<usize>,
+) -> ChunkRanges {
     assert!(tile > 0, "chunk_pairs_raw: tile must be non-zero");
     if slices.is_empty() {
-        return Vec::new();
+        assert_eq!(
+            limit.unwrap_or(0),
+            0,
+            "chunk_pairs_raw: non-zero limit {} with no slices",
+            limit.unwrap_or(0)
+        );
+        return ChunkRanges::empty(0);
     }
     let mut expected_total: Option<usize> = None;
     for (si, s) in slices.iter().enumerate() {
@@ -133,48 +248,55 @@ pub fn chunk_pairs_raw<F: Real>(slices: &[&[QuadChunk<F>]], tile: usize) -> Vec<
                 .checked_add(ch.num_cells)
                 .expect("chunk_pairs_raw: chunk cell range overflow");
         }
-        match expected_total {
-            None => expected_total = Some(next),
-            Some(total) => assert_eq!(
-                next, total,
-                "chunk_pairs_raw: slice {si} covers {next} cells, expected {total}"
+        match limit {
+            Some(max_cells) => assert!(
+                next >= max_cells,
+                "chunk_pairs_raw: slice {si} covers {next} cells, expected at least {max_cells}"
             ),
+            None => match expected_total {
+                None => expected_total = Some(next),
+                Some(total) => assert_eq!(
+                    next, total,
+                    "chunk_pairs_raw: slice {si} covers {next} cells, expected {total}"
+                ),
+            },
         }
     }
-    if expected_total == Some(0) {
-        return Vec::new();
+    let arity = slices.len();
+    let target = limit.unwrap_or_else(|| expected_total.unwrap_or(0));
+    if target == 0 {
+        return ChunkRanges::empty(arity);
     }
-    let mut idx = vec![0usize; slices.len()];
-    let mut ranges = Vec::new();
-    while idx.iter().zip(slices).all(|(&i, s)| i < s.len()) {
-        let start = idx
-            .iter()
-            .zip(slices)
-            .map(|(&i, s)| s[i].first_cell)
-            .max()
-            .unwrap();
-        let end = idx
-            .iter()
-            .zip(slices)
-            .map(|(&i, s)| s[i].first_cell + s[i].num_cells)
-            .min()
-            .unwrap();
-        if start < end {
-            let num_cells = end - start;
-            ranges.push(ChunkRange {
-                first_cell: start,
-                num_cells,
-                padded_cells: num_cells.next_multiple_of(tile),
-                chunks: idx.clone(),
-            });
-        }
-        for (i, s) in idx.iter_mut().zip(slices) {
-            if s[*i].first_cell + s[*i].num_cells <= end {
-                *i += 1;
+    let mut idx = vec![0usize; arity];
+    let mut spans = Vec::new();
+    let mut chunks = Vec::new();
+    let mut cur = 0usize;
+    while cur < target {
+        for (si, s) in slices.iter().enumerate() {
+            while idx[si] < s.len() && s[idx[si]].first_cell + s[idx[si]].num_cells <= cur {
+                idx[si] += 1;
             }
         }
+        let end = slices
+            .iter()
+            .enumerate()
+            .map(|(si, s)| s[idx[si]].first_cell + s[idx[si]].num_cells)
+            .min()
+            .unwrap()
+            .min(target);
+        let num_cells = end - cur;
+        let padded_cells = num_cells
+            .checked_next_multiple_of(tile)
+            .expect("chunk_pairs_raw: padded cell count overflow");
+        spans.push((cur, num_cells, padded_cells));
+        chunks.extend_from_slice(&idx);
+        cur = end;
     }
-    ranges
+    ChunkRanges {
+        spans,
+        chunks,
+        arity,
+    }
 }
 
 /// A tile-aligned cell range that lies in one E-vector chunk and one field chunk (Listing B5).
@@ -206,10 +328,11 @@ pub(crate) fn chunk_pairs<'a, F: Real, S: FieldShape>(
 ) -> Vec<ChunkPair<'a, F>> {
     let tile = out.tile();
     let (xs, os) = (xe.chunks(), out.chunks());
-    chunk_pairs_raw(&[xs, os], tile)
-        .into_iter()
+    chunk_pairs_raw(&[xs, os], tile, None)
+        .iter()
         .map(|r| {
-            let (x, o) = (&xs[r.chunks[0]], &os[r.chunks[1]]);
+            let chunks = r.chunks();
+            let (x, o) = (&xs[chunks[0]], &os[chunks[1]]);
             ChunkPair {
                 x: &x.data,
                 x_first_cell: r.first_cell - x.first_cell,
@@ -666,16 +789,19 @@ mod tests {
         let b = alloc_chunks::<f32>(&client, num_cells, 1, tile, 28).unwrap();
         let c = alloc_chunks::<f32>(&client, num_cells, 1, tile, 36).unwrap();
 
-        let ranges = chunk_pairs_raw(&[a.as_slice(), b.as_slice(), c.as_slice()], tile);
+        fn assert_copy<T: Copy>(_: T) {}
+
+        let ranges = chunk_pairs_raw(&[a.as_slice(), b.as_slice(), c.as_slice()], tile, None);
         let mut next = 0;
         for r in &ranges {
+            assert_copy(r);
             assert_eq!(r.first_cell, next);
             assert_eq!(r.first_cell % tile, 0);
             assert_eq!(r.padded_cells, r.num_cells.next_multiple_of(tile));
-            assert_eq!(r.chunks.len(), 3);
+            assert_eq!(r.chunks().len(), 3);
             for (slice, &ci) in [a.as_slice(), b.as_slice(), c.as_slice()]
                 .iter()
-                .zip(&r.chunks)
+                .zip(r.chunks())
             {
                 let ch = &slice[ci];
                 assert!(r.first_cell >= ch.first_cell);
@@ -689,13 +815,110 @@ mod tests {
                 assert_eq!(r.padded_cells, r.num_cells);
             }
         }
-        assert!(chunk_pairs_raw::<f32>(&[], tile).is_empty());
-        assert!(chunk_pairs_raw::<f32>(&[&[], &[]], tile).is_empty());
+        assert!(chunk_pairs_raw::<f32>(&[], tile, None).is_empty());
+        assert!(chunk_pairs_raw::<f32>(&[], tile, Some(0)).is_empty());
+        assert!(chunk_pairs_raw::<f32>(&[&[], &[]], tile, None).is_empty());
+        assert!(chunk_pairs_raw::<f32>(&[a.as_slice(), b.as_slice()], tile, Some(0)).is_empty());
 
-        // Contract violations (mismatched totals, gaps, misaligned boundaries) panic in all builds.
+        // Arbitrary arity (> 6 slices) works without per-range heap allocations.
+        let d = alloc_chunks::<f32>(&client, num_cells, 1, tile, 20).unwrap();
+        let e = alloc_chunks::<f32>(&client, num_cells, 1, tile, 44).unwrap();
+        let f = alloc_chunks::<f32>(&client, num_cells, 1, tile, 52).unwrap();
+        let g = alloc_chunks::<f32>(&client, num_cells, 1, tile, 60).unwrap();
+        let seven = [
+            a.as_slice(),
+            b.as_slice(),
+            c.as_slice(),
+            d.as_slice(),
+            e.as_slice(),
+            f.as_slice(),
+            g.as_slice(),
+        ];
+        let seven_ranges = chunk_pairs_raw(&seven, tile, None);
+        let mut seven_next = 0;
+        for r in &seven_ranges {
+            assert_eq!(r.first_cell, seven_next);
+            assert_eq!(r.first_cell % tile, 0);
+            assert_eq!(r.chunks().len(), 7);
+            for (slice, &ci) in seven.iter().zip(r.chunks()) {
+                let ch = &slice[ci];
+                assert!(r.first_cell >= ch.first_cell);
+                assert!(r.first_cell + r.num_cells <= ch.first_cell + ch.num_cells);
+            }
+            seven_next += r.num_cells;
+        }
+        assert_eq!(seven_next, num_cells);
+
+        // Owned-cell prefix mode (`Some(num_owned)`) pairs an owned slice (`0..num_owned`) with
+        // longer local slices (`0..num_local > num_owned`), both non-tile-aligned and tile-aligned.
+        for owned_cells in [53usize, 64] {
+            let owned = alloc_chunks::<f32>(&client, owned_cells, 1, VECTOR_PAD, 32).unwrap();
+            let pref = chunk_pairs_raw(
+                &[owned.as_slice(), b.as_slice(), c.as_slice()],
+                tile,
+                Some(owned_cells),
+            );
+            let mut covered = 0usize;
+            for (i, r) in pref.iter().enumerate() {
+                assert_eq!(r.first_cell, covered);
+                assert_eq!(r.first_cell % tile, 0);
+                assert_eq!(r.padded_cells, r.num_cells.next_multiple_of(tile));
+                if i + 1 < pref.len() {
+                    assert_eq!(r.padded_cells, r.num_cells);
+                }
+                assert_eq!(r.chunks().len(), 3);
+                for (slice, &ci) in [owned.as_slice(), b.as_slice(), c.as_slice()]
+                    .iter()
+                    .zip(r.chunks())
+                {
+                    let ch = &slice[ci];
+                    assert!(r.first_cell >= ch.first_cell);
+                    assert!(r.first_cell + r.num_cells <= ch.first_cell + ch.num_cells);
+                }
+                covered += r.num_cells;
+            }
+            assert_eq!(covered, owned_cells);
+        }
+
+        // Prefix truncation when every input slice extends strictly past `limit` (`b` and `c`
+        // both cover 133 cells; `b` splits at 28, 56, ... and `c` at 36, 72, ..., so `Some(53)`
+        // must truncate at 53 with final range `(36, 17, 20)` rather than extending to 56).
+        let trunc = chunk_pairs_raw(&[b.as_slice(), c.as_slice()], tile, Some(53));
+        let mut trunc_covered = 0usize;
+        for (i, r) in trunc.iter().enumerate() {
+            assert_eq!(r.first_cell, trunc_covered);
+            assert_eq!(r.first_cell % tile, 0);
+            assert_eq!(r.padded_cells, r.num_cells.next_multiple_of(tile));
+            if i + 1 < trunc.len() {
+                assert_eq!(r.padded_cells, r.num_cells);
+            }
+            trunc_covered += r.num_cells;
+        }
+        assert_eq!(trunc_covered, 53);
+        let last = trunc.get(trunc.len() - 1).unwrap();
+        assert_eq!(
+            (last.first_cell, last.num_cells, last.padded_cells),
+            (36, 17, 20)
+        );
+        assert_eq!(last.chunks(), &[1, 1]);
+
+        // Contract violations (mismatched totals, short prefix slice, non-zero limit with empty
+        // slices, gaps, misaligned boundaries) panic in all builds.
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                chunk_pairs_raw(&[a.as_slice(), &[]], tile)
+                chunk_pairs_raw(&[a.as_slice(), &[]], tile, None)
+            }))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                chunk_pairs_raw(&[a.as_slice(), b.as_slice()], tile, Some(num_cells + 1))
+            }))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                chunk_pairs_raw::<f32>(&[], tile, Some(4))
             }))
             .is_err()
         );
@@ -714,7 +937,7 @@ mod tests {
         ];
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                chunk_pairs_raw(&[gapped.as_slice(), b.as_slice()], tile)
+                chunk_pairs_raw(&[gapped.as_slice(), b.as_slice()], tile, None)
             }))
             .is_err()
         );
@@ -733,7 +956,7 @@ mod tests {
         ];
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                chunk_pairs_raw(&[misaligned.as_slice(), b.as_slice()], tile)
+                chunk_pairs_raw(&[misaligned.as_slice(), b.as_slice()], tile, None)
             }))
             .is_err()
         );

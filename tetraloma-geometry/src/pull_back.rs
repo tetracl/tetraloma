@@ -1090,13 +1090,14 @@ fn gather_cell_a_to_points_kernel<F: Float>(
     }
 }
 
+// Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
 /// Gathers cell-indexed column-major polyset coefficients (`[col][cell_in_chunk]`, chunk stride
 /// `ch_padded`) across `a_chunks` into point-indexed `a_pts` (`[col][local_point]`, stride
 /// `sub_padded`) for point sub-range `sub_first..sub_first + sub_num`.
 ///
 /// Plans under [`KernelKind::Scalar`] and binds three buffers (`a_cell`, `cells`, `a_pts`).
-/// Shared with `tetraloma-function`'s `evaluate_at` as part of the `cell_points_factors` hidden
-/// helper group.
+///
+/// Not part of the stable API; exposed for workspace crates (`tetraloma-function`).
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn gather_cell_a_to_points<F: Real>(
@@ -1452,23 +1453,27 @@ where
         None
     };
 
-    let mut slices: Vec<&[QuadChunk<F>]> = Vec::with_capacity(3);
+    let mut slices: [&[QuadChunk<F>]; 3] = [&[], &[], &[]];
+    let mut n_slices = 0usize;
     let jac_idx = jac.as_deref().map(|s| {
-        let i = slices.len();
-        slices.push(s);
+        let i = n_slices;
+        slices[i] = s;
+        n_slices += 1;
         i
     });
     let pinv_idx = pinv.as_deref().map(|s| {
-        let i = slices.len();
-        slices.push(s);
+        let i = n_slices;
+        slices[i] = s;
+        n_slices += 1;
         i
     });
     let det_idx = det_s.as_deref().map(|s| {
-        let i = slices.len();
-        slices.push(s);
+        let i = n_slices;
+        slices[i] = s;
+        n_slices += 1;
         i
     });
-    let ranges = chunk_pairs_raw(&slices, tile);
+    let ranges = chunk_pairs_raw(&slices[..n_slices], tile, None);
 
     let pts_per_a = chunk_cells::<F>(client, per_cell_a, tile)?;
     let max_sub_padded = ranges
@@ -1482,15 +1487,12 @@ where
     fit(a_pts_len)?;
     let a_pts = DeviceBuffer::<F>::uninit(client, a_pts_len)?;
 
-    let dummy_flags = if !surface_signed {
-        Some(DeviceBuffer::<u32>::uninit(client, 1)?)
-    } else {
-        None
-    };
+    // Reuse read-only `points.cells()` (non-empty `DeviceBuffer<u32>` of length `num_points >= 1`)
+    // when `!surface_signed` instead of allocating a 1-element dummy buffer per call.
     let flags_buf = if surface_signed {
         &cell_blocks[b].flags
     } else {
-        dummy_flags.as_ref().unwrap()
+        points.cells()
     };
 
     let cap = loops_capacity(degree);
@@ -1577,14 +1579,15 @@ where
                 Ok(())
             };
 
+            let chunks = r.chunks();
             if let (Some(jc), Some(idx)) = (jac.as_ref(), jac_idx) {
-                launch_factor(&jc[r.chunks[idx]], CellPointFactor::Jacobian)?;
+                launch_factor(&jc[chunks[idx]], CellPointFactor::Jacobian)?;
             }
             if let (Some(pc), Some(idx)) = (pinv.as_ref(), pinv_idx) {
-                launch_factor(&pc[r.chunks[idx]], CellPointFactor::Pinv)?;
+                launch_factor(&pc[chunks[idx]], CellPointFactor::Pinv)?;
             }
             if let (Some(dc), Some(idx)) = (det_s.as_ref(), det_idx) {
-                launch_factor(&dc[r.chunks[idx]], CellPointFactor::DetS)?;
+                launch_factor(&dc[chunks[idx]], CellPointFactor::DetS)?;
             }
 
             off += sub_num;
