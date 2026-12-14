@@ -4,6 +4,8 @@
 #   - host-only crates (no `cubecl` or `cubecl-*` in their resolved dependency graph) run at
 #     default libtest parallelism;
 #   - CubeCL-dependent crates run with `--test-threads=${TETRALOMA_CPU_TEST_THREADS:-1}`.
+#   - Under remote-dev.sh, eligible Linux test binaries use up to four disjoint
+#     groups of four cores with one libtest thread per group (cpu-processes.py).
 # (On Locust aarch64, `--test-threads=1` previously hit C17, now worked around via `client.sync()`.)
 #
 # Usage: scripts/test-cpu.sh [--dry-run] [--with-rdeps] [--print-cubecl]
@@ -272,6 +274,14 @@ if [[ ${#cubecl_crates[@]} -gt 0 ]]; then
     cmd=(cargo test)
     for c in "${cubecl_crates[@]}"; do cmd+=(-p "$c"); done
     cmd+=(${cargo_args[@]+"${cargo_args[@]}"})
+    # A Cargo runner preserves the workspace feature union and test selection.
+    # Keep local, filtered, custom-runner and non-default builds unchanged.
+    if [[ ${TETRALOMA_REMOTE_CPU:-0} == 1 && $threads == 1 &&
+          ${#cargo_args[@]} == 0 && ${#libtest_args[@]} == 0 &&
+          -z ${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER:-} ]]; then
+        runner="python3 -I $(dirname "$script_path")/cpu-processes.py"
+        cmd=(env "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$runner" "${cmd[@]}")
+    fi
     cmd+=(-- --test-threads="$threads" ${libtest_args[@]+"${libtest_args[@]}"})
     if run_cmd "${cmd[@]}"; then
         :

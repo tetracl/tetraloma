@@ -8,6 +8,8 @@ SCRIPT="$ROOT/scripts/remote-dev.sh"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
+python3 -I "$ROOT/scripts/tests/cpu-processes.py"
+
 PASS=0
 FAIL=0
 
@@ -178,6 +180,7 @@ if [ -n "${FAKE_CARGO_DUMP_ENV:-}" ]; then
     printf 'dev=%s\n' "${TETRALOMA_TEST_DEVICE-UNSET}"
     printf 'vec=%s\n' "${TETRALOMA_VECTOR_SIZE-UNSET}"
     printf 'cputhr=%s\n' "${TETRALOMA_CPU_THREADS-UNSET}"
+    printf 'remote_cpu=%s\n' "${TETRALOMA_REMOTE_CPU-UNSET}"
     printf 'testthr=%s\n' "${RUST_TEST_THREADS-UNSET}"
     printf 'cuda_path=%s\n' "${CUDA_PATH-UNSET}"
     printf 'skip_py=%s\n' "${TETRALOMA_SKIP_PYTHON-UNSET}"
@@ -421,6 +424,7 @@ assert_contains "remote build jobs 16" "jobs=16" "$out"
 assert_contains "remote device cubecl-cpu" "dev=cubecl-cpu" "$out"
 assert_contains "forwarded TETRALOMA_VECTOR_SIZE (non-inherited)" "vec=widest" "$out"
 assert_contains "remote cpu threads 8" "cputhr=8" "$out"
+assert_contains "remote CPU split enabled" "remote_cpu=1" "$out"
 assert_contains "remote test threads 4" "testthr=4" "$out"
 assert_contains "CUDA_PATH unset" "cuda_path=UNSET" "$out"
 assert_contains "skip python set when no venv" "skip_py=1" "$out"

@@ -837,6 +837,8 @@ export CARGO_BUILD_JOBS="$DEV_BUILD_JOBS"
 export TETRALOMA_TEST_DEVICE="$DEV_DEVICE"
 export TETRALOMA_CPU_THREADS="$DEV_CPU_THREADS"
 export RUST_TEST_THREADS="$DEV_TEST_THREADS"
+# Only the CPU script uses the process split, under this same remote lock.
+export TETRALOMA_REMOTE_CPU=1
 
 if [ -n "$DEV_PYTHON" ]; then
     if [ ! -f "$DEV_PYTHON" ] || [ ! -x "$DEV_PYTHON" ]; then
