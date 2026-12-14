@@ -107,7 +107,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h | --help)
-            sed -n '2,21p' "$script_path" | sed 's/^# \{0,1\}//'
+            sed -n '1d; /^#/!q; p' "$script_path" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)

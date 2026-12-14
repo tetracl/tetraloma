@@ -3,7 +3,11 @@
 import importlib.util
 import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -29,8 +33,6 @@ class Groups(unittest.TestCase):
 
     def test_selection(self):
         # Exercise the shell command construction without a Rust build.
-        import subprocess
-
         with tempfile.TemporaryDirectory() as tmp:
             cargo = Path(tmp) / "cargo"
             cargo.write_text("""#!/bin/sh
@@ -56,6 +58,58 @@ echo '{"workspace_members":["d"],"packages":[{"id":"d","name":"tetraloma-device"
             self.assertNotIn("cpu-processes.py", command("--doc"))
             env["TETRALOMA_REMOTE_CPU"] = "0"
             self.assertNotIn("cpu-processes.py", command())
+
+    def test_help(self):
+        help_text = subprocess.check_output([str(SCRIPT.parent / "test-cpu.sh"), "--help"], text=True)
+        self.assertIn("Package-qualified", help_text)
+        self.assertIn("Set `TETRALOMA_CPU_TEST_THREADS`", help_text)
+
+    def test_failed_listing_keeps_original_command(self):
+        cmd = ["integration-abcdef", "--test-threads=1"]
+        with patch.object(runner, "available_groups", return_value=[[0], [1]]), \
+             patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 cmd, 2, stdout="a: test\nb: test\nc: test\nd: test\n")), \
+             patch.object(runner, "serial", return_value=19) as serial, \
+             patch.object(runner.subprocess, "Popen", side_effect=AssertionError("unexpected worker")):
+            self.assertEqual(runner.run(cmd), 19)
+            serial.assert_called_once_with(cmd)
+
+    def test_cancel_reaps_workers_and_cleans_logs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "integration-abcdef"
+            binary.write_text("#!/bin/sh\nprintf '%s: test\\n' a b c d\n")
+            binary.chmod(0o755)
+            tool = root / "taskset"
+            tool.write_text('#!/bin/sh\necho $$ > "pid-$2"\nexec sleep 4\n')
+            tool.chmod(0o755)
+            env = dict(os.environ, PATH=tmp+os.pathsep+os.environ["PATH"], TMPDIR=tmp)
+            driver = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("runner", sys.argv[1])
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+runner.available_groups = lambda: [[0], [1]]
+sys.exit(runner.main(sys.argv[2:]))
+"""
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                with self.subTest(sig=sig), subprocess.Popen(
+                    [sys.executable, "-I", "-c", driver, str(SCRIPT), str(binary), "--test-threads=1"],
+                    cwd=root, env=env,
+                ) as process:
+                    for _ in range(300):
+                        files = list(root.glob("pid-*"))
+                        if process.poll() is not None or (len(files)==2 and all(f.stat().st_size for f in files)):
+                            break
+                        time.sleep(.01)
+                    self.assertEqual(len(files), 2)
+                    process.send_signal(sig)
+                    self.assertEqual(process.wait(timeout=3), 128 + sig)
+                    for f in files:
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(int(f.read_text()), 0)
+                        f.unlink()
+                    self.assertFalse(any(f.is_dir() for f in root.iterdir()))
 
     def test_runner(self):
         with tempfile.TemporaryDirectory() as tmp:

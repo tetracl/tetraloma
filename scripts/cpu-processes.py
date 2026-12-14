@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -63,7 +64,9 @@ def run(cmd):
     if len(groups) < 2:
         return serial(cmd)
     listing = subprocess.run([cmd[0], "--list", "--format", "terse"],
-                             stdout=subprocess.PIPE, text=True, check=True)
+                             stdout=subprocess.PIPE, text=True, check=False)
+    if listing.returncode:
+        return serial(cmd)
     names = test_names(listing.stdout)
     if not names or len(names) < 2 * len(groups):
         return serial(cmd)
@@ -100,5 +103,15 @@ def run(cmd):
     return status
 
 
+def main(cmd):
+    # Termination must unwind run() to reap workers before giving up the lock.
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGHUP, stop)
+    signal.signal(signal.SIGTERM, stop)
+    return run(cmd)
+
+
 if __name__ == "__main__":
-    sys.exit(run(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:]))
