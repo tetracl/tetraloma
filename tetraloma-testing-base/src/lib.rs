@@ -63,19 +63,34 @@ pub const TEST_DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 /// assert!(properties.hardware.max_bindings >= 6);
 /// ```
 pub fn test_client() -> Client {
-    client_of(|backend| backend.device())
+    Client::from_cubecl(cubecl_test_device().client())
 }
 
-/// The client of the device `open` gives for the backend `TETRALOMA_TEST_DEVICE` names, or the
-/// panic of [`test_client`].
-fn client_of(open: impl FnOnce(TestBackend) -> Result<Device, DeviceUnavailable>) -> Client {
+/// The CubeCL device selected by [`test_client`], for testing device conversions.
+///
+/// # Panics
+///
+/// As [`test_client`] when the selected backend is unavailable.
+///
+/// # Example
+///
+/// ```
+/// let raw = tetraloma_testing_base::cubecl_test_device();
+/// let client = tetraloma_device::Device::from(raw).client().unwrap();
+/// assert!(client.same_backend_domain(&tetraloma_testing_base::test_client()));
+/// ```
+pub fn cubecl_test_device() -> Device {
+    open_device(TestBackend::device)
+}
+
+fn open_device(open: impl FnOnce(TestBackend) -> Result<Device, DeviceUnavailable>) -> Device {
     let value = std::env::var(TEST_DEVICE_VAR).ok();
     let backend = match TestBackend::parse(value.as_deref()) {
         Ok(backend) => backend,
         Err(message) => panic!("{message}"),
     };
     match open(backend) {
-        Ok(device) => Client::from_cubecl(device.client()),
+        Ok(device) => device,
         Err(error) => panic!("{}", backend.unavailable(error)),
     }
 }
@@ -96,7 +111,8 @@ fn client_of(open: impl FnOnce(TestBackend) -> Result<Device, DeviceUnavailable>
 /// assert!(client.properties().hardware.max_bindings >= 6);
 /// ```
 pub fn test_client_at(index: usize) -> Client {
-    client_of(|backend| backend.device_at(index))
+    let device = open_device(|backend| backend.device_at(index));
+    Client::from_cubecl(device.client())
 }
 
 /// The client of the CPU runtime, whatever `TETRALOMA_TEST_DEVICE` says: the f64 side of f32-vs-f64

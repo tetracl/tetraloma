@@ -1642,6 +1642,7 @@ mod tests {
     /// Adapter exposing a `tetraloma::Mesh` as `crate::DeviceGrid` for `--lib` unit tests.
     struct MeshAdapter<'a, F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim> {
         mesh: &'a Mesh<F, TD, GD>,
+        client: Client,
         geometry: Geometry<F, TD, GD>,
     }
 
@@ -1679,7 +1680,11 @@ mod tests {
                 tetraloma::DeviceGrid::origin(mesh),
             )
             .unwrap();
-            Self { mesh, geometry }
+            Self {
+                mesh,
+                client: client.clone(),
+                geometry,
+            }
         }
     }
 
@@ -1689,7 +1694,7 @@ mod tests {
         type GD = GD;
 
         fn client(&self) -> &Client {
-            tetraloma::DeviceGrid::client(self.mesh)
+            &self.client
         }
         fn comm(&self) -> &dyn CommDyn {
             &Serial
@@ -1727,6 +1732,19 @@ mod tests {
         fn evector(&self, b: usize) -> Result<&EVector<F>> {
             self.geometry.evector(b)
         }
+    }
+
+    #[test]
+    fn equispaced_nodes_rejects_foreign_grid_before_copying() {
+        let mesh: Mesh<f32, D1, D1> = interval_box(1, 1).build(&test_client()).unwrap();
+        let mut grid = MeshAdapter::new(&mesh);
+        grid.client = tetraloma_device::testing::foreign_client();
+        assert!(matches!(
+            crate::equispaced_nodes(&grid),
+            Err(GridError::Server(
+                tetraloma_device::ServerError::ForeignHandle { .. }
+            ))
+        ));
     }
 
     fn unpack_chunks<F: Real>(

@@ -151,8 +151,12 @@ Time a computation after a first run, not including it.
 ### Errors from the compute server
 
 For `DeviceError::BackendMismatch`, create the input and output buffers with the same client
-as the mesh, even for an empty selection. Buffers from distinct CubeCL servers produce
-`ServerError::ForeignHandle`. For `DeviceError::UnsupportedBackend`, check the operation
+as the mesh, even for an empty selection. A buffer from another CubeCL server normally
+produces `ServerError::ForeignHandle`. Function-space checks can report
+`GridError::SpaceMismatch` instead for gather inputs, output chunks or quadrature points
+on another device. Create those inputs with the function space's grid client.
+
+For `DeviceError::UnsupportedBackend`, check the operation
 named in the error. Custom CubeCL launches require a client whose `as_cubecl()` returns
 `Some` and buffers whose `as_cubecl()` returns a view.
 

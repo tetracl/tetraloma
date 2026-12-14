@@ -40,6 +40,6 @@ pub use meshes::{
 pub use tetraloma_testing_base::cpu_client;
 pub use tetraloma_testing_base::{
     EXPECT_RANKS_VAR, TEST_DEVICE_VAR, TOL_F32, TOL_F64, ThreadComm, bitwise_device,
-    check_world_size, check_world_size_against, comm_checks, each_scalar, primitive_checks,
-    scatter_checks, supports, taint_buffer, test_client, test_client_at,
+    check_world_size, check_world_size_against, comm_checks, cubecl_test_device, each_scalar,
+    primitive_checks, scatter_checks, supports, taint_buffer, test_client, test_client_at,
 };

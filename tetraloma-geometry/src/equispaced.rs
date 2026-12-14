@@ -27,8 +27,9 @@ use crate::{DeviceGrid, PointSet, QuadField, VecShape};
 
 /// The occurrences of one GLL block: its local cells' dofmap rows, flat indices
 /// `start..start + len`, `len = cells · k`.
-struct Occurrences {
+struct Occurrences<'a> {
     block: usize,
+    dofmap: &'a DeviceBuffer<u32>,
     start: usize,
     len: usize,
     k: usize,
@@ -159,8 +160,8 @@ fn fit(x: usize) -> Result<u32> {
 pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
     let client = grid.client();
     let nodes = grid.nodes();
+    client.check_buffer(nodes)?;
     let gdim = G::GD::N;
-    let out = nodes.deep_clone()?;
 
     // The GLL blocks' occurrences, in flat (block, cell, local node) order.
     let mut blocks = Vec::new();
@@ -170,6 +171,7 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
         if gb.element.family != NodeFamily::Gll {
             continue;
         }
+        client.check_buffer(&gb.dofmap.data)?;
         let k = gb.nodes_per_cell();
         let len = cell_block
             .index_map
@@ -187,12 +189,14 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
         }
         blocks.push(Occurrences {
             block: b,
+            dofmap: &gb.dofmap.data,
             start: total,
             len,
             k,
         });
         total = total.checked_add(len).ok_or(GridError::TooLarge)?;
     }
+    let out = nodes.deep_clone()?;
     if total == 0 {
         return Ok(out);
     }
@@ -205,7 +209,6 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
     let payload = DeviceBuffer::<u32>::uninit(client, total)?;
     for occ in &blocks {
         let len = occ.len;
-        let dofmap = &grid.geometry_block(occ.block).dofmap.data;
         let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
         debug_assert_bindings(client, 3);
         // SAFETY: the kernel touches i < len only: it reads dofmap[i] with len ≤ dofmap.len()
@@ -216,7 +219,7 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
                 client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                 plan.cube_count,
                 plan.cube_dim,
-                dofmap.as_cubecl()?.arg(),
+                occ.dofmap.as_cubecl()?.arg(),
                 keys.words_mut().as_cubecl()?.arg(),
                 payload.as_cubecl()?.arg(),
                 fit(len)?,

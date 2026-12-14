@@ -9,23 +9,26 @@ use tetraloma_testing::{square_box, test_client};
 #[test]
 fn owned_client_device_and_cubecl_buffer_view_interop() {
     let native = std::env::var("TETRALOMA_TEST_DEVICE").as_deref() == Ok("native-cpu");
-    let selected: Client = if native || tetraloma_testing::bitwise_device() {
-        let device: Device = tetraloma::Device::from_cubecl(cubecl::Device::cpu().unwrap());
-        let cpu = device.client().unwrap();
-        assert!(!cpu.is_native_cpu());
-        if native {
-            cpu
-        } else {
-            let selected = test_client();
-            assert!(cpu.same_backend_domain(&selected));
-            selected
-        }
+    let raw_device = if native {
+        cubecl::Device::cpu().unwrap()
     } else {
-        test_client()
+        tetraloma_testing::cubecl_test_device()
+    };
+    let device: Device = tetraloma::Device::from_cubecl(raw_device.clone());
+    let opened = device.client().unwrap();
+    let converted = Device::from(raw_device).client().unwrap();
+    assert!(opened.same_backend_domain(&converted));
+    let selected: Client = if native {
+        opened
+    } else {
+        let selected = test_client();
+        assert!(opened.same_backend_domain(&selected));
+        selected
     };
     let raw = selected.as_cubecl().unwrap();
     let client = tetraloma::Client::from_cubecl(raw.clone());
     assert_eq!(client.name(), raw.name());
+    assert!(client.properties().memory.max_page_size > 0);
     assert!(!client.is_native_cpu());
 
     let b = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
