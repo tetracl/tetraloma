@@ -277,10 +277,17 @@ if [[ ${#cubecl_crates[@]} -gt 0 ]]; then
     # A Cargo runner preserves the workspace feature union and test selection.
     # Keep local, filtered, custom-runner and non-default builds unchanged.
     if [[ ${TETRALOMA_REMOTE_CPU:-0} == 1 && $threads == 1 &&
+          ${RUST_TEST_THREADS:-1} != 1 && $script_path != *[[:space:]]* &&
           ${#cargo_args[@]} == 0 && ${#libtest_args[@]} == 0 &&
           -z ${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER:-} ]]; then
         runner="python3 -I $(dirname "$script_path")/cpu-processes.py"
-        cmd=(env "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$runner" "${cmd[@]}")
+        # Preserve the default compile-only example targets. Restrict the
+        # runner to test binaries, since rustdoc with a runner executes
+        # merged doctests in-process instead of isolating them as usual.
+        run_cmd "${cmd[@]}" --no-run || exit $?
+        run_cmd env "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$runner" \
+            "${cmd[@]}" --tests -- --test-threads=1 || exit $?
+        cmd+=(--doc)
     fi
     cmd+=(-- --test-threads="$threads" ${libtest_args[@]+"${libtest_args[@]}"})
     if run_cmd "${cmd[@]}"; then

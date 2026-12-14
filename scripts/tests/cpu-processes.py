@@ -39,12 +39,19 @@ echo '{"workspace_members":["d"],"packages":[{"id":"d","name":"tetraloma-device"
             cargo.chmod(0o755)
             env = dict(os.environ, PATH=tmp+os.pathsep+os.environ['PATH'],
                        TETRALOMA_TEST_DEVICE='cpu', TETRALOMA_CPU_TEST_THREADS='1',
-                       TETRALOMA_REMOTE_CPU='1', CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='')
+                       TETRALOMA_REMOTE_CPU='1', RUST_TEST_THREADS='4', CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='')
             def command(*args):
                 return subprocess.check_output(
                     [str(SCRIPT.parent / "test-cpu.sh"), "--dry-run", *args],
                     env=env, text=True, stderr=subprocess.STDOUT)
-            self.assertIn("cpu-processes.py", command("-p", "tetraloma-device"))
+            build, tests, docs = command("-p", "tetraloma-device").splitlines()
+            self.assertEqual(build, "+ cargo test -p tetraloma-device --no-run")
+            self.assertIn("cpu-processes.py", tests)
+            self.assertTrue(tests.endswith("cargo test -p tetraloma-device --tests -- --test-threads=1"))
+            self.assertEqual(docs, "+ cargo test -p tetraloma-device --doc -- --test-threads=1")
+            env["RUST_TEST_THREADS"] = "1"
+            self.assertNotIn("cpu-processes.py", command())
+            env["RUST_TEST_THREADS"] = "4"
             self.assertNotIn("cpu-processes.py", command("--", "simd::"))
             self.assertNotIn("cpu-processes.py", command("--doc"))
             env["TETRALOMA_REMOTE_CPU"] = "0"
