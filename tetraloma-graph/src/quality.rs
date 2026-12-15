@@ -3,6 +3,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, NativePlan, borrow, par_chunks_mut};
 use tetraloma_device::{
     Client, DeviceBuffer, KernelKind, LaunchPlan, ReduceOp as DeviceReduceOp,
     debug_assert_bindings, device_properties, reduce,
@@ -224,6 +225,29 @@ fn compute_local(
     Ok((doubled_cut, weights))
 }
 
+// Assign contiguous blocks to at most the resolved worker count. Each job
+// needs only one private partial, independent of the number of graph rows.
+fn row_jobs<T: Send>(
+    client: &Client,
+    num_owned: usize,
+    init: impl Fn() -> T,
+    accumulate: impl Fn(std::ops::Range<usize>, &mut T) + Sync,
+) -> Result<Vec<T>> {
+    let plan = NativePlan::elementwise(client, KernelKind::Scalar, num_owned, 4, 1, 1)?;
+    let grain = plan.chunk_size();
+    let size = num_owned
+        .div_ceil(grain)
+        .div_ceil(plan.threads())
+        .saturating_mul(grain);
+    let mut partials: Vec<_> = (0..num_owned).step_by(size).map(|_| init()).collect();
+    let mut jobs: Vec<_> = (0..num_owned).step_by(size).zip(&mut partials).collect();
+    par_chunks_mut(client, &mut jobs, 1, |job| {
+        let (start, partial) = &mut job[0];
+        accumulate(*start..start.saturating_add(size).min(num_owned), partial);
+    });
+    Ok(partials)
+}
+
 /// Computes the doubled owned-row edge cut using `(lo, hi)` `u32` carry arithmetic.
 pub(crate) fn compute_edge_cut(
     client: &Client,
@@ -244,6 +268,33 @@ pub(crate) fn compute_edge_cut(
     let last_edge = u32::try_from(num_edges - 1).map_err(|_| GraphError::TooLarge)?;
     let last_local = u32::try_from(parts.len().checked_sub(1).ok_or(GraphError::TooLarge)?)
         .map_err(|_| GraphError::TooLarge)?;
+    if client.is_native_cpu() {
+        let [offsets, edges, parts] = borrow([
+            Access::read(offsets)?,
+            Access::read(edges)?,
+            Access::read(parts)?,
+        ])?;
+        let offsets = offsets.slice::<u32>();
+        let edges = edges.slice::<u32>().as_chunks::<2>().0;
+        let parts = parts.slice::<u32>();
+        let partials = row_jobs(
+            client,
+            num_owned,
+            || [0u32; 2],
+            |rows, [lo, hi]| {
+                for u in rows {
+                    for &[v, w] in &edges[offsets[u] as usize..offsets[u + 1] as usize] {
+                        if parts[v as usize] != parts[u] {
+                            let (sum, carry) = lo.overflowing_add(w);
+                            *lo = sum;
+                            *hi += u32::from(carry);
+                        }
+                    }
+                }
+            },
+        )?;
+        return sum_cut(&partials);
+    }
     let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, num_owned, 4, 1, 1)?;
     let cube_dim = plan.cube_dim.num_elems();
     let shared_bytes = (cube_dim as usize)
@@ -283,8 +334,12 @@ pub(crate) fn compute_edge_cut(
         tetraloma_device::native_exec::record_cubecl_launch();
     }
 
+    sum_cut(cube_partials.to_host()?.as_chunks::<2>().0)
+}
+
+fn sum_cut(partials: &[[u32; 2]]) -> Result<u64> {
     let mut doubled = 0_u64;
-    for &[lo, hi] in cube_partials.to_host()?.as_chunks::<2>().0 {
+    for &[lo, hi] in partials {
         let partial = u64::from(lo) | (u64::from(hi) << 32);
         doubled = doubled.checked_add(partial).ok_or(GraphError::TooLarge)?;
     }
@@ -312,6 +367,31 @@ fn compute_part_weights_with_extra_cap(
 ) -> Result<Vec<u64>> {
     let n = u32::try_from(num_owned).map_err(|_| GraphError::TooLarge)?;
     let nparts_u32 = u32::try_from(nparts).map_err(|_| GraphError::TooLarge)?;
+    if client.is_native_cpu() {
+        let [parts, vwgt] = borrow([Access::read(parts)?, Access::read(vwgt)?])?;
+        let parts = parts.slice::<u32>();
+        let vwgt = vwgt.slice::<u32>();
+        // At most 4096 bins (16 KiB) per job. Each partial is bounded by
+        // the graph's total vertex weight, at most i32::MAX.
+        let partials = row_jobs(
+            client,
+            num_owned,
+            || vec![0u32; nparts],
+            |rows, bins| {
+                for u in rows {
+                    bins[parts[u] as usize] += vwgt[u];
+                }
+            },
+        )?;
+        let mut weights = Vec::with_capacity(nparts + extra_cap);
+        weights.resize(nparts, 0);
+        for partial in partials {
+            for (weight, sum) in weights.iter_mut().zip(partial) {
+                *weight += u64::from(sum);
+            }
+        }
+        return Ok(weights);
+    }
     let out = DeviceBuffer::<u32>::zeros(client, nparts)?;
     let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, num_owned, 4, 1, 1)?;
     let cube_dim = plan.cube_dim.num_elems();
@@ -879,10 +959,17 @@ pub(crate) mod tests {
         let dg = DeviceGraph::from_graph(&client, &g).unwrap();
         let foreign_parts = DeviceBuffer::from_host(&other, &[0_u32, 1, 0]).unwrap();
         let (err, plans) = record_plans(|| dg.quality(&foreign_parts, 2).unwrap_err());
-        assert!(
-            matches!(err, GraphError::Server(ServerError::ForeignHandle { .. })),
-            "expected ForeignHandle, got {err:?}"
-        );
+        let check_error = |error: &GraphError| {
+            if client.is_native_cpu() {
+                assert!(matches!(error, GraphError::BackendMismatch), "{error:?}");
+            } else {
+                assert!(
+                    matches!(error, GraphError::Server(ServerError::ForeignHandle { .. })),
+                    "{error:?}"
+                );
+            }
+        };
+        check_error(&err);
         assert!(
             plans.is_empty(),
             "foreign-device quality must launch no kernels"
@@ -893,28 +980,16 @@ pub(crate) mod tests {
         let foreign_empty = DeviceBuffer::<u32>::from_host(&other, &[]).unwrap();
         let (err_empty, plans_empty) =
             record_plans(|| dg_empty.quality(&foreign_empty, 2).unwrap_err());
-        assert!(
-            matches!(
-                err_empty,
-                GraphError::Server(ServerError::ForeignHandle { .. })
-            ),
-            "expected ForeignHandle on empty graph, got {err_empty:?}"
-        );
+        check_error(&err_empty);
         assert!(plans_empty.is_empty());
 
         // Reverse direction: graph on `other`, parts on `client`.
         let dg_other = DeviceGraph::from_graph(&other, &g).unwrap();
         let local_parts = DeviceBuffer::from_host(&client, &[0_u32, 1, 0]).unwrap();
         let err_rev = dg_other.quality(&local_parts, 2).unwrap_err();
-        assert!(
-            matches!(
-                err_rev,
-                GraphError::Server(ServerError::ForeignHandle { .. })
-            ),
-            "expected ForeignHandle in reverse direction, got {err_rev:?}"
-        );
+        check_error(&err_rev);
 
-        // Multi-rank agreement: rank 1 passes a foreign parts buffer -> rank 1 gets ForeignHandle
+        // Multi-rank agreement: rank 1 passes a foreign parts buffer -> rank 1 gets the local error
         // and rank 0 gets RemoteFailure { rank: 1 }.
         let results = ThreadComm::run(2, |comm| {
             let rank = comm.rank();
@@ -939,14 +1014,7 @@ pub(crate) mod tests {
             "rank 0 expected RemoteFailure {{ rank: 1 }}, got {:?}",
             results[0]
         );
-        assert!(
-            matches!(
-                results[1],
-                Err(GraphError::Server(ServerError::ForeignHandle { .. }))
-            ),
-            "rank 1 expected ForeignHandle, got {:?}",
-            results[1]
-        );
+        check_error(results[1].as_ref().unwrap_err());
     }
 
     fn nparts_strategy() -> impl Strategy<Value = usize> {

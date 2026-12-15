@@ -6,6 +6,7 @@ use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
 use tetraloma_device::Client;
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, debug_assert_bindings, exclusive_scan, fill,
 };
@@ -490,7 +491,7 @@ impl TagRegistry {
         }
         let mut values = DeviceBuffer::<i32>::uninit(client, size)?;
         fill(&mut values, value)?;
-        let out = DeviceBuffer::<u32>::uninit(client, size)?;
+        let mut out = DeviceBuffer::<u32>::uninit(client, size)?;
         let tags = match self.physical(dim) {
             Some(tags) if size > 0 && tags.indices.len() > 0 => tags,
             _ if size == 0 => {
@@ -503,44 +504,81 @@ impl TagRegistry {
             _ => return Err(unknown()),
         };
         let len = tags.indices.len();
-        let flags = DeviceBuffer::<u32>::uninit(client, len)?;
-        let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
-        debug_assert_bindings(client, 2);
-        // SAFETY: items i < len read values[i] and write flags[i], both of length len.
-        unsafe {
-            flag_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                plan.cube_count,
-                plan.cube_dim,
-                tags.values.as_cubecl()?.arg(),
-                flags.as_cubecl()?.arg(),
-                fit(len)?,
-                value,
-                plan.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        let mut flags = DeviceBuffer::<u32>::uninit(client, len)?;
+        if client.is_native_cpu() {
+            fit(len)?;
+            fit(size)?;
+            let plan = NativePlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
+            let [src, mut dst] = borrow([Access::read(&tags.values)?, Access::write(&mut flags)?])?;
+            let src = src.slice::<i32>();
+            plan.for_each_mut(&mut dst.slice_mut::<u32>()[..len], |start, chunk| {
+                for (flag, &tag) in chunk.iter_mut().zip(&src[start..]) {
+                    *flag = u32::from(tag == value);
+                }
+            });
+        } else {
+            let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
+            debug_assert_bindings(client, 2);
+            // SAFETY: items i < len read values[i] and write flags[i], both of length len.
+            unsafe {
+                flag_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    plan.cube_count,
+                    plan.cube_dim,
+                    tags.values.as_cubecl()?.arg(),
+                    flags.as_cubecl()?.arg(),
+                    fit(len)?,
+                    value,
+                    plan.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
         let offsets = exclusive_scan(&flags)?;
-        let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
-        debug_assert_bindings(client, 4);
-        // SAFETY: items i < len read indices[i], values[i] (length len) and offsets[i] (an
-        // exclusive scan of len flags: at least len entries), and write out[offsets[i]] only
-        // when it is below size = out.len().
-        unsafe {
-            select_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                plan.cube_count,
-                plan.cube_dim,
-                tags.indices.as_cubecl()?.arg(),
-                tags.values.as_cubecl()?.arg(),
-                offsets.as_cubecl()?.arg(),
-                out.as_cubecl()?.arg(),
-                fit(len)?,
-                fit(size)?,
-                value,
-                plan.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = NativePlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
+            let [indices, scan, mut dst] = borrow([
+                Access::read(&tags.indices)?,
+                Access::read(&offsets)?,
+                Access::write(&mut out)?,
+            ])?;
+            let indices = indices.slice::<u32>();
+            let scan = &scan.slice::<u32>()[..=len];
+            // A step in the scan identifies a selected tag. Each worker
+            // owns a contiguous range of output indices, in entity order.
+            let count = size.min(scan[len] as usize);
+            plan.for_each_mut(&mut dst.slice_mut::<u32>()[..count], |start, chunk| {
+                let mut i = scan.partition_point(|&x| (x as usize) < start);
+                for index in chunk {
+                    while scan[i] == scan[i + 1] {
+                        i += 1;
+                    }
+                    *index = indices[i];
+                    i += 1;
+                }
+            });
+        } else {
+            let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
+            debug_assert_bindings(client, 4);
+            // SAFETY: items i < len read indices[i], values[i] (length len) and offsets[i] (an
+            // exclusive scan of len flags: at least len entries), and write out[offsets[i]] only
+            // when it is below size = out.len().
+            unsafe {
+                select_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    plan.cube_count,
+                    plan.cube_dim,
+                    tags.indices.as_cubecl()?.arg(),
+                    tags.values.as_cubecl()?.arg(),
+                    offsets.as_cubecl()?.arg(),
+                    out.as_cubecl()?.arg(),
+                    fit(len)?,
+                    fit(size)?,
+                    value,
+                    plan.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
         Ok(MeshTags {
             dim,
@@ -696,6 +734,29 @@ mod tests {
                 }
                 Err(e) => panic!("{name}: {e}"),
                 Ok(_) => panic!("{name}: expected UnknownTag"),
+            }
+        }
+    }
+
+    #[test]
+    fn native_group_rejects_either_foreign_buffer_before_dispatch() {
+        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+        let client = Client::cpu().unwrap();
+        let other = foreign_client();
+        for (indices, values) in [(&client, &other), (&other, &client)] {
+            let mut r = TagRegistry::new(&client, 2, vec![]);
+            r.set_physical(
+                MeshTags {
+                    dim: 1,
+                    indices: DeviceBuffer::from_host(indices, &[3]).unwrap(),
+                    values: DeviceBuffer::from_host(values, &[-1]).unwrap(),
+                },
+                [(-1, 1), (7, 0)],
+            );
+            for value in [-1, 7] {
+                let (result, counts) = record_backend_launches(|| r.group(1, value));
+                assert!(matches!(result, Err(GridError::BackendMismatch)));
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
             }
         }
     }

@@ -299,7 +299,6 @@ fn topology_snapshot<F: Real>(client: &Client) -> Vec<Vec<u32>> {
 }
 
 #[test]
-#[ignore = "pending M24.T5"]
 fn native_topology_graph_and_tags_zero_cubecl_launches() {
     use crate::graph_coarsen::{build_spec, format_a10_fixture};
     use tetraloma_device::testing::record_backend_launches;
