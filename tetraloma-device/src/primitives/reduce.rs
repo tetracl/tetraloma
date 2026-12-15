@@ -245,6 +245,7 @@ pub(crate) fn launch_reduce<T: DeviceScalar>(
             cube_dim,
             Op::from(op),
         );
+        crate::native_exec::record_cubecl_launch();
     }
     Ok(())
 }

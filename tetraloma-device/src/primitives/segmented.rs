@@ -94,6 +94,7 @@ pub fn segmented_reduce<T: DeviceScalar>(
             plan.items_per_unit,
             Op::from(op),
         );
+        crate::native_exec::record_cubecl_launch();
     }
     Ok(out)
 }

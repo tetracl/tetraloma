@@ -74,7 +74,7 @@ See [The iteration](concepts/pull-back.md#the-iteration).
 
 `Client`
 : A `tetraloma::Client` allocates buffers and submits work to a single device. Open it with
-`tetraloma::Device::client` or wrap a CubeCL connection with `Client::from_cubecl`.
+`tetraloma::Device::client` or `Client::cpu`, or wrap a CubeCL connection with `Client::from_cubecl`.
 See [Opening a device](getting-started/first-program.md#opening-a-device).
 
 Codimension
@@ -174,8 +174,8 @@ avoids floating-point atomics and sums in fixed orders to achieve it.
 See [Determinism](concepts/precision.md#determinism).
 
 Device
-: The hardware that holds a mesh's data and runs the kernels: a GPU, or the CPU through the CubeCL
-CPU runtime.
+: The CPU or GPU that holds data and runs kernels. A CPU can use the built-in native backend
+or the CubeCL CPU runtime.
 See [Compute devices](devices.md).
 
 `DeviceGraph`
@@ -442,6 +442,12 @@ MPI-IO
 : The parallel file interface of MPI, through which every rank writes its own partition of a
 VTKHDF file.
 See [VTKHDF output](tutorials/parallel-io.md#vtkhdf-output).
+
+Native CPU backend
+: The built-in host backend, with SIMD detection and a bounded worker pool.
+`Client::cpu()` uses the shared pool configured by `TETRALOMA_CPU_THREADS`.
+`Client::cpu_with_threads(n)` opens a dedicated pool.
+See [The CPU runtime](devices.md#the-cpu-runtime).
 
 Node
 : A point that carries a coordinate, part of the geometry. A straight-sided cell has one node per

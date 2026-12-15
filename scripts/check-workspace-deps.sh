@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Fails if:
+# - workspace members directly depend on external SIMD crates or use rayon outside tetraloma-device;
 # - tracked Rust sources use core::arch or std::arch outside tetraloma-device/src/simd/;
 # - the default build of the workspace depends on ndelement, BLAS/LAPACK or MPI
 #   (docs/design.md, "Dependency rules" 5 and 6; M0 acceptance);
@@ -139,6 +140,25 @@ for name in sys.stdin.buffer.read().split(b"\0"):
 '
 }
 
+# Cargo metadata lists declarations for all targets, dependency kinds and optional
+# features. "name" is the original package name even for a renamed dependency.
+direct_violations() {
+    cargo metadata --no-deps --format-version 1 --manifest-path "$1" |
+        python3 -I -c '
+import json, sys
+meta = json.load(sys.stdin)
+members = set(meta["workspace_members"])
+simd = {"pulp", "wide", "simdeez", "packed_simd", "packed_simd_2", "safe_arch", "vsimd", "multiversion"}
+for pkg in meta["packages"]:
+    if pkg["id"] not in members:
+        continue
+    for dep in pkg["dependencies"]:
+        name = dep["name"]
+        if name in simd or (name in {"rayon", "rayon-core"} and pkg["name"] != "tetraloma-device"):
+            print(pkg["name"], name)
+'
+}
+
 cleanup_self_test() {
     local rc=$?
     if [[ "$rc" -ne 0 && -n "$self_test_active_err" && -s "$self_test_active_err" ]]; then
@@ -239,6 +259,43 @@ TOML
         exit 1
     fi
 
+    # --no-deps needs no registry access, even with renamed, optional,
+    # build-only and development dependencies in these ephemeral manifests.
+    cat >>"$self_test_tmp/clean-probe/Cargo.toml" <<'TOML'
+
+[dependencies]
+parallel = { package = "rayon", version = "1", optional = true }
+rayon-core = "1"
+[build-dependencies]
+wide = "1"
+[dev-dependencies]
+vectors = { package = "packed_simd_2", version = "1" }
+TOML
+    mkdir -p "$self_test_tmp/tetraloma-device/src"
+    : >"$self_test_tmp/tetraloma-device/src/lib.rs"
+    cat >"$self_test_tmp/tetraloma-device/Cargo.toml" <<'TOML'
+[package]
+name = "tetraloma-device"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rayon = "1"
+wide = "1"
+TOML
+    # Add the registry dependencies only after the offline cargo tree checks.
+    cat >"$manifest" <<'TOML'
+[workspace]
+resolver = "3"
+members = ["clean-probe", "tetraloma-device"]
+TOML
+    local violations
+    violations=$(direct_violations "$manifest" | sort)
+    if [[ "$violations" != $'clean-probe packed_simd_2\nclean-probe rayon\nclean-probe rayon-core\nclean-probe wide\ntetraloma-device wide' ]]; then
+        echo "check-workspace-deps: unexpected direct dependency violations: $violations" >&2
+        exit 1
+    fi
+
     # Check both path spellings, a multiline import, and the exact allowlist boundary.
     (
         cd "$self_test_tmp"
@@ -268,6 +325,9 @@ if [[ "$self_test" -eq 1 ]]; then
     run_self_test
     exit 0
 fi
+
+direct_hits=$(direct_violations Cargo.toml)
+report_hits "forbidden direct SIMD or rayon dependency (rule 3)" "$direct_hits"
 
 simd_hits=$(simd_violations)
 report_hits "host intrinsics outside tetraloma-device/src/simd/ (rule 3)" "$simd_hits"

@@ -32,6 +32,8 @@ thread_local! {
     static CPU_UNITS: RefCell<Option<CpuUnits>> = const { RefCell::new(None) };
     /// `Some(cores)` replaces the detected performance-core count.
     static PERFORMANCE_CORES: RefCell<Option<Option<u32>>> = const { RefCell::new(None) };
+    static NATIVE_CAP: RefCell<Option<usize>> = const { RefCell::new(None) };
+    static LAUNCHES: RefCell<Option<BackendLaunchCounts>> = const { RefCell::new(None) };
     static PLANS: RefCell<Option<Vec<(KernelKind, LaunchPlan)>>> = const { RefCell::new(None) };
 }
 
@@ -63,13 +65,22 @@ pub fn device_properties(client: &Client) -> Arc<DeviceProperties> {
 /// [`with_properties`], else the client's own.
 pub(crate) fn properties(client: &Client) -> Arc<DeviceProperties> {
     #[cfg(feature = "testing")]
-    if let Some(props) = PROPERTIES.with(|p| p.borrow().clone()) {
+    if let Some(props) = PROPERTIES.with_borrow(Clone::clone) {
         return props;
     }
-    client
-        .as_cubecl()
-        .expect("pending M24.T2")
-        .properties_shared()
+    if let Some(raw) = client.as_cubecl() {
+        return raw.properties_shared();
+    }
+    let ctx = client.native().unwrap();
+    let mut props = ctx.properties.clone();
+    let limit = ctx.pool.current_num_threads().min(native_thread_cap()) as u32;
+    if props.hardware.max_units_per_cube > limit || props.hardware.num_cpu_cores > Some(limit) {
+        let hw = &mut Arc::make_mut(&mut props).hardware;
+        hw.max_units_per_cube = hw.max_units_per_cube.min(limit);
+        hw.max_cube_dim.0 = hw.max_cube_dim.0.min(limit);
+        hw.num_cpu_cores = hw.num_cpu_cores.map(|n| n.min(limit));
+    }
+    props
 }
 
 /// The scoped vector-size override of [`with_vector_size`], if any.
@@ -648,7 +659,7 @@ pub fn foreign_client() -> Client {
 /// Actual kernel dispatches on the calling thread, independent of plans. Not stable API.
 #[cfg(feature = "testing")]
 #[doc(hidden)]
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct BackendLaunchCounts {
     pub native: usize,
     pub cubecl: usize,
@@ -657,8 +668,53 @@ pub struct BackendLaunchCounts {
 /// Runs a closure and returns its result and dispatch counts. Not stable API.
 #[cfg(feature = "testing")]
 #[doc(hidden)]
-pub fn record_backend_launches<R>(_f: impl FnOnce() -> R) -> (R, BackendLaunchCounts) {
-    unimplemented!("pending M24.T2")
+pub fn record_backend_launches<R>(f: impl FnOnce() -> R) -> (R, BackendLaunchCounts) {
+    // Nested recorders observe deltas in the same counters, even across unwind.
+    if let Some(start) = LAUNCHES.with_borrow(|c| *c) {
+        let result = f();
+        let end = LAUNCHES.with_borrow(|c| c.unwrap());
+        return (
+            result,
+            BackendLaunchCounts {
+                native: end.native - start.native,
+                cubecl: end.cubecl - start.cubecl,
+            },
+        );
+    }
+    scoped(&LAUNCHES, BackendLaunchCounts::default(), || {
+        (f(), LAUNCHES.with_borrow(|c| c.unwrap()))
+    })
+}
+
+#[inline]
+pub(crate) fn dispatched(native: bool) {
+    #[cfg(feature = "testing")]
+    LAUNCHES.with_borrow_mut(|c| {
+        if let Some(counts) = c {
+            if native {
+                counts.native += 1;
+            } else {
+                counts.cubecl += 1;
+            }
+        }
+    });
+    #[cfg(not(feature = "testing"))]
+    let _ = native;
+}
+
+pub(crate) fn native_thread_cap() -> usize {
+    #[cfg(feature = "testing")]
+    return NATIVE_CAP.with_borrow(|cap| cap.unwrap_or(usize::MAX));
+    #[cfg(not(feature = "testing"))]
+    usize::MAX
+}
+
+/// Limit numerical parallelism on this rank thread. Not stable API.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn with_native_thread_cap<R>(max_threads: usize, f: impl FnOnce() -> R) -> R {
+    assert!(max_threads > 0);
+    scoped(&NATIVE_CAP, native_thread_cap().min(max_threads), f)
 }
 
 /// Whether a worker has no caller-side overrides or plan recorder. Not stable API.
@@ -672,6 +728,8 @@ pub fn overrides_are_clear() -> bool {
         && CPU_BLOCK.with_borrow(Option::is_none)
         && CPU_UNITS.with_borrow(Option::is_none)
         && PERFORMANCE_CORES.with_borrow(Option::is_none)
+        && NATIVE_CAP.with_borrow(Option::is_none)
+        && LAUNCHES.with_borrow(Option::is_none)
         && PLANS.with_borrow(Option::is_none)
 }
 
@@ -689,5 +747,79 @@ fn overrides_are_clear_tracks_every_scope() {
     with_cpu_units(CpuUnits::Performance, active);
     with_performance_cores(Some(1), active);
     record_plans(active);
+    with_native_thread_cap(1, active);
+    record_backend_launches(active);
     assert!(overrides_are_clear());
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+    use crate::{DeviceBuffer, copy, fill, histogram, native_exec::*};
+
+    #[test]
+    fn record_backend_launches_counts_actual_dispatches_only() {
+        let native = Client::cpu_with_threads(2).unwrap();
+        let raw = tetraloma_testing_base::cubecl_cpu_client();
+        let reference = Client::from_cubecl(raw.as_cubecl().unwrap().clone());
+        let mut empty = DeviceBuffer::<u32>::uninit(&native, 0).unwrap();
+        let mut other = DeviceBuffer::<u32>::uninit(&reference, 0).unwrap();
+        let (_, counts) = record_backend_launches(|| {
+            NativePlan::elementwise(&native, KernelKind::Copy, 8, 4, 16, 1).unwrap();
+            LaunchPlan::elementwise(&reference, KernelKind::Fill, 8, 4, 16, 1).unwrap();
+            fill(&mut empty, 1).unwrap();
+            copy(&empty.share(), &mut empty).unwrap();
+            assert!(matches!(
+                copy(&empty, &mut other),
+                Err(crate::DeviceError::BackendMismatch)
+            ));
+            assert!(matches!(
+                copy(&other, &mut empty),
+                Err(crate::DeviceError::BackendMismatch)
+            ));
+        });
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+        let (_, counts) = record_backend_launches(|| {
+            let mut b = DeviceBuffer::<f64>::zeros(&native, 17).unwrap();
+            fill(&mut b, 3.).unwrap();
+            let (_, inner) = record_backend_launches(|| copy(&b.share(), &mut b).unwrap());
+            assert_eq!((inner.native, inner.cubecl), (1, 0));
+            assert_eq!(b.deep_clone().unwrap().to_host().unwrap(), [3.; 17]);
+            let values = DeviceBuffer::from_host(&reference, &[0u32, 2, 4]).unwrap();
+            let mut props = reference.properties().clone();
+            props.hardware.max_shared_memory_size = 8;
+            let bins = with_properties(props, || histogram(&values, 5)).unwrap();
+            assert_eq!(bins.to_host().unwrap(), [1, 0, 1, 0, 1]);
+        });
+        // Native zeros, fill, aliased copy and deep clone. CubeCL zeros and
+        // three launches of the same two-bin histogram plan.
+        assert_eq!((counts.native, counts.cubecl), (4, 4));
+    }
+
+    #[test]
+    fn with_native_thread_cap_bounds_parallel_chunks() {
+        use std::{sync::Mutex, thread};
+        let client = Client::cpu_with_threads(4).unwrap();
+        let ids = Mutex::new(std::collections::HashSet::new());
+        let mut data = vec![0u32; 4097];
+        with_native_thread_cap(1, || {
+            with_native_thread_cap(3, || {
+                assert_eq!(properties(&client).hardware.num_cpu_cores, Some(1));
+                let plan = NativePlan::elementwise(&client, KernelKind::Copy, data.len(), 4, 16, 1)
+                    .unwrap();
+                assert_eq!(plan.threads(), 1);
+                par_chunks_mut(&client, &mut data, 3, |chunk| {
+                    ids.lock().unwrap().insert(thread::current().id());
+                    assert!(overrides_are_clear());
+                    chunk.fill(5);
+                });
+            })
+        });
+        assert_eq!(properties(&client).hardware.num_cpu_cores, Some(4));
+        let ids = ids.into_inner().unwrap();
+        assert_eq!(ids.len(), 1);
+        assert!(!ids.contains(&thread::current().id()));
+        assert_eq!(data, vec![5; 4097]);
+        assert!(overrides_are_clear());
+    }
 }

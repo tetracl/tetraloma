@@ -627,6 +627,7 @@ where
                     layout,
                     f,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             },
             // SAFETY: as for `direct`: the `loops` kernel reads and writes the same entries,
             // with K = nodes_per_cell and num_points passed at run time.
@@ -653,6 +654,7 @@ where
                     loops_layout(layout),
                     f,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             },
             // SAFETY: as for `direct`, with `tab` the table of `TensorFactors::table` for this
             // element and point set (on prisms, the triangle × z table, which the kernel reads
@@ -683,6 +685,7 @@ where
                     f,
                     cell == CellType::Prism,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             },
             // SAFETY: as for `sumfact`; besides, the kernel stages tab[i] for i < tab.len() into
             // a shared array of cap ≥ tab.len() entries (`shared::capacity`), the shared memory
@@ -713,6 +716,7 @@ where
                     cell == CellType::Prism,
                     cap,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             },
             // SAFETY: as for `loops`, with `tab` staged as for the `shared` kernel above.
             Strategy::Shared => unsafe {
@@ -740,6 +744,7 @@ where
                     f,
                     cap,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             },
             // SAFETY: as for `loops`: each group slot takes the vectors (c · slots + s) ·
             // items_per_unit + i of the plan, which cover num_vectors; its units read the
@@ -773,6 +778,7 @@ where
                     f,
                     group,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             },
         }
     }

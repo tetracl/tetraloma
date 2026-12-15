@@ -1,0 +1,382 @@
+//! Internal numerical dispatch. Not part of the stable API.
+
+use std::{
+    any::Any,
+    rc::Rc,
+    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
+};
+
+use rayon::{ThreadPool, prelude::*};
+
+use crate::{
+    AllocationId, Client, CubeElement, DeviceBuffer, DeviceClass, DeviceError, KernelKind,
+    LaunchPlan, Result, VectorPolicy,
+    native::buffer::NativeAllocation,
+    simd::{SimdTier, active_tier},
+    testing,
+};
+
+/// Count a successful CubeCL launch, including every pass using a reused plan.
+#[inline]
+pub fn record_cubecl_launch() {
+    testing::dispatched(false);
+}
+
+/// Snapshot taken on the caller, before any worker can run.
+pub struct NativePlan {
+    pool: Arc<ThreadPool>,
+    tier: SimdTier,
+    launch: LaunchPlan,
+    tile: usize,
+    block_bytes: usize,
+    threads: usize,
+}
+
+impl NativePlan {
+    /// Resolve policy and caller overrides through the same planner used by
+    /// CubeCL, including its overflow checks and plan recorder.
+    pub fn elementwise(
+        client: &Client,
+        kind: KernelKind,
+        items: usize,
+        elem_bytes: usize,
+        max_vector: usize,
+        live: usize,
+    ) -> Result<Self> {
+        let pool = client.native()?.pool.clone();
+        let policy = VectorPolicy::for_client(client);
+        let tile = policy.quad_tile(elem_bytes);
+        // A test may simulate GPU launch limits or a much larger CPU. Keep
+        // the user's simulated launch shape separate from executor limits.
+        let block_bytes = VectorPolicy::for_class(DeviceClass::Cpu)
+            .cpu_block_bytes(kind, elem_bytes)
+            .expect("CPU policy always defines block bytes");
+        let launch = LaunchPlan::elementwise(client, kind, items, elem_bytes, max_vector, live)?;
+        let threads = pool
+            .current_num_threads()
+            .min(testing::native_thread_cap())
+            .min(launch.cube_dim.num_elems() as usize);
+        Ok(Self {
+            pool,
+            tier: active_tier(),
+            launch,
+            tile,
+            block_bytes,
+            threads,
+        })
+    }
+
+    /// Logical elements in a vector.
+    pub fn vector_size(&self) -> usize {
+        self.launch.vector_size
+    }
+
+    /// Width of a tile of interleaved cells.
+    pub fn quad_tile(&self) -> usize {
+        self.tile
+    }
+
+    /// Physical width in bits on this CPU.
+    pub fn register_bits(&self) -> usize {
+        self.tier.register_bits()
+    }
+
+    /// Requested bytes per worker block before cache-line rounding.
+    pub fn block_bytes(&self) -> usize {
+        self.block_bytes
+    }
+
+    /// Maximum simultaneous worker tasks.
+    pub fn threads(&self) -> usize {
+        self.threads
+    }
+
+    /// Logical items in a full block.
+    pub fn chunk_size(&self) -> usize {
+        self.launch.items_per_unit as usize * self.vector_size()
+    }
+
+    /// Dispatch disjoint output blocks, passing their element offsets.
+    pub fn for_each_mut<T: Send>(&self, data: &mut [T], f: impl Fn(usize, &mut [T]) + Sync) {
+        dispatch_mut(&self.pool, self.threads(), data, self.chunk_size(), f)
+    }
+}
+
+// Group adjacent chunks into at most 'threads' jobs. This caps actual
+// concurrency even when the process pool is larger than the rank's budget.
+fn job_size(len: usize, size: usize, threads: usize) -> usize {
+    len.div_ceil(size).div_ceil(threads).saturating_mul(size)
+}
+
+fn dispatch_mut<T: Send>(
+    pool: &ThreadPool,
+    threads: usize,
+    data: &mut [T],
+    size: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
+    if data.is_empty() {
+        return;
+    }
+    let job = job_size(data.len(), size, threads);
+    testing::dispatched(true);
+    pool.install(|| {
+        data.par_chunks_mut(job).enumerate().for_each(|(j, group)| {
+            for (i, chunk) in group.chunks_mut(size).enumerate() {
+                f(j * job + i * size, chunk);
+            }
+        })
+    });
+}
+
+/// Run read-only chunks on pool workers, including with a cap of one.
+pub fn par_chunks<T: Sync>(client: &Client, data: &[T], size: usize, f: impl Fn(&[T]) + Sync) {
+    let pool = &client.native().expect("native CPU client").pool;
+    assert!(size > 0, "chunk size must be positive");
+    if data.is_empty() {
+        return;
+    }
+    let job = job_size(
+        data.len(),
+        size,
+        pool.current_num_threads().min(testing::native_thread_cap()),
+    );
+    testing::dispatched(true);
+    pool.install(|| {
+        data.par_chunks(job)
+            .for_each(|group| group.chunks(size).for_each(&f))
+    });
+}
+
+/// Run disjoint mutable chunks on the client's bounded pool.
+pub fn par_chunks_mut<T: Send>(
+    client: &Client,
+    data: &mut [T],
+    size: usize,
+    f: impl Fn(&mut [T]) + Sync,
+) {
+    let pool = &client.native().expect("native CPU client").pool;
+    assert!(size > 0, "chunk size must be positive");
+    dispatch_mut(
+        pool,
+        pool.current_num_threads().min(testing::native_thread_cap()),
+        data,
+        size,
+        |_, xs| f(xs),
+    );
+}
+
+// Erase only the lock's payload type to sort heterogeneous argument lists.
+// Downcasting the guard's referent recovers typed slices without pointer casts.
+type Data = dyn Any + Send + Sync;
+
+/// A read or write request for one entire padded buffer.
+pub struct Access<'a> {
+    id: AllocationId,
+    lock: &'a RwLock<Data>,
+    write: bool,
+}
+
+impl<'a> Access<'a> {
+    /// Shared input.
+    pub fn read<T: CubeElement>(buffer: &'a DeviceBuffer<T>) -> Result<Self> {
+        Ok(Self {
+            id: buffer.allocation_id(),
+            lock: buffer.native()?,
+            write: false,
+        })
+    }
+
+    /// Exclusive output.
+    pub fn write<T: CubeElement>(buffer: &'a mut DeviceBuffer<T>) -> Result<Self> {
+        Ok(Self {
+            write: true,
+            ..Self::read(buffer)?
+        })
+    }
+}
+
+enum Guard<'a> {
+    Read(Rc<RwLockReadGuard<'a, Data>>),
+    Write(RwLockWriteGuard<'a, Data>),
+}
+
+/// Locked kernel argument. Drop on the caller after synchronous dispatch.
+pub struct Borrow<'a>(Guard<'a>);
+
+impl Borrow<'_> {
+    /// The padded input. T must match the requested buffer.
+    pub fn slice<T: CubeElement>(&self) -> &[T] {
+        let data: &Data = match &self.0 {
+            Guard::Read(g) => &***g,
+            Guard::Write(g) => &**g,
+        };
+        data.downcast_ref::<NativeAllocation<T>>()
+            .expect("wrong buffer type")
+    }
+
+    /// The padded output. Requires write access and the original element type.
+    pub fn slice_mut<T: CubeElement>(&mut self) -> &mut [T] {
+        let Guard::Write(g) = &mut self.0 else {
+            panic!("read-only argument")
+        };
+        g.downcast_mut::<NativeAllocation<T>>()
+            .expect("wrong buffer type")
+    }
+}
+
+/// Acquire the whole argument list at once, in allocation order, returning
+/// guards in argument order. Repeated reads share one lock. Stage aliased
+/// inputs before requesting writes. Never nest calls while holding guards.
+pub fn borrow<const N: usize>(args: [Access<'_>; N]) -> Result<[Borrow<'_>; N]> {
+    let mut order: [usize; N] = std::array::from_fn(|i| i);
+    order.sort_unstable_by_key(|&i| args[i].id);
+    for &[i, j] in order.array_windows::<2>() {
+        if args[i].id == args[j].id && (args[i].write || args[j].write) {
+            return Err(DeviceError::UnsupportedBackend("aliased native output"));
+        }
+    }
+    let mut guards = [const { None }; N];
+    let mut previous = None;
+    for i in order {
+        let arg = &args[i];
+        let guard = if let Some((id, j)) = previous
+            && arg.id == id
+        {
+            match &guards[j] {
+                Some(Borrow(Guard::Read(g))) => Guard::Read(Rc::clone(g)),
+                _ => unreachable!("duplicate writes already rejected"),
+            }
+        } else if arg.write {
+            Guard::Write(crate::native::buffer::write(arg.lock))
+        } else {
+            Guard::Read(Rc::new(crate::native::buffer::read(arg.lock)))
+        };
+        guards[i] = Some(Borrow(guard));
+        previous = Some((arg.id, i));
+    }
+    Ok(guards.map(Option::unwrap))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{copy, testing::*};
+
+    #[test]
+    fn native_exec_borrows_and_dispatches_deterministically() {
+        let c = Client::cpu_with_threads(3).unwrap();
+        let a = DeviceBuffer::from_host(&c, &[5u32; 17]).unwrap();
+        let alias = a.share();
+        let mut out = DeviceBuffer::<f64>::uninit(&c, 17).unwrap();
+        let [mut dst, src, src2] = borrow([
+            Access::write(&mut out).unwrap(),
+            Access::read(&a).unwrap(),
+            Access::read(&alias).unwrap(),
+        ])
+        .unwrap();
+        let input = src.slice::<u32>();
+        assert!(std::ptr::eq(input, src2.slice::<u32>()));
+        let plan = with_cpu_block_bytes(4096, || {
+            with_quad_tile(8, || {
+                NativePlan::elementwise(&c, KernelKind::Copy, 17, 8, 16, 1).unwrap()
+            })
+        });
+        assert_eq!((plan.block_bytes(), plan.quad_tile()), (4096, 8));
+        assert_eq!(plan.register_bits(), active_tier().register_bits());
+        plan.for_each_mut(dst.slice_mut::<f64>(), |i, chunk| {
+            for (x, &y) in chunk.iter_mut().zip(&input[i..]) {
+                *x = f64::from(y);
+            }
+        });
+        assert_eq!(&dst.slice::<f64>()[..17], &[5.; 17]);
+        assert_eq!(&dst.slice::<f64>()[17..], &[0.; 15]);
+    }
+
+    #[test]
+    fn unsupported_aliases_fail_without_relocking() {
+        let c = Client::cpu().unwrap();
+        let mut a = DeviceBuffer::<u32>::uninit(&c, 1).unwrap();
+        let mut b = a.share();
+        assert!(borrow([Access::read(&a).unwrap(), Access::write(&mut b).unwrap()]).is_err());
+        assert!(
+            borrow([
+                Access::write(&mut a).unwrap(),
+                Access::write(&mut b).unwrap()
+            ])
+            .is_err()
+        );
+        copy(&a, &mut b).unwrap();
+    }
+
+    #[test]
+    fn opposite_copy_directions_share_one_lock_order() {
+        let c = Client::cpu_with_threads(1).unwrap();
+        let d = Client::cpu_with_threads(2).unwrap();
+        let a = DeviceBuffer::from_host(&c, &[1u32; 8193]).unwrap();
+        let b = DeviceBuffer::from_host(&d, &[2u32; 8193]).unwrap();
+        let start = std::sync::Barrier::new(2);
+        let run = |src: &DeviceBuffer<u32>, mut dst: DeviceBuffer<u32>| {
+            start.wait();
+            for _ in 0..16 {
+                copy(src, &mut dst).unwrap();
+            }
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| run(&a, b.share()));
+            run(&b, a.share());
+        });
+        let result = a.to_host().unwrap();
+        assert!(matches!(result[0], 1 | 2));
+        assert!(result.iter().all(|x| *x == result[0]));
+        assert_eq!(b.to_host().unwrap(), result);
+    }
+
+    #[test]
+    #[should_panic(expected = "chunk size must be positive")]
+    fn empty_read_still_checks_chunk_size() {
+        par_chunks::<u32>(&Client::cpu().unwrap(), &[], 0, |_| {});
+    }
+
+    #[test]
+    #[should_panic(expected = "chunk size must be positive")]
+    fn empty_write_still_checks_chunk_size() {
+        par_chunks_mut::<u32>(&Client::cpu().unwrap(), &mut [], 0, |_| {});
+    }
+
+    #[test]
+    fn caught_worker_panic_allows_overwriting_output_and_aliases() {
+        let c = Client::cpu_with_threads(2).unwrap();
+        let mut dst = DeviceBuffer::from_host(&c, &[0u32; 17]).unwrap();
+        let mut src = DeviceBuffer::from_host(&c, &[1u32; 17]).unwrap();
+        let mut alias = src.share();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let [mut guard] = borrow([Access::write(&mut src).unwrap()]).unwrap();
+            par_chunks_mut(&c, guard.slice_mut::<u32>(), 16, |chunk| {
+                chunk[0] = 2;
+                panic!("aborted output");
+            });
+        }));
+        assert!(panic.is_err());
+        // The partial result is unspecified but the allocation must remain usable.
+        assert_eq!(src.to_host().unwrap().len(), 17);
+        alias.write_host(&[7; 17]).unwrap();
+        copy(&src, &mut dst).unwrap();
+        assert_eq!(dst.to_host().unwrap(), [7; 17]);
+        crate::fill(&mut src, 5).unwrap();
+        copy(&src, &mut alias).unwrap();
+        assert_eq!(alias.to_host().unwrap(), [5; 17]);
+    }
+
+    #[test]
+    fn worker_panics_propagate_to_the_caller() {
+        let c = Client::cpu_with_threads(1).unwrap();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            par_chunks(&c, &[0], 1, |_| panic!("worker panic"));
+        }));
+        assert_eq!(
+            panic.unwrap_err().downcast_ref::<&str>(),
+            Some(&"worker panic")
+        );
+    }
+}

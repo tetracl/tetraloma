@@ -17,7 +17,6 @@ fn with_vector_overrides<R>(width: VectorSizeOverride, f: impl FnOnce() -> R) ->
 }
 
 #[test]
-#[ignore = "pending M24.T2"]
 fn testing_hooks_resolve_on_calling_thread_for_native_cpu() {
     use VectorSizeOverride::*;
     let client = Client::cpu_with_threads(4).unwrap();
@@ -72,4 +71,42 @@ fn testing_hooks_resolve_on_calling_thread_for_native_cpu() {
             assert_eq!(plan.vector_size, expected);
         }
     }
+}
+
+#[test]
+fn injected_limits_are_independent_of_the_executor() {
+    let client = Client::cpu_with_threads(2).unwrap();
+    let mut props = client.properties().clone();
+    props.hardware.max_units_per_cube = 32;
+    props.hardware.max_cube_dim.0 = 32;
+    props.hardware.num_cpu_cores = Some(32);
+    with_native_thread_cap(1, || {
+        with_properties(props, || {
+            let hw = &device_properties(&client).hardware;
+            assert_eq!(hw.max_units_per_cube, 32);
+            assert_eq!(hw.max_cube_dim.0, 32);
+            assert_eq!(hw.num_cpu_cores, Some(32));
+            let plan =
+                native_exec::NativePlan::elementwise(&client, KernelKind::Copy, 4096, 4, 16, 1)
+                    .unwrap();
+            assert_eq!(plan.threads(), 1);
+        })
+    });
+}
+
+#[test]
+fn injected_gpu_limits_do_not_change_the_backend() {
+    let client = Client::cpu_with_threads(2).unwrap();
+    let mut props = client.properties().clone();
+    props.hardware.num_cpu_cores = None;
+    let (out, counts) = record_backend_launches(|| {
+        with_properties(props, || {
+            assert_eq!(DeviceClass::for_client(&client), DeviceClass::Gpu);
+            let mut x = DeviceBuffer::<u32>::zeros(&client, 17).unwrap();
+            fill(&mut x, 3).unwrap();
+            x.deep_clone().unwrap().to_host().unwrap()
+        })
+    });
+    assert_eq!(out, [3; 17]);
+    assert_eq!((counts.native, counts.cubecl), (3, 0));
 }

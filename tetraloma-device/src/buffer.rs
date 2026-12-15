@@ -1,6 +1,7 @@
 //! The `DeviceBuffer` family (Listing S1).
 
-use core::marker::PhantomData;
+use crate::native::buffer::NativeAllocation;
+use std::sync::{Arc, RwLock};
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
@@ -27,6 +28,12 @@ use crate::{AllocationId, Client, testing};
 /// assert_eq!(b.padded_len(), VECTOR_PAD);
 /// ```
 pub const VECTOR_PAD: usize = 16;
+
+#[derive(Clone)]
+enum Storage<T> {
+    CubeCl(Handle),
+    Native(Arc<RwLock<NativeAllocation<T>>>),
+}
 
 // Listing S1.
 /// A typed array of `len()` elements of `T` in device memory.
@@ -55,11 +62,10 @@ pub const VECTOR_PAD: usize = 16;
 /// ```
 pub struct DeviceBuffer<T: CubeElement> {
     id: AllocationId,
-    handle: Handle,
+    storage: Storage<T>,
     len: usize,
     padded: usize,
     client: Client,
-    _t: PhantomData<T>,
 }
 
 // Listing S1 has no `is_empty`; the public API follows it.
@@ -85,17 +91,27 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// assert_eq!((b.len(), b.padded_len()), (20, 32));
     /// ```
     pub fn from_host(client: &Client, data: &[T]) -> Result<Self> {
+        if client.is_native_cpu() {
+            let mut out = Self::uninit(client, data.len())?;
+            out.write_host(data)?;
+            return Ok(out);
+        }
         let padded = pad_len(data.len())?;
         let bytes = check_allocation::<T>(client, padded)?;
         let mut host = T::as_bytes(data).to_vec();
         host.resize(bytes, 0);
         let handle = client.cubecl()?.create_from_slice(&host);
-        Ok(Self::new(handle, data.len(), padded, client))
+        Ok(Self::new(
+            Storage::CubeCl(handle),
+            data.len(),
+            padded,
+            client,
+        ))
     }
 
     /// A buffer of `len` elements whose contents, padding included, are unspecified: only for
     /// outputs that a kernel writes completely. An empty buffer still allocates one `VECTOR_PAD`
-    /// block, so no allocation has zero size ([Writing
+    /// block. Native storage is zeroed, including the padding ([Writing
     /// kernels](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch)).
     ///
     /// # Errors
@@ -115,12 +131,13 @@ impl<T: CubeElement> DeviceBuffer<T> {
     pub fn uninit(client: &Client, len: usize) -> Result<Self> {
         let padded = pad_len(len)?;
         let bytes = check_allocation::<T>(client, padded)?;
-        Ok(Self::new(
-            client.cubecl()?.empty(bytes),
-            len,
-            padded,
-            client,
-        ))
+        let storage = match client.as_cubecl() {
+            Some(raw) => Storage::CubeCl(raw.empty(bytes)),
+            None => Storage::Native(Arc::new(RwLock::new(NativeAllocation::new(
+                client, padded,
+            )?))),
+        };
+        Ok(Self::new(storage, len, padded, client))
     }
 
     /// A buffer of `len` zeros, padding included, written on the device by a kernel: nothing is
@@ -142,10 +159,14 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// assert_eq!(z.to_host().unwrap(), vec![0.0; 3]);
     /// ```
     pub fn zeros(client: &Client, len: usize) -> Result<Self> {
-        let buffer = Self::uninit(client, len)?;
+        let mut buffer = Self::uninit(client, len)?;
+        if client.is_native_cpu() {
+            crate::primitives::native_fill(&mut buffer, T::zeroed())?;
+            return Ok(buffer);
+        }
         // `padded` is a multiple of 16, so the allocation is a whole number of u32 words.
         let words = buffer.padded * size_of::<T>() / size_of::<u32>();
-        launch_fill::<u32>(client, &buffer.handle, words, 0)?;
+        launch_fill::<u32>(client, buffer.as_cubecl()?.handle(), words, 0)?;
         Ok(buffer)
     }
 
@@ -167,7 +188,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     pub fn share(&self) -> Self {
         Self {
             id: self.id,
-            handle: self.handle.clone(),
+            storage: self.storage.clone(),
             client: self.client.clone(),
             ..*self
         }
@@ -297,7 +318,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// # Example
     ///
     /// ```
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[0u32]).unwrap();
     /// assert_eq!(b.as_cubecl().unwrap().len(), 1);
     /// ```
@@ -310,15 +331,14 @@ impl<T: CubeElement> DeviceBuffer<T> {
     #[cfg(feature = "testing")]
     #[doc(hidden)]
     pub fn read_padded_host(&self) -> Result<Vec<T>> {
-        let bytes = self.client.cubecl()?.read_one(self.handle.clone())?;
-        decode(&bytes, self.padded)
+        self.download(self.padded)
     }
 
     /// Test inspection of native alignment. Not stable API.
     #[cfg(feature = "testing")]
     #[doc(hidden)]
     pub fn native_data_ptr_align(&self) -> Option<usize> {
-        None
+        Some(crate::native::buffer::read(self.native().ok()?).alignment())
     }
 
     /// The client of the device the buffer lives on ([Host–device
@@ -359,8 +379,24 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// assert_eq!(b.to_host().unwrap(), vec![3, 1, 4]);
     /// ```
     pub fn to_host(&self) -> Result<Vec<T>> {
-        let bytes = self.client.cubecl()?.read_one(self.handle.clone())?;
-        decode(&bytes, self.len)
+        self.download(self.len)
+    }
+
+    fn download(&self, len: usize) -> Result<Vec<T>> {
+        match &self.storage {
+            Storage::Native(data) => Ok(crate::native::buffer::read(data)[..len].to_vec()),
+            Storage::CubeCl(handle) => {
+                let bytes = self.client.cubecl()?.read_one(handle.clone())?;
+                decode(&bytes, len)
+            }
+        }
+    }
+
+    pub(crate) fn native(&self) -> Result<&RwLock<NativeAllocation<T>>> {
+        match &self.storage {
+            Storage::Native(data) => Ok(data),
+            Storage::CubeCl(_) => Err(DeviceError::BackendMismatch),
+        }
     }
 
     // ADR-0026: the write covers the whole allocation, which the CPU runtime requires; the
@@ -399,6 +435,12 @@ impl<T: CubeElement> DeviceBuffer<T> {
                 found: data.len(),
             });
         }
+        if let Storage::Native(allocation) = &self.storage {
+            let mut out = crate::native::buffer::write(allocation);
+            out[..self.len].copy_from_slice(data);
+            out[self.len..].fill(T::zeroed());
+            return Ok(());
+        }
         if data.is_empty() {
             return Ok(());
         }
@@ -413,7 +455,9 @@ impl<T: CubeElement> DeviceBuffer<T> {
                 .cubecl()?
                 .staging(core::iter::once(&mut host), false);
         }
-        self.client.cubecl()?.write(&self.handle, host);
+        self.client
+            .cubecl()?
+            .write(self.as_cubecl()?.handle(), host);
         Ok(())
     }
 
@@ -437,22 +481,24 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// assert_eq!(host, vec![2.0, 4.0]);
     /// ```
     pub async fn to_host_async(&self) -> Result<Vec<T>> {
+        if self.client.is_native_cpu() {
+            return self.to_host();
+        }
         let mut out = self
             .client
             .cubecl()?
-            .read_async(vec![self.handle.clone()])
+            .read_async(vec![self.as_cubecl()?.handle().clone()])
             .await?;
         decode(&out.remove(0), self.len)
     }
 
-    fn new(handle: Handle, len: usize, padded: usize, client: &Client) -> Self {
+    fn new(storage: Storage<T>, len: usize, padded: usize, client: &Client) -> Self {
         Self {
             id: AllocationId::new(),
-            handle,
+            storage,
             len,
             padded,
             client: client.clone(),
-            _t: PhantomData,
         }
     }
 }
@@ -463,7 +509,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
 /// # Example
 ///
 /// ```
-/// # let client = tetraloma_testing_base::test_client();
+/// # let client = tetraloma_testing_base::cubecl_cpu_client();
 /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[1u32]).unwrap();
 /// let view = b.as_cubecl().unwrap();
 /// assert_eq!(view.padded_len(), 16);
@@ -477,7 +523,7 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// # Example
     ///
     /// ```
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[1u32]).unwrap();
     /// assert_eq!(b.as_cubecl().unwrap().len(), 1);
     /// ```
@@ -490,7 +536,7 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// # Example
     ///
     /// ```
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[1u32]).unwrap();
     /// assert_eq!(b.as_cubecl().unwrap().padded_len(), 16);
     /// ```
@@ -508,13 +554,16 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// use tetraloma_device::DeviceBuffer;
     ///
     /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let x = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
     /// let bytes = client.as_cubecl().unwrap().read_one(x.as_cubecl().unwrap().handle().clone()).unwrap();
     /// assert_eq!(bytes.len(), x.padded_len() * size_of::<u32>());
     /// ```
     pub fn handle(&self) -> &Handle {
-        &self.0.handle
+        match &self.0.storage {
+            Storage::CubeCl(handle) => handle,
+            Storage::Native(_) => unreachable!("as_cubecl checks the backend"),
+        }
     }
 
     /// The buffer as a kernel argument of scalars, for a kernel of your own that takes it as `&[T]`
@@ -533,7 +582,7 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// use tetraloma_device::DeviceBuffer;
     ///
     /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let b = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
     /// // SAFETY: the argument is not passed to a kernel.
     /// let _arg = unsafe { b.as_cubecl().unwrap().arg() };
@@ -559,7 +608,7 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// use tetraloma_device::DeviceBuffer;
     ///
     /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let b = DeviceBuffer::from_host(&client, &[0.5f32; 40]).unwrap();
     /// // SAFETY: the argument is not passed to a kernel.
     /// let _arg = unsafe { b.as_cubecl().unwrap().vector_arg(4) };
@@ -803,18 +852,23 @@ mod tests {
 
     #[test]
     fn read_padded_host_and_alignment_verify_native_storage() {
-        let client = crate::client::test_client();
-        let b = DeviceBuffer::from_host(&client, &[42u32]).unwrap();
-        assert_eq!(b.native_data_ptr_align(), None);
-        let padded = b.read_padded_host().unwrap();
-        assert_eq!(padded.len(), VECTOR_PAD);
-        assert_eq!(padded[0], 42);
-        assert!(padded[1..].iter().all(|&x| x == 0));
+        for client in [crate::client::cubecl_test_client(), Client::cpu().unwrap()] {
+            let b = DeviceBuffer::from_host(&client, &[42u32]).unwrap();
+            if client.is_native_cpu() {
+                assert!(b.native_data_ptr_align().unwrap() >= 64);
+            } else {
+                assert_eq!(b.native_data_ptr_align(), None);
+            }
+            let padded = b.read_padded_host().unwrap();
+            assert_eq!(padded.len(), VECTOR_PAD);
+            assert_eq!(padded[0], 42);
+            assert!(padded[1..].iter().all(|&x| x == 0));
+        }
     }
 
     #[test]
     fn empty_buffer_allocates_one_block() {
-        let client = crate::client::test_client();
+        let client = crate::client::cubecl_test_client();
         let b = DeviceBuffer::<f32>::uninit(&client, 0).unwrap();
         assert_eq!(b.len(), 0);
         assert_eq!(b.padded_len(), VECTOR_PAD);

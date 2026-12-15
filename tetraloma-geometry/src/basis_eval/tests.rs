@@ -185,6 +185,7 @@ fn evaluate<F: Real>(
                 cell,
                 loops_capacity(degree),
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         let all = out.to_host()?;
         return Ok((0..(1 + td) * nb)
@@ -211,6 +212,7 @@ fn evaluate<F: Real>(
             cell,
             degree as usize,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     let all = out.to_host()?;
     Ok((0..(1 + td) * nb)

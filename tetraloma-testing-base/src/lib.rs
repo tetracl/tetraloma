@@ -255,6 +255,7 @@ pub fn taint_buffer<T: CubeElement>(buf: &mut DeviceBuffer<T>) {
             BufferArg::from_raw_parts(view.handle().clone(), 1),
             plan.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     let dst_err = raw
         .check([view.handle()])

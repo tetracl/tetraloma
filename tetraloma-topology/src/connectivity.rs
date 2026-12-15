@@ -85,6 +85,7 @@ pub(crate) fn upward(
                     fit(cell_offset)?,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         base += len;

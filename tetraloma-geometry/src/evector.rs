@@ -357,6 +357,7 @@ pub(crate) fn build<F: Real>(
                     nodes_per_cell,
                     gdim,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             },
             // SAFETY: as for `direct`: the `loops` kernel reads and writes the same entries,
             // with nodes_per_cell passed at run time.
@@ -378,6 +379,7 @@ pub(crate) fn build<F: Real>(
                     fit(nodes_per_cell)?,
                     gdim,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             },
             _ => unreachable!("`choose` returns only the strategies that run"),
         }

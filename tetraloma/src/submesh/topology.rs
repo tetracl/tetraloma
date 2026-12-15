@@ -57,6 +57,7 @@ pub(crate) fn gather_pairs(
                 fit(n)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     Ok(out)

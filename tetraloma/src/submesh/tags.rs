@@ -122,6 +122,7 @@ fn restrict(
                 num_parents,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     let pos = exclusive_scan(&keep)?;
@@ -154,6 +155,7 @@ fn restrict(
                 num_parents,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     let mut sizes = Vec::with_capacity(values.len());
@@ -176,6 +178,7 @@ fn restrict(
                     value,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
             // The per-group count read of the compaction (design "Conventions", ADR-0039 item 18).
             reduce(&flags, ReduceOp::Sum)?.to_host()?[0] as usize

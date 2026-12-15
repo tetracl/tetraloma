@@ -518,6 +518,7 @@ impl TagRegistry {
                 value,
                 plan.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         let offsets = exclusive_scan(&flags)?;
         let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
@@ -539,6 +540,7 @@ impl TagRegistry {
                 value,
                 plan.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         Ok(MeshTags {
             dim,

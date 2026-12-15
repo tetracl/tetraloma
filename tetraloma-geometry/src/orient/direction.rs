@@ -341,6 +341,7 @@ where
                 fit(owned)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
 
@@ -366,6 +367,7 @@ where
                     fit(offset)?,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         if comm.size() > 1 {
@@ -440,6 +442,7 @@ where
                         tile,
                         GD::N,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
         }
@@ -537,6 +540,7 @@ fn per_label<F: Real, TD: TopoDim>(
                     fit(pad)?,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         slot_offset += block.index_map.num_local();
@@ -566,6 +570,7 @@ fn per_label<F: Real, TD: TopoDim>(
             launch.items_per_unit,
             width,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     let open = segmented_reduce(&gather(&open, &slots)?, &offsets, ReduceOp::Max)?;
     // The per-component (label, sum, open) records (design "Conventions", copy list).

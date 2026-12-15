@@ -140,7 +140,6 @@ fn vtk_rejects_foreign_attachments_before_download() {
 }
 
 #[test]
-#[ignore = "pending M24.T2"]
 fn native_buffer_contract_and_exhaustive_error_wiring() {
     use tetraloma::{DeviceError, GraphError, ParallelError, VECTOR_PAD};
     use tetraloma_device::{

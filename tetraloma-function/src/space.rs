@@ -76,6 +76,7 @@ fn build_dg_dofs(
                 ghost_offset,
                 plan.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     Ok(DeviceStrided { data: out, stride })

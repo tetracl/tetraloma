@@ -573,6 +573,7 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
                 ),
             }
         }
+        crate::native_exec::record_cubecl_launch();
         let offsets = exclusive_scan(&counts)?;
         debug_assert_bindings(client, 5);
         // SAFETY (both schemes): the kernels read key j and payload j only for j < len, at
@@ -627,6 +628,7 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
                 ),
             }
         }
+        crate::native_exec::record_cubecl_launch();
     }
     let [even, odd] = out;
     Ok(if (passes - 1) % 2 == 0 { even } else { odd })

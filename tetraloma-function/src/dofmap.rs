@@ -627,6 +627,7 @@ pub(crate) fn build_continuous_block(
                     vertex_carrier.ghost_dof_offset,
                     plan.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
 
@@ -704,6 +705,7 @@ pub(crate) fn build_continuous_block(
                     plan.items_per_unit,
                     dim_has_signs,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
 
@@ -731,6 +733,7 @@ pub(crate) fn build_continuous_block(
                     cell_carrier.ghost_dof_offset,
                     plan.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
     }

@@ -205,6 +205,7 @@ pub fn pack<T: CubeElement>(
             plan.num_vectors,
             plan.items_per_unit,
         );
+        crate::native_exec::record_cubecl_launch();
     }
     Ok(())
 }
@@ -316,6 +317,7 @@ pub fn unpack<T: CubeElement>(
             plan.num_vectors,
             plan.items_per_unit,
         );
+        crate::native_exec::record_cubecl_launch();
     }
     Ok(())
 }

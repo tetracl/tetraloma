@@ -246,6 +246,7 @@ fn two_hop_match_with_gids(
             n,
             plan_owned.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
 
     let compact_offsets = exclusive_scan(&unmatched_flag)?;
@@ -268,6 +269,7 @@ fn two_hop_match_with_gids(
             last_local,
             plan_owned.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
 
     let pad = to_u32(pad_len(unmatched)?)?;
@@ -291,6 +293,7 @@ fn two_hop_match_with_gids(
             pad,
             plan_owned.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     drop((unmatched_flag, compact_offsets, best_nbr_gid));
 
@@ -310,6 +313,7 @@ fn two_hop_match_with_gids(
             unmatched_u32,
             plan_unmatched.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     drop(sorted_keys);
 
@@ -341,6 +345,7 @@ fn two_hop_match_with_gids(
             w_cap,
             plan_unmatched.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     Ok((partner, true))
 }

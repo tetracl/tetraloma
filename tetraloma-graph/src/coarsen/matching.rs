@@ -299,6 +299,7 @@ fn heavy_edge_match_with_gids(
                 level,
                 round,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         debug_assert_bindings(client, 3);
         // SAFETY: `proposal`, `partner` and `matched_flag` each have `num_owned` entries; reads
@@ -315,6 +316,7 @@ fn heavy_edge_match_with_gids(
                 last_local,
                 plan.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         rounds += 1;
         let newly_matched = reduce(&matched_flag, ReduceOp::Sum)?.to_host()?[0] as usize;
@@ -485,6 +487,7 @@ mod tests {
                 cases.len() as u32,
                 plan.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         let dev = out.to_host().unwrap();
         for (i, &[a, b, s, l, r]) in cases.iter().enumerate() {

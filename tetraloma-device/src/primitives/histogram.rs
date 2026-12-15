@@ -109,6 +109,7 @@ pub fn histogram(values: &DeviceBuffer<u32>, num_bins: u32) -> Result<DeviceBuff
                 chunk_bins,
                 cube_dim,
             );
+            crate::native_exec::record_cubecl_launch();
         }
         chunk_start += chunk_len;
     }
@@ -141,7 +142,8 @@ mod tests {
     /// only the zero fill of the output, a `fill`, plans as Fill and follows a forced size.
     #[test]
     fn histogram_plans_as_scalar() {
-        let client = crate::client::test_client();
+        // M24.T3: restore test_client() when histogram gains its native implementation.
+        let client = crate::client::cubecl_test_client();
         let values = DeviceBuffer::from_host(&client, &[2u32, 0, 2, 9, 1, 2]).unwrap();
         let (counts, plans) = testing::record_plans(|| {
             testing::with_vector_size(crate::VectorSizeOverride::Fixed(2), || {

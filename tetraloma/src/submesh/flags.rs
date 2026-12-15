@@ -173,6 +173,7 @@ where
                             launch.items_per_unit,
                             table.clone(),
                         );
+                        tetraloma_device::native_exec::record_cubecl_launch();
                     }
                 }
             }

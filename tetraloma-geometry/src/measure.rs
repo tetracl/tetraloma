@@ -94,6 +94,7 @@ fn sum<F: Real>(mut x: DeviceBuffer<F>) -> Result<f64> {
                 plan.items_per_unit,
                 BLOCK,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         x = out;
     }
@@ -186,6 +187,7 @@ where
                 pts.len(),
                 tile,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     sum(sums)

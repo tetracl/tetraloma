@@ -282,6 +282,7 @@ impl Refresh<'_> {
                     fit(2 * num_facets)?,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         // Collective, even without facets.
@@ -303,6 +304,7 @@ impl Refresh<'_> {
                     fit(neighbours.num_cells)?,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
 
@@ -330,6 +332,7 @@ impl Refresh<'_> {
                         fit(offset)?,
                         launch.items_per_unit,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             // Collective over the block's map; fills the ghost words.
@@ -352,6 +355,7 @@ impl Refresh<'_> {
                         fit(owned)?,
                         launch.items_per_unit,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             offset += n;
@@ -416,6 +420,7 @@ pub(crate) fn propagate<TD: TopoDim>(
                     fit(offset)?,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         offset += n;
@@ -481,6 +486,7 @@ fn round(
             fit(offset)?,
             launch.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     Ok(())
 }

@@ -211,6 +211,7 @@ pub(crate) fn emit_keys(
                 launch.items_per_unit,
                 tables,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     Ok((keys, payload))

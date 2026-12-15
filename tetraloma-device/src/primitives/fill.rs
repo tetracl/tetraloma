@@ -46,6 +46,9 @@ pub fn fill<T: DeviceScalar>(x: &mut DeviceBuffer<T>, v: T) -> Result<()> {
     if x.len() == 0 {
         return Ok(());
     }
+    if x.client().is_native_cpu() {
+        return native_fill(x, v);
+    }
     launch_fill(x.client(), x.as_cubecl()?.handle(), x.padded_len(), v)
 }
 
@@ -83,6 +86,24 @@ pub(crate) fn launch_fill<T: CubeElement + Numeric + LaunchArg<RuntimeArg = T>>(
             plan.num_vectors,
             plan.items_per_unit,
         );
+        crate::native_exec::record_cubecl_launch();
     }
+    Ok(())
+}
+
+pub(crate) fn native_fill<T: CubeElement>(x: &mut DeviceBuffer<T>, value: T) -> Result<()> {
+    if x.len() == 0 || size_of::<T>() == 0 {
+        return Ok(());
+    }
+    let plan = crate::native_exec::NativePlan::elementwise(
+        x.client(),
+        KernelKind::Fill,
+        x.padded_len(),
+        size_of::<T>(),
+        VECTOR_PAD,
+        1,
+    )?;
+    let mut out = crate::native::buffer::write(x.native()?);
+    plan.for_each_mut(&mut out[..], |_, chunk| chunk.fill(value));
     Ok(())
 }

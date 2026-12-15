@@ -112,6 +112,7 @@ pub(crate) fn cell_map(
                 begin as u32,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     parent_map.scatterer(client, 2)?.forward(&mut val)?;
@@ -142,6 +143,7 @@ pub(crate) fn cell_map(
                 fit(offset)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         // The child ghost lists for IndexMap::with_ghosts (design "Conventions", ADR-0039 item 18).
         let parent_owners = parent_map.ghost_owners();

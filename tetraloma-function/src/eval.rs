@@ -1778,6 +1778,7 @@ pub(crate) fn eval_block<F: Real>(
                         layout,
                         dim,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             Strategy::Shared => {
@@ -1814,6 +1815,7 @@ pub(crate) fn eval_block<F: Real>(
                         layout,
                         shared_cap,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             Strategy::Cooperative => {
@@ -1851,6 +1853,7 @@ pub(crate) fn eval_block<F: Real>(
                         layout,
                         group,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             _ => {
@@ -1882,6 +1885,7 @@ pub(crate) fn eval_block<F: Real>(
                         plan.items_per_unit,
                         layout,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
         }

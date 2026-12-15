@@ -226,6 +226,7 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
                 fit(occ.start)?,
                 plan.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     let (sorted, payload) = radix_sort(&keys, &payload)?;
@@ -304,6 +305,7 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
                     plan.items_per_unit,
                     gdim,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
     }

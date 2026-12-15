@@ -346,6 +346,7 @@ impl<F: Real> Interpolant<F> {
                     cap,
                     group,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
             return Ok(out);
         }
@@ -382,6 +383,7 @@ impl<F: Real> Interpolant<F> {
                     self.cell,
                     cap,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
             return Ok(out);
         }
@@ -409,6 +411,7 @@ impl<F: Real> Interpolant<F> {
                 self.cell,
                 self.degree as usize,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         Ok(out)
     }
