@@ -1,0 +1,115 @@
+//! Collective native CPU checks shared by ThreadComm and the MPI test executable.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use tetraloma::prelude::*;
+use tetraloma_device::{native_exec, testing::record_backend_launches};
+use tetraloma_graph::testing::{coarsen_level, path_fixture, to_host_graph};
+
+use crate::{scatter_checks, square_box};
+
+/// Check ownership and device tag selection on a partitioned triangular grid.
+/// The builder needs an owned communicator, so this accepts a cloneable Comm.
+pub fn check_mesh(comm: &impl Comm, client: &Client) -> Vec<u32> {
+    let n = 4;
+    let chunk = square_box(Cell2::Triangle, n, 1).chunk(comm.rank(), comm.size());
+    let mut mesh = chunk
+        .builder::<f32, D2, D2>(client)
+        .unwrap()
+        .partitioner(Block)
+        .ghosts(GhostMode::SharedFacet)
+        .build_on(comm.clone())
+        .unwrap();
+    mesh.create_entities(1).unwrap();
+    let edges = &mesh.topology().entity_blocks(1).unwrap()[0].index_map;
+    let total = (3 * n * n + 2 * n) as i64;
+    assert_eq!(edges.size_global(), total);
+    assert_eq!(comm.sum(edges.num_owned() as i64), total);
+    if comm.size() > 1 {
+        assert!(comm.sum(edges.num_ghosts() as i64) > 0);
+    }
+    // Check each ghost's global number against the number supplied by its owner.
+    let mut ids = vec![u32::MAX; edges.num_local()];
+    for (i, id) in ids[..edges.num_owned()].iter_mut().enumerate() {
+        *id = edges.owned_range().0 as u32 + i as u32;
+    }
+    let mut ids = DeviceBuffer::from_host(client, &ids).unwrap();
+    edges
+        .scatterer(client, 1)
+        .unwrap()
+        .forward(&mut ids)
+        .unwrap();
+    let actual = ids.to_host().unwrap();
+    let expected: Vec<_> = edges.ghosts().iter().map(|&v| v as u32).collect();
+    assert_eq!(actual[edges.num_owned()..], expected);
+
+    let tags = mesh.tags();
+    let physical = tags.physical(2).unwrap();
+    let expected: Vec<_> = physical
+        .indices
+        .to_host()
+        .unwrap()
+        .into_iter()
+        .zip(physical.values.to_host().unwrap())
+        .filter_map(|(i, v)| (v == 7).then_some(i))
+        .collect();
+    for selected in [
+        tags.group(2, 7).unwrap(),
+        tags.named(Codim::Vol, "cells-7").unwrap(),
+    ] {
+        assert_eq!(selected.indices.to_host().unwrap(), expected);
+        assert_eq!(selected.values.to_host().unwrap(), vec![7; expected.len()]);
+    }
+    let owned = mesh.topology().cell_blocks()[0].index_map.num_owned();
+    let count = expected.iter().filter(|&&i| (i as usize) < owned).count();
+    assert_eq!(comm.sum(count as u64), (2 * n * n).div_ceil(4) as u64);
+    expected
+}
+
+/// A unit-weight path has an odd local cut at either end. Only the global
+/// directed sum can be halved. Coarsening is single-device on each rank.
+pub fn check_graph(comm: &dyn CommDyn, client: &Client) {
+    let (graph, parts) = path_fixture(client, comm).unwrap();
+    let q = graph.quality(&parts, 2).unwrap();
+    assert_eq!(q.edge_cut, (comm.size() - 1) as u64);
+    assert_eq!(
+        q.part_weights,
+        [comm.size().div_ceil(2) as u64, (comm.size() / 2) as u64]
+    );
+    let graph = tetraloma_graph::testing::disjoint_pairs(client).unwrap();
+    let coarse = coarsen_level(&graph, 2, u32::MAX, 0).unwrap();
+    let host = to_host_graph(&coarse.graph).unwrap();
+    assert_eq!(host.graph.num_vertices(), 512);
+    assert!(host.graph.adjncy.is_empty());
+    assert_eq!(host.graph.vwgt.unwrap(), vec![2; 512]);
+}
+
+/// Run on every rank. A caught worker panic must return to this thread and
+/// leave the communicator usable for the following collective checks.
+pub fn check_all(comm: &impl Comm) {
+    let client = Client::cpu().unwrap();
+    let rank_thread = std::thread::current().id();
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        let mut input = [0u32; 16];
+        input[0] = 1;
+        native_exec::par_chunks(&client, &input, 1, |chunk| {
+            if chunk[0] == 0 {
+                return;
+            }
+            std::panic::panic_any(std::thread::current().id());
+        });
+    }))
+    .unwrap_err();
+    let worker = panic.downcast::<std::thread::ThreadId>().unwrap();
+    assert_ne!(*worker, rank_thread);
+    assert_eq!(std::thread::current().id(), rank_thread);
+
+    let (_, counts) = record_backend_launches(|| {
+        let layout = scatter_checks::Layout::new(comm, 17, 48);
+        scatter_checks::check::<f32>(comm, &client, &layout, 3);
+        scatter_checks::check::<f64>(comm, &client, &layout, 3);
+        check_mesh(comm, &client);
+        check_graph(comm, &client);
+    });
+    assert!(counts.native > 0);
+    assert_eq!(counts.cubecl, 0);
+}

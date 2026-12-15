@@ -25,6 +25,7 @@ pub mod function_eval;
 pub mod function_space;
 pub mod io_parallel;
 mod meshes;
+pub mod native_m24_mpi;
 pub mod oracle;
 pub mod parallel;
 pub mod partition;
@@ -36,10 +37,10 @@ pub use meshes::{
     circle, cube_box, hemisphere, hex_prism_pyramid_box, interval_box, mixed_box, mixed_surface,
     mobius_strip, sphere, square_box, triangle_strip, y_junction,
 };
-#[cfg(feature = "cpu")]
-pub use tetraloma_testing_base::cpu_client;
 pub use tetraloma_testing_base::{
     EXPECT_RANKS_VAR, TEST_DEVICE_VAR, TOL_F32, TOL_F64, ThreadComm, bitwise_device,
     check_world_size, check_world_size_against, comm_checks, cubecl_test_device, each_scalar,
     primitive_checks, scatter_checks, supports, taint_buffer, test_client, test_client_at,
 };
+#[cfg(feature = "cpu")]
+pub use tetraloma_testing_base::{cpu_client, cubecl_cpu_client};

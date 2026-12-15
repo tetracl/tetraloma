@@ -36,7 +36,7 @@ fn device_class_has_exactly_cpu_and_gpu() {
     );
     // The CPU runtime is Cpu; Metal, CUDA, HIP and the wgpu backends are Gpu.
     let device = std::env::var(tetraloma_testing_base::TEST_DEVICE_VAR).unwrap_or_default();
-    let want_cpu = matches!(device.as_str(), "" | "cpu");
+    let want_cpu = matches!(device.as_str(), "" | "cpu" | "cubecl-cpu" | "native-cpu");
     assert_eq!(cpu, want_cpu, "TETRALOMA_TEST_DEVICE={device:?}");
 }
 

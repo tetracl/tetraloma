@@ -119,9 +119,12 @@ impl RankBudget {
 /// without depending on the device test-support crate.
 const TEST_DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 
-/// Whether `TETRALOMA_TEST_DEVICE` selects the CPU runtime (unset, empty or `"cpu"`).
+/// Whether `TETRALOMA_TEST_DEVICE` selects either CPU backend, including the default.
 fn is_cpu_backend(device_env: Option<&str>) -> bool {
-    matches!(device_env, None | Some("") | Some("cpu"))
+    matches!(
+        device_env,
+        None | Some("" | "cpu" | "cubecl-cpu" | "native-cpu")
+    )
 }
 
 static RANK_BUDGET: LazyLock<RankBudget> = LazyLock::new(|| {
@@ -726,6 +729,8 @@ mod tests {
         assert!(is_cpu_backend(None));
         assert!(is_cpu_backend(Some("")));
         assert!(is_cpu_backend(Some("cpu")));
+        assert!(is_cpu_backend(Some("cubecl-cpu")));
+        assert!(is_cpu_backend(Some("native-cpu")));
         for non_cpu in [
             "cuda",
             "metal",

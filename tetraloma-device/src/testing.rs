@@ -644,3 +644,50 @@ mod foreign_server {
 pub fn foreign_client() -> Client {
     Client::from_cubecl(foreign_server::client())
 }
+
+/// Actual kernel dispatches on the calling thread, independent of plans. Not stable API.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct BackendLaunchCounts {
+    pub native: usize,
+    pub cubecl: usize,
+}
+
+/// Runs a closure and returns its result and dispatch counts. Not stable API.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn record_backend_launches<R>(_f: impl FnOnce() -> R) -> (R, BackendLaunchCounts) {
+    unimplemented!("pending M24.T2")
+}
+
+/// Whether a worker has no caller-side overrides or plan recorder. Not stable API.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn overrides_are_clear() -> bool {
+    PROPERTIES.with_borrow(Option::is_none)
+        && VECTOR_SIZE.with_borrow(Option::is_none)
+        && KIND_VECTOR_SIZE.with_borrow(Option::is_none)
+        && QUAD_TILE.with_borrow(Option::is_none)
+        && CPU_BLOCK.with_borrow(Option::is_none)
+        && CPU_UNITS.with_borrow(Option::is_none)
+        && PERFORMANCE_CORES.with_borrow(Option::is_none)
+        && PLANS.with_borrow(Option::is_none)
+}
+
+#[cfg(all(test, feature = "testing"))]
+#[test]
+fn overrides_are_clear_tracks_every_scope() {
+    let props = tetraloma_testing_base::test_client().properties().clone();
+    let active = || assert!(!overrides_are_clear());
+    assert!(overrides_are_clear());
+    with_properties(props, active);
+    with_vector_size(VectorSizeOverride::Scalar, active);
+    with_kind_vector_size(KernelKind::Copy, VectorSizeOverride::Scalar, active);
+    with_quad_tile(8, active);
+    with_cpu_block_bytes(4096, active);
+    with_cpu_units(CpuUnits::Performance, active);
+    with_performance_cores(Some(1), active);
+    record_plans(active);
+    assert!(overrides_are_clear());
+}

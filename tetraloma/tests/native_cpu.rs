@@ -19,12 +19,11 @@ fn owned_client_device_and_cubecl_buffer_view_interop() {
     let converted = Device::from(raw_device).client().unwrap();
     assert!(opened.same_backend_domain(&converted));
     let selected: Client = if native {
-        opened
+        tetraloma_testing::cubecl_cpu_client()
     } else {
-        let selected = test_client();
-        assert!(opened.same_backend_domain(&selected));
-        selected
+        test_client()
     };
+    assert!(opened.same_backend_domain(&selected));
     let raw = selected.as_cubecl().unwrap();
     let client = tetraloma::Client::from_cubecl(raw.clone());
     assert_eq!(client.name(), raw.name());
@@ -138,4 +137,245 @@ fn vtk_rejects_foreign_attachments_before_download() {
         result,
         Err(GridError::Server(ServerError::ForeignHandle { .. }))
     ));
+}
+
+#[test]
+#[ignore = "pending M24.T2"]
+fn native_buffer_contract_and_exhaustive_error_wiring() {
+    use tetraloma::{DeviceError, GraphError, ParallelError, VECTOR_PAD};
+    use tetraloma_device::{
+        copy,
+        testing::{record_backend_launches, with_properties},
+    };
+
+    let client = Client::cpu().unwrap();
+    let other = Client::cpu_with_threads(2).unwrap();
+    let reference = tetraloma_testing::cubecl_cpu_client();
+    assert!(client.is_native_cpu() && client.as_cubecl().is_none());
+    assert!(client.same_backend_domain(&other));
+    assert_eq!(VECTOR_PAD, 16);
+    for n in [0, 1, 15, 16, 17] {
+        let data = vec![7u32; n];
+        let original = DeviceBuffer::from_host(&client, &data).unwrap();
+        let mut dest = DeviceBuffer::<u32>::uninit(&other, n).unwrap();
+        let zero = DeviceBuffer::<u32>::zeros(&client, n).unwrap();
+        let padded = n.max(1).next_multiple_of(16);
+        for b in [&original, &dest, &zero] {
+            assert_eq!((b.len(), b.padded_len()), (n, padded));
+            assert!(b.native_data_ptr_align().unwrap() >= 64);
+            assert!(matches!(
+                b.as_cubecl(),
+                Err(DeviceError::UnsupportedBackend(_))
+            ));
+            assert_eq!(b.read_padded_host().unwrap()[n..], vec![0; padded - n]);
+        }
+        assert_eq!(dest.to_host().unwrap(), vec![0; n]);
+        assert_eq!(zero.to_host().unwrap(), vec![0; n]);
+        let mut alias = original.share();
+        let independent = original.deep_clone().unwrap();
+        assert_eq!(original.allocation_id(), alias.allocation_id());
+        assert_ne!(original.allocation_id(), independent.allocation_id());
+        tetraloma_device::fill(&mut alias, 99).unwrap();
+        assert_eq!(
+            alias.read_padded_host().unwrap()[n..],
+            vec![if n == 0 { 0 } else { 99 }; padded - n]
+        );
+        let changed: Vec<_> = (0..n as u32).map(|i| i + 42).collect();
+        alias.write_host(&changed).unwrap();
+        assert_eq!(original.to_host().unwrap(), changed);
+        assert_eq!(
+            original.read_padded_host().unwrap()[n..],
+            vec![0; padded - n]
+        );
+        copy(&original, &mut alias).unwrap();
+        copy(&original, &mut dest).unwrap();
+        assert_eq!(dest.to_host().unwrap(), changed);
+        assert_eq!(
+            cubecl::future::block_on(original.to_host_async()).unwrap(),
+            changed
+        );
+        assert_eq!(alias.read_padded_host().unwrap()[n..], vec![0; padded - n]);
+        assert_eq!(independent.to_host().unwrap(), data);
+        let mut foreign = DeviceBuffer::from_host(&reference, &data).unwrap();
+        let (_, counts) = record_backend_launches(|| {
+            assert!(matches!(
+                copy(&original, &mut foreign),
+                Err(DeviceError::BackendMismatch)
+            ));
+            assert!(matches!(
+                copy(&foreign, &mut dest),
+                Err(DeviceError::BackendMismatch)
+            ));
+        });
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+    }
+    let mut limits = client.properties().clone();
+    limits.memory.max_page_size = 64;
+    with_properties(limits, || {
+        assert!(matches!(
+            DeviceBuffer::<u32>::uninit(&client, 17),
+            Err(DeviceError::AllocationTooLarge {
+                bytes: 128,
+                max: 64
+            })
+        ));
+    });
+
+    macro_rules! conversions {
+        ($variant:ident $(($name:literal))?) => {{
+            let err = DeviceError::$variant $(($name))?;
+            let parallel = ParallelError::from(err.clone());
+            assert!(matches!(parallel, ParallelError::$variant $(($name))?));
+            for graph in [GraphError::from(err.clone()), GraphError::from(parallel.clone())] {
+                assert!(matches!(graph, GraphError::$variant $(($name))?));
+            }
+            for grid in [GridError::from(err), GridError::from(parallel)] {
+                assert!(matches!(grid, GridError::$variant $(($name))?));
+            }
+        }};
+    }
+    conversions!(BackendMismatch);
+    conversions!(UnsupportedBackend("CubeCL"));
+}
+
+fn topology_snapshot<F: Real>(client: &Client) -> Vec<Vec<u32>> {
+    use tetraloma_device::SortKeys;
+    use tetraloma_testing::{cube_box, mixed_box};
+    let mut rows = Vec::new();
+    for host in [cube_box(Cell3::Tetrahedron, 2, 1), mixed_box(2, 1)] {
+        let mut mesh: Mesh<F, D3, D3> = host.build(client).unwrap();
+        for dim in [1, 2] {
+            mesh.create_entities(dim).unwrap();
+            mesh.create_connectivity(dim, 3).unwrap();
+            let topo = mesh.topology();
+            let Connectivity::Upward(up) = topo
+                .connectivity(ConnKey {
+                    from: dim as u8,
+                    to: 3,
+                })
+                .unwrap()
+            else {
+                panic!()
+            };
+            let Connectivity::Downward(down) = topo
+                .connectivity(ConnKey {
+                    from: 3,
+                    to: dim as u8,
+                })
+                .unwrap()
+            else {
+                panic!()
+            };
+            rows.push(up.offsets.to_host().unwrap());
+            rows.push(up.indices.to_host().unwrap());
+            for block in down {
+                rows.push(block.data.to_host().unwrap());
+            }
+            for block in topo.entity_blocks(dim).unwrap() {
+                let mut keys = block.vertices.data.to_host().unwrap();
+                for key in keys.chunks_exact_mut(block.vertices.stride as usize) {
+                    key.sort_unstable();
+                }
+                let keys =
+                    SortKeys::from_host(client, &keys, block.vertices.stride as usize).unwrap();
+                let matched = topo.match_entities(dim, &keys).unwrap().to_host().unwrap();
+                assert_eq!(
+                    matched,
+                    (block.offset..block.offset + keys.len() as u32).collect::<Vec<_>>()
+                );
+                rows.push(matched);
+            }
+        }
+        for b in 0..host.blocks.len() {
+            rows.push(
+                mesh.topology()
+                    .permutation_info(b)
+                    .unwrap()
+                    .to_host()
+                    .unwrap(),
+            );
+        }
+    }
+    rows
+}
+
+#[test]
+#[ignore = "pending M24.T5"]
+fn native_topology_graph_and_tags_zero_cubecl_launches() {
+    use crate::graph_coarsen::{build_spec, format_a10_fixture};
+    use tetraloma_device::testing::record_backend_launches;
+    use tetraloma_graph::testing::{coarsen_hierarchy, coarsen_level, to_host_graph};
+    use tetraloma_testing::{ThreadComm, native_m24_mpi};
+
+    let default = Client::cpu().unwrap();
+    let (_, _, graph) = build_spec(3);
+    // Equal edge weights force hash tie-breaking. Compare the assignments, not
+    // just the number of pairs, with CubeCL at a wrapping seed and high level.
+    let cycle = Graph {
+        xadj: (0..=1024).map(|i| 2 * i).collect(),
+        adjncy: (0..1024)
+            .flat_map(|i| [(i + 1023) % 1024, (i + 1) % 1024])
+            .collect(),
+        ..Graph::default()
+    };
+    let matching = |client: &Client| {
+        let graph = DeviceGraph::from_graph(client, &cycle).unwrap();
+        coarsen_level(&graph, 2, u32::MAX, 46)
+            .unwrap()
+            .fine_to_coarse
+            .to_host()
+            .unwrap()
+    };
+    let reference = tetraloma_testing::cubecl_cpu_client();
+    let expected = matching(&reference);
+    let expected_topo = topology_snapshot::<f32>(&reference);
+    let mut baseline = None;
+    for threads in [
+        None,
+        Some(1),
+        Some(2),
+        Some(4),
+        Some(std::thread::available_parallelism().unwrap().get()),
+    ] {
+        let client =
+            threads.map_or_else(|| default.clone(), |t| Client::cpu_with_threads(t).unwrap());
+        let (snapshot, counts) = record_backend_launches(|| {
+            assert_eq!(matching(&client), expected);
+            let topo = topology_snapshot::<f32>(&client);
+            assert_eq!(topo, expected_topo);
+            assert_eq!(topo, topology_snapshot::<f64>(&client));
+            let tags = native_m24_mpi::check_mesh(&Serial, &client);
+            let dg = DeviceGraph::from_graph(&client, &graph).unwrap();
+            let levels = coarsen_hierarchy(&dg, 8, 0).unwrap();
+            let first = to_host_graph(&levels[0].graph).unwrap();
+            assert_eq!(
+                format_a10_fixture(&first),
+                include_str!("fixtures/m20_mixed_l1_8parts_seed0.txt")
+            );
+            let level = coarsen_level(&dg, 8, 0, 0).unwrap();
+            assert_eq!(to_host_graph(&level.graph).unwrap(), first);
+            let maps = levels
+                .iter()
+                .map(|l| l.fine_to_coarse.to_host().unwrap())
+                .collect::<Vec<_>>();
+            (topo, tags, maps)
+        });
+        assert!(counts.native > 0 && counts.cubecl == 0);
+        assert_eq!(baseline.get_or_insert_with(|| snapshot.clone()), &snapshot);
+        ThreadComm::run(2, |comm| {
+            let (_, counts) =
+                record_backend_launches(|| native_m24_mpi::check_graph(&comm, &client));
+            assert!(counts.native > 0 && counts.cubecl == 0);
+        });
+    }
+}
+
+#[test]
+#[ignore = "pending M24.T6"]
+fn native_m24_mpi_check_suite() {
+    for ranks in 1..=4 {
+        tetraloma_testing::ThreadComm::run(ranks, |comm| {
+            tetraloma_testing::native_m24_mpi::check_all(&comm)
+        });
+    }
 }

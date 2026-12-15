@@ -86,7 +86,9 @@ fn f64_unsupported_where_device_lacks_it() {
     );
     match device.as_str() {
         "metal" | "metal-native" => assert!(!supported, "Metal must not report f64"),
-        "" | "cpu" | "cuda" => assert!(supported, "f64 must be supported on {device:?}"),
+        "" | "cpu" | "cubecl-cpu" | "native-cpu" | "cuda" => {
+            assert!(supported, "f64 must be supported on {device:?}")
+        }
         _ => {}
     }
     match result {

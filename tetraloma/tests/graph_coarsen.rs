@@ -119,7 +119,7 @@ fn has_duplicate_neighbours(g: &Graph) -> bool {
     })
 }
 
-fn format_a10_fixture(host: &HostGraph) -> String {
+pub(super) fn format_a10_fixture(host: &HostGraph) -> String {
     let g = &host.graph;
     let (n, m) = (g.num_vertices(), g.adjncy.len());
     let total_vwgt = weight_stats(g).0;
@@ -186,7 +186,7 @@ fn format_a10_fixture(host: &HostGraph) -> String {
     out
 }
 
-fn build_spec(idx: usize) -> (&'static str, bool, Graph) {
+pub(super) fn build_spec(idx: usize) -> (&'static str, bool, Graph) {
     let m7 = m7_dual_graphs();
     let drop_w = |g: Graph| Graph { vwgt: None, ..g };
     match idx {
