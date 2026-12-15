@@ -211,6 +211,9 @@ fn scan<T: DeviceScalar>(x: &DeviceBuffer<T>, exclusive: bool) -> Result<DeviceB
     } else {
         x.len()
     };
+    if client.is_native_cpu() {
+        return super::native_math::scan(x, items, exclusive);
+    }
     let plan = LaunchPlan::elementwise(
         client,
         KernelKind::ScanTile,

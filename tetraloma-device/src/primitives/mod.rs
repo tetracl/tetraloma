@@ -16,6 +16,8 @@ mod copy;
 mod fill;
 mod gather;
 mod histogram;
+mod native_index;
+mod native_math;
 mod pack;
 mod radix_sort;
 mod reduce;
@@ -40,11 +42,14 @@ pub use unique::{Runs, Unique, run_length, unique_by_key, unique_by_key_runs};
 mod sealed {
     /// Seals `DeviceScalar`. Its supertraits are the launch bounds the kernels need, which
     /// `DeviceScalar` thereby implies without naming them in its public declaration.
-    pub trait Sealed: cubecl::frontend::LaunchArg<RuntimeArg = Self> {}
-    impl Sealed for f32 {}
-    impl Sealed for f64 {}
-    impl Sealed for i32 {}
-    impl Sealed for u32 {}
+    pub trait Sealed: cubecl::frontend::LaunchArg<RuntimeArg = Self> + Sized {
+        fn native_combine(self, other: Self, op: super::ReduceOp) -> Self;
+        fn native_leaf(
+            input: &[Self],
+            op: super::ReduceOp,
+            plan: &crate::native_exec::NativePlan,
+        ) -> Self;
+    }
 }
 
 /// The scalar types of the arithmetic primitives: `f32`, `f64`, `i32` and `u32`.

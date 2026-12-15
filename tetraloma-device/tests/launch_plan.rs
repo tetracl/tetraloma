@@ -747,7 +747,7 @@ fn group_tree_case<T: TestScalar + Float>(client: &Client) {
 
 #[test]
 fn group_tree_is_independent_of_units_per_group() {
-    let client = test_client();
+    let client = tetraloma_testing_base::cubecl_reference_client();
     group_tree_case::<f32>(&client);
     if tetraloma_testing_base::supports::<f64>(&client) {
         group_tree_case::<f64>(&client);

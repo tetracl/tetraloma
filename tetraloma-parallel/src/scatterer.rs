@@ -135,7 +135,7 @@ fn same_device(a: &Client, b: &Client) -> bool {
 /// // `results`: `ring` called on each of two ranks, run as two threads of this process by a
 /// // test communicator, each with its own `client`. Under MPI, each process calls `ring` with
 /// // its `Mpi`.
-/// # let results = tetraloma_testing_base::ThreadComm::run(2, |comm| {
+/// # let results = tetraloma_testing_base::run_thread_ranks(2, |comm| {
 /// #     ring(&comm, &tetraloma_testing_base::test_client()).unwrap()
 /// # });
 /// // Rank 0 owns global indices 0 and 1 and ghosts index 2; rank 1 owns 2 and 3 and ghosts 0.
@@ -315,7 +315,7 @@ impl Scatterer {
     ///
     /// // `results`: `swap` called on each of two ranks, run as two threads of this process
     /// // by a test communicator. Under MPI, each process calls `swap` with its `Mpi`.
-    /// # let results = tetraloma_testing_base::ThreadComm::run(2, |comm| {
+    /// # let results = tetraloma_testing_base::run_thread_ranks(2, |comm| {
     /// #     swap(&comm, &tetraloma_testing_base::test_client()).unwrap()
     /// # });
     /// assert_eq!(results, [vec![0u32, 1, 10, 11], vec![10, 11, 0, 1]]);
@@ -393,7 +393,7 @@ impl Scatterer {
     ///
     /// // `results`: `largest` called on each of two ranks, run as two threads of this process
     /// // by a test communicator. Under MPI, each process calls `largest` with its `Mpi`.
-    /// # let results = tetraloma_testing_base::ThreadComm::run(2, |comm| {
+    /// # let results = tetraloma_testing_base::run_thread_ranks(2, |comm| {
     /// #     largest(&comm, &tetraloma_testing_base::test_client()).unwrap()
     /// # });
     /// // Each owner takes the larger of its value and its ghost's; ghosts are unchanged.
@@ -442,7 +442,7 @@ impl Scatterer {
         let Some(nb_comm) = e.reverse.comm() else {
             let local = (|| -> Result<()> {
                 check_args()?;
-                if agree_comm.is_some() {
+                if agree_comm.is_some() && !client.is_native_cpu() {
                     client.sync_buffer(x)?;
                 }
                 Ok(())
@@ -457,8 +457,10 @@ impl Scatterer {
         // which stalls for whole time slices when ranks share the cores (C24): there each kernel
         // is waited for, and nothing is queued during the exchange.
         // Classify the scatterer's device before the input has passed check_args.
-        let cpu = DeviceClass::for_client(self.indices.send_idx.client()) == DeviceClass::Cpu;
-        let step = || if cpu { sync(&client) } else { Ok(()) };
+        let device = self.indices.send_idx.client();
+        let cubecl_cpu =
+            !device.is_native_cpu() && DeviceClass::for_client(device) == DeviceClass::Cpu;
+        let step = || if cubecl_cpu { sync(&client) } else { Ok(()) };
         let pack_own = |x: &DeviceBuffer<T>,
                         own: &mut DeviceBuffer<T>,
                         all: &mut DeviceBuffer<T>|
@@ -466,7 +468,7 @@ impl Scatterer {
             pack(x, &self.indices.targets, self.block, own)?;
             step()?;
             unpack(own, &self.rev_own, 1, all)?;
-            if cpu {
+            if cubecl_cpu {
                 // On the CPU runtime `pack_own` runs right before the write-only received `unpack`
                 // into `all`, which would clear a deferred failure on `all`: check `own` and `all`
                 // while waiting for `unpack` (C24).
@@ -495,7 +497,7 @@ impl Scatterer {
                 let host_send = b.ghost.to_host()?;
                 // On GPUs the targets' own values are packed during the exchange: `x` is read-only
                 // until the final unpack.
-                if combine && !cpu {
+                if combine && !cubecl_cpu {
                     pack_own(x, &mut b.own, &mut b.all)?;
                 }
                 let per_block = self
@@ -507,8 +509,10 @@ impl Scatterer {
                     // (including zero-ghost ranks where `pack` returns early), `b.owned` (first
                     // written post-exchange), and `b.own`/`b.all` (including GPU `pack_own`
                     // outputs) before agreement.
-                    for buf in [&*x, &b.owned, &b.own, &b.all] {
-                        client.sync_buffer(buf)?;
+                    if !client.is_native_cpu() {
+                        for buf in [&*x, &b.owned, &b.own, &b.all] {
+                            client.sync_buffer(buf)?;
+                        }
                     }
                     (
                         checked_word_counts(&e.recv_counts, per_block)?,
@@ -554,7 +558,7 @@ impl Scatterer {
                 DType::U32,
             )?;
             if targets {
-                if combine && cpu {
+                if combine && cubecl_cpu {
                     pack_own(x, &mut b.own, &mut b.all)?;
                 }
                 b.owned.write_host(&b.host_owned)?;
@@ -576,7 +580,7 @@ impl Scatterer {
                 // The targets are distinct: `unpack` writes each target block once.
                 unpack(&values, &self.indices.targets, self.block, x)?;
             }
-            if agree_comm.is_some() {
+            if agree_comm.is_some() && !client.is_native_cpu() {
                 client.sync_buffer(x)?;
             }
             Ok(())
@@ -709,7 +713,10 @@ mod tests {
     use tetraloma_comm::{CommError, ReduceOp as CommReduceOp};
     use tetraloma_device::Real;
     use tetraloma_device::testing::with_properties;
-    use tetraloma_testing_base::{ThreadComm, cpu_client, supports, taint_buffer, test_client};
+    use tetraloma_testing_base::{
+        ThreadComm, cpu_client, cubecl_reference_client, run_thread_ranks, supports, taint_buffer,
+        test_client,
+    };
 
     use super::*;
 
@@ -819,7 +826,7 @@ mod tests {
         // (`AllocationTooLarge`) before `neighbour_all_to_all_v_bytes`. On a peer-only failure,
         // rank 0 must return its cached `Buffers<f32>` to `sc.buffers` so a subsequent retry
         // reuses the cache.
-        let pre_len = ThreadComm::run(2, |comm| {
+        let pre_len = run_thread_ranks(2, |comm| {
             let client = test_client();
             let other = 1 - comm.rank();
             let map =
@@ -853,7 +860,7 @@ mod tests {
         assert_eq!(pre_len[0].2, vec![3.0, 2.0]);
         assert_eq!(pre_len[1].2, vec![3.0, 2.0]);
 
-        let pre_alloc = ThreadComm::run(2, |comm| {
+        let pre_alloc = run_thread_ranks(2, |comm| {
             let client = test_client();
             let other = 1 - comm.rank();
             let map =
@@ -882,7 +889,7 @@ mod tests {
         ));
 
         // Post-exchange: rank 1 returns an error after completing `neighbour_all_to_all_v_bytes`.
-        let post_err = ThreadComm::run(2, |inner| {
+        let post_err = run_thread_ranks(2, |inner| {
             let client = test_client();
             let armed = Rc::new(Cell::new(false));
             let comm = FailAfterExchange {
@@ -983,8 +990,8 @@ mod tests {
     #[test]
     fn reverse_agreed_syncs_owned_buffer_before_exchange_and_discards_failed_cache() {
         fn run<F: ScatterNumeric + Real>() {
-            let results = ThreadComm::run(2, |inner| {
-                let client = test_client();
+            let results = run_thread_ranks(2, |inner| {
+                let client = cubecl_reference_client();
                 let exchanges = Rc::new(Cell::new(0usize));
                 let ex_hook = exchanges.clone();
                 let comm = HookComm {
@@ -1040,7 +1047,7 @@ mod tests {
             assert_eq!(results[1].3, want);
         }
 
-        let client = test_client();
+        let client = cubecl_reference_client();
         run::<f32>();
         if supports::<f64>(&client) {
             run::<f64>();
@@ -1055,7 +1062,7 @@ mod tests {
         //   clean and `unpack(own, rev_own, all)` fails on `b.all` (in release builds, exclusively
         //   through `b.all`'s deferred error flag before write-only received `unpack`).
         fn run<F: ScatterNumeric + Real + 'static>(taint_rev_own: bool) {
-            let results = ThreadComm::run(2, |inner| {
+            let results = run_thread_ranks(2, |inner| {
                 let client = cpu_client();
                 let target_x: Rc<RefCell<Option<DeviceBuffer<F>>>> = Rc::new(RefCell::new(None));
                 let target_idx: Rc<RefCell<Option<DeviceBuffer<u32>>>> =
@@ -1136,8 +1143,8 @@ mod tests {
         // `forward` moves `u32` words, so both `f32` (1 word) and `f64` (2 words) work on every
         // device, including devices without native `f64` arithmetic.
         fn run<F: CubeElement + Real>() {
-            let results = ThreadComm::run(2, |comm| {
-                let client = test_client();
+            let results = run_thread_ranks(2, |comm| {
+                let client = cubecl_reference_client();
                 let other = 1 - comm.rank();
                 let map = IndexMap::with_ghosts(&comm, 1, vec![other as i64], vec![other as i32])
                     .unwrap();

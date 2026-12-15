@@ -5,7 +5,8 @@ use tetraloma_device::{
     *,
 };
 use tetraloma_testing_base::{
-    ThreadComm, cubecl_cpu_client, primitive_checks::*, scatter_checks, supports, test_client,
+    cubecl_cpu_client, cubecl_reference_client, primitive_checks::*, run_thread_ranks,
+    scatter_checks, supports,
 };
 
 fn native_only<R>(f: impl FnOnce() -> R) -> R {
@@ -153,7 +154,7 @@ fn large_halo<T: TestScalar + tetraloma_parallel::ScatterNumeric>(
 
 fn scatter_ranks(client: &Client, double: &Client, block_bytes: Option<usize>) {
     for n in 1..=4 {
-        ThreadComm::run(n, |comm| {
+        run_thread_ranks(n, |comm| {
             let layout = scatter_checks::Layout::new(&comm, 17, 48);
             let run = || {
                 if n == 1 {
@@ -183,14 +184,9 @@ fn scatter_ranks(client: &Client, double: &Client, block_bytes: Option<usize>) {
 }
 
 #[test]
-#[ignore = "pending M24.T3"]
 fn native_primitives_and_scatterer_parity_and_determinism() {
     let default = Client::cpu().unwrap();
-    let reference = if std::env::var("TETRALOMA_TEST_DEVICE").as_deref() == Ok("native-cpu") {
-        cubecl_cpu_client()
-    } else {
-        test_client()
-    };
+    let reference = cubecl_reference_client();
     assert!(!reference.is_native_cpu());
     ordering(&reference);
     let double = if supports::<f64>(&reference) {
@@ -241,5 +237,43 @@ fn compare<T: TestScalar>(actual: &[T], reference: &[T]) {
     assert_eq!(actual.len(), reference.len());
     for (&a, &b) in actual.iter().zip(reference) {
         assert_value(a, b.host_f64(), b.host_f64().abs(), true, "CubeCL parity");
+    }
+}
+
+#[test]
+fn scatterer_rejects_mixed_backends_before_exchange() {
+    use tetraloma_parallel::{CommDyn, IndexMap, ParallelError, ReverseOp, Serial};
+    let native = Client::cpu().unwrap();
+    let reference = cubecl_cpu_client();
+    for (client, other) in [(&native, &reference), (&reference, &native)] {
+        let map = IndexMap::new(&Serial, 1).unwrap();
+        let exchange = map.scatterer(client, 1).unwrap();
+        let mut x = upload(other, &[1u32]);
+        assert!(matches!(
+            exchange.forward(&mut x),
+            Err(ParallelError::BackendMismatch)
+        ));
+        assert!(matches!(
+            exchange.reverse(&mut x, ReverseOp::Add),
+            Err(ParallelError::BackendMismatch)
+        ));
+        assert!(matches!(
+            exchange.reverse_agreed(&Serial, &mut x, ReverseOp::Add),
+            Err(ParallelError::BackendMismatch)
+        ));
+
+        let result = run_thread_ranks(2, |comm| {
+            let peer = 1 - comm.rank();
+            let map =
+                IndexMap::with_ghosts(&comm, 1, vec![peer as i64], vec![peer as i32]).unwrap();
+            let sc = map.scatterer(client, 1).unwrap();
+            let mut x = upload(if comm.rank() == 1 { other } else { client }, &[1u32, 2]);
+            sc.reverse_agreed(&comm, &mut x, ReverseOp::Add)
+        });
+        assert!(matches!(result[1], Err(ParallelError::BackendMismatch)));
+        assert!(matches!(
+            result[0],
+            Err(ParallelError::RemoteFailure { rank: 1 })
+        ));
     }
 }

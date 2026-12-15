@@ -485,6 +485,34 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
     let pad = pad_len(len)?;
     to_u32(keys.words().padded_len())?;
 
+    let fresh = || -> Result<(SortKeys, DeviceBuffer<u32>)> {
+        Ok((
+            SortKeys::uninit(client, len, num_words)?,
+            DeviceBuffer::<u32>::uninit(client, len)?,
+        ))
+    };
+    if client.is_native_cpu() {
+        let plan = crate::native_exec::NativePlan::elementwise(
+            client,
+            KernelKind::SortDigits,
+            len,
+            4,
+            VECTOR_PAD,
+            2,
+        )?;
+        let mut temp = fresh()?;
+        let (mut initial, mut result) = match source {
+            Source::Borrowed(k, p) => (Some((k, p)), fresh()?),
+            Source::Owned(k, p) => (None, (k, p)),
+        };
+        for pass in 0..4 * num_words {
+            let (k, p) = initial.take().unwrap_or((&result.0, &result.1));
+            native_pass(&plan, k, p, &mut temp, pad, pass)?;
+            std::mem::swap(&mut temp, &mut result);
+        }
+        return Ok(result);
+    }
+
     let plan = LaunchPlan::elementwise(client, KernelKind::SortDigits, len, 4, VECTOR_PAD, 2)?;
     let n = plan.vector_size;
     let cube_dim = plan.cube_dim.num_elems();
@@ -503,12 +531,6 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
     let shared = testing::properties(client).hardware.max_shared_memory_size;
     let scheme = scheme(&plan, shared)?;
 
-    let fresh = || -> Result<(SortKeys, DeviceBuffer<u32>)> {
-        Ok((
-            SortKeys::uninit(client, len, num_words)?,
-            DeviceBuffer::<u32>::uninit(client, len)?,
-        ))
-    };
     // Pass p writes out[p mod 2] and reads out[(p + 1) mod 2], or the borrowed input in pass 0.
     let (input, out) = match source {
         Source::Borrowed(k, p) => (Some((k, p)), [fresh()?, fresh()?]),
@@ -664,4 +686,75 @@ fn scheme(plan: &LaunchPlan, shared: usize) -> Result<Scheme> {
         }
         Ok(Scheme::Split)
     }
+}
+
+// Stable LSD digit pass. Each block owns a consecutive subrange of
+// every digit bucket in original block order. Relaxed stores let us
+// scatter a permutation without raw pointers or shared mutable slices.
+// The dispatch joins before the permutation is read.
+fn native_pass(
+    plan: &crate::native_exec::NativePlan,
+    keys: &SortKeys,
+    payload: &DeviceBuffer<u32>,
+    dest: &mut (SortKeys, DeviceBuffer<u32>),
+    pad: usize,
+    pass: usize,
+) -> Result<()> {
+    use crate::native_exec::{Access, borrow};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    let len = keys.len();
+    let width = plan.vector_size();
+    let grain = plan.chunk_size();
+    let blocks = len.div_ceil(grain);
+    u32::try_from(blocks.checked_mul(RADIX).ok_or(DeviceError::TooLarge)?)
+        .map_err(|_| DeviceError::TooLarge)?;
+    let mut buckets = vec![[0u32; RADIX]; blocks];
+    let [k, p, mut sorted, mut permuted] = borrow([
+        Access::read(keys.words())?,
+        Access::read(payload)?,
+        Access::write(dest.0.words_mut())?,
+        Access::write(&mut dest.1)?,
+    ])?;
+    let words = k.slice::<u32>();
+    let plane = (keys.num_words() - 1 - pass / 4) * pad;
+    let digit = |v: u32| ((v >> (8 * (pass % 4))) & 255) as usize;
+    let block = |i: usize| &words[plane + i * grain..plane + len.min((i + 1) * grain)];
+    plan.for_each_grain_mut(&mut buckets, 1, |i, job| {
+        for group in block(i).chunks(width) {
+            for &v in group {
+                job[0][digit(v)] += 1;
+            }
+        }
+    });
+    let mut start = 0;
+    for d in 0..RADIX {
+        for counts in &mut buckets {
+            let count = counts[d];
+            counts[d] = start;
+            start += count;
+        }
+    }
+    let order: Vec<_> = (0..len).map(|_| AtomicU32::new(0)).collect();
+    plan.for_each_grain_mut(&mut buckets, 1, |i, job| {
+        for (j, &v) in block(i).iter().enumerate() {
+            let pos = &mut job[0][digit(v)];
+            order[*pos as usize].store((i * grain + j) as u32, Relaxed);
+            *pos += 1;
+        }
+    });
+    let reorder = |input: &[u32], output: &mut [u32]| {
+        plan.for_each_mut(&mut output[..len], |start, chunk| {
+            for (item, index) in chunk.iter_mut().zip(&order[start..]) {
+                *item = input[index.load(Relaxed) as usize];
+            }
+        });
+    };
+    for (src, dst) in words
+        .chunks_exact(pad)
+        .zip(sorted.slice_mut::<u32>().chunks_exact_mut(pad))
+    {
+        reorder(src, dst);
+    }
+    reorder(p.slice(), permuted.slice_mut());
+    Ok(())
 }

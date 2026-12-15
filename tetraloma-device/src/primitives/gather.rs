@@ -107,6 +107,11 @@ pub fn gather<T: DeviceScalar>(
         return DeviceBuffer::zeros(client, idx.len());
     }
     let src_len = u32::try_from(src.len()).map_err(|_| DeviceError::TooLarge)?;
+    if client.is_native_cpu() {
+        let mut out = DeviceBuffer::uninit(client, idx.len())?;
+        super::native_index::gather(src, idx, 1, &mut out, KernelKind::Gather)?;
+        return Ok(out);
+    }
     let plan = LaunchPlan::elementwise(
         client,
         KernelKind::Gather,
@@ -199,6 +204,9 @@ pub fn scatter<T: DeviceScalar>(
     }
     let client = src.client();
     let len = u32::try_from(src.len()).map_err(|_| DeviceError::TooLarge)?;
+    if client.is_native_cpu() {
+        return super::native_index::scatter(src, idx, 1, dst, KernelKind::Scalar);
+    }
     let plan =
         LaunchPlan::elementwise(client, KernelKind::Scalar, src.len(), size_of::<T>(), 1, 1)?;
     debug_assert_bindings(client, 3);

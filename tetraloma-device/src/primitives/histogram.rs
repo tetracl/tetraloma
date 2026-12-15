@@ -77,11 +77,15 @@ fn histogram_kernel(
 /// ```
 pub fn histogram(values: &DeviceBuffer<u32>, num_bins: u32) -> Result<DeviceBuffer<u32>> {
     let client = values.client();
-    let out = DeviceBuffer::<u32>::zeros(client, num_bins as usize)?;
+    let mut out = DeviceBuffer::<u32>::zeros(client, num_bins as usize)?;
     if values.len() == 0 || num_bins == 0 {
         return Ok(out);
     }
     let len = u32::try_from(values.len()).map_err(|_| DeviceError::TooLarge)?;
+    if client.is_native_cpu() {
+        super::native_index::histogram(values, &mut out)?;
+        return Ok(out);
+    }
     let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, values.len(), 4, 1, 1)?;
     let cube_dim = plan.cube_dim.num_elems();
     let chunk_bins = chunk_bins(
@@ -142,8 +146,7 @@ mod tests {
     /// only the zero fill of the output, a `fill`, plans as Fill and follows a forced size.
     #[test]
     fn histogram_plans_as_scalar() {
-        // M24.T3: restore test_client() when histogram gains its native implementation.
-        let client = crate::client::cubecl_test_client();
+        let client = crate::client::test_client();
         let values = DeviceBuffer::from_host(&client, &[2u32, 0, 2, 9, 1, 2]).unwrap();
         let (counts, plans) = testing::record_plans(|| {
             testing::with_vector_size(crate::VectorSizeOverride::Fixed(2), || {

@@ -186,6 +186,9 @@ pub fn reduce<T: DeviceScalar>(x: &DeviceBuffer<T>, op: ReduceOp) -> Result<Devi
         fill(&mut out, host_identity::<T>(op))?;
         return Ok(out);
     }
+    if client.is_native_cpu() {
+        return super::native_math::reduce(x, op);
+    }
     let mut level = x.share();
     loop {
         let len = level.len();
