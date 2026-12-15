@@ -688,6 +688,13 @@ fn scheme(plan: &LaunchPlan, shared: usize) -> Result<Scheme> {
     }
 }
 
+// Group adjacent blocks in input order, with at most one histogram
+// per worker even when injected properties give one key per block.
+fn native_grain(plan: &crate::native_exec::NativePlan, len: usize) -> usize {
+    let chunk = plan.chunk_size();
+    chunk * len.div_ceil(chunk).div_ceil(plan.threads())
+}
+
 // Stable LSD digit pass. Each block owns a consecutive subrange of
 // every digit bucket in original block order. Relaxed stores let us
 // scatter a permutation without raw pointers or shared mutable slices.
@@ -704,7 +711,7 @@ fn native_pass(
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     let len = keys.len();
     let width = plan.vector_size();
-    let grain = plan.chunk_size();
+    let grain = native_grain(plan, len);
     let blocks = len.div_ceil(grain);
     u32::try_from(blocks.checked_mul(RADIX).ok_or(DeviceError::TooLarge)?)
         .map_err(|_| DeviceError::TooLarge)?;
@@ -757,4 +764,20 @@ fn native_pass(
     }
     reorder(p.slice(), permuted.slice_mut());
     Ok(())
+}
+
+#[test]
+fn native_radix_histograms_are_bounded_by_workers() {
+    use crate::{Client, VectorSizeOverride, native_exec::NativePlan};
+    let client = Client::cpu_with_threads(3).unwrap();
+    let mut props = client.properties().clone();
+    props.hardware.num_cpu_cores = None;
+    let len = 1usize << 24;
+    let plan = testing::with_properties(props, || {
+        testing::with_vector_size(VectorSizeOverride::Scalar, || {
+            NativePlan::elementwise(&client, KernelKind::SortDigits, len, 4, VECTOR_PAD, 2).unwrap()
+        })
+    });
+    assert_eq!(plan.chunk_size(), 1);
+    assert!(len.div_ceil(native_grain(&plan, len)) <= plan.threads());
 }

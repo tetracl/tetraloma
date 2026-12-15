@@ -207,3 +207,38 @@ fn native_integer_arithmetic_wraps_and_segments_clamp_in_order() {
         [3.]
     );
 }
+
+#[test]
+fn native_extrema_break_signed_zero_ties_consistently() {
+    let client = Client::cpu().unwrap();
+    macro_rules! check {
+        ($t:ty) => {
+            for (op, expected, other) in [
+                (ReduceOp::Min, -0.0 as $t, 1.0 as $t),
+                (ReduceOp::Max, 0.0 as $t, -1.0 as $t),
+            ] {
+                for (a, b) in [(expected, -expected), (-expected, expected)] {
+                    // Same lane, different lanes, a short tail and a leaf boundary.
+                    for i in [1, 2, 4, 128] {
+                        let mut values = vec![other; i + 1];
+                        values[0] = a;
+                        values[i] = b;
+                        let x = DeviceBuffer::from_host(&client, &values).unwrap();
+                        for width in [1, 2] {
+                            let got = with_vector_size(VectorSizeOverride::Fixed(width), || {
+                                reduce(&x, op).unwrap().to_host().unwrap()[0]
+                            });
+                            assert_eq!(
+                                got.to_bits(),
+                                expected.to_bits(),
+                                "{op:?}, width {width}, i {i}"
+                            );
+                        }
+                    }
+                }
+            }
+        };
+    }
+    check!(f32);
+    check!(f64);
+}

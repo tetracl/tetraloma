@@ -152,6 +152,35 @@ fn large_halo<T: TestScalar + tetraloma_parallel::ScatterNumeric>(
     assert_bits(&data.to_host().unwrap(), &want, "large halo reverse");
 }
 
+// Cancellation distinguishes (owner + rank 1) + rank 2 from either
+// accumulating the ghosts first or reversing the receive order.
+fn cancellation<T: TestScalar + tetraloma_parallel::ScatterNumeric>(
+    comm: &dyn tetraloma_parallel::CommDyn,
+    client: &Client,
+) {
+    use tetraloma_parallel::{IndexMap, ReverseOp};
+    let owner = comm.rank() == 0;
+    let ghosts = usize::from(!owner);
+    let map = IndexMap::with_ghosts(comm, 1, vec![0; ghosts], vec![0; ghosts]).unwrap();
+    let mut x = if owner {
+        upload(client, &[T::of_f64(1e20)])
+    } else {
+        let contribution = if comm.rank() == 1 { -1e20 } else { 3.0 };
+        upload(client, &[T::of_i64(0), T::of_f64(contribution)])
+    };
+    map.scatterer(client, 1)
+        .unwrap()
+        .reverse(&mut x, ReverseOp::Add)
+        .unwrap();
+    if owner {
+        assert_bits(
+            &x.to_host().unwrap(),
+            &[T::of_i64(3)],
+            "owner then receive order",
+        );
+    }
+}
+
 fn scatter_ranks(client: &Client, double: &Client, block_bytes: Option<usize>) {
     for n in 1..=4 {
         run_thread_ranks(n, |comm| {
@@ -166,6 +195,10 @@ fn scatter_ranks(client: &Client, double: &Client, block_bytes: Option<usize>) {
                     large_halo::<i32>(&comm, client);
                     large_halo::<f32>(&comm, client);
                     large_halo::<f64>(&comm, double);
+                }
+                if n == 3 {
+                    cancellation::<f32>(&comm, client);
+                    cancellation::<f64>(&comm, double);
                 }
                 for block in [1, 3] {
                     scatter_checks::check::<u32>(&comm, client, &layout, block);

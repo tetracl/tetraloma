@@ -40,6 +40,14 @@ macro_rules! float {
             fn native_combine(self, other: Self, op: ReduceOp) -> Self {
                 match op {
                     ReduceOp::Sum => self + other,
+                    // Match SimdVec on equal numbers, including opposite
+                    // signs of zero, through tails and pairwise merges.
+                    ReduceOp::Min if self == other => {
+                        Self::from_bits(self.to_bits() | other.to_bits())
+                    }
+                    ReduceOp::Max if self == other => {
+                        Self::from_bits(self.to_bits() & other.to_bits())
+                    }
                     ReduceOp::Min => self.min(other),
                     ReduceOp::Max => self.max(other),
                 }
