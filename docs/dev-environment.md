@@ -12,8 +12,8 @@ Personal details (user ids, host names that are not public, project codes) never
 | Myriad V100 | E and F nodes: 36 cores (Xeon Gold 6140 or 6240), 192 GB RAM, 2 × V100 (compute capability 7.0) | SGE: `-l gpu=N` with `-ac allow=EF` | multi-GPU tests, architecture comparisons and the fallback (ADR-0014) |
 | Myriad A100 | L nodes: 36 cores, 192 GB RAM, 4 × A100 40 GB (compute capability 8.0) | SGE: `-l gpu=N` with `-ac allow=L` | second CUDA architecture; comparisons and fallback (no CUDA 13: Myriad's driver supports CUDA 12.4) |
 | Myriad CPU (`myriad-cpu`) | D nodes: 36 cores (Xeon Gold 6240, AVX-512), 192 GB RAM, no GPU | SGE: `-ac allow=D`, no `-l gpu`; `--cores 36` for the whole node; the job sets `TETRALOMA_TEST_DEVICE=cpu` | fallback for CPU-only runs when Kathleen is unavailable (ADR-0014, ADR-0016) |
-| Private AVX-512 VM | Ice Lake, 7 vCPUs, 31 GB RAM, 800 GiB data volume | SSH via `scripts/remote-dev.sh` | first choice for suitable non-MPI CPU checks and standalone benchmarks previously on Kathleen (ADR-0097) |
-| Kathleen (`kathleen`) | 190 diskless nodes: 2 × 20 cores (Xeon Gold 6248, Cascade Lake, AVX-512), 192 GB RAM, Omni-Path; RHEL 9.6 | Slurm (runner kind `slurm`), whole nodes, at most two per job (`--nodes 1` or `2`); QoS `singlenode`, `test` or `small`; the job sets `TETRALOMA_TEST_DEVICE=cpu` | CPU checks beyond the VM’s capacity or when unavailable, prescribed CPU benchmarks (CpuSimd512); MPI beyond 4 ranks; two-node MPI at every milestone gate (ADR-0016) |
+| Private AVX-512 VM | Ice Lake, 7 vCPUs, about 30 GiB RAM, 800 GiB data volume | SSH via `scripts/remote-dev.sh` | first choice for suitable non-MPI CPU checks and standalone benchmarks previously on Kathleen (ADR-0097) |
+| Kathleen (`kathleen`) | 190 diskless nodes: 2 × 20 cores (Xeon Gold 6248, Cascade Lake, AVX-512), 192 GB RAM, Omni-Path; RHEL 9.6 | Slurm (runner kind `slurm`), whole nodes, at most two per job (`--nodes 1` or `2`); QoS `singlenode`, `test` or `small`; the job sets `TETRALOMA_TEST_DEVICE=cpu` | CPU checks beyond the VM's capacity or when unavailable, prescribed CPU benchmarks (CpuSimd512); MPI beyond 4 ranks; two-node MPI at every milestone gate (ADR-0016, ADR-0097) |
 | Locust | NVIDIA GH200 Grace Hopper: Grace aarch64 CPU, Hopper GPU (compute capability 9.0) | UCL ARC experimental system; SSH to the node itself (alias `locust`, keys); open multi-user node without a scheduler (runner kind `direct`) | CUDA platform for every run: after every task that changes kernels, at every milestone gate, and for benchmarks (ADR-0014); aarch64 host and Hopper GPU |
 | A4000 workstation (`a4000`) | Departmental workstation: one NVIDIA RTX A4000 16 GB (compute capability 8.6), AMD Ryzen Threadripper 3970X (32 cores, 64 threads, AVX2), 251 GB RAM; Ubuntu 22.04 | SSH to the node (alias in `targets.env`, keys); open multi-user node without a scheduler (runner kind `direct`, plus `scripts/remote-dev.sh`) | routine `quick`/`full` CPU build, `clippy` and CPU test offload from the local Mac (ADR-0093); first CUDA fallback and fourth architecture (ADR-0037); no CPU benchmarks, no MPI |
 | Hosted CI | GitHub Actions, `ubuntu-24.04` x86-64 runners (the MPICH jobs: `ubuntu-26.04`) | automatic | CPU runtime, Vulkan (software), MPICH and Open MPI, conformance |
@@ -205,10 +205,10 @@ prescribed platform comparisons on the machines in §8, including the
 one-socket Kathleen series. The development runner rejects benchmarks.
 
 1. On the Mac, run `expected=$(git rev-parse HEAD)` and
-   `git archive --format=tar -o "$TMPDIR/$expected.tar" "$expected"`.
+   `git archive --format=tar -o "${TMPDIR:-/tmp}/$expected.tar" "$expected"`.
    Transfer this archive into the private project root by SFTP.
    Record the commit ID and use a separate file for each concurrent transfer.
-2. In an interactive shell on the private VM, start in that project root.
+2. In an interactive Bash shell on the private VM, start in that project root.
    Set `archive` to the transferred file, `expected` to the recorded commit,
    and `backend` to the plan's CPU selector. The example builds the primitive
    throughput binary. Substitute the planned binary and its arguments.
@@ -216,7 +216,7 @@ one-socket Kathleen series. The development runner rejects benchmarks.
    cumulative sample). Proceed only when idle. Reject results with competing
    work or CPU steal during measurement.
 
-   ```sh
+   ```bash
    (
        set -eu
        . ./env.sh
@@ -226,19 +226,28 @@ one-socket Kathleen series. The development runner rejects benchmarks.
        flock -n 9
        test "$(git get-tar-commit-id < "$archive")" = "$expected"
        tree=$(mktemp -d "$root/bench.XXXXXXXX")
-       tar -xf "$archive" -C "$tree"
+       # Fresh mtimes prevent stale builds when comparing older commits.
+       tar -mxf "$archive" -C "$tree"
        cd "$tree"
        export TETRALOMA_TEST_DEVICE="$backend" TETRALOMA_CPU_THREADS=7
        export TETRALOMA_BENCH_COMMIT="$expected" TETRALOMA_HPC_TARGET=avx512-vm
        export CARGO_TARGET_DIR="$root/bench-target" CARGO_BUILD_JOBS=6
        cargo build --release -p tetraloma-bench --bin primitive_throughput
        vmstat 1 3
-       read -r -p 'Idle and ready to measure? [y/N] ' ready
+       printf 'Idle and ready to measure? [y/N] '
+       read -r ready
        test "$ready" = y
-       vmstat 1 > "$tree/load.log" &
+       stop_monitor() {
+           kill "$monitor" 2>/dev/null || true
+           wait "$monitor" 2>/dev/null || true
+       }
+       vmstat 1 9>&- > "$tree/load.log" &
        monitor=$!
-       trap 'kill "$monitor" 2>/dev/null || true' EXIT
+       trap stop_monitor EXIT
+       trap 'exit 1' INT TERM HUP
        "$CARGO_TARGET_DIR/release/primitive_throughput" --out "$tree/result.json"
+       stop_monitor
+       trap - EXIT INT TERM HUP
        vmstat 1 3
        printf 'Review %s/load.log before using %s/result.json\n' "$tree" "$tree"
    )
@@ -506,3 +515,4 @@ From `IMPLEMENTATION.md` of the earlier workflow (ADR-0069).
 | 2026-12-13 | ADR-0093: routine `quick`/`full` CPU build, `clippy` and CPU test offload from the local Mac to `a4000` via `scripts/remote-dev.sh` (stubbed tests in `scripts/tests/remote-dev.sh`, checked in hosted CI `cpu`). |
 | 2026-12-13 | ADR-0094: replace 10-job Vulkan CI matrix with a single representative `vulkan` job (`scripts/ci-vulkan.sh --release`, Mesa lavapipe) covering every GPU kernel family; `scripts/check-ci-shards.sh` checks the `cpu-tetraloma` shard matrix. |
 | 2026-12-13 | Shorten hosted `ci/cpu` (~76–85 min, 60% in `tetraloma-function` under C14 thread contention): `scripts/test-cpu.sh` gains `--exclude`, `ci/cpu` runs CubeCL crates at `--test-threads=1` and excludes `tetraloma-function`, and `cpu-function-1..3` runs `scripts/ci-function-shard.sh` at `--test-threads=1` (verified by `scripts/check-ci-shards.sh`). |
+| 2026-12-15 | ADR-0097 adds the private AVX-512 VM for suitable non-MPI CPU tests and standalone benchmarks. |

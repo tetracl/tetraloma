@@ -171,7 +171,7 @@ Project skills (tetraloma's own; not part of the template):
         architecture-dependent results; for CUDA-version- or architecture-specific changes; or
         when the maintainer asks. Say why when you schedule them.
       - For non-MPI CPU work otherwise assigned to Kathleen, use the private
-        AVX-512 VM first when the job fits 7 vCPUs and 31 GB RAM, including gate checks
+        AVX-512 VM first when the job fits 7 vCPUs and about 30 GiB RAM, including gate checks
         (ADR-0097). Follow "Private AVX-512 VM" in `docs/dev-environment.md` and use
         `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh`. Keep routine A4000 offload unchanged.
         Standalone CPU benchmarks can run in a shell on the idle VM under the same lock.

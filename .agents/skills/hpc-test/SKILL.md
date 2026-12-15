@@ -1,6 +1,6 @@
 ---
 name: hpc-test
-description: Use the private AVX-512 VM first for suitable non-MPI CPU verification via scripts/remote-dev.sh and standalone benchmarks in a VM shell. Run tetraloma tests on the UCL remote targets through scripts/hpc/remote-test.sh — Locust for every CUDA run (kernel tasks, milestone gates, benchmarks); the A4000 workstation as the first CUDA fallback (routine CPU dev offload uses scripts/remote-dev.sh instead, ADR-0093); Myriad V100/A100 only for multi-GPU tests, architecture comparisons and as the fallback after it; Kathleen for HPC CPU-only remote runs and AVX-512 CPU benchmarks (Myriad CPU-only D nodes as its fallback). Use for every CUDA test run and for 8-rank MPI runs.
+description: Use the private AVX-512 VM first for suitable non-MPI CPU verification via scripts/remote-dev.sh and standalone benchmarks in a VM shell. Run tetraloma tests on the UCL remote targets through scripts/hpc/remote-test.sh — Locust for every CUDA run (kernel tasks, milestone gates, benchmarks); the A4000 workstation as the first CUDA fallback (routine CPU dev offload uses scripts/remote-dev.sh instead, ADR-0093); Myriad V100/A100 only for multi-GPU tests, architecture comparisons and as the fallback after it; Kathleen for prescribed AVX-512 benchmarks, larger or hardware-specific jobs, VM fallback and MPI beyond four ranks or across two nodes (Myriad D as CPU fallback). Use for every CUDA test run and for 8-rank MPI runs.
 argument-hint: "[target] [-- command]"
 ---
 
@@ -31,7 +31,7 @@ Run a test command on a remote target and report the result. Arguments: $ARGUMEN
 
   State the reason in one line when you choose `myriad-v100` or `myriad-a100`.
 - **Private AVX-512 VM** first for non-MPI CPU correctness checks otherwise assigned to
-  Kathleen, including gate verification, when the unchanged job fits 7 vCPUs and 31 GB
+  Kathleen, including gate verification, when the unchanged job fits 7 vCPUs and about 30 GiB
   RAM (ADR-0097). Also prefer it for standalone CPU benchmarks that need no prescribed platform. Follow the VM instructions below. Routine A4000 offload stays unchanged.
 - **`kathleen`** (Slurm, whole nodes of 2 × 20-core Xeon Gold 6248, AVX-512) for CPU
   benchmarks that require that platform, larger or machine-specific jobs, checks the VM cannot run

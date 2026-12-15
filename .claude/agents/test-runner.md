@@ -21,7 +21,7 @@ Run exactly the commands the delegating prompt asks for. When it only names a sc
 | CUDA on target T | `scripts/hpc/remote-test.sh T -- cargo test --release --workspace --features tetraloma-testing/cuda` |
 | CPU runtime on Locust | `scripts/hpc/remote-test.sh locust -- env TETRALOMA_TEST_DEVICE=cpu cargo test --release --workspace` |
 | MPI | `scripts/mpi-test.sh 1 2 3 4` |
-| AVX-512 correctness, VM first (ADR-0097) | Check the profile per `docs/dev-environment.md`, then `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release --workspace` for native CPU. Keep the requested backend and scope. |
+| AVX-512 correctness, VM first (ADR-0097) | Check the profile per `docs/dev-environment.md`, then `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release -p tetraloma-device --lib --test integration simd::` for M24 A3. For other checks use the plan’s backend and scope, including its full list of gate packages. |
 | Standalone CPU benchmark without prescribed hardware | Follow the idle VM procedure in `docs/dev-environment.md` (ADR-0097). Preserve §8 benchmark platforms. |
 | CPU runtime on Kathleen (oversized, machine-specific or fallback) | `scripts/hpc/remote-test.sh kathleen -- cargo test --release --workspace` (one whole node; ADR-0016) |
 | MPI on two Kathleen nodes (every gate) | `scripts/hpc/remote-test.sh kathleen --nodes 2 --ranks 16 -- scripts/mpi-test.sh 2 4 8 16` (never more than two nodes) |
