@@ -9,8 +9,8 @@ use std::{
 use rayon::{ThreadPool, prelude::*};
 
 use crate::{
-    AllocationId, Client, CubeElement, DeviceBuffer, DeviceError, KernelKind, LaunchPlan, Result,
-    VectorPolicy,
+    AllocationId, Client, CubeElement, DeviceBuffer, DeviceClass, DeviceError, KernelKind,
+    LaunchPlan, Result, VectorPolicy,
     native::buffer::NativeAllocation,
     simd::{SimdTier, active_tier},
     testing,
@@ -29,6 +29,7 @@ pub struct NativePlan {
     launch: LaunchPlan,
     tile: usize,
     block_bytes: usize,
+    threads: usize,
 }
 
 impl NativePlan {
@@ -45,16 +46,23 @@ impl NativePlan {
         let pool = client.native()?.pool.clone();
         let policy = VectorPolicy::for_client(client);
         let tile = policy.quad_tile(elem_bytes);
-        let block_bytes = policy
+        // A test may simulate GPU launch limits or a much larger CPU. Keep
+        // the user's simulated launch shape separate from executor limits.
+        let block_bytes = VectorPolicy::for_class(DeviceClass::Cpu)
             .cpu_block_bytes(kind, elem_bytes)
-            .ok_or(DeviceError::UnsupportedBackend("native CPU policy"))?;
+            .expect("CPU policy always defines block bytes");
         let launch = LaunchPlan::elementwise(client, kind, items, elem_bytes, max_vector, live)?;
+        let threads = pool
+            .current_num_threads()
+            .min(testing::native_thread_cap())
+            .min(launch.cube_dim.num_elems() as usize);
         Ok(Self {
             pool,
             tier: active_tier(),
             launch,
             tile,
             block_bytes,
+            threads,
         })
     }
 
@@ -80,7 +88,7 @@ impl NativePlan {
 
     /// Maximum simultaneous worker tasks.
     pub fn threads(&self) -> usize {
-        self.launch.cube_dim.num_elems() as usize
+        self.threads
     }
 
     /// Logical items in a full block.
@@ -123,10 +131,11 @@ fn dispatch_mut<T: Send>(
 
 /// Run read-only chunks on pool workers, including with a cap of one.
 pub fn par_chunks<T: Sync>(client: &Client, data: &[T], size: usize, f: impl Fn(&[T]) + Sync) {
+    let pool = &client.native().expect("native CPU client").pool;
+    assert!(size > 0, "chunk size must be positive");
     if data.is_empty() {
         return;
     }
-    let pool = &client.native().expect("native CPU client").pool;
     let job = job_size(
         data.len(),
         size,
@@ -147,6 +156,7 @@ pub fn par_chunks_mut<T: Send>(
     f: impl Fn(&mut [T]) + Sync,
 ) {
     let pool = &client.native().expect("native CPU client").pool;
+    assert!(size > 0, "chunk size must be positive");
     dispatch_mut(
         pool,
         pool.current_num_threads().min(testing::native_thread_cap()),
@@ -221,6 +231,11 @@ impl Borrow<'_> {
 pub fn borrow<const N: usize>(args: [Access<'_>; N]) -> Result<[Borrow<'_>; N]> {
     let mut order: [usize; N] = std::array::from_fn(|i| i);
     order.sort_unstable_by_key(|&i| args[i].id);
+    for &[i, j] in order.array_windows::<2>() {
+        if args[i].id == args[j].id && (args[i].write || args[j].write) {
+            return Err(DeviceError::UnsupportedBackend("aliased native output"));
+        }
+    }
     let mut guards = [const { None }; N];
     let mut previous = None;
     for i in order {
@@ -229,8 +244,8 @@ pub fn borrow<const N: usize>(args: [Access<'_>; N]) -> Result<[Borrow<'_>; N]> 
             && arg.id == id
         {
             match &guards[j] {
-                Some(Borrow(Guard::Read(g))) if !arg.write => Guard::Read(Rc::clone(g)),
-                _ => return Err(DeviceError::UnsupportedBackend("aliased native output")),
+                Some(Borrow(Guard::Read(g))) => Guard::Read(Rc::clone(g)),
+                _ => unreachable!("duplicate writes already rejected"),
             }
         } else if arg.write {
             Guard::Write(arg.lock.write().unwrap())
@@ -315,6 +330,18 @@ mod tests {
         assert!(matches!(result[0], 1 | 2));
         assert!(result.iter().all(|x| *x == result[0]));
         assert_eq!(b.to_host().unwrap(), result);
+    }
+
+    #[test]
+    #[should_panic(expected = "chunk size must be positive")]
+    fn empty_read_still_checks_chunk_size() {
+        par_chunks::<u32>(&Client::cpu().unwrap(), &[], 0, |_| {});
+    }
+
+    #[test]
+    #[should_panic(expected = "chunk size must be positive")]
+    fn empty_write_still_checks_chunk_size() {
+        par_chunks_mut::<u32>(&Client::cpu().unwrap(), &mut [], 0, |_| {});
     }
 
     #[test]

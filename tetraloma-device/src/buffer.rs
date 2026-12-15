@@ -852,18 +852,23 @@ mod tests {
 
     #[test]
     fn read_padded_host_and_alignment_verify_native_storage() {
-        let client = crate::client::test_client();
-        let b = DeviceBuffer::from_host(&client, &[42u32]).unwrap();
-        assert_eq!(b.native_data_ptr_align(), None);
-        let padded = b.read_padded_host().unwrap();
-        assert_eq!(padded.len(), VECTOR_PAD);
-        assert_eq!(padded[0], 42);
-        assert!(padded[1..].iter().all(|&x| x == 0));
+        for client in [crate::client::cubecl_test_client(), Client::cpu().unwrap()] {
+            let b = DeviceBuffer::from_host(&client, &[42u32]).unwrap();
+            if client.is_native_cpu() {
+                assert!(b.native_data_ptr_align().unwrap() >= 64);
+            } else {
+                assert_eq!(b.native_data_ptr_align(), None);
+            }
+            let padded = b.read_padded_host().unwrap();
+            assert_eq!(padded.len(), VECTOR_PAD);
+            assert_eq!(padded[0], 42);
+            assert!(padded[1..].iter().all(|&x| x == 0));
+        }
     }
 
     #[test]
     fn empty_buffer_allocates_one_block() {
-        let client = crate::client::test_client();
+        let client = crate::client::cubecl_test_client();
         let b = DeviceBuffer::<f32>::uninit(&client, 0).unwrap();
         assert_eq!(b.len(), 0);
         assert_eq!(b.padded_len(), VECTOR_PAD);

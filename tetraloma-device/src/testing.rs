@@ -65,14 +65,14 @@ pub fn device_properties(client: &Client) -> Arc<DeviceProperties> {
 /// [`with_properties`], else the client's own.
 pub(crate) fn properties(client: &Client) -> Arc<DeviceProperties> {
     #[cfg(feature = "testing")]
-    let injected = PROPERTIES.with_borrow(Clone::clone);
-    #[cfg(not(feature = "testing"))]
-    let injected: Option<Arc<DeviceProperties>> = None;
+    if let Some(props) = PROPERTIES.with_borrow(Clone::clone) {
+        return props;
+    }
     if let Some(raw) = client.as_cubecl() {
-        return injected.unwrap_or_else(|| raw.properties_shared());
+        return raw.properties_shared();
     }
     let ctx = client.native().unwrap();
-    let mut props = injected.unwrap_or_else(|| ctx.properties.clone());
+    let mut props = ctx.properties.clone();
     let limit = ctx.pool.current_num_threads().min(native_thread_cap()) as u32;
     if props.hardware.max_units_per_cube > limit || props.hardware.num_cpu_cores > Some(limit) {
         let hw = &mut Arc::make_mut(&mut props).hardware;
@@ -747,6 +747,8 @@ fn overrides_are_clear_tracks_every_scope() {
     with_cpu_units(CpuUnits::Performance, active);
     with_performance_cores(Some(1), active);
     record_plans(active);
+    with_native_thread_cap(1, active);
+    record_backend_launches(active);
     assert!(overrides_are_clear());
 }
 

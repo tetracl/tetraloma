@@ -154,7 +154,7 @@ for pkg in meta["packages"]:
         continue
     for dep in pkg["dependencies"]:
         name = dep["name"]
-        if name in simd or (name == "rayon" and pkg["name"] != "tetraloma-device"):
+        if name in simd or (name in {"rayon", "rayon-core"} and pkg["name"] != "tetraloma-device"):
             print(pkg["name"], name)
 '
 }
@@ -265,6 +265,7 @@ TOML
 
 [dependencies]
 parallel = { package = "rayon", version = "1", optional = true }
+rayon-core = "1"
 [build-dependencies]
 wide = "1"
 [dev-dependencies]
@@ -272,7 +273,7 @@ vectors = { package = "packed_simd_2", version = "1" }
 TOML
     local violations
     violations=$(direct_violations "$manifest" | sort)
-    if [[ "$violations" != $'clean-probe packed_simd_2\nclean-probe rayon\nclean-probe wide' ]]; then
+    if [[ "$violations" != $'clean-probe packed_simd_2\nclean-probe rayon\nclean-probe rayon-core\nclean-probe wide' ]]; then
         echo "check-workspace-deps: unexpected direct dependency violations: $violations" >&2
         exit 1
     fi

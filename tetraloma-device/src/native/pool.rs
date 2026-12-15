@@ -31,7 +31,9 @@ fn thread_count(explicit: Option<usize>, env: Option<&OsStr>) -> Result<usize> {
     let n = match (explicit, env) {
         (Some(n), _) => n,
         (None, Some(s)) => s.to_str().and_then(|s| s.parse().ok()).ok_or(INVALID)?,
-        (None, None) => std::thread::available_parallelism().map_or(1, usize::from),
+        (None, None) => std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(rayon::max_num_threads()),
     };
     if n == 0 {
         return Err(DeviceError::LengthMismatch {
@@ -60,15 +62,23 @@ fn build(n: usize) -> Result<Arc<ThreadPool>> {
 
 impl NativeCpuContext {
     pub fn new(explicit: Option<usize>) -> Result<Self> {
-        static DEFAULT: OnceLock<Result<Arc<ThreadPool>>> = OnceLock::new();
-        let count = thread_count(
-            explicit,
-            std::env::var_os("TETRALOMA_CPU_THREADS").as_deref(),
-        )?;
-        let pool = if explicit.is_some() {
-            build(count)?
+        static DEFAULT: OnceLock<Arc<ThreadPool>> = OnceLock::new();
+        static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let pool = if let Some(n) = explicit {
+            build(thread_count(Some(n), None)?)?
+        } else if let Some(pool) = DEFAULT.get() {
+            pool.clone()
         } else {
-            DEFAULT.get_or_init(|| build(count)).clone()?
+            // Serialize first use without caching transient thread creation errors.
+            let _guard = INIT.lock().unwrap();
+            if let Some(pool) = DEFAULT.get() {
+                pool.clone()
+            } else {
+                let count =
+                    thread_count(None, std::env::var_os("TETRALOMA_CPU_THREADS").as_deref())?;
+                let pool = build(count)?;
+                DEFAULT.get_or_init(|| pool).clone()
+            }
         };
         let properties = Arc::new(properties(pool.current_num_threads() as u32));
         Ok(Self {
@@ -105,7 +115,7 @@ fn properties(threads: u32) -> DeviceProperties {
     };
     let mut props = DeviceProperties::new(
         Features::default(),
-        MemoryDeviceProperties::new(isize::MAX as u64, 64),
+        MemoryDeviceProperties::new((isize::MAX as u64) & !63, 64),
         hw,
         TimingMethod::Device,
         DeviceIdentity {
@@ -119,6 +129,8 @@ fn properties(threads: u32) -> DeviceProperties {
         f64::cube_type(),
         i32::cube_type(),
         u32::cube_type(),
+        i64::cube_type(),
+        u64::cube_type(),
     ] {
         props.register_type_usage(ty, TypeUsage::all());
     }
@@ -167,6 +179,8 @@ mod tests {
         assert_eq!(DeviceClass::for_client(&c), DeviceClass::Cpu);
         check_precision::<f32>(&c).unwrap();
         check_precision::<f64>(&c).unwrap();
+        assert!(c.properties().supports_type(u64::cube_type()));
+        assert!(c.properties().supports_type(i64::cube_type()));
         c.sync().unwrap();
     }
 }
