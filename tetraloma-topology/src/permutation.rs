@@ -60,7 +60,6 @@ impl PermTables {
         }
     }
 
-    /// Bit position of the first face field.
     // Require a strict minimum, as in the kernel: after clamping an
     // invalid vertex the minimum may occur more than once.
     fn orientation(&self, ids: &[(u32, u32)]) -> u32 {
@@ -84,6 +83,7 @@ impl PermTables {
         bits
     }
 
+    /// Bit position of face f in the orientation word.
     fn face_base(&self, f: usize) -> u32 {
         (self.edges.len() + 3 * f) as u32
     }

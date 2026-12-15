@@ -48,7 +48,10 @@ pub(crate) fn scalar(client: &Client, len: usize) -> Result<NativePlan> {
 // logical block boundary. Give the pool at most the resolved number of jobs.
 pub(crate) fn stride(plan: &NativePlan, len: usize) -> usize {
     let grain = plan.chunk_size();
-    len.div_ceil(grain).div_ceil(plan.threads()) * grain
+    len.max(1)
+        .div_ceil(grain)
+        .div_ceil(plan.threads())
+        .saturating_mul(grain)
 }
 
 pub(crate) fn map_words(
@@ -58,7 +61,7 @@ pub(crate) fn map_words(
     len: usize,
     f: impl Fn(u32) -> u32 + Sync,
 ) -> Result<()> {
-    let plan = scalar(src.client(), len)?;
+    let plan = scalar(dst.client(), len)?;
     let [src, mut dst] = borrow([Access::read(src)?, Access::write(dst)?])?;
     let src = src.slice::<u32>();
     plan.for_each_mut(
@@ -83,6 +86,9 @@ pub(crate) fn emit(
     range: std::ops::Range<usize>,
     key: impl Fn(usize) -> [u32; 4] + Sync,
 ) {
+    if range.is_empty() {
+        return;
+    }
     let size = stride(plan, range.len());
     let mut jobs: Vec<_> = payload[range.clone()]
         .chunks_mut(size)
@@ -97,10 +103,11 @@ pub(crate) fn emit(
     let width = plan.vector_size();
     par_chunks_mut(client, &mut jobs, 1, |job| {
         let (start, indices, planes) = &mut job[0];
-        for base in (0..indices.len()).step_by(width) {
-            for i in base..base + width {
+        for (v, lanes) in indices.chunks_mut(width).enumerate() {
+            for (lane, payload) in lanes.iter_mut().enumerate() {
+                let i = v * width + lane;
                 let index = *start + i;
-                indices[i] = index as u32;
+                *payload = index as u32;
                 for (out, word) in planes.iter_mut().zip(key(index)) {
                     out[i] = word;
                 }
@@ -119,4 +126,46 @@ pub(crate) fn sorted(mut key: [u32; 4], words: usize) -> [u32; 4] {
         }
     }
     key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tetraloma_device::testing::record_plans;
+
+    #[test]
+    fn map_words_uses_destination_pool() {
+        let src = Client::cpu_with_threads(4).unwrap();
+        let dst = Client::cpu_with_threads(1).unwrap();
+        let input = DeviceBuffer::from_host(&src, &[5u32, 1, 7]).unwrap();
+        let mut out = DeviceBuffer::from_host(&dst, &[0u32; 5]).unwrap();
+        let ((), plans) = record_plans(|| {
+            map_words(&input, &mut out, 1, 3, |v| v.min(4)).unwrap();
+        });
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].1.cube_dim.num_elems(), 1);
+        assert_eq!(out.to_host().unwrap(), [0, 4, 1, 4, 0]);
+    }
+
+    #[test]
+    fn emit_handles_empty_and_partial_vectors() {
+        use tetraloma_device::VectorSizeOverride;
+        use tetraloma_device::testing::{record_backend_launches, with_vector_size};
+        let client = Client::cpu_with_threads(2).unwrap();
+        let plan = with_vector_size(VectorSizeOverride::Fixed(2), || {
+            NativePlan::elementwise(&client, KernelKind::TopologyKeys, 3, 4, 16, 6).unwrap()
+        });
+        let mut keys = [0u32; 8];
+        let mut payload = [0u32; 4];
+        let (_, counts) = record_backend_launches(|| {
+            for range in [0..0, 1..4] {
+                emit(&client, &plan, &mut keys, &mut payload, 4, range, |i| {
+                    [i as u32, 10 + i as u32, 0, 0]
+                });
+            }
+        });
+        assert_eq!(counts.native, 1);
+        assert_eq!(keys, [0, 1, 2, 3, 0, 11, 12, 13]);
+        assert_eq!(payload, [0, 1, 2, 3]);
+    }
 }

@@ -34,7 +34,8 @@ native client to `IndexMap::scatterer` for forward and reverse
 [halo exchange](tutorials/halo-exchange.md#scatterers). With a native client you can build
 [mesh topology](concepts/meshes.md#cells-and-entities), create edges and faces, query
 connectivity, and match entities by their vertex indices. Cell orientation uses the same
-vertex origin IDs as on CubeCL. Use CubeCL for geometry kernels.
+vertex origin IDs as on CubeCL. Use a CubeCL client for graph operations, tag selection,
+submeshes, geometry kernels and function spaces.
 
 ```rust
 use tetraloma::{Client, DeviceBuffer};

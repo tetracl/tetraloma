@@ -116,6 +116,7 @@ pub(crate) fn vertices(
     if cells == 0 {
         return Ok(out);
     }
+    debug_assert!(rows.data.len() >= cells * nv, "fewer rows than cells");
     let plan = match plan {
         Plan::Native(plan) => {
             {
@@ -137,7 +138,6 @@ pub(crate) fn vertices(
         Plan::Cube(plan) => plan,
     };
     debug_assert_eq!(plan.num_vectors, padded, "a plan of another cell count");
-    debug_assert!(rows.data.len() >= cells * nv, "fewer rows than cells");
     debug_assert_bindings(client, 2);
     // SAFETY: the kernel visits c < padded = plan.num_vectors (vector size 1). It reads `rows`
     // at min(c, cells − 1) · nv + j with j < nv, within the cells · nv entries of the block,
@@ -182,6 +182,7 @@ pub(crate) fn origin_ids(
     if cells == 0 {
         return Ok(out);
     }
+    debug_assert!(rows.data.len() >= cells * nv, "fewer rows than cells");
     let plan = match plan {
         Plan::Native(plan) => {
             {
@@ -209,7 +210,6 @@ pub(crate) fn origin_ids(
         Plan::Cube(plan) => plan,
     };
     debug_assert_eq!(plan.num_vectors, padded, "a plan of another cell count");
-    debug_assert!(rows.data.len() >= cells * nv, "fewer rows than cells");
     debug_assert_bindings(client, 3);
     // SAFETY: rows and the bounds of c as in `vertices`. It reads `ids` at 2 · vertex and
     // 2 · vertex + 1 with vertex = min(row entry, last_vertex): the callers pass
