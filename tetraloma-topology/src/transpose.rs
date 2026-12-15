@@ -8,13 +8,13 @@
 //! it. It is an indirect copy, so it is scalar and plans as `KernelKind::Scalar`; its time
 //! counts towards the family, because the `bench` hooks time the whole sequence.
 
+use crate::native::Plan;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::{
-    DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, debug_assert_bindings, pad_len,
-};
+use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::{DeviceBuffer, DeviceStrided, KernelKind, debug_assert_bindings, pad_len};
 
 /// Cell-major rows to vertex planes: `out[j · padded + c] = rows[min(c, cells − 1) · nv + j]`
 /// for every padded cell c < padded. Scalar: one cell per item, so each CPU thread writes a
@@ -85,15 +85,8 @@ fn transpose_ids_kernel(
 /// # Errors
 ///
 /// `TooLarge` as for [`LaunchPlan::elementwise`].
-pub(crate) fn plan(client: &Client, cells: usize) -> Result<LaunchPlan> {
-    Ok(LaunchPlan::elementwise(
-        client,
-        KernelKind::Scalar,
-        cells,
-        size_of::<u32>(),
-        1,
-        1,
-    )?)
+pub(crate) fn plan(client: &Client, cells: usize) -> Result<Plan> {
+    Plan::new(client, KernelKind::Scalar, cells, 1, 1)
 }
 
 /// Checked u32 sizes of a copy: (cells, padded, words of `planes` planes).
@@ -112,19 +105,39 @@ fn sizes(cells: usize, planes: usize) -> Result<(u32, u32, usize)> {
 ///
 /// `TooLarge` if the copy's length overflows u32; allocation and device errors.
 pub(crate) fn vertices(
-    plan: &LaunchPlan,
+    plan: &Plan,
     rows: &DeviceStrided<u32>,
     cells: usize,
 ) -> Result<DeviceBuffer<u32>> {
     let client = rows.data.client();
     let nv = rows.stride as usize;
     let (num_cells, padded, words) = sizes(cells, nv)?;
-    let out = DeviceBuffer::<u32>::uninit(client, words)?;
+    let mut out = DeviceBuffer::<u32>::uninit(client, words)?;
     if cells == 0 {
         return Ok(out);
     }
-    debug_assert_eq!(plan.num_vectors, padded, "a plan of another cell count");
     debug_assert!(rows.data.len() >= cells * nv, "fewer rows than cells");
+    let plan = match plan {
+        Plan::Native(plan) => {
+            {
+                let [rows, mut dst] =
+                    borrow([Access::read(&rows.data)?, Access::write(&mut out)?])?;
+                let rows = rows.slice::<u32>();
+
+                let padded = padded as usize;
+                plan.for_each_mut(&mut dst.slice_mut::<u32>()[..words], |start, chunk| {
+                    for (i, word) in chunk.iter_mut().enumerate() {
+                        let j = (start + i) / padded;
+                        let c = ((start + i) % padded).min(cells - 1);
+                        *word = rows[c * nv + j];
+                    }
+                });
+            }
+            return Ok(out);
+        }
+        Plan::Cube(plan) => plan,
+    };
+    debug_assert_eq!(plan.num_vectors, padded, "a plan of another cell count");
     debug_assert_bindings(client, 2);
     // SAFETY: the kernel visits c < padded = plan.num_vectors (vector size 1). It reads `rows`
     // at min(c, cells − 1) · nv + j with j < nv, within the cells · nv entries of the block,
@@ -154,7 +167,7 @@ pub(crate) fn vertices(
 ///
 /// `TooLarge` if the copy's length overflows u32; allocation and device errors.
 pub(crate) fn origin_ids(
-    plan: &LaunchPlan,
+    plan: &Plan,
     rows: &DeviceStrided<u32>,
     cells: usize,
     ids: &DeviceBuffer<u32>,
@@ -165,12 +178,38 @@ pub(crate) fn origin_ids(
     let nv = rows.stride as usize;
     let planes = if fast { nv } else { 2 * nv };
     let (num_cells, padded, words) = sizes(cells, planes)?;
-    let out = DeviceBuffer::<u32>::uninit(client, words)?;
+    let mut out = DeviceBuffer::<u32>::uninit(client, words)?;
     if cells == 0 {
         return Ok(out);
     }
-    debug_assert_eq!(plan.num_vectors, padded, "a plan of another cell count");
     debug_assert!(rows.data.len() >= cells * nv, "fewer rows than cells");
+    let plan = match plan {
+        Plan::Native(plan) => {
+            {
+                let [rows, ids, mut dst] = borrow([
+                    Access::read(&rows.data)?,
+                    Access::read(ids)?,
+                    Access::write(&mut out)?,
+                ])?;
+                let rows = rows.slice::<u32>();
+                let ids = ids.slice::<u32>();
+                let padded = padded as usize;
+                plan.for_each_mut(&mut dst.slice_mut::<u32>()[..words], |start, chunk| {
+                    for (i, word) in chunk.iter_mut().enumerate() {
+                        let j = (start + i) / padded;
+                        let c = ((start + i) % padded).min(cells - 1);
+                        *word = {
+                            let vertex = rows[c * nv + j % nv].min(last_vertex) as usize;
+                            ids[2 * vertex + usize::from(j < nv)]
+                        };
+                    }
+                });
+            }
+            return Ok(out);
+        }
+        Plan::Cube(plan) => plan,
+    };
+    debug_assert_eq!(plan.num_vectors, padded, "a plan of another cell count");
     debug_assert_bindings(client, 3);
     // SAFETY: rows and the bounds of c as in `vertices`. It reads `ids` at 2 · vertex and
     // 2 · vertex + 1 with vertex = min(row entry, last_vertex): the callers pass
@@ -254,7 +293,7 @@ mod tests {
             let host = rows(cells, nv, 1000);
             let block = upload(&client, &host, nv);
             let p = plan(&client, cells).unwrap();
-            assert_eq!(p.vector_size, 1);
+            assert_eq!(p.vector_size(), 1);
             let got = vertices(&p, &block, cells).unwrap().to_host().unwrap();
             check_planes(&got, &host, nv, cells, |v| v);
         }

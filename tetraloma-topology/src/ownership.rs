@@ -12,11 +12,12 @@
 use std::collections::HashMap;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 
+use crate::native;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
+use tetraloma_device::native_exec::{Access, borrow, par_chunks_mut};
 use tetraloma_device::{
-    DeviceBuffer, KernelKind, LaunchPlan, ReduceOp, SortKeys, debug_assert_bindings,
-    exclusive_scan, reduce,
+    DeviceBuffer, KernelKind, ReduceOp, SortKeys, debug_assert_bindings, exclusive_scan, reduce,
 };
 use tetraloma_parallel::{CommDyn, CommExt, Neighbourhood, owner_hash};
 
@@ -232,28 +233,46 @@ pub(crate) fn candidates(
     }
     let client = mins.client();
     let plane = fit(keys.words().len() / words)?;
-    let is_candidate = DeviceBuffer::<u32>::uninit(client, count)?;
-    let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, count, 4, 1, 1)?;
-    debug_assert_bindings(client, 3);
-    // SAFETY: entities g < count ≤ keys.len() read words j · plane + g < words · plane, the
-    // planar length of `keys`, and write is_candidate[g] within its count entries. Vertex
-    // indices are clamped to last_vertex: below flags.len() when there are vertices, and index
-    // 0 of the padded allocation otherwise.
-    unsafe {
-        candidate_flags_kernel::launch_unchecked(
-            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-            launch.cube_count.clone(),
-            launch.cube_dim,
-            keys.words().as_cubecl()?.arg(),
-            flags.as_cubecl()?.arg(),
-            is_candidate.as_cubecl()?.arg(),
-            fit(count)?,
-            plane,
-            last_vertex,
-            launch.items_per_unit,
-            words,
-        );
-        tetraloma_device::native_exec::record_cubecl_launch();
+    let mut is_candidate = DeviceBuffer::<u32>::uninit(client, count)?;
+    let launch = native::Plan::new(client, KernelKind::Scalar, count, 1, 1)?;
+    if let native::Plan::Native(plan) = &launch {
+        let [keys, shared, mut dst] = borrow([
+            Access::read(keys.words())?,
+            Access::read(flags)?,
+            Access::write(&mut is_candidate)?,
+        ])?;
+        let keys = keys.slice::<u32>();
+        let shared = shared.slice::<u32>();
+        plan.for_each_mut(&mut dst.slice_mut::<u32>()[..count], |start, chunk| {
+            for (i, flag) in chunk.iter_mut().enumerate() {
+                *flag = (0..words).fold(1, |acc, j| {
+                    let v = keys[j * plane as usize + start + i].min(last_vertex);
+                    acc & shared[v as usize]
+                });
+            }
+        });
+    } else if let native::Plan::Cube(launch) = &launch {
+        debug_assert_bindings(client, 3);
+        // SAFETY: entities g < count ≤ keys.len() read words j · plane + g < words · plane, the
+        // planar length of `keys`, and write is_candidate[g] within its count entries. Vertex
+        // indices are clamped to last_vertex: below flags.len() when there are vertices, and index
+        // 0 of the padded allocation otherwise.
+        unsafe {
+            candidate_flags_kernel::launch_unchecked(
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                launch.cube_count.clone(),
+                launch.cube_dim,
+                keys.words().as_cubecl()?.arg(),
+                flags.as_cubecl()?.arg(),
+                is_candidate.as_cubecl()?.arg(),
+                fit(count)?,
+                plane,
+                last_vertex,
+                launch.items_per_unit,
+                words,
+            );
+            tetraloma_device::native_exec::record_cubecl_launch();
+        }
     }
     let pos = exclusive_scan(&is_candidate)?;
     // The candidate count to the host.
@@ -262,32 +281,73 @@ pub(crate) fn candidates(
         return Ok(Candidates::none(words));
     }
     let row_len = 2 + 3 * words;
-    let out =
+    let mut out =
         DeviceBuffer::<u32>::uninit(client, n.checked_mul(row_len).ok_or(GridError::TooLarge)?)?;
     fit(out.len())?;
-    debug_assert_bindings(client, 6);
-    // SAFETY: as above for `keys` and the vertex reads; flags, pos and mins hold at least count
-    // entries. Candidate g writes row pos[g] < n, the n · row_len words of `out`. Origin ids
-    // are read at 2 · v and 2 · v + 1 with v ≤ last_vertex, within `ids` (two words per
-    // vertex) or its padded allocation when there are no vertices.
-    unsafe {
-        candidate_rows_kernel::launch_unchecked(
-            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-            launch.cube_count,
-            launch.cube_dim,
-            keys.words().as_cubecl()?.arg(),
-            is_candidate.as_cubecl()?.arg(),
-            pos.as_cubecl()?.arg(),
-            mins.as_cubecl()?.arg(),
-            ids.as_cubecl()?.arg(),
-            out.as_cubecl()?.arg(),
-            fit(count)?,
-            plane,
-            last_vertex,
-            launch.items_per_unit,
-            words,
-        );
-        tetraloma_device::native_exec::record_cubecl_launch();
+    if let native::Plan::Native(plan) = &launch {
+        let [keys, flags, pos, mins, ids, mut dst] = borrow([
+            Access::read(keys.words())?,
+            Access::read(&is_candidate)?,
+            Access::read(&pos)?,
+            Access::read(mins)?,
+            Access::read(ids)?,
+            Access::write(&mut out)?,
+        ])?;
+        let keys = keys.slice::<u32>();
+        let flags = flags.slice::<u32>();
+        let pos = &pos.slice::<u32>()[..count];
+        let mins = mins.slice::<u32>();
+        let ids = ids.slice::<u32>();
+        // The exclusive scan is nondecreasing. Locate each worker's first
+        // candidate once and scan forward over just that run of input flags.
+        let size = native::stride(plan, n);
+        let mut jobs: Vec<_> = dst.slice_mut::<u32>()[..n * row_len]
+            .chunks_mut(size * row_len)
+            .enumerate()
+            .collect();
+        par_chunks_mut(client, &mut jobs, 1, |job| {
+            let (index, chunk) = &mut job[0];
+            let mut g = pos.partition_point(|&p| (p as usize) < *index * size);
+            for row in chunk.chunks_exact_mut(row_len) {
+                while flags[g] == 0 {
+                    g += 1;
+                }
+                row[0] = g as u32;
+                row[1] = u32::from(mins[g] < GHOST_CELL);
+                for j in 0..words {
+                    let v = keys[j * plane as usize + g].min(last_vertex);
+                    row[2 + j] = v;
+                    let at = 2 + words + 2 * j;
+                    row[at..at + 2].copy_from_slice(&ids[2 * v as usize..2 * v as usize + 2]);
+                }
+                g += 1;
+            }
+        });
+    } else if let native::Plan::Cube(launch) = &launch {
+        debug_assert_bindings(client, 6);
+        // SAFETY: as above for `keys` and the vertex reads; flags, pos and mins hold at least count
+        // entries. Candidate g writes row pos[g] < n, the n · row_len words of `out`. Origin ids
+        // are read at 2 · v and 2 · v + 1 with v ≤ last_vertex, within `ids` (two words per
+        // vertex) or its padded allocation when there are no vertices.
+        unsafe {
+            candidate_rows_kernel::launch_unchecked(
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                launch.cube_count.clone(),
+                launch.cube_dim,
+                keys.words().as_cubecl()?.arg(),
+                is_candidate.as_cubecl()?.arg(),
+                pos.as_cubecl()?.arg(),
+                mins.as_cubecl()?.arg(),
+                ids.as_cubecl()?.arg(),
+                out.as_cubecl()?.arg(),
+                fit(count)?,
+                plane,
+                last_vertex,
+                launch.items_per_unit,
+                words,
+            );
+            tetraloma_device::native_exec::record_cubecl_launch();
+        }
     }
     // The candidate keys to the host.
     let rows = out.to_host()?;
@@ -530,6 +590,42 @@ mod tests {
     use tetraloma_dims::{Cell2, Cell3, CellType, D2, D3, TopoDim};
     use tetraloma_parallel::IndexMap;
     use tetraloma_testing::{HostMesh, ThreadComm};
+
+    #[test]
+    fn native_candidate_compaction_matches_cubecl() {
+        use tetraloma_device::Client;
+        use tetraloma_device::testing::{record_backend_launches, with_cpu_block_bytes};
+
+        // Runs of rejected vertices straddle chunk boundaries. The final
+        // vertex is shared, so the final candidate has no following row.
+        let count = 4099;
+        let keys: Vec<u32> = (0..count as u32).flat_map(|v| [v, v + 1]).collect();
+        let flags: Vec<u32> = (0..=count).map(|v| u32::from(v % 11 != 0)).collect();
+        let mins: Vec<u32> = (0..count as u32).map(|i| i | ((i % 2) << 31)).collect();
+        let ids: Vec<i64> = (0..=count as i64).map(|i| (2000 - i) << 33).collect();
+        let run = |client: &Client| {
+            let upload = |xs: &[u32]| DeviceBuffer::from_host(client, xs).unwrap();
+            candidates(
+                &SortKeys::from_host(client, &keys, 2).unwrap(),
+                &upload(&mins),
+                count,
+                &upload(&encode_origin_ids(&ids)),
+                &upload(&flags),
+                count as u32,
+            )
+            .unwrap()
+        };
+        let expected = run(&tetraloma_testing::cubecl_cpu_client());
+        assert_eq!(expected.entities.last(), Some(&(count as u32 - 1)));
+        for threads in [1, 2, 4, std::thread::available_parallelism().unwrap().get()] {
+            let client = Client::cpu_with_threads(threads).unwrap();
+            let (got, counts) =
+                record_backend_launches(|| with_cpu_block_bytes(4096, || run(&client)));
+            assert!(counts.native > 0);
+            assert_eq!(counts.cubecl, 0);
+            assert_eq!(got, expected);
+        }
+    }
 
     /// A host mesh of P1 cells spread over `size` ranks: global cell k (blocks in order) is
     /// owned by rank k · size / n, and with `ghosts` every rank also holds the cells that share

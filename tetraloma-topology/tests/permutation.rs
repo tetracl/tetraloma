@@ -246,3 +246,20 @@ proptest! {
         prop_assert_eq!(bits_any(&client, cell, &rows, &ids), reference(cell, &rows, &ids));
     }
 }
+
+#[test]
+fn native_only_dispatches_the_transpose_for_vectors() {
+    use tetraloma_device::testing::record_backend_launches;
+
+    let client = Client::cpu().unwrap();
+    for width in vector_sizes(&client) {
+        let (actual, counts) = record_backend_launches(|| {
+            with_vector_size(VectorSizeOverride::Fixed(width), || {
+                bits_any(&client, CellType::Triangle, &[0, 1, 2], &[3, 2, 1])
+            })
+        });
+        assert_eq!(actual, [7]);
+        assert_eq!(counts.native, 1 + usize::from(width > 1));
+        assert_eq!(counts.cubecl, 0);
+    }
+}

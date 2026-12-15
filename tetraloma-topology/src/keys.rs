@@ -3,13 +3,14 @@
 //! index, and padding positions write an all-ones sentinel key. Above vector size 1 the lanes
 //! read the cell-fastest copy of the connectivity (`transpose`), at size 1 the cell-major rows.
 
+use crate::native::Plan;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{
-    DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, SortKeys, VECTOR_PAD,
-    debug_assert_bindings, pad_len,
+    DeviceBuffer, DeviceStrided, KernelKind, SortKeys, VECTOR_PAD, debug_assert_bindings, pad_len,
 };
 use tetraloma_dims::CellType;
 
@@ -150,7 +151,7 @@ pub(crate) fn emit_keys(
 ) -> Result<(SortKeys, DeviceBuffer<u32>)> {
     let words = tetraloma_refcell::vertices(plan.entity).len();
     let mut keys = SortKeys::uninit(client, plan.total, words)?;
-    let payload = DeviceBuffer::<u32>::uninit(client, plan.total)?;
+    let mut payload = DeviceBuffer::<u32>::uninit(client, plan.total)?;
     let plane =
         u32::try_from(tetraloma_device::pad_len(plan.total)?).map_err(|_| GridError::TooLarge)?;
     for range in &plan.ranges {
@@ -160,15 +161,14 @@ pub(crate) fn emit_keys(
         let (cell, vertices) = blocks[range.block];
         let fit = |x: usize| u32::try_from(x).map_err(|_| GridError::TooLarge);
         let copy_plan = transpose::plan(client, range.cells)?;
-        let launch = LaunchPlan::elementwise(
+        let launch = Plan::new(
             client,
             KernelKind::TopologyKeys,
             range.cells,
-            size_of::<u32>(),
             VECTOR_PAD,
             2 * words + 2,
         )?;
-        let n = launch.vector_size;
+        let n = launch.vector_size();
         let cell_fastest = n > 1;
         let copy = if cell_fastest {
             Some(transpose::vertices(&copy_plan, vertices, range.cells)?)
@@ -183,6 +183,42 @@ pub(crate) fn emit_keys(
             cell_fastest,
         };
         debug_assert_eq!(pad_len(range.cells)?, range.padded);
+        let launch = match launch {
+            Plan::Native(plan) => {
+                let [input, mut dst, mut indices] = borrow([
+                    Access::read(input)?,
+                    Access::write(keys.words_mut())?,
+                    Access::write(&mut payload)?,
+                ])?;
+                let input = input.slice::<u32>();
+                crate::native::emit(
+                    client,
+                    &plan,
+                    dst.slice_mut(),
+                    indices.slice_mut(),
+                    plane as usize,
+                    range.start..range.end(),
+                    |e| {
+                        let local = e - range.start;
+                        let c = local % range.padded;
+                        let mut key = [u32::MAX; 4];
+                        let slots = &tables.entities[local / range.padded];
+                        let mask = 0u32.wrapping_sub(u32::from(c >= range.cells));
+                        for (word, &j) in key.iter_mut().zip(slots) {
+                            let at = if cell_fastest {
+                                j * range.padded + c
+                            } else {
+                                c.min(range.cells - 1) * tables.nv + j
+                            };
+                            *word = input[at].min(last_vertex) | mask;
+                        }
+                        crate::native::sorted(key, words)
+                    },
+                );
+                continue;
+            }
+            Plan::Cube(plan) => plan,
+        };
         debug_assert_bindings(client, 3);
         // SAFETY: the plan covers pad_len(cells) = padded cells, so the kernel's vectors
         // v < num_vectors index cells below `padded`. Above size 1 it reads the copy at

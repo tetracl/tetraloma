@@ -1,10 +1,12 @@
 //! Entity creation, steps 3–8: sort, unique, ownership (`crate::ownership`), renumbering,
 //! canonical vertex lists and global numbers; `EntityBlock` and `Connectivity` (Listing T1).
 
+use crate::native;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, borrow, par_chunks_mut};
 use tetraloma_device::{
     DeviceBuffer, DeviceCsr, DeviceStrided, KernelKind, LaunchPlan, Unique, debug_assert_bindings,
     gather, radix_sort_owned, scatter, unique_by_key_runs,
@@ -189,6 +191,27 @@ struct HeadTables {
     entities: Vec<Vec<usize>>,
     words: usize,
     fast: bool,
+}
+
+impl HeadTables {
+    fn canonical(&self, row: &mut [u32], ids: &[u32]) {
+        let id = |v: u32| {
+            let i = 2 * v as usize;
+            (if self.fast { 0 } else { ids[i] }, ids[i + 1])
+        };
+        if self.words == 4 {
+            // The opposite tensor slot differs in both bits. Only the
+            // two adjacent slots compete for the second position.
+            let s = (0..4).min_by_key(|&i| id(row[i])).unwrap();
+            let (mut a, mut b) = (s ^ 1, s ^ 2);
+            if id(row[a]) >= id(row[b]) {
+                std::mem::swap(&mut a, &mut b);
+            }
+            row.copy_from_slice(&[row[s], row[a], row[b], row[s ^ 3]]);
+        } else {
+            row.sort_by_key(|&v| id(v));
+        }
+    }
 }
 
 /// Whether vertex `a` has a lower origin id than vertex `b` ((hi, lo) pairs, or lo words only
@@ -551,7 +574,7 @@ fn finish_type(cx: &DimContext<'_>, plan: &EmissionPlan, s: Option<Staged>) -> R
     // Entity → vertex in canonical orientation, one launch per block.
     let vertices_len = count.checked_mul(words).ok_or(GridError::TooLarge)?;
     fit(vertices_len)?;
-    let vertices = DeviceBuffer::<u32>::uninit(client, vertices_len)?;
+    let mut vertices = DeviceBuffer::<u32>::uninit(client, vertices_len)?;
     for range in plan.ranges.iter().filter(|r| r.cells > 0 && count > 0) {
         let (cell, rows) = cells[range.block];
         let tables = HeadTables {
@@ -560,37 +583,80 @@ fn finish_type(cx: &DimContext<'_>, plan: &EmissionPlan, s: Option<Staged>) -> R
             words,
             fast,
         };
-        let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, count, 4, 1, 1)?;
-        debug_assert_bindings(client, 5);
-        // SAFETY: groups g < count read first[g] (count ≤ runs entries); a head in this block's
-        // range [start, end) decodes to cell c < padded with sub-entity index < local.len().
-        // The keys hold vertex indices clamped to last_vertex < u32::MAX, so no real key equals
-        // the all-ones sentinel: the sentinel group holds exactly the padding positions, and
-        // the head of every other group has c < cells, so the kernel reads `rows` at
-        // c · nv + j within its cells · nv entries. It reads `ids` at 2 · v and 2 · v + 1 with
-        // v = min(vertex, last_vertex): at most ids.len() − 1 when there are vertices, and
-        // words 0 and 1 of the allocation of at least VECTOR_PAD words when there are none.
-        // It reads old2new[g] for g < count ≤ runs, and writes row old2new[g] only when it is
-        // below count, within `vertices`' count · words entries.
-        unsafe {
-            head_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                unique.first.as_cubecl()?.arg(),
-                rows.data.as_cubecl()?.arg(),
-                ids.as_cubecl()?.arg(),
-                old2new.as_cubecl()?.arg(),
-                vertices.as_cubecl()?.arg(),
-                fit(count)?,
-                cx.last_vertex,
-                fit(range.start)?,
-                fit(range.end())?,
-                fit(range.padded)?,
-                launch.items_per_unit,
-                tables,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let launch = native::scalar(client, count)?;
+            let [first, rows, ids, mapping, mut dst] = borrow([
+                Access::read(&unique.first)?,
+                Access::read(&rows.data)?,
+                Access::read(ids)?,
+                Access::read(&old2new)?,
+                Access::write(&mut vertices)?,
+            ])?;
+            let rows = rows.slice::<u32>();
+            let ids = ids.slice::<u32>();
+            let last = cx.last_vertex;
+            // Bucket this block's heads by final row. Each worker owns
+            // complete rows, even for three-word triangle faces.
+            let size = native::stride(&launch, count);
+            let mut jobs: Vec<_> = dst.slice_mut::<u32>()[..vertices_len]
+                .chunks_mut(size * words)
+                .map(|chunk| (chunk, Vec::new()))
+                .collect();
+            for (&e, &new) in first.slice::<u32>()[..count]
+                .iter()
+                .zip(mapping.slice::<u32>())
+            {
+                if (range.start..range.end()).contains(&(e as usize)) && (new as usize) < count {
+                    jobs[new as usize / size].1.push((new, e));
+                }
+            }
+            par_chunks_mut(client, &mut jobs, 1, |job| {
+                let (chunk, heads) = &mut job[0];
+                for &(new, e) in heads.iter() {
+                    let local = e as usize - range.start;
+                    let sub = &tables.entities[local / range.padded];
+                    let base = local % range.padded * tables.nv;
+                    let at = new as usize % size * words;
+                    let row = &mut chunk[at..at + words];
+                    for (v, &j) in row.iter_mut().zip(sub) {
+                        *v = rows[base + j].min(last);
+                    }
+                    tables.canonical(row, ids);
+                }
+            });
+        } else {
+            let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, count, 4, 1, 1)?;
+            debug_assert_bindings(client, 5);
+            // SAFETY: groups g < count read first[g] (count ≤ runs entries); a head in this block's
+            // range [start, end) decodes to cell c < padded with sub-entity index < local.len().
+            // The keys hold vertex indices clamped to last_vertex < u32::MAX, so no real key equals
+            // the all-ones sentinel: the sentinel group holds exactly the padding positions, and
+            // the head of every other group has c < cells, so the kernel reads `rows` at
+            // c · nv + j within its cells · nv entries. It reads `ids` at 2 · v and 2 · v + 1 with
+            // v = min(vertex, last_vertex): at most ids.len() − 1 when there are vertices, and
+            // words 0 and 1 of the allocation of at least VECTOR_PAD words when there are none.
+            // It reads old2new[g] for g < count ≤ runs, and writes row old2new[g] only when it is
+            // below count, within `vertices`' count · words entries.
+            unsafe {
+                head_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    unique.first.as_cubecl()?.arg(),
+                    rows.data.as_cubecl()?.arg(),
+                    ids.as_cubecl()?.arg(),
+                    old2new.as_cubecl()?.arg(),
+                    vertices.as_cubecl()?.arg(),
+                    fit(count)?,
+                    cx.last_vertex,
+                    fit(range.start)?,
+                    fit(range.end())?,
+                    fit(range.padded)?,
+                    launch.items_per_unit,
+                    tables,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
 
@@ -845,7 +911,7 @@ pub(crate) fn create_dimension(
             .collect();
         let out_len = n.checked_mul(k).ok_or(GridError::TooLarge)?;
         fit(out_len)?;
-        let out = DeviceBuffer::<u32>::uninit(client, out_len)?;
+        let mut out = DeviceBuffer::<u32>::uninit(client, out_len)?;
         if n > 0 {
             let range = |s: usize| {
                 plans[used[s]]
@@ -864,31 +930,51 @@ pub(crate) fn create_dimension(
                 }
             };
             let offset1 = used.get(1).map_or(0, |&p1| types[p1].0.offset);
-            let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, n, 4, 1, 1)?;
-            debug_assert_bindings(client, 3);
-            // SAFETY: cells c < n write out[c · k + i] < n · k (checked to fit u32 above), the
-            // length of `out`; each read flat_s[start + j · padded + c] lies in the block's
-            // emission range of type s (j < its local count, c < n ≤ padded), within the plan's
-            // total, the length of flat_s. A block with one entity type never reads `flat1`
-            // (comptime slots).
-            unsafe {
-                downward_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    types[p0].1.as_cubecl()?.arg(),
-                    flat1.as_cubecl()?.arg(),
-                    out.as_cubecl()?.arg(),
-                    fit(n)?,
-                    fit(range(0).padded)?,
-                    fit(range(0).start)?,
-                    fit(range(used.len() - 1).start)?,
-                    types[p0].0.offset,
-                    offset1,
-                    launch.items_per_unit,
-                    DownTables { slots },
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            if client.is_native_cpu() {
+                let launch = native::scalar(client, n)?;
+                let [first, second, mut dst] = borrow([
+                    Access::read(&types[p0].1)?,
+                    Access::read(flat1)?,
+                    Access::write(&mut out)?,
+                ])?;
+                let flat = [first.slice::<u32>(), second.slice::<u32>()];
+                let offsets = [types[p0].0.offset, offset1];
+                let starts = [range(0).start, range(used.len() - 1).start];
+                let padded = range(0).padded;
+                launch.for_each_mut(&mut dst.slice_mut::<u32>()[..out_len], |start, chunk| {
+                    for (i, x) in chunk.iter_mut().enumerate() {
+                        let c = (start + i) / k;
+                        let (s, j) = slots[(start + i) % k];
+                        *x = offsets[s] + flat[s][starts[s] + j * padded + c];
+                    }
+                });
+            } else {
+                let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, n, 4, 1, 1)?;
+                debug_assert_bindings(client, 3);
+                // SAFETY: cells c < n write out[c · k + i] < n · k (checked to fit u32 above), the
+                // length of `out`; each read flat_s[start + j · padded + c] lies in the block's
+                // emission range of type s (j < its local count, c < n ≤ padded), within the plan's
+                // total, the length of flat_s. A block with one entity type never reads `flat1`
+                // (comptime slots).
+                unsafe {
+                    downward_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        types[p0].1.as_cubecl()?.arg(),
+                        flat1.as_cubecl()?.arg(),
+                        out.as_cubecl()?.arg(),
+                        fit(n)?,
+                        fit(range(0).padded)?,
+                        fit(range(0).start)?,
+                        fit(range(used.len() - 1).start)?,
+                        types[p0].0.offset,
+                        offset1,
+                        launch.items_per_unit,
+                        DownTables { slots },
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
         downward.push(DeviceStrided {
