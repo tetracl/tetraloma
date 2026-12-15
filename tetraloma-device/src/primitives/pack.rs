@@ -163,6 +163,9 @@ pub fn pack<T: CubeElement>(
     let client = src.client();
     let total = words::<T>(out.len())?;
     if src_blocks == 0 {
+        if client.is_native_cpu() {
+            return super::native_fill(out, bytemuck::Zeroable::zeroed());
+        }
         // Every index is past the end: zeros, padding included.
         let padded = words::<T>(out.padded_len())?;
         return launch_fill::<u32>(client, out.as_cubecl()?.handle(), padded as usize, 0);
@@ -171,6 +174,9 @@ pub fn pack<T: CubeElement>(
     let src_blocks = u32::try_from(src_blocks).map_err(|_| DeviceError::TooLarge)?;
     words::<T>(src.len())?;
     let num_idx = u32::try_from(idx.len()).map_err(|_| DeviceError::TooLarge)?;
+    if client.is_native_cpu() {
+        return super::native_index::gather(src, idx, block, out, KernelKind::Pack);
+    }
     let plan = LaunchPlan::elementwise(
         client,
         KernelKind::Pack,
@@ -286,6 +292,9 @@ pub fn unpack<T: CubeElement>(
     let total = words::<T>(packed.len())?;
     let block_words = words::<T>(block)?;
     words::<T>(dst.len())?;
+    if client.is_native_cpu() {
+        return super::native_index::scatter(packed, idx, block, dst, KernelKind::Pack);
+    }
     let plan = LaunchPlan::elementwise(
         client,
         KernelKind::Pack,

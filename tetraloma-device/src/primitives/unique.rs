@@ -10,6 +10,7 @@ use cubecl::prelude::*;
 
 use crate::buffer::pad_len;
 use crate::device_error::{DeviceError, Result};
+use crate::native_exec::{Access, NativePlan, borrow};
 use crate::plan::debug_assert_bindings;
 use crate::{DeviceBuffer, KernelKind, LaunchPlan, SortKeys, exclusive_scan, fill};
 
@@ -212,6 +213,9 @@ pub fn run_length(keys: &SortKeys) -> Result<Runs> {
             offsets,
         });
     }
+    if client.is_native_cpu() {
+        return Ok(native_runs(keys)?.0);
+    }
     let (plan, starts, runs) = number_runs(keys)?;
     let out_keys = SortKeys::uninit(client, runs, num_words)?;
     let offsets = DeviceBuffer::<u32>::uninit(client, runs + 1)?;
@@ -332,12 +336,16 @@ pub fn unique_by_key_runs(
 ) -> Result<(Unique, DeviceBuffer<u32>)> {
     let (unique, numbering) = groups(sorted, payload)?;
     let client = sorted.words().client();
-    let runs = unique.first.len();
-    let mut offsets = DeviceBuffer::<u32>::uninit(client, runs + 1)?;
-    let Some((plan, starts)) = numbering else {
-        fill(&mut offsets, 0u32)?;
-        return Ok((unique, offsets));
+    let (plan, starts) = match numbering {
+        Some(Numbering::Cube(plan, starts)) => (plan, starts),
+        Some(Numbering::Native(offsets)) => return Ok((unique, offsets)),
+        None => {
+            let mut offsets = DeviceBuffer::uninit(client, 1)?;
+            fill(&mut offsets, 0u32)?;
+            return Ok((unique, offsets));
+        }
     };
+    let offsets = DeviceBuffer::<u32>::uninit(client, unique.first.len() + 1)?;
     debug_assert_bindings(client, 2);
     // SAFETY: starts[i] and starts[i + 1] are read only for i < len, within the len + 1
     // elements of `starts`; every run number r < runs and starts[len] = runs, so offsets is
@@ -358,7 +366,10 @@ pub fn unique_by_key_runs(
 }
 
 /// The partition and the run numbers of [`number_runs`].
-type Numbering = (LaunchPlan, DeviceBuffer<u32>);
+enum Numbering {
+    Cube(LaunchPlan, DeviceBuffer<u32>),
+    Native(DeviceBuffer<u32>),
+}
 
 /// [`unique_by_key`], with the numbering of its runs (`None` for empty keys).
 fn groups(sorted: &SortKeys, payload: &DeviceBuffer<u32>) -> Result<(Unique, Option<Numbering>)> {
@@ -379,6 +390,28 @@ fn groups(sorted: &SortKeys, payload: &DeviceBuffer<u32>) -> Result<(Unique, Opt
             group: DeviceBuffer::uninit(client, 0)?,
         };
         return Ok((unique, None));
+    }
+    if client.is_native_cpu() {
+        let (Runs { keys, offsets }, group, plan) = native_runs(sorted)?;
+        let mut first = DeviceBuffer::uninit(client, keys.len())?;
+        {
+            let [p, o, mut f] = borrow([
+                Access::read(payload)?,
+                Access::read(&offsets)?,
+                Access::write(&mut first)?,
+            ])?;
+            let values = p.slice::<u32>();
+            let starts = o.slice::<u32>();
+            plan.for_each_mut(&mut f.slice_mut::<u32>()[..keys.len()], |start, chunk| {
+                for (v, &i) in chunk.iter_mut().zip(&starts[start..]) {
+                    *v = values[i as usize];
+                }
+            });
+        }
+        return Ok((
+            Unique { keys, first, group },
+            Some(Numbering::Native(offsets)),
+        ));
     }
     let (plan, starts, runs) = number_runs(sorted)?;
     let keys = SortKeys::uninit(client, runs, num_words)?;
@@ -406,7 +439,10 @@ fn groups(sorted: &SortKeys, payload: &DeviceBuffer<u32>) -> Result<(Unique, Opt
         );
         crate::native_exec::record_cubecl_launch();
     }
-    Ok((Unique { keys, first, group }, Some((plan, starts))))
+    Ok((
+        Unique { keys, first, group },
+        Some(Numbering::Cube(plan, starts)),
+    ))
 }
 
 /// The partition of the primitive, the run numbers (the exclusive scan of the run-start flags,
@@ -467,4 +503,76 @@ fn read_u32(x: &DeviceBuffer<u32>, i: usize) -> Result<u32> {
     let bytes = x.client().cubecl()?.read_one(handle)?;
     let word: [u8; 4] = bytes[..4].try_into().expect("a 4-byte read");
     Ok(u32::from_ne_bytes(word))
+}
+
+// Mark every boundary except the implicit start of run zero. The
+// inclusive prefix is then exactly the group array returned to users.
+fn native_runs(keys: &SortKeys) -> Result<(Runs, DeviceBuffer<u32>, NativePlan)> {
+    let client = keys.words().client();
+    let n = keys.len();
+    let pad = pad_len(n)?;
+    let len = to_u32(n)?;
+    to_u32(keys.words().padded_len())?;
+    let plan = NativePlan::elementwise(client, KernelKind::Scalar, n, 4, 1, 1)?;
+    let mut flags = DeviceBuffer::<u32>::uninit(client, n)?;
+    {
+        let [input, mut output] =
+            borrow([Access::read(keys.words())?, Access::write(&mut flags)?])?;
+        let words = input.slice::<u32>();
+        plan.for_each_mut(&mut output.slice_mut::<u32>()[..n], |start, chunk| {
+            for (j, flag) in chunk.iter_mut().enumerate() {
+                let i = start + j;
+                *flag = u32::from(i != 0 && words.chunks_exact(pad).any(|w| w[i] != w[i - 1]));
+            }
+        });
+    }
+    let group = super::inclusive_scan(&flags)?;
+    drop(flags);
+    let runs = {
+        let [g] = borrow([Access::read(&group)?])?;
+        g.slice::<u32>()[n - 1] as usize + 1
+    };
+    let mut offsets = DeviceBuffer::uninit(client, runs + 1)?;
+    let mut unique = SortKeys::uninit(client, runs, keys.num_words())?;
+    {
+        let [input, groups, mut starts, mut output] = borrow([
+            Access::read(keys.words())?,
+            Access::read(&group)?,
+            Access::write(&mut offsets)?,
+            Access::write(unique.words_mut())?,
+        ])?;
+        let groups = &groups.slice::<u32>()[..n];
+        let offsets = starts.slice_mut::<u32>();
+        // Find one boundary per output block, then walk its runs in
+        // order. A run crossing many input blocks is emitted just once.
+        plan.for_each_mut(&mut offsets[..runs], |start, chunk| {
+            let mut i = groups.partition_point(|&g| (g as usize) < start);
+            for (j, offset) in chunk.iter_mut().enumerate() {
+                *offset = i as u32;
+                while i < n && groups[i] as usize == start + j {
+                    i += 1;
+                }
+            }
+        });
+        offsets[runs] = len;
+        for (src, dst) in input
+            .slice::<u32>()
+            .chunks_exact(pad)
+            .zip(output.slice_mut::<u32>().chunks_exact_mut(pad_len(runs)?))
+        {
+            plan.for_each_mut(&mut dst[..runs], |start, chunk| {
+                for (v, &i) in chunk.iter_mut().zip(&offsets[start..]) {
+                    *v = src[i as usize];
+                }
+            });
+        }
+    }
+    Ok((
+        Runs {
+            keys: unique,
+            offsets,
+        },
+        group,
+        plan,
+    ))
 }

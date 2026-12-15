@@ -32,6 +32,21 @@ use cubecl::server::{IoError, ServerError};
 use tetraloma_device::Client;
 use tetraloma_device::{DeviceBuffer, KernelKind, LaunchPlan, debug_assert_bindings};
 
+/// Run device tests on separate communicator threads. Each rank gets at
+/// most its share of the available CPU workers, even for an explicit pool.
+/// The cap is scoped to the rank callback and has no effect on CubeCL.
+///
+/// ```
+/// let ranks = tetraloma_testing_base::run_thread_ranks(2, |_| 1);
+/// assert_eq!(ranks, [1, 1]);
+/// ```
+pub fn run_thread_ranks<R: Send>(n: usize, f: impl Fn(ThreadComm) -> R + Sync) -> Vec<R> {
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    ThreadComm::run(n, |comm| {
+        tetraloma_device::testing::with_native_thread_cap((available / n).max(1), || f(comm))
+    })
+}
+
 /// The environment variable that names the test device.
 pub const TEST_DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 
@@ -67,6 +82,16 @@ pub fn test_client() -> Client {
     test_client_at(0)
 }
 
+/// Select the CubeCL backend for reference, raw kernel and deferred-error
+/// tests. Use the CPU runtime when the selected backend is native.
+pub fn cubecl_reference_client() -> Client {
+    let backend = match selected_backend() {
+        TestBackend::NativeCpu => TestBackend::CubeclCpu,
+        backend => backend,
+    };
+    Client::from_cubecl(backend.open_cubecl(0).client())
+}
+
 /// The CubeCL device selected by [`test_client`], for testing device conversions.
 ///
 /// # Panics
@@ -76,9 +101,13 @@ pub fn test_client() -> Client {
 /// # Example
 ///
 /// ```
+/// # if tetraloma_testing_base::test_client().is_native_cpu() {
+/// #     assert!(std::panic::catch_unwind(tetraloma_testing_base::cubecl_test_device).is_err());
+/// # } else {
 /// let raw = tetraloma_testing_base::cubecl_test_device();
 /// let client = tetraloma_device::Device::from(raw).client().unwrap();
 /// assert!(client.same_backend_domain(&tetraloma_testing_base::test_client()));
+/// # }
 /// ```
 pub fn cubecl_test_device() -> Device {
     selected_backend().open_cubecl(0)
@@ -216,7 +245,7 @@ fn buffer_too_big_failure_id(err: &ServerError) -> Option<u64> {
 /// ```
 /// use tetraloma_device::DeviceBuffer;
 ///
-/// let client = tetraloma_testing_base::test_client();
+/// let client = tetraloma_testing_base::cubecl_reference_client();
 /// let mut buf = DeviceBuffer::<f32>::zeros(&client, 4).unwrap();
 /// tetraloma_testing_base::taint_buffer(&mut buf);
 /// assert!(buf.to_host().is_err());
@@ -456,8 +485,22 @@ mod tests {
     }
 
     #[test]
+    fn native_rank_budget_is_scoped_to_the_callback() {
+        let available = std::thread::available_parallelism().map_or(1, usize::from);
+        let c = Client::cpu_with_threads(available).unwrap();
+        let units = || {
+            tetraloma_device::device_properties(&c)
+                .hardware
+                .max_units_per_cube as usize
+        };
+        let ranks = run_thread_ranks(3, |_| units());
+        assert_eq!(ranks, [(available / 3).max(1); 3]);
+        assert_eq!(ThreadComm::run(3, |_| units()), [available; 3]);
+    }
+
+    #[test]
     fn taint_buffer_marks_target_without_poisoning_device() {
-        let client = test_client();
+        let client = cubecl_reference_client();
         let mut bad = DeviceBuffer::<f32>::zeros(&client, 4).unwrap();
         taint_buffer(&mut bad);
         assert!(bad.to_host().is_err());

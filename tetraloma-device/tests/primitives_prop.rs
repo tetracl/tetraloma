@@ -427,7 +427,7 @@ fn unique_by_key_length_mismatch() {
 /// blocks case, and the blocks scheme also sorts 10^6 + 3 keys.
 #[test]
 fn radix_sort_both_schemes() {
-    let client = test_client();
+    let client = tetraloma_testing_base::cubecl_reference_client();
     let mut split = client.properties().clone();
     split.hardware.num_cpu_cores = None;
     split.hardware.max_units_per_cube = split.hardware.max_units_per_cube.min(64);

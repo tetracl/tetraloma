@@ -25,7 +25,7 @@ pub fn record_cubecl_launch() {
 /// Snapshot taken on the caller, before any worker can run.
 pub struct NativePlan {
     pool: Arc<ThreadPool>,
-    tier: SimdTier,
+    pub(crate) tier: SimdTier,
     launch: LaunchPlan,
     tile: usize,
     block_bytes: usize,
@@ -98,7 +98,18 @@ impl NativePlan {
 
     /// Dispatch disjoint output blocks, passing their element offsets.
     pub fn for_each_mut<T: Send>(&self, data: &mut [T], f: impl Fn(usize, &mut [T]) + Sync) {
-        dispatch_mut(&self.pool, self.threads(), data, self.chunk_size(), f)
+        self.for_each_grain_mut(data, self.chunk_size(), f)
+    }
+
+    // When the output is one record per input block (e.g. a radix
+    // histogram), express the plan's work partition in output records.
+    pub(crate) fn for_each_grain_mut<T: Send>(
+        &self,
+        data: &mut [T],
+        grain: usize,
+        f: impl Fn(usize, &mut [T]) + Sync,
+    ) {
+        dispatch_mut(&self.pool, self.threads(), data, grain, f)
     }
 }
 

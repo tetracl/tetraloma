@@ -364,7 +364,7 @@ pub(crate) fn test_client() -> Client {
     }
 }
 
-// Keep tests of CubeCL server IDs, raw handles and primitives awaiting a native port
+// Keep tests of CubeCL server IDs and raw handles
 // on the selected CubeCL device, or the explicit CPU reference when native.
 #[cfg(test)]
 pub(crate) fn cubecl_test_client() -> Client {

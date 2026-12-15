@@ -110,3 +110,135 @@ fn injected_gpu_limits_do_not_change_the_backend() {
     assert_eq!(out, [3; 17]);
     assert_eq!((counts.native, counts.cubecl), (3, 0));
 }
+
+#[test]
+fn million_bin_histogram_and_sparse_scatter() {
+    let client = Client::cpu_with_threads(4).unwrap();
+    let n = 1_000_000;
+    let mut values: Vec<u32> = (0..n).step_by(7).collect();
+    let distinct = DeviceBuffer::from_host(&client, &values).unwrap();
+    values.extend([0, 4095, 4096, n - 1, n, u32::MAX]);
+    let input = DeviceBuffer::from_host(&client, &values).unwrap();
+    let mut expected = vec![0u32; n as usize];
+    for &v in &values {
+        if v < n {
+            expected[v as usize] += 1;
+        }
+    }
+    let (_, counts) = record_backend_launches(|| {
+        with_cpu_block_bytes(4096, || {
+            let bins = histogram(&input, n).unwrap();
+            assert_eq!(bins.to_host().unwrap(), expected);
+            let mut dst = DeviceBuffer::zeros(&client, n as usize).unwrap();
+            scatter(&distinct, &distinct, &mut dst).unwrap();
+            for (i, x) in dst.to_host().unwrap().into_iter().enumerate() {
+                assert_eq!(x, if i % 7 == 0 { i as u32 } else { 0 });
+            }
+        })
+    });
+    assert!(counts.native > 0);
+    assert_eq!(counts.cubecl, 0);
+}
+
+#[test]
+fn mixed_arguments_fail_before_dispatch_even_when_empty() {
+    let native = Client::cpu().unwrap();
+    let reference = tetraloma_testing_base::cubecl_cpu_client();
+    for (a, b) in [(&native, &reference), (&reference, &native)] {
+        for len in [0, 1] {
+            let x = DeviceBuffer::<u32>::uninit(a, len).unwrap();
+            let other = DeviceBuffer::<u32>::uninit(b, len).unwrap();
+            let mut out = DeviceBuffer::<u32>::uninit(a, len).unwrap();
+            let keys = SortKeys::uninit(a, len, 1).unwrap();
+            let (_, counts) = record_backend_launches(|| {
+                macro_rules! mismatch {
+                    ($call:expr) => {
+                        assert!(
+                            matches!($call, Err(DeviceError::BackendMismatch)),
+                            stringify!($call)
+                        )
+                    };
+                }
+                mismatch!(gather(&x, &other));
+                mismatch!(scatter(&x, &other, &mut out));
+                mismatch!(scatter(&x, &x, &mut other.share()));
+                mismatch!(segmented_reduce(&x, &other, ReduceOp::Sum));
+                mismatch!(pack(&x, &other, 1, &mut out));
+                mismatch!(unpack(&x, &other, 1, &mut out));
+                mismatch!(pack(&x, &x, 1, &mut other.share()));
+                mismatch!(unpack(&x, &x, 1, &mut other.share()));
+                mismatch!(radix_sort(&keys, &other));
+                mismatch!(unique_by_key(&keys, &other));
+                mismatch!(unique_by_key_runs(&keys, &other));
+                mismatch!(radix_sort_owned(keys, other));
+            });
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn native_integer_arithmetic_wraps_and_segments_clamp_in_order() {
+    let c = Client::cpu().unwrap();
+    let x = DeviceBuffer::from_host(&c, &[i32::MAX, 1, -2]).unwrap();
+    let offsets = DeviceBuffer::from_host(&c, &[0u32, 2, 1, 99, 99]).unwrap();
+    assert_eq!(
+        inclusive_scan(&x).unwrap().to_host().unwrap(),
+        [i32::MAX, i32::MIN, i32::MAX - 1]
+    );
+    assert_eq!(
+        reduce(&x, ReduceOp::Sum).unwrap().to_host().unwrap(),
+        [i32::MAX - 1]
+    );
+    assert_eq!(
+        segmented_reduce(&x, &offsets, ReduceOp::Sum)
+            .unwrap()
+            .to_host()
+            .unwrap(),
+        [i32::MIN, 0, -1, 0]
+    );
+    let f = DeviceBuffer::from_host(&c, &[1e20f32, -1e20, 3.]).unwrap();
+    let offsets = DeviceBuffer::from_host(&c, &[0u32, 3]).unwrap();
+    assert_eq!(
+        segmented_reduce(&f, &offsets, ReduceOp::Sum)
+            .unwrap()
+            .to_host()
+            .unwrap(),
+        [3.]
+    );
+}
+
+#[test]
+fn native_extrema_break_signed_zero_ties_consistently() {
+    let client = Client::cpu().unwrap();
+    macro_rules! check {
+        ($t:ty) => {
+            for (op, expected, other) in [
+                (ReduceOp::Min, -0.0 as $t, 1.0 as $t),
+                (ReduceOp::Max, 0.0 as $t, -1.0 as $t),
+            ] {
+                for (a, b) in [(expected, -expected), (-expected, expected)] {
+                    // Same lane, different lanes, a short tail and a leaf boundary.
+                    for i in [1, 2, 4, 128] {
+                        let mut values = vec![other; i + 1];
+                        values[0] = a;
+                        values[i] = b;
+                        let x = DeviceBuffer::from_host(&client, &values).unwrap();
+                        for width in [1, 2] {
+                            let got = with_vector_size(VectorSizeOverride::Fixed(width), || {
+                                reduce(&x, op).unwrap().to_host().unwrap()[0]
+                            });
+                            assert_eq!(
+                                got.to_bits(),
+                                expected.to_bits(),
+                                "{op:?}, width {width}, i {i}"
+                            );
+                        }
+                    }
+                }
+            }
+        };
+    }
+    check!(f32);
+    check!(f64);
+}

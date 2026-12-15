@@ -70,12 +70,38 @@ pub fn segmented_reduce<T: DeviceScalar>(
     values.client().check_buffer(offsets)?;
     let client = values.client();
     let segments = offsets.len().saturating_sub(1);
-    let out = DeviceBuffer::<T>::uninit(client, segments)?;
+    let mut out = DeviceBuffer::<T>::uninit(client, segments)?;
     if segments == 0 {
         return Ok(out);
     }
     let len = u32::try_from(values.len()).map_err(|_| DeviceError::TooLarge)?;
     let num_segments = u32::try_from(segments).map_err(|_| DeviceError::TooLarge)?;
+    if client.is_native_cpu() {
+        use crate::native_exec::{Access, NativePlan, borrow};
+        let plan =
+            NativePlan::elementwise(client, KernelKind::Scalar, segments, size_of::<T>(), 1, 1)?;
+        let [input, indices, mut result] = borrow([
+            Access::read(values)?,
+            Access::read(offsets)?,
+            Access::write(&mut out)?,
+        ])?;
+        let values = input.slice::<T>();
+        let offsets = indices.slice::<u32>();
+        plan.for_each_mut(&mut result.slice_mut::<T>()[..segments], |start, chunk| {
+            for (x, pair) in chunk.iter_mut().zip(offsets[start..].windows(2)) {
+                let hi = pair[1].min(len) as usize;
+                let lo = (pair[0] as usize).min(hi);
+                *x = values[lo..hi]
+                    .iter()
+                    .copied()
+                    .fold(super::reduce::host_identity::<T>(op), |a, b| {
+                        a.native_combine(b, op)
+                    });
+            }
+        });
+        drop((input, indices, result));
+        return Ok(out);
+    }
     let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, segments, size_of::<T>(), 1, 1)?;
     debug_assert_bindings(client, 3);
     // SAFETY: the kernel reads offsets[s] and offsets[s + 1] only for s < num_segments, so

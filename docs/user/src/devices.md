@@ -10,7 +10,7 @@ The table summarises the backends. The cubecl feature is the one you turn on in 
 
 | Backend | cubecl feature | Device | f64 | Tested |
 | --- | --- | --- | --- | --- |
-| Native CPU (buffers, fill and copy) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
+| Native CPU (device primitives and halo exchange) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
 | CubeCL CPU runtime | `cpu` | `cubecl::Device::cpu()` | yes | on every change (macOS, Linux) |
 | CUDA | `cuda` | `Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
 | HIP | `hip` | `Device::rocm(index)` | yes | by hand |
@@ -28,8 +28,11 @@ cargo run --release -p tetraloma-examples --example devices
 ## The CPU runtime
 
 The examples default to the CubeCL CPU runtime during the transition to native execution.
-For buffer operations you can already use the built-in CPU backend. It supports allocation,
-host transfers, sharing, fill and copy. Use CubeCL for the remaining algorithms.
+The built-in CPU backend supports buffers and all `tetraloma-device` primitives, including
+reductions, prefix sums, histograms, stable radix sorting and grouping. You can also pass a
+native client to `IndexMap::scatterer` for forward and reverse
+[halo exchange](tutorials/halo-exchange.md#scatterers). Use CubeCL for mesh construction
+and geometry kernels.
 
 ```rust
 use tetraloma::{Client, DeviceBuffer};
@@ -48,7 +51,9 @@ Set `TETRALOMA_CPU_THREADS` to a positive integer before opening the first clien
 Otherwise the pool uses the parallelism available to the process. To override that setting,
 use `Client::cpu_with_threads(n)?` or `Device::cpu_with_threads(n).client()?` for a dedicated
 pool of `n` workers. Native clients can share buffers across pools. Copy uses the destination
-client's pool. Operations finish before returning.
+client's pool. Operations finish before returning. Changing the number of workers preserves
+the order of the reduction tree and the bits of the result. A reverse halo sum starts with
+the owner's value and adds received contributions in order.
 
 The native backend detects the host SIMD width at run time (NEON, AVX2 with FMA or AVX-512,
 with a scalar fallback). Its buffers have at least 64-byte alignment and start zeroed,

@@ -865,7 +865,7 @@ mod tests {
     fn from_exchange_matches_with_ghosts() {
         use crate::ReverseOp;
         use tetraloma_device::DeviceBuffer;
-        use tetraloma_testing_base::{ThreadComm, test_client};
+        use tetraloma_testing_base::{run_thread_ranks, test_client};
 
         // Single rank: empty ghosts and exchange lists.
         let serial_ref = IndexMap::with_ghosts(&Serial, 5, vec![], vec![]).unwrap();
@@ -889,7 +889,7 @@ mod tests {
 
         // Multi-rank (2, 3, 4 ranks): expand an entity IndexMap by k = 3 locally.
         for n_ranks in [2, 3, 4] {
-            ThreadComm::run(n_ranks, |comm| {
+            run_thread_ranks(n_ranks, |comm| {
                 let rank = comm.rank();
                 // Rank 2 on 4 ranks owns 0 entities to cover empty-owned ranks.
                 let owned_counts: Vec<usize> = (0..n_ranks)
