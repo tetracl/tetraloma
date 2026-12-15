@@ -56,6 +56,9 @@ fn for_each_output<const N: usize>(
 ) {
     let len = outputs[0].len();
     debug_assert!(outputs.iter().all(|o| o.len() == len));
+    if len == 0 {
+        return;
+    }
     let grain = plan.chunk_size();
     let size = len
         .div_ceil(grain)
@@ -83,6 +86,9 @@ fn compact(
     emit: impl FnMut(usize) -> [u32; 3] + Copy + Sync,
 ) {
     let n = payload.len();
+    // Each of the two key planes is padded separately, so their combined
+    // allocation has no extra tail beyond the second plane.
+    debug_assert_eq!(words.len(), 2 * tetraloma_device::pad_len(n).unwrap());
     let (hi, lo) = words.split_at_mut(words.len() / 2);
     for_each_output(
         client,
@@ -230,6 +236,20 @@ pub(crate) mod tests {
     use crate::quality::tests::{Rng, undirected};
     use crate::testing::{HostGraph, to_host_graph};
     use crate::validate::MAX_PARTS;
+
+    #[test]
+    fn empty_native_outputs_do_not_dispatch() {
+        let client = Client::cpu().unwrap();
+        let Plan::Native(plan) = Plan::scalar(&client, 1).unwrap() else {
+            unreachable!()
+        };
+        let (_, counts) = tetraloma_device::testing::record_backend_launches(|| {
+            for_each_output(&client, &plan, [&mut [], &mut []], |_, _| {
+                panic!("empty job")
+            });
+        });
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+    }
 
     pub(crate) fn weighted_grid(nx: u32, ny: u32) -> Graph {
         let n = (nx * ny) as usize;

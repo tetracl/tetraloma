@@ -233,6 +233,9 @@ fn row_jobs<T: Send>(
     init: impl Fn() -> T,
     accumulate: impl Fn(std::ops::Range<usize>, &mut T) + Sync,
 ) -> Result<Vec<T>> {
+    if num_owned == 0 {
+        return Ok(Vec::new());
+    }
     let plan = NativePlan::elementwise(client, KernelKind::Scalar, num_owned, 4, 1, 1)?;
     let grain = plan.chunk_size();
     let size = num_owned
@@ -880,6 +883,16 @@ pub(crate) mod tests {
                 2
             ]
         );
+    }
+
+    #[test]
+    fn empty_native_rows_do_not_dispatch() {
+        let client = tetraloma_device::Client::cpu().unwrap();
+        let (partials, counts) = tetraloma_device::testing::record_backend_launches(|| {
+            super::row_jobs(&client, 0, || 0u32, |_, _| panic!("empty job")).unwrap()
+        });
+        assert!(partials.is_empty());
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
     }
 
     #[test]

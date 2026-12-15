@@ -36,8 +36,8 @@ native client to `IndexMap::scatterer` for forward and reverse
 connectivity, and match entities by their vertex indices. Cell orientation uses the same
 vertex origin IDs as on CubeCL.
 
-You can also build a `DeviceGraph` on the native CPU, measure a partition's edge cut and
-part weights with `DeviceGraph::quality`, and run single-device graph coarsening. On a
+On the native CPU, use `DeviceGraph::from_graph` to build a graph and
+`DeviceGraph::quality` to measure a partition's edge cut and part weights. On a
 tagged mesh, select a physical group by value with `mesh.tags().group(dim, value)` or
 by name with `mesh.tags().named(codim, name)`. Use a CubeCL client for submeshes,
 geometry kernels and function spaces.

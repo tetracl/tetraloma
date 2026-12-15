@@ -520,6 +520,19 @@ mod tests {
 
     #[test]
     fn mix_edge_hash_host_equals_device_across_boundaries() {
+        // Independent reference: multiply in u64 and mask to 32 bits after
+        // each product. This also checks the native path, which uses the
+        // production host hash in its worker loop.
+        fn reference(words: [u32; 5]) -> u32 {
+            const MASK: u64 = u32::MAX as u64;
+            words.into_iter().fold(0x9e37_79b9_u64, |state, word| {
+                let mut x = state ^ u64::from(word);
+                x = ((x ^ (x >> 16)) * 0x7feb_352d) & MASK;
+                x = ((x ^ (x >> 15)) * 0x846c_a68b) & MASK;
+                x ^ (x >> 16)
+            }) as u32
+        }
+
         // Golden values computed independently in Python directly from section 34's lowbias32
         // fold specification (`u_min ^ 0x9e37_79b9`, then `u_max, seed, level, round`).
         let golden: &[([u32; 5], u32)] = &[
@@ -531,6 +544,7 @@ mod tests {
             ([0xdead_beef, 0xcafe_babe, 0x1234_5678, 12, 3], 0x2c3d_7337),
         ];
         for &([a, b, s, l, r], want) in golden {
+            assert_eq!(reference([a, b, s, l, r]), want);
             assert_eq!(mix_edge_hash(a, b, s, l, r), want);
         }
 
@@ -583,7 +597,9 @@ mod tests {
         }
         let dev = out.to_host().unwrap();
         for (i, &[a, b, s, l, r]) in cases.iter().enumerate() {
-            assert_eq!(dev[i], mix_edge_hash(a, b, s, l, r), "case {i}");
+            let want = reference(cases[i]);
+            assert_eq!(mix_edge_hash(a, b, s, l, r), want, "host case {i}");
+            assert_eq!(dev[i], want, "device case {i}");
         }
     }
 
