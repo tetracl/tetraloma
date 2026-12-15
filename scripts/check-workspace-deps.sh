@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Fails if:
+# - tracked Rust sources use core::arch or std::arch outside tetraloma-device/src/simd/;
 # - the default build of the workspace depends on ndelement, BLAS/LAPACK or MPI
 #   (docs/design.md, "Dependency rules" 5 and 6; M0 acceptance);
 # - any crate in the --no-cubecl list depends on any cubecl crate across normal, build and dev
@@ -122,6 +123,22 @@ check_no_mesh_crate() {
     report_hits "$crate depends on mesh crates (rule 9)" "$(grep -E "$mesh_re" <<<"$deps" || true)"
 }
 
+# Scan whole files so that splitting a path across lines does not bypass the check.
+simd_violations() {
+    git ls-files -z -- '*.rs' ':(exclude)tetraloma-device/src/simd/**' |
+        python3 -c '
+import os, pathlib, re, sys
+# A grouped use can contain earlier, nested imports. A semicolon
+# ends the declaration, even when rustfmt has wrapped it across lines.
+arch = re.compile(r"\b(?:core|std)\s*::\s*(?:arch\b|\{[^;]*\barch\b)")
+for name in sys.stdin.buffer.read().split(b"\0"):
+    if name:
+        path = pathlib.Path(os.fsdecode(name))
+        if arch.search(path.read_text(encoding="utf-8")):
+            print(path)
+'
+}
+
 cleanup_self_test() {
     local rc=$?
     if [[ "$rc" -ne 0 && -n "$self_test_active_err" && -s "$self_test_active_err" ]]; then
@@ -222,6 +239,24 @@ TOML
         exit 1
     fi
 
+    # Check both path spellings, a multiline import, and the exact allowlist boundary.
+    (
+        cd "$self_test_tmp"
+        git init -q
+        mkdir -p tetraloma-device/src/{simd,simd_extra}
+        echo 'use core::arch::aarch64::*;' >tetraloma-device/src/simd/neon.rs
+        echo 'use std::arch::x86_64::*;' >tetraloma-device/src/simd_extra/bad.rs
+        printf 'use core ::\n arch::aarch64::*;\n' >clean-probe/src/lib.rs
+        echo 'use core::{any, arch::x86_64};' >clean-probe/src/group.rs
+        echo 'use std::{alloc::{self, Layout}, arch};' >clean-probe/src/nested.rs
+        git add -- '*.rs'
+        local hits
+        hits=$(simd_violations)
+        [[ "$hits" == $'clean-probe/src/group.rs\nclean-probe/src/lib.rs\nclean-probe/src/nested.rs\ntetraloma-device/src/simd_extra/bad.rs' ]] || {
+            echo "check-workspace-deps: unexpected SIMD violations: $hits" >&2
+            exit 1
+        }
+    )
     echo "check-workspace-deps: self-test ok"
 }
 
@@ -233,6 +268,9 @@ if [[ "$self_test" -eq 1 ]]; then
     run_self_test
     exit 0
 fi
+
+simd_hits=$(simd_violations)
+report_hits "host intrinsics outside tetraloma-device/src/simd/ (rule 3)" "$simd_hits"
 
 forbidden='^(ndelement|.*(blas|lapack|mkl|netlib).*|accelerate-src|mpi(-.*)?)$'
 crates=$(cargo tree --workspace --target all -e normal,build,dev --prefix none --format '{p}' ${tree_args[@]+"${tree_args[@]}"} |
