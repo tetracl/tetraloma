@@ -12,7 +12,8 @@ Personal details (user ids, host names that are not public, project codes) never
 | Myriad V100 | E and F nodes: 36 cores (Xeon Gold 6140 or 6240), 192 GB RAM, 2 × V100 (compute capability 7.0) | SGE: `-l gpu=N` with `-ac allow=EF` | multi-GPU tests, architecture comparisons and the fallback (ADR-0014) |
 | Myriad A100 | L nodes: 36 cores, 192 GB RAM, 4 × A100 40 GB (compute capability 8.0) | SGE: `-l gpu=N` with `-ac allow=L` | second CUDA architecture; comparisons and fallback (no CUDA 13: Myriad's driver supports CUDA 12.4) |
 | Myriad CPU (`myriad-cpu`) | D nodes: 36 cores (Xeon Gold 6240, AVX-512), 192 GB RAM, no GPU | SGE: `-ac allow=D`, no `-l gpu`; `--cores 36` for the whole node; the job sets `TETRALOMA_TEST_DEVICE=cpu` | fallback for CPU-only runs when Kathleen is unavailable (ADR-0014, ADR-0016) |
-| Kathleen (`kathleen`) | 190 diskless nodes: 2 × 20 cores (Xeon Gold 6248, Cascade Lake, AVX-512), 192 GB RAM, Omni-Path; RHEL 9.6 | Slurm (runner kind `slurm`), whole nodes, at most two per job (`--nodes 1` or `2`); QoS `singlenode`, `test` or `small`; the job sets `TETRALOMA_TEST_DEVICE=cpu` | CPU-only runs and CPU benchmarks (CpuSimd512); MPI beyond 4 ranks; two-node MPI at every milestone gate (ADR-0016) |
+| Private AVX-512 VM | Ice Lake, 7 vCPUs, 31 GB RAM, 800 GiB data volume | SSH via `scripts/remote-dev.sh` | first choice for suitable non-MPI CPU checks and standalone benchmarks previously on Kathleen (ADR-0097) |
+| Kathleen (`kathleen`) | 190 diskless nodes: 2 × 20 cores (Xeon Gold 6248, Cascade Lake, AVX-512), 192 GB RAM, Omni-Path; RHEL 9.6 | Slurm (runner kind `slurm`), whole nodes, at most two per job (`--nodes 1` or `2`); QoS `singlenode`, `test` or `small`; the job sets `TETRALOMA_TEST_DEVICE=cpu` | CPU checks beyond the VM’s capacity or when unavailable, prescribed CPU benchmarks (CpuSimd512); MPI beyond 4 ranks; two-node MPI at every milestone gate (ADR-0016) |
 | Locust | NVIDIA GH200 Grace Hopper: Grace aarch64 CPU, Hopper GPU (compute capability 9.0) | UCL ARC experimental system; SSH to the node itself (alias `locust`, keys); open multi-user node without a scheduler (runner kind `direct`) | CUDA platform for every run: after every task that changes kernels, at every milestone gate, and for benchmarks (ADR-0014); aarch64 host and Hopper GPU |
 | A4000 workstation (`a4000`) | Departmental workstation: one NVIDIA RTX A4000 16 GB (compute capability 8.6), AMD Ryzen Threadripper 3970X (32 cores, 64 threads, AVX2), 251 GB RAM; Ubuntu 22.04 | SSH to the node (alias in `targets.env`, keys); open multi-user node without a scheduler (runner kind `direct`, plus `scripts/remote-dev.sh`) | routine `quick`/`full` CPU build, `clippy` and CPU test offload from the local Mac (ADR-0093); first CUDA fallback and fourth architecture (ADR-0037); no CPU benchmarks, no MPI |
 | Hosted CI | GitHub Actions, `ubuntu-24.04` x86-64 runners (the MPICH jobs: `ubuntu-26.04`) | automatic | CPU runtime, Vulkan (software), MPICH and Open MPI, conformance |
@@ -139,6 +140,114 @@ cubecl-cuda (both `cuda` and `cuda-cpp`) and the CPU runtime need cubecl-llvm, w
 
 The Spack build matches the bundle: LLVM 23.1.0, Release, static, RTTI, no assertions, targets X86, NVPTX and AMDGPU, 122 LLVM and 6 lld libraries; `llvm-config --system-libs` is `-lrt -ldl -lpthread -lm`. Binaries need at most `GLIBC_2.16` and, at run time, GCC 10's `libstdc++` (`gcc-libs/10.2.0`). Spack builds its own Python and Perl (RHEL 7's are too old or depend on module variables) and uses Myriad's GCC 10.2 and cmake 4.1.2.
 
+## Private AVX-512 VM (ADR-0097)
+
+Use the VM first for non-MPI CPU correctness checks that would otherwise
+run on Kathleen, including AVX-512 gate checks. Allow room for the OS and
+compiler within seven vCPUs and about 30 GiB of usable RAM (no swap).
+Keep the requested input sizes, precision, thread-count cases and test filters.
+Use Kathleen directly for MPI assigned to it, prescribed benchmark runs,
+Cascade Lake or NUMA requirements, or jobs that exceed this capacity.
+If the VM is unavailable or the runner cannot execute the requested command,
+record why and use Kathleen, then the existing Myriad CPU fallback when
+eligible. A failed test is a finding. A passing run needs no duplicate.
+
+### Configuration
+
+The VM runs Ubuntu 26.04 on virtual Ice Lake CPUs with AVX-512F/BW/DQ/VL.
+Keep the SSH alias and absolute paths in the git-ignored
+`scripts/hpc/targets.env`. Add this block after the ordinary settings,
+replacing the angle-bracket placeholders. The switch applies to one command.
+Without it, the A4000 profile still handles routine development offload.
+
+```sh
+if [ "${TETRALOMA_AVX512_VM:-0}" = 1 ]; then
+    DEV_HOST='<private SSH alias>'
+    DEV_BASE='<absolute project root on the data volume>/dev'
+    DEV_MODULES='. <absolute project root on the data volume>/env.sh && export TETRALOMA_EXPECT_SIMD_TIER=avx512'
+    DEV_PYTHON="$DEV_BASE/.venv/bin/python"
+    DEV_BUILD_JOBS=6
+    DEV_CPU_THREADS=7
+    DEV_TEST_THREADS=1
+    DEV_NICE=0
+    DEV_REQUIRE_LOCAL_DISK=0
+fi
+```
+
+The VM uses its own data mount. Its `env.sh` checks the mount before use,
+sets `HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `XDG_CACHE_HOME` and `TMPDIR`
+on that volume and prepends Cargo's bin directory to `PATH`. Install the
+toolchain in `rust-toolchain.toml` with rustfmt and Clippy, C/C++ build
+tools, CMake, Clang, pkg-config, rsync and flock. Use Python 3.14 for
+`dev/.venv` with the pins in `scripts/check-local-tools.sh` and Linux
+runtime libraries for VTK and Gmsh. The runner locks the VM across sync
+and execution, with one source tree per branch and a shared Cargo target.
+
+### Running a check
+
+From a configured worktree, confirm that `--dry-run` selects the private
+host and seven CPU threads before `--check`. An old copy of the settings
+can still select the A4000. The SIMD test checks the active tier against
+the value exported by the remote profile. For other suites keep the
+requested CPU backend and replace the Cargo arguments with the plan's.
+
+```sh
+TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --dry-run -- cargo test -p tetraloma-device
+TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --check
+TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release -p tetraloma-device --lib --test integration simd::
+```
+
+### Standalone CPU benchmarks on the VM
+
+Prefer the VM for a non-MPI benchmark if its resource needs fit and a
+same-VM comparison answers the question. Keep policy measurements and
+prescribed platform comparisons on the machines in §8, including the
+one-socket Kathleen series. The development runner rejects benchmarks.
+
+1. On the Mac, run `expected=$(git rev-parse HEAD)` and
+   `git archive --format=tar -o "$TMPDIR/$expected.tar" "$expected"`.
+   Transfer this archive into the private project root by SFTP.
+   Record the commit ID and use a separate file for each concurrent transfer.
+2. In an interactive shell on the private VM, start in that project root.
+   Set `archive` to the transferred file, `expected` to the recorded commit,
+   and `backend` to the plan's CPU selector. The example builds the primitive
+   throughput binary. Substitute the planned binary and its arguments.
+   Inspect load with `vmstat` before and after timing (ignore the first,
+   cumulative sample). Proceed only when idle. Reject results with competing
+   work or CPU steal during measurement.
+
+   ```sh
+   (
+       set -eu
+       . ./env.sh
+       root=$PWD
+       mkdir -p dev/.locks
+       exec 9>dev/.locks/dev.lock
+       flock -n 9
+       test "$(git get-tar-commit-id < "$archive")" = "$expected"
+       tree=$(mktemp -d "$root/bench.XXXXXXXX")
+       tar -xf "$archive" -C "$tree"
+       cd "$tree"
+       export TETRALOMA_TEST_DEVICE="$backend" TETRALOMA_CPU_THREADS=7
+       export TETRALOMA_BENCH_COMMIT="$expected" TETRALOMA_HPC_TARGET=avx512-vm
+       export CARGO_TARGET_DIR="$root/bench-target" CARGO_BUILD_JOBS=6
+       cargo build --release -p tetraloma-bench --bin primitive_throughput
+       vmstat 1 3
+       read -r -p 'Idle and ready to measure? [y/N] ' ready
+       test "$ready" = y
+       vmstat 1 > "$tree/load.log" &
+       monitor=$!
+       trap 'kill "$monitor" 2>/dev/null || true' EXIT
+       "$CARGO_TARGET_DIR/release/primitive_throughput" --out "$tree/result.json"
+       vmstat 1 3
+       printf 'Review %s/load.log before using %s/result.json\n' "$tree" "$tree"
+   )
+   ```
+
+3. Record the VM label, CPU model, commit, backend, threads, inputs, repetitions
+   and load observations with the result. Compare only runs on the same VM
+   under matching conditions. Never label this as a Kathleen result.
+
 ## Kathleen reference (`kathleen`, M3s T19, ADR-0016)
 
 Set up on 2026-10-24. The fmm project's `tools/kathleen/README.md` and `machine.md` (in its own repository) hold the measured machine facts this target relies on.
@@ -245,7 +354,8 @@ Fixed by M0; the verify skill, the test-runner and the hpc-test skill use them.
 | Vulkan (hosted CI; minimum-acceptable suite, ADR-0094) | `scripts/ci-vulkan.sh --release` (full workspace on Vulkan: `TETRALOMA_TEST_DEVICE=vulkan cargo test --workspace --features tetraloma-testing/vulkan`) |
 | CUDA (the runner sets `TETRALOMA_TEST_DEVICE=cuda`) | `scripts/hpc/remote-test.sh <target> -- cargo test --release --workspace --features tetraloma-testing/cuda` |
 | CPU runtime on Locust | `scripts/hpc/remote-test.sh locust -- env TETRALOMA_TEST_DEVICE=cpu cargo test --release --workspace` |
-| CPU runtime on a Kathleen node (AVX-512; the runner sets `TETRALOMA_TEST_DEVICE=cpu`) | `scripts/hpc/remote-test.sh kathleen -- cargo test --release --workspace` |
+| AVX-512 correctness (VM first, ADR-0097) | `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release -p tetraloma-device --lib --test integration simd::` |
+| CPU runtime on a Kathleen node (large jobs or fallback, AVX-512; the runner sets `TETRALOMA_TEST_DEVICE=cpu`) | `scripts/hpc/remote-test.sh kathleen -- cargo test --release --workspace` |
 | CPU runtime on a Myriad D node (fallback; the runner sets `TETRALOMA_TEST_DEVICE=cpu`) | `scripts/hpc/remote-test.sh myriad-cpu --cores 36 -- cargo test --release --workspace` |
 | MPI on two Kathleen nodes (every gate) | `scripts/hpc/remote-test.sh kathleen --nodes 2 --ranks 16 -- 'TETRALOMA_MPIRUN_FLAGS="--map-by node:PE=5 --bind-to core" scripts/mpi-test.sh 2 4 8 16'` |
 | MPI | `scripts/mpi-test.sh 1 2 3 4` |
