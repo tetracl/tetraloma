@@ -129,7 +129,7 @@ fn native_copy<T: CubeElement>(src: &DeviceBuffer<T>, dst: &mut DeviceBuffer<T>)
     if src.shares_allocation(dst) {
         // Hold one exclusive guard across both stages, so another writer
         // cannot slip between the snapshot and its restoration.
-        let mut out = dst.native()?.write().unwrap();
+        let mut out = crate::native::buffer::write(dst.native()?);
         let staged = out.to_vec();
         transfer(&staged, &mut out);
     } else {

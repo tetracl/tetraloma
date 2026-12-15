@@ -210,7 +210,7 @@ impl Client {
     /// # Example
     ///
     /// ```
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// assert_eq!(client.as_cubecl().unwrap().name(), client.name());
     /// ```
     pub fn as_cubecl(&self) -> Option<&CubeClient> {
@@ -238,7 +238,7 @@ impl Client {
     /// # Example
     ///
     /// ```
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// assert!(!client.is_native_cpu());
     /// ```
     pub fn is_native_cpu(&self) -> bool {
@@ -364,7 +364,7 @@ pub(crate) fn test_client() -> Client {
     }
 }
 
-// Keep tests of CubeCL server IDs, raw handles and CubeCL-only primitives
+// Keep tests of CubeCL server IDs, raw handles and primitives awaiting a native port
 // on the selected CubeCL device, or the explicit CPU reference when native.
 #[cfg(test)]
 pub(crate) fn cubecl_test_client() -> Client {

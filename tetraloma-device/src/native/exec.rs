@@ -248,9 +248,9 @@ pub fn borrow<const N: usize>(args: [Access<'_>; N]) -> Result<[Borrow<'_>; N]> 
                 _ => unreachable!("duplicate writes already rejected"),
             }
         } else if arg.write {
-            Guard::Write(arg.lock.write().unwrap())
+            Guard::Write(crate::native::buffer::write(arg.lock))
         } else {
-            Guard::Read(Rc::new(arg.lock.read().unwrap()))
+            Guard::Read(Rc::new(crate::native::buffer::read(arg.lock)))
         };
         guards[i] = Some(Borrow(guard));
         previous = Some((arg.id, i));
@@ -342,6 +342,30 @@ mod tests {
     #[should_panic(expected = "chunk size must be positive")]
     fn empty_write_still_checks_chunk_size() {
         par_chunks_mut::<u32>(&Client::cpu().unwrap(), &mut [], 0, |_| {});
+    }
+
+    #[test]
+    fn caught_worker_panic_allows_overwriting_output_and_aliases() {
+        let c = Client::cpu_with_threads(2).unwrap();
+        let mut dst = DeviceBuffer::from_host(&c, &[0u32; 17]).unwrap();
+        let mut src = DeviceBuffer::from_host(&c, &[1u32; 17]).unwrap();
+        let mut alias = src.share();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let [mut guard] = borrow([Access::write(&mut src).unwrap()]).unwrap();
+            par_chunks_mut(&c, guard.slice_mut::<u32>(), 16, |chunk| {
+                chunk[0] = 2;
+                panic!("aborted output");
+            });
+        }));
+        assert!(panic.is_err());
+        // The partial result is unspecified but the allocation must remain usable.
+        assert_eq!(src.to_host().unwrap().len(), 17);
+        alias.write_host(&[7; 17]).unwrap();
+        copy(&src, &mut dst).unwrap();
+        assert_eq!(dst.to_host().unwrap(), [7; 17]);
+        crate::fill(&mut src, 5).unwrap();
+        copy(&src, &mut alias).unwrap();
+        assert_eq!(alias.to_host().unwrap(), [5; 17]);
     }
 
     #[test]

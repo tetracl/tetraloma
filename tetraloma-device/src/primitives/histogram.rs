@@ -142,6 +142,7 @@ mod tests {
     /// only the zero fill of the output, a `fill`, plans as Fill and follows a forced size.
     #[test]
     fn histogram_plans_as_scalar() {
+        // M24.T3: restore test_client() when histogram gains its native implementation.
         let client = crate::client::cubecl_test_client();
         let values = DeviceBuffer::from_host(&client, &[2u32, 0, 2, 9, 1, 2]).unwrap();
         let (counts, plans) = testing::record_plans(|| {

@@ -5,12 +5,24 @@ use std::{
     ops::{Deref, DerefMut},
     ptr::NonNull,
     sync::{
-        Arc,
+        Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
 use crate::{Client, CubeElement, DeviceError, Result};
+
+// A failed kernel may have written only part of the output. All elements
+// remain initialized Pod values and kernels cannot modify allocation metadata.
+// Recovering the guard lets callers overwrite the output and prevents a
+// second panic from poisoning other locks acquired for the same dispatch.
+pub(crate) fn read<T: ?Sized>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn write<T: ?Sized>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub(crate) struct NativeAllocation<T> {
     ptr: NonNull<T>,

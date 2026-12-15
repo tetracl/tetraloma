@@ -103,7 +103,7 @@ pub(crate) fn native_fill<T: CubeElement>(x: &mut DeviceBuffer<T>, value: T) -> 
         VECTOR_PAD,
         1,
     )?;
-    let mut out = x.native()?.write().unwrap();
+    let mut out = crate::native::buffer::write(x.native()?);
     plan.for_each_mut(&mut out[..], |_, chunk| chunk.fill(value));
     Ok(())
 }

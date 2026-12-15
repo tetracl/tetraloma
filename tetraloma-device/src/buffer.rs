@@ -318,7 +318,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     /// # Example
     ///
     /// ```
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[0u32]).unwrap();
     /// assert_eq!(b.as_cubecl().unwrap().len(), 1);
     /// ```
@@ -338,7 +338,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
     #[cfg(feature = "testing")]
     #[doc(hidden)]
     pub fn native_data_ptr_align(&self) -> Option<usize> {
-        Some(self.native().ok()?.read().unwrap().alignment())
+        Some(crate::native::buffer::read(self.native().ok()?).alignment())
     }
 
     /// The client of the device the buffer lives on ([Host–device
@@ -384,7 +384,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
 
     fn download(&self, len: usize) -> Result<Vec<T>> {
         match &self.storage {
-            Storage::Native(data) => Ok(data.read().unwrap()[..len].to_vec()),
+            Storage::Native(data) => Ok(crate::native::buffer::read(data)[..len].to_vec()),
             Storage::CubeCl(handle) => {
                 let bytes = self.client.cubecl()?.read_one(handle.clone())?;
                 decode(&bytes, len)
@@ -436,7 +436,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
             });
         }
         if let Storage::Native(allocation) = &self.storage {
-            let mut out = allocation.write().unwrap();
+            let mut out = crate::native::buffer::write(allocation);
             out[..self.len].copy_from_slice(data);
             out[self.len..].fill(T::zeroed());
             return Ok(());
@@ -509,7 +509,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
 /// # Example
 ///
 /// ```
-/// # let client = tetraloma_testing_base::test_client();
+/// # let client = tetraloma_testing_base::cubecl_cpu_client();
 /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[1u32]).unwrap();
 /// let view = b.as_cubecl().unwrap();
 /// assert_eq!(view.padded_len(), 16);
@@ -523,7 +523,7 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// # Example
     ///
     /// ```
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[1u32]).unwrap();
     /// assert_eq!(b.as_cubecl().unwrap().len(), 1);
     /// ```
@@ -536,7 +536,7 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// # Example
     ///
     /// ```
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let b = tetraloma_device::DeviceBuffer::from_host(&client, &[1u32]).unwrap();
     /// assert_eq!(b.as_cubecl().unwrap().padded_len(), 16);
     /// ```
@@ -554,7 +554,7 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// use tetraloma_device::DeviceBuffer;
     ///
     /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let x = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
     /// let bytes = client.as_cubecl().unwrap().read_one(x.as_cubecl().unwrap().handle().clone()).unwrap();
     /// assert_eq!(bytes.len(), x.padded_len() * size_of::<u32>());
@@ -582,7 +582,7 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// use tetraloma_device::DeviceBuffer;
     ///
     /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let b = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
     /// // SAFETY: the argument is not passed to a kernel.
     /// let _arg = unsafe { b.as_cubecl().unwrap().arg() };
@@ -608,7 +608,7 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// use tetraloma_device::DeviceBuffer;
     ///
     /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
-    /// # let client = tetraloma_testing_base::test_client();
+    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
     /// let b = DeviceBuffer::from_host(&client, &[0.5f32; 40]).unwrap();
     /// // SAFETY: the argument is not passed to a kernel.
     /// let _arg = unsafe { b.as_cubecl().unwrap().vector_arg(4) };

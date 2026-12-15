@@ -271,9 +271,27 @@ wide = "1"
 [dev-dependencies]
 vectors = { package = "packed_simd_2", version = "1" }
 TOML
+    mkdir -p "$self_test_tmp/tetraloma-device/src"
+    : >"$self_test_tmp/tetraloma-device/src/lib.rs"
+    cat >"$self_test_tmp/tetraloma-device/Cargo.toml" <<'TOML'
+[package]
+name = "tetraloma-device"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rayon = "1"
+wide = "1"
+TOML
+    # Add the registry dependencies only after the offline cargo tree checks.
+    cat >"$manifest" <<'TOML'
+[workspace]
+resolver = "3"
+members = ["clean-probe", "tetraloma-device"]
+TOML
     local violations
     violations=$(direct_violations "$manifest" | sort)
-    if [[ "$violations" != $'clean-probe packed_simd_2\nclean-probe rayon\nclean-probe rayon-core\nclean-probe wide' ]]; then
+    if [[ "$violations" != $'clean-probe packed_simd_2\nclean-probe rayon\nclean-probe rayon-core\nclean-probe wide\ntetraloma-device wide' ]]; then
         echo "check-workspace-deps: unexpected direct dependency violations: $violations" >&2
         exit 1
     fi

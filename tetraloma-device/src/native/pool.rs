@@ -144,9 +144,18 @@ mod tests {
 
     #[test]
     fn thread_count_precedence_and_errors() {
-        let env = |s| thread_count(None, Some(OsStr::new(s)));
+        let env = |s: &str| thread_count(None, Some(OsStr::new(s)));
         assert_eq!(thread_count(Some(3), Some(OsStr::new("bad"))).unwrap(), 3);
         assert_eq!(env("2").unwrap(), 2);
+        let excess = rayon::max_num_threads() + 1;
+        assert!(matches!(
+            thread_count(Some(excess), None),
+            Err(DeviceError::TooLarge)
+        ));
+        assert!(matches!(
+            env(&excess.to_string()),
+            Err(DeviceError::UnsupportedBackend(_))
+        ));
         for s in ["", "-3", "1.5", "nan", "999999999999999999999"] {
             assert!(
                 matches!(env(s), Err(DeviceError::UnsupportedBackend(s)) if s.starts_with("invalid TETRALOMA_CPU_THREADS:"))
