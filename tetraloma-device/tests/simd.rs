@@ -37,6 +37,7 @@ fn native_isa_matches_scalar_on_adversarial_and_masked_inputs() {
                 [0.0, -0.0, 0.0],
                 [tiny, 2.0, -tiny],
                 [4.0, -3.0, 0.5],
+                [0.25, 0.5, 2.0], // Both mask predicates hold.
             ];
             let lanes = simd_test::lanes(size_of::<$t>());
             let expected_lanes = match tier {

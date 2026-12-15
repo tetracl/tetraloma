@@ -128,7 +128,9 @@ simd_violations() {
     git ls-files -z -- '*.rs' ':(exclude)tetraloma-device/src/simd/**' |
         python3 -c '
 import os, pathlib, re, sys
-arch = re.compile(r"\b(?:core|std)\s*::\s*(?:\{\s*)?arch\b")
+# A grouped use can contain earlier, nested imports. A semicolon
+# ends the declaration, even when rustfmt has wrapped it across lines.
+arch = re.compile(r"\b(?:core|std)\s*::\s*(?:arch\b|\{[^;]*\barch\b)")
 for name in sys.stdin.buffer.read().split(b"\0"):
     if name:
         path = pathlib.Path(os.fsdecode(name))
@@ -245,10 +247,12 @@ TOML
         echo 'use core::arch::aarch64::*;' >tetraloma-device/src/simd/neon.rs
         echo 'use std::arch::x86_64::*;' >tetraloma-device/src/simd_extra/bad.rs
         printf 'use core ::\n arch::aarch64::*;\n' >clean-probe/src/lib.rs
+        echo 'use core::{any, arch::x86_64};' >clean-probe/src/group.rs
+        echo 'use std::{alloc::{self, Layout}, arch};' >clean-probe/src/nested.rs
         git add -- '*.rs'
         local hits
         hits=$(simd_violations)
-        [[ "$hits" == $'clean-probe/src/lib.rs\ntetraloma-device/src/simd_extra/bad.rs' ]] || {
+        [[ "$hits" == $'clean-probe/src/group.rs\nclean-probe/src/lib.rs\nclean-probe/src/nested.rs\ntetraloma-device/src/simd_extra/bad.rs' ]] || {
             echo "check-workspace-deps: unexpected SIMD violations: $hits" >&2
             exit 1
         }

@@ -74,8 +74,8 @@ pub(crate) fn active_tier() -> SimdTier {
         .unwrap_or(Scalar)
 }
 
-/// Inline the loop into the target-feature function, keeping registers on
-/// its side of the call boundary.
+/// Use `#[inline(always)]` on `run` implementations and their SIMD helpers
+/// to keep the loop and its registers inside the target-feature function.
 pub(crate) trait Chunk {
     type Output;
     fn run<A: SimdArch>(self, arch: A) -> Self::Output;
@@ -502,6 +502,8 @@ mod tests {
                     check_all(splat(-0.).bit_or(splat(1.)), -1.);
                     check_all(splat(-1.).bit_and(splat(-0.)), -0.);
                     check_all(splat(<$f>::NAN).min(c), -1.);
+                    check_all(c.min(splat(<$f>::NAN)), -1.);
+                    check_all(splat(<$f>::NAN).max(c), -1.);
                     check_all(c.max(splat(<$f>::NAN)), -1.);
                     let src: [$f; 17] = std::array::from_fn(|i| i as $f + 1.);
                     for n in 0..=lanes {
