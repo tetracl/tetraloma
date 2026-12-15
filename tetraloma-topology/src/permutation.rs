@@ -8,11 +8,13 @@
 //! on its values. The sub-entity tables are comptime constants, and when every id
 //! fits in u32 the kernel compares the lo words only.
 
+use crate::native::Plan;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{
-    DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, VECTOR_PAD, debug_assert_bindings, pad_len,
+    DeviceBuffer, DeviceStrided, KernelKind, VECTOR_PAD, debug_assert_bindings, pad_len,
 };
 use tetraloma_dims::CellType;
 use tetraloma_refcell::{sub_entities, sub_entity_types, tdim, vertices};
@@ -59,6 +61,29 @@ impl PermTables {
     }
 
     /// Bit position of the first face field.
+    // Require a strict minimum, as in the kernel: after clamping an
+    // invalid vertex the minimum may occur more than once.
+    fn orientation(&self, ids: &[(u32, u32)]) -> u32 {
+        let mut bits = 0;
+        for (e, &(a, b)) in self.edges.iter().enumerate() {
+            bits |= u32::from(ids[b] < ids[a]) << e;
+        }
+        for (f, face) in self.faces.iter().enumerate() {
+            let m = face.len();
+            for (k, &a) in face.iter().enumerate() {
+                let mut lowest = true;
+                for (j, &b) in face.iter().enumerate() {
+                    lowest &= (j == k) | (ids[a] < ids[b]);
+                }
+                let pred = face[(k + m - 1) % m];
+                let succ = face[(k + 1) % m];
+                let field = k as u32 | (u32::from(ids[pred] < ids[succ]) << 2);
+                bits |= (u32::from(lowest) * field) << self.face_base(f);
+            }
+        }
+        bits
+    }
+
     fn face_base(&self, f: usize) -> u32 {
         (self.edges.len() + 3 * f) as u32
     }
@@ -231,7 +256,7 @@ pub(crate) fn permutation_info(
     let client = vertices.data.client();
     let tables = PermTables::new(cell, fast);
     let num_cells = vertices.data.len() / tables.nv;
-    let out = DeviceBuffer::<u32>::uninit(client, num_cells)?;
+    let mut out = DeviceBuffer::<u32>::uninit(client, num_cells)?;
     if num_cells == 0 {
         return Ok(Some(out));
     }
@@ -243,15 +268,65 @@ pub(crate) fn permutation_info(
         .saturating_sub(1);
     // The copy's plan comes first, so `record_plans` lists it right before the kernel's.
     let copy_plan = transpose::plan(client, num_cells)?;
-    let plan = LaunchPlan::elementwise(
+    let plan = Plan::new(
         client,
         KernelKind::PermutationInfo,
         num_cells,
-        size_of::<u32>(),
         VECTOR_PAD,
         2 * tables.nv + 4,
     )?;
-    let n = plan.vector_size;
+    let n = plan.vector_size();
+    let plan = match plan {
+        Plan::Native(plan) => {
+            let planes = if n > 1 {
+                Some(transpose::origin_ids(
+                    &copy_plan,
+                    vertices,
+                    num_cells,
+                    ids,
+                    last_vertex,
+                    fast,
+                )?)
+            } else {
+                None
+            };
+            let padded = pad_len(num_cells)?;
+            {
+                let [input, ids, mut dst] = borrow([
+                    Access::read(planes.as_ref().unwrap_or(&vertices.data))?,
+                    Access::read(ids)?,
+                    Access::write(&mut out)?,
+                ])?;
+                let input = input.slice::<u32>();
+                let ids = ids.slice::<u32>();
+                plan.for_each_mut(dst.slice_mut::<u32>(), |start, chunk| {
+                    for (v, lanes) in chunk.chunks_exact_mut(n).enumerate() {
+                        for (lane, word) in lanes.iter_mut().enumerate() {
+                            let c = start + v * n + lane;
+                            let mut origin = [(0u32, 0u32); 8];
+                            for (j, pair) in origin[..tables.nv].iter_mut().enumerate() {
+                                *pair = if n > 1 {
+                                    let hi = if fast {
+                                        0
+                                    } else {
+                                        input[(j + tables.nv) * padded + c]
+                                    };
+                                    (hi, input[j * padded + c])
+                                } else {
+                                    let row = c.min(num_cells - 1) * tables.nv;
+                                    let v = input[row + j].min(last_vertex) as usize;
+                                    (if fast { 0 } else { ids[2 * v] }, ids[2 * v + 1])
+                                };
+                            }
+                            *word = tables.orientation(&origin);
+                        }
+                    }
+                });
+            }
+            return Ok(Some(out));
+        }
+        Plan::Cube(plan) => plan,
+    };
     if n > 1 {
         let words = transpose::origin_ids(&copy_plan, vertices, num_cells, ids, last_vertex, fast)?;
         let padded = u32::try_from(pad_len(num_cells)?).map_err(|_| GridError::TooLarge)?;

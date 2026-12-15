@@ -66,7 +66,15 @@ fn sweep<T: PartialEq + core::fmt::Debug>(
 ) {
     let mut first: Option<T> = None;
     for n in vector_sizes(client, elem_bytes, 16) {
-        let (got, plans) = at_vector_size_with_plans(n, kind, launches, &run);
+        let ((got, plans), counts) = tetraloma_device::testing::record_backend_launches(|| {
+            at_vector_size_with_plans(n, kind, launches, &run)
+        });
+        if client.is_native_cpu() {
+            assert_eq!(counts.cubecl, 0, "{what}, {kind:?} at width {n}");
+            if launches {
+                assert!(counts.native > 0, "{what}, {kind:?} at width {n}");
+            }
+        }
         if layout == Layout::Transposed && n > 1 {
             for (i, (k, _)) in plans.iter().enumerate() {
                 if *k == kind {

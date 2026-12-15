@@ -10,7 +10,7 @@ The table summarises the backends. The cubecl feature is the one you turn on in 
 
 | Backend | cubecl feature | Device | f64 | Tested |
 | --- | --- | --- | --- | --- |
-| Native CPU (device primitives and halo exchange) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
+| Native CPU (device primitives, halo exchange and topology) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
 | CubeCL CPU runtime | `cpu` | `cubecl::Device::cpu()` | yes | on every change (macOS, Linux) |
 | CUDA | `cuda` | `Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
 | HIP | `hip` | `Device::rocm(index)` | yes | by hand |
@@ -31,8 +31,10 @@ The examples default to the CubeCL CPU runtime during the transition to native e
 The built-in CPU backend supports buffers and all `tetraloma-device` primitives, including
 reductions, prefix sums, histograms, stable radix sorting and grouping. You can also pass a
 native client to `IndexMap::scatterer` for forward and reverse
-[halo exchange](tutorials/halo-exchange.md#scatterers). Use CubeCL for mesh construction
-and geometry kernels.
+[halo exchange](tutorials/halo-exchange.md#scatterers). With a native client you can build
+[mesh topology](concepts/meshes.md#cells-and-entities), create edges and faces, query
+connectivity, and match entities by their vertex indices. Cell orientation uses the same
+vertex origin IDs as on CubeCL. Use CubeCL for geometry kernels.
 
 ```rust
 use tetraloma::{Client, DeviceBuffer};

@@ -2,10 +2,12 @@
 //! them, then the ghosts by (owner rank, global index), applied to entity → vertex and
 //! cell → entity.
 
+use crate::native;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, ReduceOp, SortKeys, debug_assert_bindings, fill, gather,
     radix_sort, scatter, segmented_reduce,
@@ -28,24 +30,35 @@ fn iota_kernel(out: &mut [u32], len: u32, items_per_unit: u32) {
 
 /// The buffer 0, 1, …, len − 1.
 pub(crate) fn iota(client: &Client, len: usize) -> Result<DeviceBuffer<u32>> {
-    let out = DeviceBuffer::<u32>::uninit(client, len)?;
+    let mut out = DeviceBuffer::<u32>::uninit(client, len)?;
     if len == 0 {
         return Ok(out);
     }
     let n = u32::try_from(len).map_err(|_| GridError::TooLarge)?;
-    let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, len, size_of::<u32>(), 1, 1)?;
-    debug_assert_bindings(client, 1);
-    // SAFETY: `out` holds `len` words, and the kernel writes only indices below `len`.
-    unsafe {
-        iota_kernel::launch_unchecked(
-            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-            plan.cube_count,
-            plan.cube_dim,
-            out.as_cubecl()?.arg(),
-            n,
-            plan.items_per_unit,
-        );
-        tetraloma_device::native_exec::record_cubecl_launch();
+    if client.is_native_cpu() {
+        let plan = native::scalar(client, len)?;
+        let [mut dst] = borrow([Access::write(&mut out)?])?;
+        plan.for_each_mut(&mut dst.slice_mut::<u32>()[..len], |start, chunk| {
+            for (i, x) in chunk.iter_mut().enumerate() {
+                *x = (start + i) as u32;
+            }
+        });
+    } else {
+        let plan =
+            LaunchPlan::elementwise(client, KernelKind::Scalar, len, size_of::<u32>(), 1, 1)?;
+        debug_assert_bindings(client, 1);
+        // SAFETY: `out` holds `len` words, and the kernel writes only indices below `len`.
+        unsafe {
+            iota_kernel::launch_unchecked(
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                plan.cube_count,
+                plan.cube_dim,
+                out.as_cubecl()?.arg(),
+                n,
+                plan.items_per_unit,
+            );
+            tetraloma_device::native_exec::record_cubecl_launch();
+        }
     }
     Ok(out)
 }
@@ -100,21 +113,25 @@ pub(crate) fn one_word_keys(src: &DeviceBuffer<u32>) -> Result<SortKeys> {
     let len = src.len();
     let mut keys = SortKeys::uninit(client, len, 1)?;
     if len > 0 {
-        let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
-        debug_assert_bindings(client, 2);
-        // SAFETY: `src` holds `len` words and the one plane of `keys` pad_len(len) ≥ len; the
-        // kernel copies indices below `len`.
-        unsafe {
-            copy_words_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                src.as_cubecl()?.arg(),
-                keys.words_mut().as_cubecl()?.arg(),
-                fit(len)?,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            native::map_words(src, keys.words_mut(), 0, len, |x| x)?;
+        } else {
+            let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
+            debug_assert_bindings(client, 2);
+            // SAFETY: `src` holds `len` words and the one plane of `keys` pad_len(len) ≥ len; the
+            // kernel copies indices below `len`.
+            unsafe {
+                copy_words_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    src.as_cubecl()?.arg(),
+                    keys.words_mut().as_cubecl()?.arg(),
+                    fit(len)?,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
     Ok(keys)
@@ -143,27 +160,46 @@ pub(crate) fn touching_cells(
     let mut values = DeviceBuffer::<u32>::uninit(client, len)?;
     fill(&mut values, u32::MAX)?;
     for range in plan.ranges.iter().filter(|r| r.cells > 0) {
-        let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
-        debug_assert_bindings(client, 2);
-        // SAFETY: the kernel reads payload[p] and writes values[p] only for p < len, the
-        // length of both.
-        unsafe {
-            occurrence_cells_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                payload.as_cubecl()?.arg(),
-                values.as_cubecl()?.arg(),
-                fit(len)?,
-                fit(range.start)?,
-                fit(range.end())?,
-                fit(range.padded)?,
-                fit(range.cells)?,
-                fit(owned[range.block])?,
-                fit(cell_offsets[range.block])?,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let launch = native::scalar(client, len)?;
+            let [indices, mut dst] = borrow([Access::read(payload)?, Access::write(&mut values)?])?;
+            let indices = indices.slice::<u32>();
+            let base = cell_offsets[range.block];
+            let owned = owned[range.block];
+            launch.for_each_mut(&mut dst.slice_mut::<u32>()[..len], |start, chunk| {
+                for (value, &e) in chunk.iter_mut().zip(&indices[start..]) {
+                    let e = e as usize;
+                    if (range.start..range.end()).contains(&e) {
+                        let c = (e - range.start) % range.padded;
+                        if c < range.cells {
+                            *value = (base + c) as u32 | (u32::from(c >= owned) << 31);
+                        }
+                    }
+                }
+            });
+        } else {
+            let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
+            debug_assert_bindings(client, 2);
+            // SAFETY: the kernel reads payload[p] and writes values[p] only for p < len, the
+            // length of both.
+            unsafe {
+                occurrence_cells_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    payload.as_cubecl()?.arg(),
+                    values.as_cubecl()?.arg(),
+                    fit(len)?,
+                    fit(range.start)?,
+                    fit(range.end())?,
+                    fit(range.padded)?,
+                    fit(range.cells)?,
+                    fit(owned[range.block])?,
+                    fit(cell_offsets[range.block])?,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
     Ok(segmented_reduce(&values, offsets, ReduceOp::Min)?)

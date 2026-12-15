@@ -2,10 +2,12 @@
 //! radix sort of the entity ids with the flat cell index as payload; offsets from `histogram`
 //! and `exclusive_scan`. Deterministic without atomics.
 
+use crate::native;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, borrow, par_chunks_mut};
 use tetraloma_device::{
     DeviceBuffer, DeviceCsr, DeviceStrided, KernelKind, LaunchPlan, debug_assert_bindings,
     exclusive_scan, histogram, radix_sort,
@@ -58,34 +60,60 @@ pub(crate) fn upward(
         .iter()
         .try_fold(0usize, |acc, d| acc.checked_add(d.data.len()))
         .ok_or(GridError::TooLarge)?;
-    let entities = DeviceBuffer::<u32>::uninit(client, total)?;
-    let cells = DeviceBuffer::<u32>::uninit(client, total)?;
+    fit(total)?;
+    let mut entities = DeviceBuffer::<u32>::uninit(client, total)?;
+    let mut cells = DeviceBuffer::<u32>::uninit(client, total)?;
     let last_entity = fit(num_entities)?.saturating_sub(1);
     let (mut base, mut cell_offset) = (0usize, 0usize);
     for d in downward {
         let len = d.data.len();
         let k = d.stride as usize;
         if len > 0 {
-            let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
-            debug_assert_bindings(client, 3);
-            // SAFETY: the kernel reads rows[i] for i < len, the rows' length, and writes
-            // entities and cells at base + i < base + len ≤ total, their length.
-            unsafe {
-                pairs_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    d.data.as_cubecl()?.arg(),
-                    entities.as_cubecl()?.arg(),
-                    cells.as_cubecl()?.arg(),
-                    fit(len)?,
-                    last_entity,
-                    fit(k)?,
-                    fit(base)?,
-                    fit(cell_offset)?,
-                    launch.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            if client.is_native_cpu() {
+                let plan = native::scalar(client, len)?;
+                let [rows, mut entities, mut cells] = borrow([
+                    Access::read(&d.data)?,
+                    Access::write(&mut entities)?,
+                    Access::write(&mut cells)?,
+                ])?;
+                let rows = rows.slice::<u32>();
+                let size = native::stride(&plan, len);
+                let mut jobs: Vec<_> = entities.slice_mut::<u32>()[base..base + len]
+                    .chunks_mut(size)
+                    .zip(cells.slice_mut::<u32>()[base..base + len].chunks_mut(size))
+                    .enumerate()
+                    .collect();
+                par_chunks_mut(client, &mut jobs, 1, |job| {
+                    let (j, (entities, cells)) = &mut job[0];
+                    for (i, (entity, cell)) in entities.iter_mut().zip(cells.iter_mut()).enumerate()
+                    {
+                        let entry = *j * size + i;
+                        *entity = rows[entry].min(last_entity);
+                        *cell = (cell_offset + entry / k) as u32;
+                    }
+                });
+            } else {
+                let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
+                debug_assert_bindings(client, 3);
+                // SAFETY: the kernel reads rows[i] for i < len, the rows' length, and writes
+                // entities and cells at base + i < base + len ≤ total, their length.
+                unsafe {
+                    pairs_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        d.data.as_cubecl()?.arg(),
+                        entities.as_cubecl()?.arg(),
+                        cells.as_cubecl()?.arg(),
+                        fit(len)?,
+                        last_entity,
+                        fit(k)?,
+                        fit(base)?,
+                        fit(cell_offset)?,
+                        launch.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
         base += len;

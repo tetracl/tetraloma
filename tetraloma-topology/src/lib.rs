@@ -48,6 +48,7 @@ mod error;
 mod facet_cells;
 mod keys;
 mod matching;
+mod native;
 mod origin;
 mod ownership;
 mod permutation;

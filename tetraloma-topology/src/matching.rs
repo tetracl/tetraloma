@@ -2,9 +2,11 @@
 //! entity keys are rebuilt from `EntityBlock::vertices`, put before the given keys, sorted
 //! together (stable), grouped, and each given key takes the entity of its group, if any.
 
+use crate::native;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, SortKeys, debug_assert_bindings, fill, pad_len,
     radix_sort_owned, unique_by_key,
@@ -191,56 +193,121 @@ impl<TD: TopoDim> Topology<TD> {
         let plane = pad_len(total)?;
         let mut combined = SortKeys::uninit(client, total, words)?;
         fit(combined.words().len())?;
-        let payload = DeviceBuffer::<u32>::uninit(client, total)?;
-        let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, plane, 4, 1, 1)?;
-        debug_assert_bindings(client, 4);
-        // SAFETY: items i < plane = pad_len(total) read vertex row i (i < num_entities, rows of
-        // `words` entries, data.len() = num_entities · words) or word j of given key
-        // t = i − num_entities < n at j · pad_len(n) + t, within `keys`' words planes of
-        // pad_len(n); they write keys[j · plane + i] < words · plane, the length of the
-        // combined planar buffer, and payload[i] only for i < total = payload.len().
-        unsafe {
-            combine_keys_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                block.vertices.data.as_cubecl()?.arg(),
-                keys.words().as_cubecl()?.arg(),
-                combined.words_mut().as_cubecl()?.arg(),
-                payload.as_cubecl()?.arg(),
-                fit(num_entities)?,
-                fit(n)?,
-                fit(pad_len(n)?)?,
-                fit(plane)?,
-                launch.items_per_unit,
-                words,
+        let mut payload = DeviceBuffer::<u32>::uninit(client, total)?;
+        if client.is_native_cpu() {
+            let plan = native::scalar(client, plane)?;
+            let tag_plane = pad_len(n)?;
+            let [vertices, tags, mut dst, mut indices] = borrow([
+                Access::read(&block.vertices.data)?,
+                Access::read(keys.words())?,
+                Access::write(combined.words_mut())?,
+                Access::write(&mut payload)?,
+            ])?;
+            let vertices = vertices.slice::<u32>();
+            let tags = tags.slice::<u32>();
+            native::emit(
+                client,
+                &plan,
+                dst.slice_mut(),
+                indices.slice_mut(),
+                plane,
+                0..plane,
+                |i| {
+                    let mut key = [u32::MAX; 4];
+                    if i < num_entities {
+                        key[..words].copy_from_slice(&vertices[i * words..(i + 1) * words]);
+                        return native::sorted(key, words);
+                    }
+                    if i < total {
+                        for (j, word) in key[..words].iter_mut().enumerate() {
+                            *word = tags[j * tag_plane + (i - num_entities)];
+                        }
+                    }
+                    key
+                },
             );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        } else {
+            let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, plane, 4, 1, 1)?;
+            debug_assert_bindings(client, 4);
+            // SAFETY: items i < plane = pad_len(total) read vertex row i (i < num_entities, rows of
+            // `words` entries, data.len() = num_entities · words) or word j of given key
+            // t = i − num_entities < n at j · pad_len(n) + t, within `keys`' words planes of
+            // pad_len(n); they write keys[j · plane + i] < words · plane, the length of the
+            // combined planar buffer, and payload[i] only for i < total = payload.len().
+            unsafe {
+                combine_keys_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    block.vertices.data.as_cubecl()?.arg(),
+                    keys.words().as_cubecl()?.arg(),
+                    combined.words_mut().as_cubecl()?.arg(),
+                    payload.as_cubecl()?.arg(),
+                    fit(num_entities)?,
+                    fit(n)?,
+                    fit(pad_len(n)?)?,
+                    fit(plane)?,
+                    launch.items_per_unit,
+                    words,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
         // Through the combined keys: two sets on the device, not three (the M8 memory bound).
         let (sorted, sorted_payload) = radix_sort_owned(combined, payload)?;
         let unique = unique_by_key(&sorted, &sorted_payload)?; // the count read
-        let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, total, 4, 1, 1)?;
-        debug_assert_bindings(client, 4);
-        // SAFETY: positions j < total read sorted_payload[j] and group[j] (both of length
-        // total) and first[group[j]], a group index below the group count = first.len(). The
-        // payload is a permutation of 0..total, so each given key t = p − num_entities < n is
-        // written exactly once, within `out` (n words).
-        unsafe {
-            resolve_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                sorted_payload.as_cubecl()?.arg(),
-                unique.group.as_cubecl()?.arg(),
-                unique.first.as_cubecl()?.arg(),
-                out.as_cubecl()?.arg(),
-                fit(total)?,
-                fit(num_entities)?,
-                block.offset,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = native::scalar(client, total)?;
+            let [payload, group, first, mut dst] = borrow([
+                Access::read(&sorted_payload)?,
+                Access::read(&unique.group)?,
+                Access::read(&unique.first)?,
+                Access::write(&mut out)?,
+            ])?;
+            let group = group.slice::<u32>();
+            let first = first.slice::<u32>();
+            let offset = block.offset;
+            // Invert only the query part of the permutation. Each worker then
+            // owns a disjoint interval of the original query order.
+            let mut positions = vec![0u32; n];
+            for (j, &p) in payload.slice::<u32>()[..total].iter().enumerate() {
+                if p as usize >= num_entities {
+                    positions[p as usize - num_entities] = j as u32;
+                }
+            }
+            plan.for_each_mut(&mut dst.slice_mut::<u32>()[..n], |start, chunk| {
+                for (out, &j) in chunk.iter_mut().zip(&positions[start..]) {
+                    let head = first[group[j as usize] as usize];
+                    *out = if (head as usize) < num_entities {
+                        offset + head
+                    } else {
+                        u32::MAX
+                    };
+                }
+            });
+        } else {
+            let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, total, 4, 1, 1)?;
+            debug_assert_bindings(client, 4);
+            // SAFETY: positions j < total read sorted_payload[j] and group[j] (both of length
+            // total) and first[group[j]], a group index below the group count = first.len(). The
+            // payload is a permutation of 0..total, so each given key t = p − num_entities < n is
+            // written exactly once, within `out` (n words).
+            unsafe {
+                resolve_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    sorted_payload.as_cubecl()?.arg(),
+                    unique.group.as_cubecl()?.arg(),
+                    unique.first.as_cubecl()?.arg(),
+                    out.as_cubecl()?.arg(),
+                    fit(total)?,
+                    fit(num_entities)?,
+                    block.offset,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
         Ok(out)
     }

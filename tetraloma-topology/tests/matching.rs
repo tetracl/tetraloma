@@ -221,3 +221,63 @@ fn matching_large_key_sets_are_deterministic() {
     let faces = t.entity_blocks(2).unwrap()[0].index_map.num_local() as u32;
     assert!(a.iter().all(|&f| f == u32::MAX || f < faces));
 }
+
+/// Preserve the exact order of every row, including mixed face offsets, ties in
+/// locality order, duplicate queries, and the sentinels for interior facets.
+fn snapshot(client: &Client, mesh: &HostMesh) -> Vec<Vec<u32>> {
+    use tetraloma_topology::{ConnKey, Connectivity, facet_cell_counts};
+
+    let mut t = topology::<D3>(client, mesh);
+    let mut result = Vec::new();
+    for b in 0..t.cell_blocks().len() {
+        result.push(t.permutation_info(b).unwrap().to_host().unwrap());
+    }
+    for dim in 1..=2 {
+        t.create_connectivity(&Serial, dim, 3).unwrap();
+        for block in t.entity_blocks(dim).unwrap() {
+            let words = block.vertices.stride as usize;
+            let rows = block.vertices.data.to_host().unwrap();
+            let mut queries = rows.clone();
+            queries.extend_from_slice(&rows[..words]);
+            for row in queries.chunks_exact_mut(words) {
+                row.sort_unstable();
+            }
+            queries.extend([u32::MAX; 4].iter().take(words));
+            let keys = SortKeys::from_host(client, &queries, words).unwrap();
+            result.push(t.match_entities(dim, &keys).unwrap().to_host().unwrap());
+            result.push(rows);
+        }
+        let d = dim as u8;
+        let Connectivity::Downward(blocks) = t.connectivity(ConnKey { from: 3, to: d }).unwrap()
+        else {
+            panic!("missing downward rows");
+        };
+        result.extend(blocks.iter().map(|b| b.data.to_host().unwrap()));
+        let Connectivity::Upward(csr) = t.connectivity(ConnKey { from: d, to: 3 }).unwrap() else {
+            panic!("missing upward rows");
+        };
+        result.push(csr.offsets.to_host().unwrap());
+        result.push(csr.indices.to_host().unwrap());
+    }
+    let facets = facet_cell_counts(&Serial, &t).unwrap();
+    for buf in [facets.counts, facets.cell, facets.local_facet] {
+        result.push(buf.to_host().unwrap());
+    }
+    result
+}
+
+#[test]
+fn native_topology_matches_cubecl_across_threads() {
+    use tetraloma_device::testing::{record_backend_launches, with_cpu_block_bytes};
+
+    let mesh = tetraloma_testing::hex_prism_pyramid_box(8, 1).with_shuffled_ids(29);
+    let expected = snapshot(&tetraloma_testing::cubecl_cpu_client(), &mesh);
+    for threads in [1, 2, 4, std::thread::available_parallelism().unwrap().get()] {
+        let client = Client::cpu_with_threads(threads).unwrap();
+        let (got, counts) =
+            record_backend_launches(|| with_cpu_block_bytes(4096, || snapshot(&client, &mesh)));
+        assert!(counts.native > 0);
+        assert_eq!(counts.cubecl, 0);
+        assert_eq!(got, expected, "{threads} threads");
+    }
+}
