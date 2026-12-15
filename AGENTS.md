@@ -42,7 +42,7 @@ Project skills (tetraloma's own; not part of the template):
 | When | Read and follow |
 | --- | --- |
 | Before each commit of code changes (the `quick` check) | `.agents/skills/verify/SKILL.md` |
-| Every CUDA run, every HPC CPU-only or >4-rank/multi-node MPI run (routine `a4000` CPU dev offload uses `scripts/remote-dev.sh`, ADR-0093) | `.agents/skills/hpc-test/SKILL.md` |
+| Every CUDA run, private AVX-512 VM run, HPC CPU-only or >4-rank/multi-node MPI run (routine `a4000` CPU dev offload uses `scripts/remote-dev.sh`, ADR-0093) | `.agents/skills/hpc-test/SKILL.md` |
 
 ## Rules
 
@@ -104,7 +104,7 @@ Project skills (tetraloma's own; not part of the template):
       the deviations and follow-ups of the milestones it builds on (their plans before M11, their
       pull requests and `docs/reviews/` after). tetraloma's plans add a column "Targets and
       backends" to the template's acceptance table, naming for every row where it runs (local Mac:
-      CPU runtime and Metal; hosted CI: Vulkan and both MPI flavours; Locust for CUDA; Kathleen and
+      CPU runtime and Metal; hosted CI: Vulkan and both MPI flavours; Locust for CUDA; the private AVX-512 VM, Kathleen and
       Myriad where design section 17 requires them). Every kernel on the candidate list of design
       section 8 has a vector-size invariance test: a row of its own when an acceptance bullet asks
       for it, otherwise a test the enabling task lists. Every benchmark or remote-run task names
@@ -170,10 +170,16 @@ Project skills (tetraloma's own; not part of the template):
         tests (`--gpus 2`; the GPU-aware transport is deferred, ADR-0059); to compare
         architecture-dependent results; for CUDA-version- or architecture-specific changes; or
         when the maintainer asks. Say why when you schedule them.
-      - Kathleen (`kathleen`, Slurm, Xeon Gold 6248 with AVX-512) runs every HPC CPU-only remote
-        run (x86-64 AVX-512 verification and CPU benchmarks, as distinct from routine `a4000`
-        CPU dev offload via `scripts/remote-dev.sh`, ADR-0093) on one whole node, and the MPI
-        runs beyond 4 ranks; every gate also runs the MPI tests on two Kathleen nodes (ADR-0016).
+      - For non-MPI CPU work otherwise assigned to Kathleen, use the private
+        AVX-512 VM first when the job fits 7 vCPUs and about 30 GiB RAM, including gate checks
+        (ADR-0097). Follow "Private AVX-512 VM" in `docs/dev-environment.md` and use
+        `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh`. Keep routine A4000 offload unchanged.
+        Standalone CPU benchmarks can run in a shell on the idle VM under the same lock.
+        Use VM results only for comparisons on that VM. Keep prescribed platforms (§8).
+      - Kathleen (`kathleen`, Slurm, Xeon Gold 6248 with AVX-512) runs prescribed benchmarks,
+        hardware-specific and larger jobs, and CPU checks the VM cannot run (record why).
+        Use a whole node for CPU-only work. Kathleen runs MPI beyond 4 ranks and the
+        two-node MPI tests at every gate (ADR-0016, ADR-0097).
         Never more than two nodes per job.
       - Myriad's CPU-only D nodes (`myriad-cpu`, `-ac allow=D`, never a GPU node) run CPU-only
         work only as the fallback: Kathleen unreachable, a job still queued after `--max-wait`,

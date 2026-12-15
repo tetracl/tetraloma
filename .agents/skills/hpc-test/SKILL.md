@@ -1,6 +1,6 @@
 ---
 name: hpc-test
-description: Run tetraloma tests on the UCL remote targets through scripts/hpc/remote-test.sh — Locust for every CUDA run (kernel tasks, milestone gates, benchmarks); the A4000 workstation as the first CUDA fallback (routine CPU dev offload uses scripts/remote-dev.sh instead, ADR-0093); Myriad V100/A100 only for multi-GPU tests, architecture comparisons and as the fallback after it; Kathleen for HPC CPU-only remote runs and AVX-512 CPU benchmarks (Myriad CPU-only D nodes as its fallback). Use for every CUDA test run and for 8-rank MPI runs.
+description: Use the private AVX-512 VM first for suitable non-MPI CPU verification via scripts/remote-dev.sh and standalone benchmarks in a VM shell. Run tetraloma tests on the UCL remote targets through scripts/hpc/remote-test.sh — Locust for every CUDA run (kernel tasks, milestone gates, benchmarks); the A4000 workstation as the first CUDA fallback (routine CPU dev offload uses scripts/remote-dev.sh instead, ADR-0093); Myriad V100/A100 only for multi-GPU tests, architecture comparisons and as the fallback after it; Kathleen for prescribed AVX-512 benchmarks, larger or hardware-specific jobs, VM fallback and MPI beyond four ranks or across two nodes (Myriad D as CPU fallback). Use for every CUDA test run and for 8-rank MPI runs.
 argument-hint: "[target] [-- command]"
 ---
 
@@ -30,10 +30,12 @@ Run a test command on a remote target and report the result. Arguments: $ARGUMEN
     - the user asked for it.
 
   State the reason in one line when you choose `myriad-v100` or `myriad-a100`.
-- **`kathleen`** (Slurm; whole nodes of 2 × 20-core Xeon Gold 6248, AVX-512) for every
-  HPC CPU-only remote run (x86-64 AVX-512 verification and CPU benchmarks, which Locust cannot
-  provide; routine `a4000` CPU dev offload uses `scripts/remote-dev.sh` instead, ADR-0093) and
-  for MPI runs beyond 4 ranks; every milestone gate
+- **Private AVX-512 VM** first for non-MPI CPU correctness checks otherwise assigned to
+  Kathleen, including gate verification, when the unchanged job fits 7 vCPUs and about 30 GiB
+  RAM (ADR-0097). Also prefer it for standalone CPU benchmarks that need no prescribed platform. Follow the VM instructions below. Routine A4000 offload stays unchanged.
+- **`kathleen`** (Slurm, whole nodes of 2 × 20-core Xeon Gold 6248, AVX-512) for CPU
+  benchmarks that require that platform, larger or machine-specific jobs, checks the VM cannot run
+  (say why), and MPI runs beyond 4 ranks. Every milestone gate
   also runs the MPI tests on two Kathleen nodes (ADR-0016). Never more than two nodes per job:
   `--nodes 1` (default, QoS `singlenode`, at most 6 h) or `--nodes 2` (`test` up to 1 h, else
   `small`); `--ranks N` on two nodes spreads the ranks over both. If its jobs stay pending
@@ -49,7 +51,7 @@ If the user named a target, use it.
 ## 2. Choose the command and resources
 
 - The command from the task's plan section, the plan's acceptance table or Verification set, or
-  the check tier of `AGENTS.md` that asks for the run. The job sets `TETRALOMA_TEST_DEVICE=cuda`;
+  the check tier of `AGENTS.md` that asks for the run. For GPU jobs the runner sets `TETRALOMA_TEST_DEVICE=cuda`;
   add `--features tetraloma-testing/cuda` (or `--features tetraloma-testing-base/cuda` when
   running foundation crates alone: `tetraloma-device`, `tetraloma-parallel`,
   `tetraloma-graph`, `tetraloma-foundation-tests`; docs/dev-environment.md, "Test commands").
@@ -83,6 +85,28 @@ If the user named a target, use it.
 
 ## 3. Run
 
+**Private VM tests.** Follow "Private AVX-512 VM" in `docs/dev-environment.md`. Verify
+the selected host with `--dry-run` and check readiness with
+`TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --check`. Use the plan's CPU backend
+and command, for example
+
+```sh
+TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release -p tetraloma-device --lib --test integration simd::
+```
+
+The VM profile sets `TETRALOMA_EXPECT_SIMD_TIER=avx512` remotely. The runner holds
+a lock for one synchronous run. Report the commit, tree state, command and result
+directly, with no scheduler ID. Report test failures as failures. Use the existing
+Kathleen route for infrastructure or capacity problems and preserve the tier
+assertion on fallback. A passing VM check needs no repeat.
+**Private VM benchmarks.** For an eligible standalone benchmark, follow the locked
+VM shell procedure in `docs/dev-environment.md`. The development runner rejects
+benchmark commands. Check for competing load before and after. Report the VM,
+commit, backend and thread count. Compare only on the same VM, discard contended
+timings and keep §8 policy and named hardware runs on their prescribed platforms.
+
+**Cluster and GPU targets.**
+
 ```sh
 scripts/hpc/remote-test.sh <target> [options] -- <command>
 ```
@@ -100,7 +124,7 @@ scripts/hpc/remote-test.sh <target> [options] -- <command>
 
 ## 4. Report
 
-Report the target, job id, commit (and whether the tree was dirty), the command, the result, and
+For cluster and GPU jobs, report the target, job id, commit (and whether the tree was dirty), the command, the result, and
 the first failure from the runner's summary. On Locust and `a4000` also report the `node load:` line. The full logs are in `target/hpc/<target>/<job id>/`;
 read them only as far as needed to locate a failure.
 
