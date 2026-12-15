@@ -590,6 +590,7 @@ fn finish_type(cx: &DimContext<'_>, plan: &EmissionPlan, s: Option<Staged>) -> R
                 launch.items_per_unit,
                 tables,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
 
@@ -887,6 +888,7 @@ pub(crate) fn create_dimension(
                     launch.items_per_unit,
                     DownTables { slots },
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         downward.push(DeviceStrided {

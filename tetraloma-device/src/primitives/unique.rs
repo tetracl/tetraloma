@@ -236,6 +236,7 @@ pub fn run_length(keys: &SortKeys) -> Result<Runs> {
             to_u32(num_words)?,
             plan.items_per_unit,
         );
+        crate::native_exec::record_cubecl_launch();
     }
     Ok(Runs {
         keys: out_keys,
@@ -351,6 +352,7 @@ pub fn unique_by_key_runs(
             to_u32(sorted.len())?,
             plan.items_per_unit,
         );
+        crate::native_exec::record_cubecl_launch();
     }
     Ok((unique, offsets))
 }
@@ -402,6 +404,7 @@ fn groups(sorted: &SortKeys, payload: &DeviceBuffer<u32>) -> Result<(Unique, Opt
             to_u32(num_words)?,
             plan.items_per_unit,
         );
+        crate::native_exec::record_cubecl_launch();
     }
     Ok((Unique { keys, first, group }, Some((plan, starts))))
 }
@@ -432,6 +435,7 @@ fn number_runs(keys: &SortKeys) -> Result<(LaunchPlan, DeviceBuffer<u32>, usize)
             to_u32(keys.num_words())?,
             plan.items_per_unit,
         );
+        crate::native_exec::record_cubecl_launch();
     }
     let starts = exclusive_scan(&flags)?;
     let runs = read_u32(&starts, len)? as usize;

@@ -298,6 +298,7 @@ pub(crate) fn child_items(
                         value,
                         launch.items_per_unit,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
         }
@@ -320,6 +321,7 @@ pub(crate) fn child_items(
                     fit(parent_map.num_owned())?,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         parent_map
@@ -350,6 +352,7 @@ pub(crate) fn child_items(
                 launch.items_per_unit,
                 shared.is_some(),
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     let (pos_s, pos_u) = (exclusive_scan(&s)?, exclusive_scan(&u)?);
@@ -371,6 +374,7 @@ pub(crate) fn child_items(
                 out.as_cubecl()?.arg(),
                 fit(nv)?,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         let t = out.to_host()?;
         (t[0] as usize, t[1] as usize)
@@ -407,6 +411,7 @@ pub(crate) fn child_items(
                 fit(nv)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         // The child sharer rows of shared vertices, or the node-owner candidates of shared
         // nodes, to the host (design "Conventions", ADR-0039 item 18).
@@ -449,6 +454,7 @@ pub(crate) fn child_items(
                 fit(num_shared)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     let owned = DeviceBuffer::<u32>::uninit(client, nv)?;
@@ -470,6 +476,7 @@ pub(crate) fn child_items(
                 fit(nv)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         let pos_o = exclusive_scan(&owned)?;
         debug_assert_bindings(client, 5);
@@ -490,6 +497,7 @@ pub(crate) fn child_items(
                 fit(nv)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
 

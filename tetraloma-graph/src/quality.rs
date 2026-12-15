@@ -280,6 +280,7 @@ pub(crate) fn compute_edge_cut(
             cube_dim.next_power_of_two() / 2,
             cube_dim,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
 
     let mut doubled = 0_u64;
@@ -343,6 +344,7 @@ fn compute_part_weights_with_extra_cap(
                 bins,
                 cube_dim,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         chunk_start += chunk_len;
     }

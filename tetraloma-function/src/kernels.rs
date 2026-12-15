@@ -766,6 +766,7 @@ fn launch_gather_block<G: DeviceGrid>(
                         dim,
                         has_signs,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             _ => {
@@ -799,6 +800,7 @@ fn launch_gather_block<G: DeviceGrid>(
                         plan.items_per_unit,
                         has_signs,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
         }
@@ -995,6 +997,7 @@ fn launch_accumulate_block<G: DeviceGrid>(
                     plan.items_per_unit,
                     multi_chunk,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         } else {
             // SAFETY: as above, with `ch.data` holding `dim * width * chunk_padded` elements
@@ -1023,6 +1026,7 @@ fn launch_accumulate_block<G: DeviceGrid>(
                     plan.items_per_unit,
                     multi_chunk,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
     }
@@ -2330,6 +2334,7 @@ mod tests {
                                 plan.num_vectors,
                                 plan.items_per_unit,
                             );
+                            tetraloma_device::native_exec::record_cubecl_launch();
                         }
                         (out_lo, out_len, out_max)
                     });

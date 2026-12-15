@@ -114,6 +114,7 @@ pub(crate) fn zero_ghosts<F: Real>(
             count_u32,
             plan.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     Ok(())
 }

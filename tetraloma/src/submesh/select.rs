@@ -112,6 +112,7 @@ pub(crate) fn tag_mask(tags: &MeshTags, num_entities: usize) -> Result<DeviceBuf
                 fit(num_entities)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     Ok(mask)
@@ -313,6 +314,7 @@ pub(crate) fn facet_mask(
                 launch.items_per_unit,
                 tagged.is_some(),
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     // The agreed NonManifold and InteriorFacet flags (design "Conventions", ADR-0039 item 18).
@@ -388,6 +390,7 @@ pub(crate) fn select(
                     fit(block.offset)?,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
             if comm.size() > 1 {
                 block.index_map.scatterer(client, 1)?.forward(&mut flags)?;
@@ -408,6 +411,7 @@ pub(crate) fn select(
                     fit(num_owned)?,
                     fit(n)?,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
             // The per-block count read of compaction (design "Conventions", ADR-0039 item 18).
             let c = counts.to_host()?;
@@ -429,6 +433,7 @@ pub(crate) fn select(
                         fit(block.offset)?,
                         launch.items_per_unit,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             (owned, total, parents)
@@ -519,6 +524,7 @@ pub(super) fn restrict_rows(
                             fit(cell_end)?,
                             launch.items_per_unit,
                         );
+                        tetraloma_device::native_exec::record_cubecl_launch();
                     }
                 }
                 Tables::Comptime => {
@@ -548,6 +554,7 @@ pub(super) fn restrict_rows(
                             launch.items_per_unit,
                             t,
                         );
+                        tetraloma_device::native_exec::record_cubecl_launch();
                     }
                 }
             }
@@ -629,6 +636,7 @@ pub(crate) fn facet_children<TD: TopoDim>(
                     fit(1 + b)?,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         cell_begin = cell_end;

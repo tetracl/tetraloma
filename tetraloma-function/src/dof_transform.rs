@@ -705,6 +705,7 @@ fn apply_dof_transform_chunks<F: Real>(
                         plan.items_per_unit,
                         k_face,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             Strategy::Shared => {
@@ -733,6 +734,7 @@ fn apply_dof_transform_chunks<F: Real>(
                         x_cap,
                         shared_cap,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             _ => {
@@ -757,6 +759,7 @@ fn apply_dof_transform_chunks<F: Real>(
                         plan.items_per_unit,
                         x_cap,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
         }

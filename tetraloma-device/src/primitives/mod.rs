@@ -26,7 +26,7 @@ mod unique;
 
 pub use copy::copy;
 pub use fill::fill;
-pub(crate) use fill::launch_fill;
+pub(crate) use fill::{launch_fill, native_fill};
 pub use gather::{gather, scatter};
 pub use histogram::histogram;
 pub use pack::{pack, unpack};

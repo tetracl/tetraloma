@@ -215,6 +215,7 @@ impl<TD: TopoDim> Topology<TD> {
                 launch.items_per_unit,
                 words,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         // Through the combined keys: two sets on the device, not three (the M8 memory bound).
         let (sorted, sorted_payload) = radix_sort_owned(combined, payload)?;
@@ -239,6 +240,7 @@ impl<TD: TopoDim> Topology<TD> {
                 block.offset,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         Ok(out)
     }

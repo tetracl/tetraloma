@@ -100,6 +100,7 @@ pub(crate) fn child_nodes<TD: TopoDim>(
                     b.dofmap.stride,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
     }

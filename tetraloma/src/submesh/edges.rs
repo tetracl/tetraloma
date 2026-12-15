@@ -293,6 +293,7 @@ fn edge_ids(
                         fit(cell_end)?,
                         launch.items_per_unit,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             cell_begin = cell_end;
@@ -322,6 +323,7 @@ fn edge_ids(
                     launch.items_per_unit,
                     stage,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
             Ok(())
         };
@@ -396,6 +398,7 @@ fn children(
                         fit(cell_end)?,
                         launch.items_per_unit,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             cell_begin = cell_end;
@@ -433,6 +436,7 @@ fn children(
                         launch.items_per_unit,
                         EdgeStarts { starts },
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             cell_begin = cell_end;
@@ -451,6 +455,7 @@ fn children(
                 fit(n)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     // The agreed TooLarge flag, with the parent blocks present for the agreed element check

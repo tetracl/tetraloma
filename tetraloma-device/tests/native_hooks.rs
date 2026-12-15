@@ -17,7 +17,6 @@ fn with_vector_overrides<R>(width: VectorSizeOverride, f: impl FnOnce() -> R) ->
 }
 
 #[test]
-#[ignore = "pending M24.T2"]
 fn testing_hooks_resolve_on_calling_thread_for_native_cpu() {
     use VectorSizeOverride::*;
     let client = Client::cpu_with_threads(4).unwrap();

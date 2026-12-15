@@ -703,6 +703,7 @@ where
                         cell,
                         staged_cap,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             } else {
                 // SAFETY: as for `loops`' set-up below: the kernel handles vectors
@@ -730,6 +731,7 @@ where
                         l,
                         cell,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             let plan = LaunchPlan::elementwise(
@@ -771,6 +773,7 @@ where
                     l,
                     cell,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         return Ok((xi, step));
@@ -839,6 +842,7 @@ where
                         gd,
                         staged_cap,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             } else {
                 // SAFETY: n divides the tile, which divides r.padded_cells, VECTOR_PAD, every
@@ -864,6 +868,7 @@ where
                         fit(nb)?,
                         gd,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             if cooperate {
@@ -915,6 +920,7 @@ where
                         cap,
                         group,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
                 continue;
             }
@@ -959,6 +965,7 @@ where
                     cell,
                     cap,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         return Ok((xi, step));
@@ -1017,6 +1024,7 @@ where
                 cell,
                 degree as usize,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     Ok((xi, step))
@@ -1186,6 +1194,7 @@ pub fn gather_cell_a_to_points<F: Real>(
                 num_cols_u32,
                 gather_plan.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     Ok(())
@@ -1438,6 +1447,7 @@ where
                 nb_u32,
                 gd,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         geom_a_chunks.push((xe_ch.first_cell, xe_ch.num_cells, ch_padded, geom_a_ch));
     }
@@ -1586,6 +1596,7 @@ where
                         cap,
                         factor,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
                 Ok(())
             };

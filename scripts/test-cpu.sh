@@ -3,7 +3,8 @@
 # (ADR-0073; used on the local Mac and in hosted Linux CI `ci/cpu`):
 #   - host-only crates (no `cubecl` or `cubecl-*` in their resolved dependency graph) run at
 #     default libtest parallelism;
-#   - CubeCL-dependent crates run with `--test-threads=${TETRALOMA_CPU_TEST_THREADS:-1}`.
+#   - native-cpu uses default libtest parallelism unless explicitly limited.
+#   - On cpu and cubecl-cpu, CubeCL-dependent crates run with `--test-threads=${TETRALOMA_CPU_TEST_THREADS:-1}`.
 # (On Locust aarch64, `--test-threads=1` previously hit C17, now worked around via `client.sync()`.)
 #
 # Usage: scripts/test-cpu.sh [--dry-run] [--with-rdeps] [--print-cubecl]
@@ -125,9 +126,14 @@ if [[ ${#excludes[@]} -gt 0 && ${#packages[@]} -gt 0 ]]; then
     exit 2
 fi
 
-if [[ $print_cubecl -eq 0 && -n "${TETRALOMA_TEST_DEVICE:-}" && "${TETRALOMA_TEST_DEVICE}" != "cpu" ]]; then
-    echo "test-cpu.sh: CPU-runtime script called with TETRALOMA_TEST_DEVICE=${TETRALOMA_TEST_DEVICE} (unset it or set it to cpu)" >&2
-    exit 2
+if [[ $print_cubecl -eq 0 ]]; then
+    case "${TETRALOMA_TEST_DEVICE:-cpu}" in
+        cpu | cubecl-cpu | native-cpu) ;;
+        *)
+            echo "test-cpu.sh: expected cpu, cubecl-cpu or native-cpu, got $TETRALOMA_TEST_DEVICE" >&2
+            exit 2
+            ;;
+    esac
 fi
 
 threads=${TETRALOMA_CPU_TEST_THREADS:-1}
@@ -272,7 +278,11 @@ if [[ ${#cubecl_crates[@]} -gt 0 ]]; then
     cmd=(cargo test)
     for c in "${cubecl_crates[@]}"; do cmd+=(-p "$c"); done
     cmd+=(${cargo_args[@]+"${cargo_args[@]}"})
-    cmd+=(-- --test-threads="$threads" ${libtest_args[@]+"${libtest_args[@]}"})
+    if [[ "${TETRALOMA_TEST_DEVICE:-cpu}" != native-cpu || -n "${TETRALOMA_CPU_TEST_THREADS:-}" ]]; then
+        cmd+=(-- --test-threads="$threads" ${libtest_args[@]+"${libtest_args[@]}"})
+    elif [[ ${#libtest_args[@]} -gt 0 ]]; then
+        cmd+=(-- "${libtest_args[@]}")
+    fi
     if run_cmd "${cmd[@]}"; then
         :
     else

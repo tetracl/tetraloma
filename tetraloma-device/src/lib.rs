@@ -23,11 +23,12 @@ mod buffer;
 mod client;
 mod cores;
 mod device_error;
+mod native;
 mod plan;
 mod policy;
 mod precision;
 pub mod primitives;
-// T1 builds the implementation before native launch plans consume it in T2.
+// The numerical primitives consume the rest of the SIMD operations in T3.
 #[cfg_attr(not(feature = "testing"), allow(dead_code))]
 mod simd;
 
@@ -60,19 +61,6 @@ pub use testing::device_properties;
 #[doc(hidden)]
 pub use simd::simd_test;
 
-/// Temporary entry to exercise worker isolation and panic propagation. Not stable API.
-#[cfg(feature = "testing")]
+/// Internal host dispatch and borrowing. Not part of the stable API.
 #[doc(hidden)]
-pub mod native_exec {
-    /// Called from a rank thread, nonempty work runs on the client pool even
-    /// with one worker. A worker panic must unwind to the caller without
-    /// invoking the rank thread's abort hook (M24 A6).
-    pub fn par_chunks<T: Sync>(
-        _client: &crate::Client,
-        _data: &[T],
-        _size: usize,
-        _f: impl Fn(&[T]) + Sync,
-    ) {
-        unimplemented!("pending M24.T2")
-    }
-}
+pub use native::exec as native_exec;

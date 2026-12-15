@@ -543,6 +543,7 @@ fn eval_at_block<F: Real>(
                     plan.items_per_unit,
                     ref_vs,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
             func_a_chunks.push((e_ch.first_cell + off, sub_num, sub_padded, func_a_ch));
             off += sub_num;
@@ -674,6 +675,7 @@ fn eval_at_block<F: Real>(
                     cell,
                     cap,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
 
             off += sub_num;

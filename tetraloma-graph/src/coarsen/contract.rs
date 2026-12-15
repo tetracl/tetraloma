@@ -328,6 +328,7 @@ pub(crate) fn number_leaders<'a>(
             num_owned as u32,
             plan.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     let leader_scan = exclusive_scan(&is_leader)?;
     let n_coarse = reduce(&is_leader, ReduceOp::Sum)?.to_host()?[0] as usize;
@@ -401,6 +402,7 @@ pub(crate) fn contract_with_leaders(
             last_coarse_v,
             plan_owned.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     drop((leaders.is_leader, leaders.leader_scan));
 
@@ -417,6 +419,7 @@ pub(crate) fn contract_with_leaders(
             nc,
             plan_coarse.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
 
     let (offsets, edges, m_coarse) = contract_edges(
@@ -485,6 +488,7 @@ fn contract_edges(
             last_local,
             plan_edges.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
 
     let m_kept = reduce(&keep, ReduceOp::Sum)?.to_host()?[0] as usize;
@@ -517,6 +521,7 @@ fn contract_edges(
             pad_kept,
             plan_edges.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     drop(kept_offsets);
 
@@ -556,6 +561,7 @@ fn contract_edges(
             last_v,
             plan_mc.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
 
     let row_counts = DeviceBuffer::<u32>::uninit(client, n_coarse)?;
@@ -572,6 +578,7 @@ fn contract_edges(
             n_coarse as u32,
             plan_coarse.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     drop((row_start, row_end));
     let coarse_offsets = exclusive_scan(&row_counts)?;
@@ -595,6 +602,7 @@ fn contract_edges(
             pad_unique,
             plan_mc.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     drop(runs.keys);
 

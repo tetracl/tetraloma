@@ -259,6 +259,7 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
                     last,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         base += len;
@@ -290,6 +291,7 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
                     block.offset,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
             shifted
         };
@@ -315,6 +317,7 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
                     block.offset,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
     }
@@ -348,6 +351,7 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
                     last,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         cell_offset += block.index_map.num_local();

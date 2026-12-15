@@ -359,6 +359,7 @@ impl<'a> SideExchange<'a> {
                         launch.items_per_unit,
                         w,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
             // Collective over the block's map: every rank takes part, even with no facets.
@@ -383,6 +384,7 @@ impl<'a> SideExchange<'a> {
                         launch.items_per_unit,
                         w,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
         }
@@ -474,6 +476,7 @@ pub(crate) fn neighbours<TD: TopoDim>(
                     cycle_bits(cell),
                     perm.is_some(),
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         cell_offset += block.index_map.num_local();
@@ -496,6 +499,7 @@ pub(crate) fn neighbours<TD: TopoDim>(
                 fit(2 * num_facets)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     let remote = exchange.remote(counts, &sides, &values)?;
@@ -530,6 +534,7 @@ pub(crate) fn neighbours<TD: TopoDim>(
                     last_facet,
                     launch.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         table.push(DeviceStrided {

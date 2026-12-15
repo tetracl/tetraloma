@@ -256,6 +256,7 @@ pub(crate) fn build_transposed_block(
             dofs.stride,
             pack_plan.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
 
     let (_sorted_keys, sorted_entries) = radix_sort(&keys, &payload)?;
@@ -278,6 +279,7 @@ pub(crate) fn build_transposed_block(
                 num_entries_u32,
                 copy_plan.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         histogram(&compact, num_bins)?
     };
@@ -314,6 +316,7 @@ pub(crate) fn build_transposed_block(
             unpack_plan.items_per_unit,
             has_signs,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
 
     Ok(TransposedBlock {
@@ -426,6 +429,7 @@ pub(crate) fn build_writers(
                 ghost_base,
                 rank_plan.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
 
         let block_min = segmented_reduce(&ranks, &b.transposed.offsets, ReduceOp::Min)?;
@@ -446,6 +450,7 @@ pub(crate) fn build_writers(
                         num_local_dofs_u32,
                         min_plan.items_per_unit,
                     );
+                    tetraloma_device::native_exec::record_cubecl_launch();
                 }
             }
         }
@@ -489,6 +494,7 @@ pub(crate) fn build_writers(
                     ghost_base,
                     plan.items_per_unit,
                 );
+                tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
         writers_out.push(DeviceStrided {

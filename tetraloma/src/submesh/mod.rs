@@ -132,6 +132,7 @@ pub(super) fn place(
             fit(base)?,
             launch.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     Ok(())
 }
@@ -176,6 +177,7 @@ pub(super) fn gather_rows(
                 fit(offset)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     Ok(out)
@@ -197,6 +199,7 @@ pub(super) fn iota(client: &Client, len: usize) -> Result<DeviceBuffer<u32>> {
                 fit(len)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     Ok(out)

@@ -135,6 +135,7 @@ where
                 fit(gd)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     let geometry_blocks = blocks

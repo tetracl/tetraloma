@@ -109,6 +109,7 @@ pub fn histogram(values: &DeviceBuffer<u32>, num_bins: u32) -> Result<DeviceBuff
                 chunk_bins,
                 cube_dim,
             );
+            crate::native_exec::record_cubecl_launch();
         }
         chunk_start += chunk_len;
     }

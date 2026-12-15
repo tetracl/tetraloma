@@ -1,7 +1,6 @@
 # Compute devices
 
-tetraloma runs on every device that CubeCL supports, and no tetraloma type names a backend. A
-program picks a runtime through `cubecl::Device` and wraps the result in a `tetraloma::Device`.
+Use `tetraloma::Device` to select the built-in CPU backend or wrap a `cubecl::Device`.
 Its `client()?` returns the `tetraloma::Client` you pass to mesh and buffer constructors. This chapter describes each backend, how
 to choose one, which precisions it supports, how MPI ranks share GPUs, when data moves between
 host and device, and which performance settings you can change.
@@ -11,7 +10,8 @@ The table summarises the backends. The cubecl feature is the one you turn on in 
 
 | Backend | cubecl feature | Device | f64 | Tested |
 | --- | --- | --- | --- | --- |
-| CPU runtime | `cpu` | `Device::cpu()` | yes | on every change (macOS, Linux) |
+| Native CPU (buffers, fill and copy) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
+| CubeCL CPU runtime | `cpu` | `cubecl::Device::cpu()` | yes | on every change (macOS, Linux) |
 | CUDA | `cuda` | `Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
 | HIP | `hip` | `Device::rocm(index)` | yes | by hand |
 | Vulkan | `vulkan` | `Device::vulkan(kind)` | if the adapter has `shaderFloat64` | continuous integration, software Vulkan |
@@ -26,6 +26,33 @@ cargo run --release -p tetraloma-examples --example devices
 ```
 
 ## The CPU runtime
+
+The examples default to the CubeCL CPU runtime during the transition to native execution.
+For buffer operations you can already use the built-in CPU backend. It supports allocation,
+host transfers, sharing, fill and copy. Use CubeCL for the remaining algorithms.
+
+```rust
+use tetraloma::{Client, DeviceBuffer};
+# fn main() -> Result<(), tetraloma::DeviceError> {
+let client = Client::cpu_with_threads(2)?;
+let data = DeviceBuffer::from_host(&client, &[1.0f64, 2.0])?;
+let mut view = data.share();
+view.write_host(&[3.0, 4.0])?;
+assert_eq!(data.to_host()?, [3.0, 4.0]);
+# Ok(())
+# }
+```
+
+`Client::cpu()?` and `Device::cpu().client()?` share a process-wide worker pool.
+Set `TETRALOMA_CPU_THREADS` to a positive integer before opening the first client.
+Otherwise the pool uses the parallelism available to the process. To override that setting,
+use `Client::cpu_with_threads(n)?` or `Device::cpu_with_threads(n).client()?` for a dedicated
+pool of `n` workers. Native clients can share buffers across pools. Copy uses the destination
+client's pool. Operations finish before returning.
+
+The native backend detects the host SIMD width at run time (NEON, AVX2 with FMA or AVX-512,
+with a scalar fallback). Its buffers have at least 64-byte alignment and start zeroed,
+including padding. A native buffer has no CubeCL handle.
 
 The CubeCL CPU runtime runs kernels on the host's processor, so it needs no GPU. It is the
 reference backend: every test runs on it, in `f32` and `f64`. LLVM compiles each kernel for the
@@ -123,7 +150,7 @@ Cloning the wrapper shares the connection. Use `client.as_cubecl()` to borrow th
 client for a [custom kernel](tutorials/kernels.md#the-launch). The CubeCL CPU runtime uses
 this same interface, so `client.is_native_cpu()` returns `false` on that runtime too.
 
-Use the same client for all buffers in an operation. Mixing backends produces
+For CubeCL, use the same client for all buffers in an operation. Mixing backends produces
 `DeviceError::BackendMismatch`. An operation that requires a different backend returns
 `DeviceError::UnsupportedBackend` with the operation name.
 

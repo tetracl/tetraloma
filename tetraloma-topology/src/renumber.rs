@@ -45,6 +45,7 @@ pub(crate) fn iota(client: &Client, len: usize) -> Result<DeviceBuffer<u32>> {
             n,
             plan.items_per_unit,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     Ok(out)
 }
@@ -113,6 +114,7 @@ pub(crate) fn one_word_keys(src: &DeviceBuffer<u32>) -> Result<SortKeys> {
                 fit(len)?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     Ok(keys)
@@ -161,6 +163,7 @@ pub(crate) fn touching_cells(
                 fit(cell_offsets[range.block])?,
                 launch.items_per_unit,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
     }
     Ok(segmented_reduce(&values, offsets, ReduceOp::Min)?)

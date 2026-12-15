@@ -275,6 +275,7 @@ fn launch_scan_tile<T: DeviceScalar>(
             exclusive,
             tiled,
         );
+        crate::native_exec::record_cubecl_launch();
     }
     Ok(())
 }

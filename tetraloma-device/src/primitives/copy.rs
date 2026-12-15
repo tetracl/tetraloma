@@ -61,6 +61,9 @@ pub fn copy<T: CubeElement>(src: &DeviceBuffer<T>, dst: &mut DeviceBuffer<T>) ->
         return Ok(());
     }
     debug_assert_eq!(src.padded_len(), dst.padded_len());
+    if src.client().is_native_cpu() {
+        return native_copy(src, dst);
+    }
     let words = src
         .padded_len()
         .checked_mul(size_of::<T>() / 4)
@@ -100,6 +103,38 @@ fn launch_copy(client: &Client, src: &Handle, dst: &Handle, words: usize) -> Res
             plan.num_vectors,
             plan.items_per_unit,
         );
+        crate::native_exec::record_cubecl_launch();
+    }
+    Ok(())
+}
+
+fn native_copy<T: CubeElement>(src: &DeviceBuffer<T>, dst: &mut DeviceBuffer<T>) -> Result<()> {
+    use crate::native_exec::{Access, NativePlan, borrow};
+    if size_of::<T>() == 0 {
+        return Ok(());
+    }
+    let plan = NativePlan::elementwise(
+        dst.client(),
+        KernelKind::Copy,
+        src.padded_len(),
+        size_of::<T>(),
+        VECTOR_PAD,
+        1,
+    )?;
+    let transfer = |input: &[T], output: &mut [T]| {
+        plan.for_each_mut(output, |start, chunk| {
+            chunk.copy_from_slice(&input[start..start + chunk.len()]);
+        });
+    };
+    if src.shares_allocation(dst) {
+        // Hold one exclusive guard across both stages, so another writer
+        // cannot slip between the snapshot and its restoration.
+        let mut out = dst.native()?.write().unwrap();
+        let staged = out.to_vec();
+        transfer(&staged, &mut out);
+    } else {
+        let [input, mut output] = borrow([Access::read(src)?, Access::write(dst)?])?;
+        transfer(input.slice(), output.slice_mut());
     }
     Ok(())
 }

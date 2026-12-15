@@ -5,6 +5,7 @@ use std::sync::{
 
 use cubecl::{MemoryScope, future::block_on, ir::DeviceProperties, prelude::Client as CubeClient};
 
+use crate::native::pool::NativeCpuContext;
 use crate::{CubeElement, DeviceBuffer, DeviceError, Result};
 
 /// Identifies one live allocation across [buffer views](https://tetracl.github.io/tetraloma/devices.html#hostdevice-transfers).
@@ -32,7 +33,7 @@ impl AllocationId {
 }
 
 /// A [compute device](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time)
-/// chosen at run time. Use a CubeCL device to open a client.
+/// chosen at run time. Select the built-in CPU or wrap a CubeCL device.
 ///
 /// # Example
 ///
@@ -44,9 +45,9 @@ impl AllocationId {
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub enum Device {
-    #[doc(hidden)]
+    /// The built-in CPU with the shared process pool.
     Cpu,
-    #[doc(hidden)]
+    /// The built-in CPU with the specified number of workers.
     CpuWithThreads(usize),
     /// A device opened by a linked CubeCL runtime.
     CubeCl(cubecl::Device),
@@ -88,21 +89,38 @@ impl Device {
         }
     }
 
-    #[doc(hidden)]
+    /// Selects the [native CPU](https://tetracl.github.io/tetraloma/devices.html#the-cpu-runtime)
+    /// with the shared process pool. The pool uses `TETRALOMA_CPU_THREADS` or the available parallelism.
+    /// [`Self::client`] validates the setting when opening the device.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// let client = tetraloma_device::Device::cpu().client().unwrap();
+    /// assert!(client.is_native_cpu());
+    /// ```
     pub fn cpu() -> Self {
-        unimplemented!("pending M24.T2")
+        Self::Cpu
     }
 
-    #[doc(hidden)]
-    pub fn cpu_with_threads(_: usize) -> Self {
-        unimplemented!("pending M24.T2")
+    /// Selects the [native CPU](https://tetracl.github.io/tetraloma/devices.html#the-cpu-runtime)
+    /// with a dedicated worker pool. The worker count must be positive and overrides `TETRALOMA_CPU_THREADS`.
+    /// [`Self::client`] validates the setting when opening the device.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// let client = tetraloma_device::Device::cpu_with_threads(2).client().unwrap();
+    /// assert!(client.is_native_cpu());
+    /// ```
+    pub fn cpu_with_threads(threads: usize) -> Self {
+        Self::CpuWithThreads(threads)
     }
 }
 
 enum Backend {
     CubeCl(CubeClient),
-    #[allow(dead_code)]
-    NativeCpu,
+    NativeCpu(NativeCpuContext),
 }
 
 /// A shared connection to one [compute device](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time).
@@ -126,14 +144,34 @@ impl std::fmt::Debug for Client {
 }
 
 impl Client {
-    #[doc(hidden)]
+    /// Opens the [native CPU](https://tetracl.github.io/tetraloma/devices.html#the-cpu-runtime)
+    /// with the shared process pool. The pool uses `TETRALOMA_CPU_THREADS` or the available parallelism.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// let client = tetraloma_device::Client::cpu().unwrap();
+    /// assert!(client.is_native_cpu());
+    /// ```
     pub fn cpu() -> Result<Self> {
-        unimplemented!("pending M24.T2")
+        Ok(Self(Arc::new(Backend::NativeCpu(NativeCpuContext::new(
+            None,
+        )?))))
     }
 
-    #[doc(hidden)]
-    pub fn cpu_with_threads(_: usize) -> Result<Self> {
-        unimplemented!("pending M24.T2")
+    /// Opens the [native CPU](https://tetracl.github.io/tetraloma/devices.html#the-cpu-runtime)
+    /// with a dedicated worker pool. The worker count must be positive and overrides `TETRALOMA_CPU_THREADS`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// let client = tetraloma_device::Client::cpu_with_threads(2).unwrap();
+    /// assert!(client.is_native_cpu());
+    /// ```
+    pub fn cpu_with_threads(threads: usize) -> Result<Self> {
+        Ok(Self(Arc::new(Backend::NativeCpu(NativeCpuContext::new(
+            Some(threads),
+        )?))))
     }
 
     /// Wraps an existing [CubeCL connection](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time).
@@ -161,7 +199,14 @@ impl Client {
     pub fn as_cubecl(&self) -> Option<&CubeClient> {
         match &*self.0 {
             Backend::CubeCl(client) => Some(client),
-            Backend::NativeCpu => None,
+            Backend::NativeCpu(_) => None,
+        }
+    }
+
+    pub(crate) fn native(&self) -> Result<&NativeCpuContext> {
+        match &*self.0 {
+            Backend::NativeCpu(ctx) => Ok(ctx),
+            Backend::CubeCl(_) => Err(DeviceError::BackendMismatch),
         }
     }
 
@@ -180,7 +225,7 @@ impl Client {
     /// assert!(!client.is_native_cpu());
     /// ```
     pub fn is_native_cpu(&self) -> bool {
-        matches!(*self.0, Backend::NativeCpu)
+        matches!(*self.0, Backend::NativeCpu(_))
     }
 
     /// The name of the [runtime](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time).
@@ -194,7 +239,7 @@ impl Client {
     pub fn name(&self) -> &'static str {
         match &*self.0 {
             Backend::CubeCl(c) => c.name(),
-            Backend::NativeCpu => "native-cpu",
+            Backend::NativeCpu(_) => "native-cpu",
         }
     }
 
@@ -210,7 +255,7 @@ impl Client {
     pub fn properties(&self) -> &DeviceProperties {
         match &*self.0 {
             Backend::CubeCl(c) => c.properties(),
-            Backend::NativeCpu => unimplemented!("pending M24.T2"),
+            Backend::NativeCpu(ctx) => &ctx.properties,
         }
     }
 
@@ -263,11 +308,11 @@ impl Client {
     /// In-use and reserved pool bytes for diagnostics. Not stable API.
     #[doc(hidden)]
     pub fn memory_usage_bytes(&self) -> (usize, usize) {
-        let usage = self
-            .as_cubecl()
-            .expect("pending M24.T2")
-            .memory_report(MemoryScope::Device)
-            .usage();
+        let Backend::CubeCl(raw) = &*self.0 else {
+            let bytes = self.native().unwrap().bytes.load(Ordering::Relaxed);
+            return (bytes, bytes);
+        };
+        let usage = raw.memory_report(MemoryScope::Device).usage();
         (usage.bytes_in_use as usize, usage.bytes_reserved as usize)
     }
 
@@ -313,7 +358,7 @@ mod tests {
         let other = foreign_client();
         let empty = DeviceBuffer::<u32>::uninit(&other, 0).unwrap();
         other.check_buffer(&empty).unwrap();
-        let native = Client(Arc::new(Backend::NativeCpu));
+        let native = Client::cpu().unwrap();
         assert!(matches!(
             native.check_buffer(&empty),
             Err(DeviceError::BackendMismatch)

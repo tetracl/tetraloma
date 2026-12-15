@@ -135,6 +135,7 @@ pub fn gather<T: DeviceScalar>(
             plan.num_vectors,
             plan.items_per_unit,
         );
+        crate::native_exec::record_cubecl_launch();
     }
     Ok(out)
 }
@@ -215,6 +216,7 @@ pub fn scatter<T: DeviceScalar>(
             dst_len,
             plan.items_per_unit,
         );
+        crate::native_exec::record_cubecl_launch();
     }
     Ok(())
 }

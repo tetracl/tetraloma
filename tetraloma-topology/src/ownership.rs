@@ -253,6 +253,7 @@ pub(crate) fn candidates(
             launch.items_per_unit,
             words,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     let pos = exclusive_scan(&is_candidate)?;
     // The candidate count to the host.
@@ -286,6 +287,7 @@ pub(crate) fn candidates(
             launch.items_per_unit,
             words,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     // The candidate keys to the host.
     let rows = out.to_host()?;

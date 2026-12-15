@@ -141,6 +141,7 @@ pub(crate) fn vertices(
             plan.items_per_unit,
             nv,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     Ok(out)
 }
@@ -191,6 +192,7 @@ pub(crate) fn origin_ids(
             nv,
             fast,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     Ok(out)
 }

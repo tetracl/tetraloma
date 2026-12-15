@@ -274,6 +274,7 @@ pub(crate) fn permutation_info(
                 plan.items_per_unit,
                 tables,
             );
+            tetraloma_device::native_exec::record_cubecl_launch();
         }
         return Ok(Some(out));
     }
@@ -300,6 +301,7 @@ pub(crate) fn permutation_info(
             plan.items_per_unit,
             tables,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     Ok(Some(out))
 }
