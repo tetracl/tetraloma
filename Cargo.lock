@@ -4622,6 +4622,7 @@ dependencies = [
  "mpi",
  "nix",
  "tetraloma",
+ "tetraloma-graph",
  "tetraloma-testing",
 ]
 

@@ -116,23 +116,25 @@ impl From<String> for Failure {
 fn with_world(f: impl FnOnce(&dyn CommDyn) -> Result<(), Failure>) -> Result<(), Failure> {
     use mpi::traits::Communicator;
 
-    let universe = mpi::initialize().ok_or("MPI is already initialised")?;
-    let default = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        default(info);
-        mpi::topology::SimpleCommunicator::world().abort(1);
-    }));
-    let comm = tetraloma::Mpi::world(&universe);
-    // A world of another size than scripts/bench/halo-exchange.sh requested would record
-    // wrong timings silently (ADR-0068); every rank sees the same mismatch, so none waits.
-    tetraloma_testing::check_world_size(comm.size()).map_err(Failure::Run)?;
-    let result = f(&comm);
-    if let Err(Failure::Run(message)) = &result {
-        // A failure on one rank would leave the others waiting in the next collective.
-        eprintln!("halo_exchange: rank {}: {message}", comm.rank());
-        universe.world().abort(1);
-    }
-    result
+    let (universe, provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+        .ok_or("MPI is already initialised")?;
+    tetraloma_testing::native_m24_mpi::on_rank_thread(
+        provided == mpi::Threading::Single,
+        || mpi::topology::SimpleCommunicator::world().abort(1),
+        || {
+            let comm = tetraloma::Mpi::world(&universe);
+            // A world of another size than scripts/bench/halo-exchange.sh requested would record
+            // wrong timings silently (ADR-0068); every rank sees the same mismatch, so none waits.
+            tetraloma_testing::check_world_size(comm.size()).map_err(Failure::Run)?;
+            let result = f(&comm);
+            if let Err(Failure::Run(message)) = &result {
+                // A failure on one rank would leave the others waiting in the next collective.
+                eprintln!("halo_exchange: rank {}: {message}", comm.rank());
+                universe.world().abort(1);
+            }
+            result
+        },
+    )
 }
 
 /// Runs `f` on one rank.

@@ -369,10 +369,13 @@ fn native_topology_graph_and_tags_zero_cubecl_launches() {
 }
 
 #[test]
-#[ignore = "pending M24.T6"]
 fn native_m24_mpi_check_suite() {
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    let client = Client::cpu().unwrap();
     for ranks in 1..=4 {
-        tetraloma_testing::ThreadComm::run(ranks, |comm| {
+        tetraloma_testing::run_thread_ranks(ranks, |comm| {
+            let props = tetraloma_device::testing::device_properties(&client);
+            assert!(props.hardware.num_cpu_cores.unwrap() as usize <= (available / ranks).max(1));
             tetraloma_testing::native_m24_mpi::check_all(&comm)
         });
     }

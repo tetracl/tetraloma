@@ -13,16 +13,19 @@ use tetraloma::prelude::*;
 use tetraloma_examples::{device, distributed_mesh, has_f64};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let universe = mpi::initialize().ok_or("MPI already initialised")?; // one host thread per rank
-    let comm = Mpi::world(&universe);
-    tetraloma_examples::check_world_size(&comm)?; // stop if each rank was started alone
-    let gpu = local_gpu_index(&comm); // the node-local rank
-    let client = device(gpu)?.client()?;
-    if has_f64(&client) {
-        distributed_mesh::run::<f64, _>(&client, comm)?;
-    } else {
-        distributed_mesh::run::<f32, _>(&client, comm)?;
-    }
-    Ok(())
+    let (universe, provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+        .ok_or("MPI already initialised")?;
+    tetraloma_examples::on_rank_thread(provided, || {
+        let comm = Mpi::world(&universe);
+        tetraloma_examples::check_world_size(&comm)?; // stop if each rank was started alone
+        let gpu = local_gpu_index(&comm); // the node-local rank
+        let client = device(gpu)?.client()?;
+        if has_f64(&client) {
+            distributed_mesh::run::<f64, _>(&client, comm)?;
+        } else {
+            distributed_mesh::run::<f32, _>(&client, comm)?;
+        }
+        Ok(())
+    })
 }
 // ANCHOR_END: main

@@ -4,7 +4,7 @@
 #
 # Usage: scripts/mpi-test.sh [RANKS...]
 #   Rank counts from the arguments, else from TETRALOMA_RANKS (set by scripts/hpc for --ranks N),
-#   else 1 2 3 4.
+#   else 1 2 3 4. The two-rank worker panic test requires timeout or gtimeout.
 #
 # Environment:
 #   TETRALOMA_MPIRUN_FLAGS      extra mpirun flags, split on whitespace (as in env-check)
@@ -18,8 +18,9 @@
 #   TETRALOMA_MPI_PROFILE       build profile of the test executables: debug (default) or release
 #                            (the M8 memory test, ADR-0035 rule 10)
 #   TETRALOMA_TEST_DEVICE       forwarded to every rank (Open MPI: -x; MPICH forwards by default);
-#                            a backend other than cpu also builds with tetraloma-testing/<backend>
+#                            a GPU backend also builds with tetraloma-testing/<backend>
 #                            (scripts/hpc jobs set cuda)
+#   TETRALOMA_CPU_THREADS       native workers per rank (shared performance cores on macOS)
 #   TETRALOMA_MPI_TEST_DIR      directory of the logs and of build.json (default target/mpi-test;
 #                            scripts/hpc jobs set <results>/mpi-test, so that two jobs in one
 #                            tree keep theirs apart)
@@ -116,7 +117,7 @@ fi
 # tetraloma-testing's runtime features (tetraloma-testing/Cargo.toml, TestBackend::ALL).
 features=mpi
 case ${TETRALOMA_TEST_DEVICE:-} in
-    "" | cpu) ;;
+    "" | cpu | cubecl-cpu | native-cpu) ;;
     cuda | hip | vulkan | metal | metal-native | wgpu)
         features+=",tetraloma-testing/$TETRALOMA_TEST_DEVICE"
         ;;
@@ -174,8 +175,16 @@ fi
 
 echo "mpi-test.sh: $flavour, ranks ${ranks[*]}, ${#tests[@]} target(s), features $features, profile ${TETRALOMA_MPI_PROFILE:-debug}, time limit ${time_limit} s"
 [[ -z $hwloc_workaround ]] || echo "mpi-test.sh: HWLOC_COMPONENTS=-darwin (hwloc issue 852)"
+# shellcheck source=/dev/null
+source scripts/mpi-cpu.sh
 failed=0
 for n in "${ranks[@]}"; do
+    mpi_configure_threads "$n"
+    launcher=(mpirun ${mpirun_flags[@]+"${mpirun_flags[@]}"})
+    if [[ $flavour == "Open MPI" && ${TETRALOMA_CPU_THREADS+set} ]]; then
+        launcher+=(-x TETRALOMA_CPU_THREADS)
+    fi
+    launcher+=(-n "$n")
     for entry in "${tests[@]}"; do
         name=${entry%% *}
         exe=${entry#* }
@@ -183,7 +192,7 @@ for n in "${ranks[@]}"; do
         start=$SECONDS
         status=0
         export TETRALOMA_EXPECT_RANKS=$n
-        ${timeout_cmd[@]+"${timeout_cmd[@]}"} mpirun ${mpirun_flags[@]+"${mpirun_flags[@]}"} -n "$n" "$exe" >"$log" 2>&1 </dev/null ||
+        ${timeout_cmd[@]+"${timeout_cmd[@]}"} "${launcher[@]}" "$exe" >"$log" 2>&1 </dev/null ||
             status=$?
         elapsed=$((SECONDS - start))
         if [[ $status -eq 0 ]]; then
@@ -201,6 +210,30 @@ for n in "${ranks[@]}"; do
                 head -n 50 "$log" | show_lines
                 echo "      [...]"
                 tail -n 30 "$log" | show_lines
+            fi
+        fi
+        # Run outside the successful job so no rank starts a nested mpirun.
+        # A launch error, a worker-side abort or a hang must not count as success.
+        if [[ $name == native_m24_mpi && $n == 2 && $status == 0 ]]; then
+            log=$logs/$name-abort-$n.log
+            if [[ ${#timeout_cmd[@]} -eq 0 ]]; then
+                echo "FAIL  ranks=$n $name (worker panic test needs timeout or gtimeout)" >&2
+                failed=$((failed + 1))
+                continue
+            fi
+            limit=$((time_limit < 30 ? time_limit : 30))
+            "${timeout_cmd[0]}" --kill-after=5 "$limit" "${launcher[@]}" "$exe" \
+                --uncaught-worker-panic >"$log" 2>&1 </dev/null || status=$?
+            # Some launchers report the signal that terminated a peer.
+            # Exclude success, timeout, wrapper errors and the forced kill.
+            if [[ $status != 0 && $status != 12[4-7] && $status != 137 ]] &&
+                grep -aFq 'intentional uncaught native worker panic' "$log" &&
+                grep -aFq 'escaping panic: aborting MPI on the rank thread' "$log"; then
+                echo "PASS  ranks=$n $name (worker panic aborted the job)"
+            else
+                failed=$((failed + 1))
+                echo "FAIL  ranks=$n $name (expected rank-thread abort, status $status; log $log)"
+                show_lines <"$log"
             fi
         fi
     done

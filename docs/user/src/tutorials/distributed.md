@@ -31,6 +31,26 @@ runs the program in f64 where the device supports it:
 {{#include ../../../../tetraloma-examples/examples/distributed_mesh.rs:main}}
 ```
 
+Request `mpi::Threading::Funneled` so that native CPU workers can run numerical kernels.
+Only the thread that initialised MPI may call MPI, access the communicator or drop the mesh.
+If MPI supplies only `Threading::Single`, use `Device::cpu_with_threads(1)` in your application.
+The example crate's `on_rank_thread` helper limits native execution to one worker in that case.
+An uncaught worker panic returns to the initialising thread,
+which aborts the job while MPI is still running.
+
+For the native [halo exchange](halo-exchange.md) example, set `TETRALOMA_CPU_THREADS` to
+the number of workers **per rank** before opening the first client. For example, on eight
+performance cores you can give each of four ranks two workers.
+
+```sh
+TETRALOMA_TEST_DEVICE=native-cpu TETRALOMA_CPU_THREADS=2 \
+    scripts/run-examples.sh --example halo_exchange --ranks 4
+```
+
+On macOS the example runner divides the performance cores among multiple native CPU ranks
+when you leave this variable unset. The `distributed_mesh` program also computes areas,
+so it needs a CubeCL device for its geometry kernels.
+
 `check_world_size` belongs to the example crate, not to tetraloma. It compares the size of the
 communicator with the variable `TETRALOMA_EXPECT_RANKS`, which the repository's script
 `scripts/run-examples.sh` sets to the rank count it passes to `mpirun`, and returns an error if
