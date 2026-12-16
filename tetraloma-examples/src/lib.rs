@@ -91,11 +91,11 @@ pub mod vtk_output;
 
 /// The device of Listing B8 among the runtimes this build links: CUDA GPU `gpu` (feature
 /// `cuda`), then Vulkan (`vulkan`), then Metal through wgpu (`metal`), then the CPU runtime
-/// (`cpu`, the default); the first that opens. Set `TETRALOMA_TEST_DEVICE` to `native-cpu`
-/// or `cubecl-cpu` to select a CPU backend explicitly.
+/// (`cpu`, the default); the first that opens. A device name from [`devices::DEVICE_VAR`]
+/// overrides this order, including `native-cpu` and `cubecl-cpu`.
 ///
 /// `gpu` is the node-local GPU index, `local_gpu_index(&comm)` under MPI and 0 otherwise; only
-/// CUDA uses it.
+/// CUDA and HIP use it.
 ///
 /// # Errors
 ///
@@ -118,10 +118,8 @@ pub fn device(gpu: usize) -> Result<tetraloma::Device, DeviceUnavailable> {
 }
 
 fn device_for(name: &str, gpu: usize) -> Result<tetraloma::Device, DeviceUnavailable> {
-    match name {
-        "native-cpu" => return Ok(tetraloma::Device::cpu()),
-        "cubecl-cpu" | "cpu" => return Device::cpu().map(tetraloma::Device::from_cubecl),
-        _ => {}
+    if let Some(selected) = devices::named(name, gpu) {
+        return selected;
     }
     // One `cfg` per runtime feature: a runtime the build does not link is never tried.
     #[allow(unused_mut)]
@@ -144,7 +142,6 @@ fn device_for(name: &str, gpu: usize) -> Result<tetraloma::Device, DeviceUnavail
     {
         device = device.or_else(|_| Device::cpu());
     }
-    let _ = gpu;
     device.map(Into::into)
 }
 

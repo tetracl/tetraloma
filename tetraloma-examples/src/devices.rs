@@ -33,31 +33,39 @@ pub const DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn open(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>> {
-    let device = match name {
-        // Every constructor exists in every build: a runtime the build does not link is
-        // `DeviceUnavailable::NotLinked`, and `or_else` moves on to the next.
-        "" => Device::cuda(gpu)
+    if name.is_empty() {
+        // Each constructor returns NotLinked when its runtime is absent.
+        let device = Device::cuda(gpu)
             .or_else(|_| Device::rocm(gpu))
             .or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice))
             .or_else(|_| Device::metal_msl(WgpuDeviceKind::DefaultDevice))
-            .or_else(|_| Device::cpu())?,
-        "native-cpu" => return Ok(tetraloma::Device::cpu()),
-        "cpu" | "cubecl-cpu" => Device::cpu()?,
-        "cuda" => Device::cuda(gpu)?,
-        "hip" => Device::rocm(gpu)?,
-        "vulkan" => Device::vulkan(WgpuDeviceKind::DefaultDevice)?,
-        "metal" => Device::metal_msl(WgpuDeviceKind::DefaultDevice)?,
-        "metal-native" => Device::metal(MetalDevice::DefaultDevice)?,
-        "wgpu" => Device::wgpu(WgpuDeviceKind::DefaultDevice)?,
-        other => {
-            return Err(format!(
-                "unknown device '{other}': expected native-cpu, cpu, cubecl-cpu, cuda, hip, vulkan, metal, \
-                 metal-native or wgpu"
-            )
-            .into());
-        }
+            .or_else(|_| Device::cpu())?;
+        return Ok(device.into());
+    }
+    let device = named(name, gpu).ok_or_else(|| {
+        format!("unknown device '{name}': expected native-cpu, cpu, cubecl-cpu, cuda, hip, vulkan, metal, \
+                 metal-native or wgpu")
+    })?;
+    Ok(device?)
+}
+
+// An unrecognised name differs from a recognised device that failed to open.
+pub(super) fn named(
+    name: &str,
+    gpu: usize,
+) -> Option<Result<tetraloma::Device, cubecl::device::DeviceUnavailable>> {
+    let device = match name {
+        "native-cpu" => return Some(Ok(tetraloma::Device::cpu())),
+        "cpu" | "cubecl-cpu" => Device::cpu(),
+        "cuda" => Device::cuda(gpu),
+        "hip" => Device::rocm(gpu),
+        "vulkan" => Device::vulkan(WgpuDeviceKind::DefaultDevice),
+        "metal" => Device::metal_msl(WgpuDeviceKind::DefaultDevice),
+        "metal-native" => Device::metal(MetalDevice::DefaultDevice),
+        "wgpu" => Device::wgpu(WgpuDeviceKind::DefaultDevice),
+        _ => return None,
     };
-    Ok(device.into())
+    Some(device.map(tetraloma::Device::from_cubecl))
 }
 // ANCHOR_END: open
 
@@ -187,6 +195,18 @@ mod tests {
         let client = open("native-cpu", 0).unwrap().client().unwrap();
         run::<f32>(&client).unwrap();
         run::<f64>(&client).unwrap();
+    }
+
+    #[test]
+    fn explicit_metal_never_falls_back_to_cpu() {
+        let selected = crate::device_for("metal", 0);
+        assert_eq!(
+            selected.is_ok(),
+            Device::metal_msl(WgpuDeviceKind::DefaultDevice).is_ok()
+        );
+        if let Ok(device) = selected {
+            assert!(matches!(device, tetraloma::Device::CubeCl(Device::Wgpu(_))));
+        }
     }
 
     #[test]
