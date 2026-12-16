@@ -1,6 +1,6 @@
 # ADR-0098: Reconcile the M24 device, error and MPI listings
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-16
 - Decision issue: #373
 - Raised by: M24 gate G3 and G4 at `ec7e2d0` (#345)
@@ -89,4 +89,6 @@ Mark each affected design passage with `(ADR-0098)`.
 
 ## Decision
 
-Pending maintainer decision.
+> accept adr 98 with recommended option
+
+Said to the agent in a session on 2026-12-16. The recommended option was option 2.
