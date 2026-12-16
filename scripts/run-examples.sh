@@ -64,13 +64,17 @@ while [[ $# -gt 0 ]]; do
             ;;
         --features=*) features=${1#--features=} ;;
         -h | --help)
-            sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,/^set -/ { /^#/p; }' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) die "unknown argument '$1' (see --help)" ;;
     esac
     shift
 done
+case ${TETRALOMA_TEST_DEVICE:-} in
+    "" | cpu | cubecl-cpu | native-cpu | cuda | hip | vulkan | metal | metal-native | wgpu) ;;
+    *) die "unknown TETRALOMA_TEST_DEVICE '$TETRALOMA_TEST_DEVICE'" ;;
+esac
 [[ -n $run_serial || -n $run_mpi ]] || die "--serial and --mpi exclude each other"
 if [[ -n $only ]]; then
     case " $serial_examples " in

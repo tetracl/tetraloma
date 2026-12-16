@@ -4,7 +4,7 @@
 #
 # Usage: scripts/mpi-test.sh [RANKS...]
 #   Rank counts from the arguments, else from TETRALOMA_RANKS (set by scripts/hpc for --ranks N),
-#   else 1 2 3 4.
+#   else 1 2 3 4. The two-rank worker panic test requires timeout or gtimeout.
 #
 # Environment:
 #   TETRALOMA_MPIRUN_FLAGS      extra mpirun flags, split on whitespace (as in env-check)
@@ -216,11 +216,17 @@ for n in "${ranks[@]}"; do
         # A launch error, a worker-side abort or a hang must not count as success.
         if [[ $name == native_m24_mpi && $n == 2 && $status == 0 ]]; then
             log=$logs/$name-abort-$n.log
-            [[ ${#timeout_cmd[@]} -gt 0 ]] || die "worker panic test needs timeout or gtimeout"
+            if [[ ${#timeout_cmd[@]} -eq 0 ]]; then
+                echo "FAIL  ranks=$n $name (worker panic test needs timeout or gtimeout)" >&2
+                failed=$((failed + 1))
+                continue
+            fi
             limit=$((time_limit < 30 ? time_limit : 30))
             "${timeout_cmd[0]}" --kill-after=5 "$limit" "${launcher[@]}" "$exe" \
                 --uncaught-worker-panic >"$log" 2>&1 </dev/null || status=$?
-            if [[ $status -gt 0 && $status -lt 124 ]] &&
+            # Some launchers report the signal that terminated a peer.
+            # Exclude success, timeout, wrapper errors and the forced kill.
+            if [[ $status != 0 && $status != 12[4-7] && $status != 137 ]] &&
                 grep -aFq 'intentional uncaught native worker panic' "$log" &&
                 grep -aFq 'escaping panic: aborting MPI on the rank thread' "$log"; then
                 echo "PASS  ranks=$n $name (worker panic aborted the job)"

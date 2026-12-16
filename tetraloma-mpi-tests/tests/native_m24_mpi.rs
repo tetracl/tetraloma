@@ -16,13 +16,19 @@ fn main() -> ExitCode {
             native_m24_mpi::check_single_worker();
         }
 
-        // The launcher runs this as a separate job. Peers wait in run's final
+        // The launcher runs this as a separate job. Peers wait at a second
         // barrier and can only be released by the rank-thread abort path.
         if std::env::args().nth(1).as_deref() == Some("--uncaught-worker-panic") {
-            assert!(comm.size() > 1);
+            assert_eq!(comm.size(), 2);
+            let peer = 1 - comm.rank();
+            // Exercise the unwind of a live halo communicator while its
+            // peer is still using the parent communicator.
+            let _halo = tetraloma::Neighbourhood::new(comm, vec![peer], vec![peer]).unwrap();
             comm.barrier();
             if comm.rank() == 0 {
                 native_m24_mpi::panic_on_worker();
+            } else {
+                comm.barrier();
             }
             return;
         }

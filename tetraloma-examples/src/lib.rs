@@ -111,9 +111,16 @@ pub mod vtk_output;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn device(gpu: usize) -> Result<tetraloma::Device, DeviceUnavailable> {
-    match std::env::var(devices::DEVICE_VAR).as_deref() {
-        Ok("native-cpu") => return Ok(tetraloma::Device::cpu()),
-        Ok("cubecl-cpu" | "cpu") => return Device::cpu().map(tetraloma::Device::from_cubecl),
+    device_for(
+        std::env::var(devices::DEVICE_VAR).as_deref().unwrap_or(""),
+        gpu,
+    )
+}
+
+fn device_for(name: &str, gpu: usize) -> Result<tetraloma::Device, DeviceUnavailable> {
+    match name {
+        "native-cpu" => return Ok(tetraloma::Device::cpu()),
+        "cubecl-cpu" | "cpu" => return Device::cpu().map(tetraloma::Device::from_cubecl),
         _ => {}
     }
     // One `cfg` per runtime feature: a runtime the build does not link is never tried.

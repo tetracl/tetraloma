@@ -7,7 +7,7 @@ use mpi::ffi::{self, MPI_Comm, MPI_Datatype};
 
 use crate::{CommError, Result};
 
-/// A distributed-graph communicator, freed on drop (unless MPI is already finalised).
+/// A distributed-graph communicator, freed on normal drop while MPI is live.
 pub(crate) struct GraphComm(MPI_Comm);
 
 /// `ranks` as MPI ranks.
@@ -131,7 +131,10 @@ impl GraphComm {
 
 impl Drop for GraphComm {
     fn drop(&mut self) {
-        if mpi::environment::is_finalized() {
+        // MPI_Comm_free is collective. On unwind peers may be in another
+        // collective, and the rank must reach its abort handler first.
+        // Leave this handle to MPI teardown rather than risking a deadlock.
+        if std::thread::panicking() || mpi::environment::is_finalized() {
             return;
         }
         // SAFETY: `self.0` is the live communicator created in `create`, freed only here.

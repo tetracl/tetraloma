@@ -204,7 +204,8 @@ are split into chunks automatically and have no such limit.
 Every mesh has a scalar type, `f32` or `f64`, and tetraloma checks it against the device whenever
 a mesh is created. On a device without `f64`, creating an `f64` mesh fails with
 [`GridError::UnsupportedPrecision`](api/tetraloma/enum.GridError.html) before any kernel runs.
-The program `devices` shows it:
+The program `devices` checks the cell and vertex counts on the native CPU. On CubeCL it
+computes the area and checks that a device without `f64` rejects the higher precision.
 
 ```rust,ignore
 {{#include ../../../tetraloma-examples/src/devices.rs:mesh}}

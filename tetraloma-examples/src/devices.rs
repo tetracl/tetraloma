@@ -65,7 +65,8 @@ pub fn open(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>>
 /// limits tetraloma respects, the widest vector size for `F`), and builds a small mesh in `F`
 /// on it.
 ///
-/// The mesh is the unit square as two triangles; `run` checks that its area is 1. On a device
+/// The mesh is the unit square as two triangles. On the native CPU, `run` checks the cell
+/// and vertex counts. On CubeCL it checks that the area is 1. On a device
 /// without f64 it also checks that an f64 mesh is refused with `UnsupportedPrecision`. It checks
 /// that the device offers at least the six buffers per kernel that tetraloma's kernels use.
 ///
@@ -144,6 +145,17 @@ pub fn run<F: Real>(client: &Client) -> tetraloma::Result<()> {
         .nodes(&coords, None)
         .cell_block(p1, &triangles, None)
         .build()?;
+    if client.is_native_cpu() {
+        // Geometry kernels currently require CubeCL.
+        let cells = mesh.cell_blocks()[0].index_map.num_owned();
+        let vertices = mesh.vertex_index_map().num_owned();
+        assert_eq!((cells, vertices), (2, 4));
+        println!(
+            "a mesh in {}: {cells} cells, {vertices} vertices",
+            std::any::type_name::<F>()
+        );
+        return Ok(());
+    }
     let area = mesh.measure(1)?;
     println!("a mesh in {}: area {area}", std::any::type_name::<F>());
 
@@ -171,7 +183,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn devices_example_on_native_cpu() {
+        let client = open("native-cpu", 0).unwrap().client().unwrap();
+        run::<f32>(&client).unwrap();
+        run::<f64>(&client).unwrap();
+    }
+
+    #[test]
     fn cpu_names_select_distinct_backends() {
+        use tetraloma::Device as Backend;
+
+        assert!(matches!(
+            crate::device_for("native-cpu", 0),
+            Ok(Backend::Cpu)
+        ));
+        #[cfg(feature = "cpu")]
+        for name in ["cpu", "cubecl-cpu", ""] {
+            assert!(matches!(crate::device_for(name, 0), Ok(Backend::CubeCl(_))));
+        }
         assert!(
             open("native-cpu", 0)
                 .unwrap()

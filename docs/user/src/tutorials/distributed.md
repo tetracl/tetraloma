@@ -33,8 +33,9 @@ runs the program in f64 where the device supports it:
 
 Request `mpi::Threading::Funneled` so that native CPU workers can run numerical kernels.
 Only the thread that initialised MPI may call MPI, access the communicator or drop the mesh.
-The examples use `on_rank_thread` to limit native execution to one worker if MPI supplies
-only `Threading::Single`. An uncaught worker panic returns to the initialising thread,
+If MPI supplies only `Threading::Single`, use `Device::cpu_with_threads(1)` in your application.
+The example crate's `on_rank_thread` helper limits native execution to one worker in that case.
+An uncaught worker panic returns to the initialising thread,
 which aborts the job while MPI is still running.
 
 For the native [halo exchange](halo-exchange.md) example, set `TETRALOMA_CPU_THREADS` to

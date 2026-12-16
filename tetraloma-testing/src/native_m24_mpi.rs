@@ -19,6 +19,9 @@ fn with_thread_limit<R>(single: bool, f: impl FnOnce() -> R) -> R {
 /// Run a program on the thread that initialised MPI. Supply the MPI abort
 /// function from the binary so this crate needs no direct MPI dependency.
 /// The hook is process-wide. Use this once, while the universe is alive.
+/// A panic on the rank thread aborts immediately. A worker panic can be
+/// caught by the caller. The Single fallback limits concurrent work to one
+/// worker, leaving the size of the shared pool unchanged.
 #[cfg(feature = "mpi")]
 pub fn on_rank_thread<R>(single: bool, abort: fn() -> !, f: impl FnOnce() -> R) -> R {
     use std::{panic, sync::Arc, thread};
