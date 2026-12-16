@@ -15,26 +15,29 @@ use tetraloma::prelude::*;
 use tetraloma_examples::{device, has_f64, parallel_io};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let universe = mpi::initialize().ok_or("MPI already initialised")?; // one host thread per rank
-    let comm = Mpi::world(&universe);
-    tetraloma_examples::check_world_size(&comm)?; // stop if each rank was started alone
-    let out_dir = std::env::args_os().nth(1).map_or_else(
-        || {
-            PathBuf::from(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../target/tetraloma-examples/parallel_io"
-            ))
-        },
-        PathBuf::from,
-    );
-    std::fs::create_dir_all(&out_dir)?;
-    let gpu = local_gpu_index(&comm); // the node-local rank
-    let client = device(gpu)?.client()?;
-    if has_f64(&client) {
-        parallel_io::run::<f64, _>(&client, comm, &out_dir)?;
-    } else {
-        parallel_io::run::<f32, _>(&client, comm, &out_dir)?;
-    }
-    Ok(())
+    let (universe, provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+        .ok_or("MPI already initialised")?;
+    tetraloma_examples::on_rank_thread(provided, || {
+        let comm = Mpi::world(&universe);
+        tetraloma_examples::check_world_size(&comm)?; // stop if each rank was started alone
+        let out_dir = std::env::args_os().nth(1).map_or_else(
+            || {
+                PathBuf::from(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../target/tetraloma-examples/parallel_io"
+                ))
+            },
+            PathBuf::from,
+        );
+        std::fs::create_dir_all(&out_dir)?;
+        let gpu = local_gpu_index(&comm); // the node-local rank
+        let client = device(gpu)?.client()?;
+        if has_f64(&client) {
+            parallel_io::run::<f64, _>(&client, comm, &out_dir)?;
+        } else {
+            parallel_io::run::<f32, _>(&client, comm, &out_dir)?;
+        }
+        Ok(())
+    })
 }
 // ANCHOR_END: main

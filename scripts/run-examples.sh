@@ -12,6 +12,8 @@
 #                        each example opens the first device of Listing B8 the build links
 #
 # Environment:
+#   TETRALOMA_TEST_DEVICE         native-cpu or cubecl-cpu to select the CPU backend
+#   TETRALOMA_CPU_THREADS         native workers per rank (shared performance cores on macOS)
 #   TETRALOMA_MPIRUN_FLAGS        extra mpirun flags, split on whitespace (as in mpi-test.sh)
 #   TETRALOMA_EXAMPLES_TIMEOUT    time limit of one example in seconds (default 600)
 #   TETRALOMA_EXAMPLES_PROFILE    build profile: release (default) or debug (hosted CI, which has
@@ -190,6 +192,16 @@ if [[ -n $run_mpi ]]; then
     if [[ -n "${TETRALOMA_MPIRUN_FLAGS:-}" ]]; then
         read -r -a extra <<<"$TETRALOMA_MPIRUN_FLAGS"
         mpirun_flags+=("${extra[@]}")
+    fi
+
+    # shellcheck source=/dev/null
+    source scripts/mpi-cpu.sh
+    mpi_configure_threads "$ranks"
+    if [[ $flavour == "Open MPI" && ${TETRALOMA_CPU_THREADS+set} ]]; then
+        mpirun_flags+=(-x TETRALOMA_CPU_THREADS)
+    fi
+    if [[ $flavour == "Open MPI" && ${TETRALOMA_TEST_DEVICE+set} ]]; then
+        mpirun_flags+=(-x TETRALOMA_TEST_DEVICE)
     fi
 
     mpi_features=mpi

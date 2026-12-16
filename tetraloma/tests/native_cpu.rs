@@ -369,7 +369,6 @@ fn native_topology_graph_and_tags_zero_cubecl_launches() {
 }
 
 #[test]
-#[ignore = "pending M24.T6"]
 fn native_m24_mpi_check_suite() {
     for ranks in 1..=4 {
         tetraloma_testing::ThreadComm::run(ranks, |comm| {

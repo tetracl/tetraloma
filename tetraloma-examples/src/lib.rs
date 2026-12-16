@@ -91,7 +91,8 @@ pub mod vtk_output;
 
 /// The device of Listing B8 among the runtimes this build links: CUDA GPU `gpu` (feature
 /// `cuda`), then Vulkan (`vulkan`), then Metal through wgpu (`metal`), then the CPU runtime
-/// (`cpu`, the default); the first that opens.
+/// (`cpu`, the default); the first that opens. Set `TETRALOMA_TEST_DEVICE` to `native-cpu`
+/// or `cubecl-cpu` to select a CPU backend explicitly.
 ///
 /// `gpu` is the node-local GPU index, `local_gpu_index(&comm)` under MPI and 0 otherwise; only
 /// CUDA uses it.
@@ -110,6 +111,11 @@ pub mod vtk_output;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn device(gpu: usize) -> Result<tetraloma::Device, DeviceUnavailable> {
+    match std::env::var(devices::DEVICE_VAR).as_deref() {
+        Ok("native-cpu") => return Ok(tetraloma::Device::cpu()),
+        Ok("cubecl-cpu" | "cpu") => return Device::cpu().map(tetraloma::Device::from_cubecl),
+        _ => {}
+    }
     // One `cfg` per runtime feature: a runtime the build does not link is never tried.
     #[allow(unused_mut)]
     let mut device = Err(DeviceUnavailable::NotLinked(cubecl::device::RuntimeId::Cpu));
@@ -135,6 +141,19 @@ pub fn device(gpu: usize) -> Result<tetraloma::Device, DeviceUnavailable> {
     device.map(Into::into)
 }
 
+/// Keep MPI calls and job aborts on the initialising thread. When MPI
+/// supplies only `Single`, limit native CPU execution to one worker.
+#[cfg(feature = "mpi")]
+pub fn on_rank_thread<R>(provided: mpi::Threading, f: impl FnOnce() -> R) -> R {
+    use mpi::traits::Communicator;
+
+    tetraloma_testing::native_m24_mpi::on_rank_thread(
+        provided == mpi::Threading::Single,
+        || mpi::topology::SimpleCommunicator::world().abort(1),
+        f,
+    )
+}
+
 // The rank-count guard of ADR-0068.
 /// The rank-count guard of the MPI examples: an error if the size of `comm` differs
 /// from `TETRALOMA_EXPECT_RANKS`, which `scripts/run-examples.sh` exports to every rank; unset,
@@ -149,7 +168,8 @@ pub fn device(gpu: usize) -> Result<tetraloma::Device, DeviceUnavailable> {
 /// ```no_run
 /// use tetraloma::Mpi;
 ///
-/// let universe = mpi::initialize().ok_or("MPI already initialised")?;
+/// let (universe, _) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+///     .ok_or("MPI already initialised")?;
 /// let comm = Mpi::world(&universe);
 /// tetraloma_examples::check_world_size(&comm)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())

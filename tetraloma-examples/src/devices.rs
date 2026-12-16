@@ -1,6 +1,6 @@
 //! The device a build opens, and what the book's chapter "Compute devices" describes of it.
 //!
-//! [`open`] turns a device name (for example the value of [`DEVICE_VAR`]) into a CubeCL
+//! [`open`] turns a device name (for example the value of [`DEVICE_VAR`]) into a tetraloma
 //! device, and [`run`] prints the device's properties and builds a small mesh on it.
 
 use std::error::Error;
@@ -11,7 +11,7 @@ use cubecl::prelude::CubeElement;
 use tetraloma::Client;
 use tetraloma::prelude::*;
 
-/// The environment variable that names the device of the `devices` program: `cpu`, `cuda`,
+/// The environment variable that names the device of the `devices` program: `native-cpu`, `cpu`, `cubecl-cpu`, `cuda`,
 /// `hip`, `vulkan`, `metal`, `metal-native` or `wgpu`, or unset for the first device the build
 /// can open. tetraloma's own tests read the same variable.
 pub const DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
@@ -41,7 +41,8 @@ pub fn open(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>>
             .or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice))
             .or_else(|_| Device::metal_msl(WgpuDeviceKind::DefaultDevice))
             .or_else(|_| Device::cpu())?,
-        "cpu" => Device::cpu()?,
+        "native-cpu" => return Ok(tetraloma::Device::cpu()),
+        "cpu" | "cubecl-cpu" => Device::cpu()?,
         "cuda" => Device::cuda(gpu)?,
         "hip" => Device::rocm(gpu)?,
         "vulkan" => Device::vulkan(WgpuDeviceKind::DefaultDevice)?,
@@ -50,7 +51,7 @@ pub fn open(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>>
         "wgpu" => Device::wgpu(WgpuDeviceKind::DefaultDevice)?,
         other => {
             return Err(format!(
-                "unknown device '{other}': expected cpu, cuda, hip, vulkan, metal, \
+                "unknown device '{other}': expected native-cpu, cpu, cubecl-cpu, cuda, hip, vulkan, metal, \
                  metal-native or wgpu"
             )
             .into());
@@ -163,4 +164,24 @@ pub fn run<F: Real>(client: &Client) -> tetraloma::Result<()> {
     let tol = 10.0 * crate::tol::<F>();
     assert!((area - 1.0).abs() <= tol, "the area is {area}, not 1");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_names_select_distinct_backends() {
+        assert!(
+            open("native-cpu", 0)
+                .unwrap()
+                .client()
+                .unwrap()
+                .is_native_cpu()
+        );
+        #[cfg(feature = "cpu")]
+        for name in ["cpu", "cubecl-cpu"] {
+            assert!(!open(name, 0).unwrap().client().unwrap().is_native_cpu());
+        }
+    }
 }

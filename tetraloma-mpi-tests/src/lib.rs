@@ -20,7 +20,22 @@
 //! [Cargo features]: https://tetracl.github.io/tetraloma/features.html#mpi
 
 #[cfg(feature = "mpi")]
-use std::process::ExitCode;
+use std::{process::ExitCode, sync::OnceLock, thread::ThreadId};
+
+#[cfg(feature = "mpi")]
+static RANK: OnceLock<(mpi::Threading, ThreadId)> = OnceLock::new();
+
+/// The threading level MPI actually supplied to [`run`].
+#[cfg(feature = "mpi")]
+pub fn provided_threading() -> mpi::Threading {
+    RANK.get().expect("MPI has not been initialised").0
+}
+
+/// The only thread allowed to call MPI, including on panic.
+#[cfg(feature = "mpi")]
+pub fn rank_thread_id() -> ThreadId {
+    RANK.get().expect("MPI has not been initialised").1
+}
 
 /// Initialises MPI, installs the abort hook, checks the world size against
 /// `TETRALOMA_EXPECT_RANKS` ([`tetraloma_testing::check_world_size`]), runs `f` on the world
@@ -31,11 +46,22 @@ use std::process::ExitCode;
 /// mismatch, so none is left waiting.
 #[cfg(feature = "mpi")]
 pub fn run(name: &str, f: impl FnOnce(&tetraloma::Mpi)) -> ExitCode {
+    use mpi::{Threading, traits::Communicator};
+
+    let (universe, provided) =
+        mpi::initialize_with_threading(Threading::Funneled).expect("MPI is already initialised");
+    RANK.set((provided, std::thread::current().id())).unwrap();
+    tetraloma_testing::native_m24_mpi::on_rank_thread(
+        provided == Threading::Single,
+        || mpi::topology::SimpleCommunicator::world().abort(1),
+        || run_test(name, &tetraloma::Mpi::world(&universe), f),
+    )
+}
+
+#[cfg(feature = "mpi")]
+fn run_test(name: &str, comm: &tetraloma::Mpi, f: impl FnOnce(&tetraloma::Mpi)) -> ExitCode {
     use tetraloma::CommDyn;
 
-    let universe = mpi::initialize().expect("MPI is already initialised");
-    install_abort_hook();
-    let comm = tetraloma::Mpi::world(&universe);
     if let Err(message) = tetraloma_testing::check_world_size(comm.size()) {
         // One write of the whole line, so that the ranks' lines never interleave
         // (scripts/check-rank-guard.sh looks for every rank's line).
@@ -43,25 +69,12 @@ pub fn run(name: &str, f: impl FnOnce(&tetraloma::Mpi)) -> ExitCode {
         let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
         return ExitCode::FAILURE;
     }
-    f(&comm);
+    f(comm);
     comm.barrier();
     if comm.rank() == 0 {
         println!("{name}: {} ranks passed", comm.size());
     }
     ExitCode::SUCCESS
-}
-
-/// Prints the panic as usual, then aborts every rank with `MPI_Abort` (rsmpi's safe
-/// `Communicator::abort`).
-#[cfg(feature = "mpi")]
-pub fn install_abort_hook() {
-    use mpi::traits::Communicator;
-
-    let default = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        default(info);
-        mpi::topology::SimpleCommunicator::world().abort(1);
-    }));
 }
 
 /// A partitioner of the M7 targets with its seed.

@@ -7,6 +7,47 @@ use tetraloma_graph::testing::{coarsen_level, path_fixture, to_host_graph};
 
 use crate::{scatter_checks, square_box};
 
+#[cfg(any(feature = "mpi", test))]
+fn with_thread_limit<R>(single: bool, f: impl FnOnce() -> R) -> R {
+    if single {
+        tetraloma_device::testing::with_native_thread_cap(1, f)
+    } else {
+        f()
+    }
+}
+
+/// Run a program on the thread that initialised MPI. Supply the MPI abort
+/// function from the binary so this crate needs no direct MPI dependency.
+/// The hook is process-wide. Use this once, while the universe is alive.
+#[cfg(feature = "mpi")]
+pub fn on_rank_thread<R>(single: bool, abort: fn() -> !, f: impl FnOnce() -> R) -> R {
+    use std::{panic, sync::Arc, thread};
+
+    let rank = thread::current().id();
+    let previous: Arc<dyn Fn(&panic::PanicHookInfo<'_>) + Send + Sync> = panic::take_hook().into();
+    let report = Arc::clone(&previous);
+    panic::set_hook(Box::new(move |info| {
+        report(info);
+        // Rayon transports the payload to the caller. Even constructing
+        // the world communicator here would be illegal on a worker.
+        if thread::current().id() == rank {
+            abort();
+        }
+    }));
+
+    // Rayon's resume_unwind does not invoke the hook a second time. Let
+    // inner handlers recover, but abort before MPI finalises on escape.
+    let result = catch_unwind(AssertUnwindSafe(|| with_thread_limit(single, f)));
+    panic::set_hook(Box::new(move |info| previous(info)));
+    match result {
+        Ok(value) => value,
+        Err(_) => {
+            eprintln!("escaping panic: aborting MPI on the rank thread");
+            abort()
+        }
+    }
+}
+
 /// Check ownership and device tag selection on a partitioned triangular grid.
 /// The builder needs an owned communicator, so this accepts a cloneable Comm.
 pub fn check_mesh(comm: &impl Comm, client: &Client) -> Vec<u32> {
@@ -112,4 +153,37 @@ pub fn check_all(comm: &impl Comm) {
     });
     assert!(counts.native > 0);
     assert_eq!(counts.cubecl, 0);
+}
+
+/// Check the effective limit seen by the native planner when MPI supplies Single.
+pub fn check_single_worker() {
+    let client = Client::cpu().unwrap();
+    let properties = tetraloma_device::testing::device_properties(&client);
+    assert_eq!(properties.hardware.num_cpu_cores, Some(1));
+}
+
+/// Trigger the escaping-panic path of the separate MPI failure test.
+pub fn panic_on_worker() {
+    let rank = std::thread::current().id();
+    native_exec::par_chunks(&Client::cpu().unwrap(), &[0], 1, |_| {
+        assert_ne!(std::thread::current().id(), rank);
+        panic!("intentional uncaught native worker panic");
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_limits_even_an_explicit_pool_for_the_rank_scope_only() {
+        let client = Client::cpu_with_threads(2).unwrap();
+        let workers = || {
+            tetraloma_device::testing::device_properties(&client)
+                .hardware
+                .num_cpu_cores
+        };
+        with_thread_limit(true, || assert_eq!(workers(), Some(1)));
+        with_thread_limit(false, || assert_eq!(workers(), Some(2)));
+    }
 }

@@ -12,7 +12,7 @@ publish = false
 workspace = true
 
 [features]
-# The direct mpi dependency initialises MPI (`mpi::initialize`) and aborts the job on a panic.
+# The direct mpi dependency initialises MPI and aborts the job on a panic.
 mpi = ["tetraloma/mpi", "tetraloma-testing/mpi", "dep:mpi"]
 # The M7 partitioner targets (scripts/mpi-test.sh: TETRALOMA_MPI_FEATURES), with Scotch and PT-Scotch;
 # add METIS (the acceptance run) or ParMETIS, never both (ADR-0033).
@@ -24,6 +24,7 @@ hdf5 = ["tetraloma/hdf5"]
 
 [dependencies]
 tetraloma = { path = "../tetraloma" }
+tetraloma-graph = { path = "../tetraloma-graph", features = ["testing"] }
 tetraloma-testing = { path = "../tetraloma-testing" }
 log.workspace = true
 mpi = { workspace = true, optional = true }
@@ -163,5 +164,10 @@ required-features = ["mpi"]
 
 [[test]]
 name = "function_eval_rt"
+harness = false
+required-features = ["mpi"]
+
+[[test]]
+name = "native_m24_mpi"
 harness = false
 required-features = ["mpi"]

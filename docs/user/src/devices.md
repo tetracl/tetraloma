@@ -272,7 +272,8 @@ GPUs. `local_gpu_index` does not know how many GPUs there are: with more ranks t
 
 Each rank works on its mesh from one host thread: a [`Mesh`](api/tetraloma/struct.Mesh.html) is not
 `Send`, so the compiler stops you from moving it to another thread. tetraloma does not initialise
-MPI: your program does, with `mpi::initialize()` from the `mpi` crate, and wraps the world
+MPI. Your program requests `mpi::initialize_with_threading(mpi::Threading::Funneled)`
+and wraps the world
 communicator in tetraloma's `Mpi` ([Distributed meshes](tutorials/distributed.md)). Halo
 exchanges copy the values to the host, send them with MPI and copy them back ([Halo
 exchange](tutorials/halo-exchange.md)). Sending directly from GPU memory, with a GPU-aware
