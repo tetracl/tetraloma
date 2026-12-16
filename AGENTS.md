@@ -285,6 +285,7 @@ requests the maintainer merges.
 - A Metal "Device is lost" under heavy load (right after local MPI runs) can fail a whole test binary: rerun once before suspecting the code. (M10c)
 - On Macs with three or more performance levels, Open MPI hangs in hwloc: `scripts/mpi-test.sh` handles it; other local MPI commands set `HWLOC_COMPONENTS=-darwin` (and the mpirun flags of `docs/dev-environment.md`) on the command line, never globally. (ADR-0034)
 - Routine `quick` and `full` CPU builds, `clippy`, and CPU tests can offload from the M6 Mac mini to `a4000` via `scripts/remote-dev.sh` when hosted CI runs (isolated under `<A4000_BASE>/.dev` on `~/local_disk`, enforcing `DEV_BUILD_JOBS <= 16` and rejecting GPU backends/features so all CUDA runs stay on `scripts/hpc/remote-test.sh`). (2026-12-13, ADR-0093)
+- For SSH work on the two hosts listed in the private `# Rex SSH sessions` comment in `scripts/hpc/targets.env`, use the Rex skill to open a fresh, named session on the remote host, visible to the maintainer. Save its full session ID, reconnect to it after an interruption and check job status before restarting anything. Keep required runners and locks, using the session to follow logs when a runner owns the job. After collecting results, close only the session you created. Leave Locust and Kathleen unchanged. (#380)
 
 ## Conventions on GitHub
 
