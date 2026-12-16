@@ -89,6 +89,7 @@ fi
 if [ -n "${FAKE_EVENT_LOG:-}" ]; then
     printf 'rsync-start:%s\n' "${FAKE_RUN_TAG:-run}" >>"$FAKE_EVENT_LOG"
 fi
+[[ ${FAKE_RSYNC_FAIL:-0} != 1 ]] || exit 1
 dest="${!#}"
 remote_dir="${dest#*:}"
 remote_dir="${remote_dir%/}"
@@ -131,6 +132,12 @@ while [ $# -gt 0 ]; do
         *) shift; break ;;
     esac
 done
+if [[ ${FAKE_REX_DROP:-0} == 1 && "$*" == *rex-follow* && ! -f "$FAKE_STATE/drop" ]]; then
+    touch "$FAKE_STATE/drop"
+    eval "$*" | head -c 10 || :
+    exit 255
+fi
+if [[ ${FAKE_REX_OUTAGE:-0} == 1 && "$*" == *rex-follow* ]]; then exit 255; fi
 # Clear forwarded & ambient storage variables so tests truly verify remote-dev.sh (Adv-F6/Adv-F9).
 unset TETRALOMA_VECTOR_SIZE TETRALOMA_QUAD_TILE TETRALOMA_CPU_TEST_THREADS \
       TETRALOMA_SKIP_PYTHON TETRALOMA_PYTHON TETRALOMA_TEST_DEVICE \
@@ -168,6 +175,7 @@ fi
 if [ -n "${FAKE_EVENT_LOG:-}" ]; then
     printf 'cargo-start:%s\n' "${FAKE_RUN_TAG:-run}" >>"$FAKE_EVENT_LOG"
 fi
+if [[ -n ${FAKE_REX_DROP:-} ]]; then echo "begin" >&2; fi
 if [ -n "${FAKE_CARGO_SLEEP:-}" ]; then
     sleep "$FAKE_CARGO_SLEEP"
 fi
@@ -670,6 +678,59 @@ case $events in
         fail "concurrent runs overlapped: $events"
         ;;
 esac
+
+# 15. Only explicitly configured hosts use Rex. Simulate a dropped SSH reader
+# after it has dispatched the command, then check that it ran exactly once.
+cp "$ROOT/scripts/hpc/tests/fake-bin/rex" "$FAKE_BIN/rex"
+rex_dev() {
+    env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" FAKE_STATE="$TMP" \
+        FAKE_EVENT_LOG="$TMP/rex-events" FAKE_CARGO_DUMP_ENV=1 \
+        TETRALOMA_REX_HOSTS="test-a4000 custom-dev" TETRALOMA_TARGETS_ENV="$1" \
+        "$SCRIPT" -- cargo test -- "filter with spaces"
+}
+FAKE_CARGO_EXIT=255 FAKE_REX_DROP=1 rex_dev "$ENV_A4000" >"$TMP/result" 2>"$TMP/err.out" && rc=0 || rc=$?
+assert_eq "Rex preserves command exit 255" 255 "$rc"
+assert_contains "reports full IDs" "session:" "$(cat "$TMP/err.out")"
+assert_contains "reader reconnected" "reconnect" "$(cat "$TMP/err.out")"
+assert_eq "no lost or duplicated output" 1 "$(grep -c 'filter with spaces' "$TMP/result" || :)"
+assert_eq "no command replay" 1 "$(grep -c cargo-start "$TMP/rex-events")"
+FAKE_SHARED=1 assert_status "second configured target" 0 rex_dev "$ENV_OVERRIDE"
+assert_eq "both sessions closed" 2 "$(grep -c '^closed ' "$TMP/rex.log" || :)"
+assert_eq "dedicated session removed" 1 "$(grep -c ' kill$' "$TMP/rex.log")"
+assert_eq "shared session retains other panes" 1 "$(grep -c ' block$' "$TMP/rex.log")"
+FAKE_REX_FAIL=1 assert_status "Rex failure does not silently change runners" 125 rex_dev "$ENV_A4000"
+assert_eq "no execution after Rex failure" 2 "$(grep -c cargo-start "$TMP/rex-events")"
+
+# Disconnect while the compiler holds the lock and start a competing sync.
+# Neither the temporary reader nor its replacement owns the lock.
+: >"$TMP/rex-events"
+rm -f "$TMP/drop"
+FAKE_REX_DROP=1 FAKE_RUN_TAG=A FAKE_CARGO_SLEEP=1 rex_dev "$ENV_A4000" >"$TMP/a" 2>"$TMP/ea" &
+first=$!
+for _ in {1..150}; do
+    grep -q 'cargo-start:A' "$TMP/rex-events" && break
+    sleep 0.05
+done
+FAKE_RUN_TAG=B rex_dev "$ENV_A4000" >"$TMP/b" 2>"$TMP/eb"
+wait "$first"
+assert_eq "Rex lock covers transfer and execution during reconnect" \
+    "rsync-start:A rsync-end:A cargo-start:A cargo-end:A rsync-start:B rsync-end:B cargo-start:B cargo-end:B " \
+    "$(tr '\n' ' ' <"$TMP/rex-events")"
+assert_contains "recovered output includes the final argument" "filter with spaces" "$(cat "$TMP/a")"
+FAKE_RSYNC_FAIL=1 assert_status "failed sync cannot start the command" 125 rex_dev "$ENV_A4000"
+assert_eq "no extra command after failed sync" 2 "$(grep -c cargo-start "$TMP/rex-events")"
+assert_eq "no staged scripts after cleanup" "" "$(find "$REMOTE_NVME" -name 'rex.??????????' -print)"
+
+# A longer outage loses the reader only. Keep the worker and its evidence
+# for manual recovery, and never dispatch the command a second time.
+: >"$TMP/rex-events"
+rm -f "$TMP/drop"
+FAKE_REX_OUTAGE=1 FAKE_REX_DROP=1 rex_dev "$ENV_A4000" >"$TMP/lost" 2>"$TMP/lost.err" && rc=0 || rc=$?
+assert_eq "lost monitoring returns 125" 125 "$rc"
+assert_contains "lost monitoring identifies retained session" "Retaining session:" "$(cat "$TMP/lost.err")"
+assert_eq "exactly two reader retries" 2 "$(grep -c reconnecting "$TMP/lost.err")"
+assert_eq "lost monitoring does not replay command" 1 "$(grep -c cargo-start "$TMP/rex-events")"
+assert_eq "remote result remains available" 0 "$(find "$REMOTE_NVME" -name status -exec cat {} \;)"
 
 printf 'Summary: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

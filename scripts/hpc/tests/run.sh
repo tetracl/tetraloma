@@ -43,7 +43,7 @@ SGE_CASES="usage missing_targets_env job_script_sge_lines exit_status_passthroug
 failing_command_first_error summary_header_and_length max_wait_deletes_job results_copied
 results_survive_resync busy_tree_refused cubecl_toml_written myriad_cpu_job_script
 myriad_cpu_rejects_gpus"
-DIRECT_CASES="status_lists_jobs cancel_deletes_job direct_remote_timeout prune_merged_branch_trees
+DIRECT_CASES="rex_watch status_lists_jobs cancel_deletes_job direct_remote_timeout prune_merged_branch_trees
 job_environment direct_start_returns direct_job_group_ended no_answer_ends_runner"
 SLURM_CASES="kathleen_job_script kathleen_two_nodes kathleen_rejects kathleen_max_wait_cancels
 kathleen_status_and_cancel cancel_only_own_jobs"
@@ -757,6 +757,17 @@ case_cancel_only_own_jobs() {
     expect_absent "$FAKE_STATE/sge/qdel.log" "no qdel of another user's job"
 }
 
+case_rex_watch() {
+    export TETRALOMA_REX_HOSTS="fake-a4000 fake-locust"
+    rt a4000 -- 'echo gpu-output'
+    expect_status 0 "Rex-monitored A4000 job"
+    expect_grep "$FAKE_STATE/rex.log" '^fake-a4000 new' "A4000 uses Rex"
+    expect_grep "$FAKE_STATE/rex.log" '^closed ' "Rex pane closed"
+    rt locust -- true
+    expect_status 0 "Locust stays direct"
+    expect_no_grep "$FAKE_STATE/rex.log" 'fake-locust' "no Rex on Locust"
+}
+
 case_direct_remote_timeout() {
     rt locust -- 'echo direct-ok'
     expect_status 0 "direct run"
@@ -785,6 +796,7 @@ case_direct_remote_timeout() {
 
 # The command sees TETRALOMA_HPC_TREE and the job's own TETRALOMA_MPI_TEST_DIR (M8 review).
 case_job_environment() {
+    # shellcheck disable=SC2016 # expanded by the job, not here
     rt locust -- 'echo "tree=$TETRALOMA_HPC_TREE"; echo "mpi=$TETRALOMA_MPI_TEST_DIR"
         echo "commit=$TETRALOMA_HPC_COMMIT"; echo "dirty=$TETRALOMA_HPC_DIRTY"'
     expect_status 0 "direct run"
