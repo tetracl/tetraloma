@@ -497,6 +497,7 @@ pub fn jacobians_block<F, TD, GD, G>(g: &G, b: usize, pts: &PointSet<F, TD>)
     -> Result<QuadField<F, JacShape<TD, GD>>>
 where F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, G: DeviceGrid<F = F, TD = TD, GD = GD>,
 {
+    g.client().check_buffer(pts.weights_device())?; // check compatibility first (ADR-0098)
     let raw = g.client().as_cubecl().ok_or(DeviceError::UnsupportedBackend("CubeCL"))?;
     let gb = g.geometry_block(b);
     let tile = VectorPolicy::for_client(g.client()).quad_tile(size_of::<F>());
@@ -790,7 +791,8 @@ The listing shows the public interface and omits private storage. `share()`
 preserves allocation identity. `deep_clone()` creates an independent allocation.
 A native buffer rejects `as_cubecl()` with `UnsupportedBackend`. Check input
 compatibility separately before dispatch. Mixed native and CubeCL inputs
-give `BackendMismatch` (ADR-0098).
+give `BackendMismatch`. For two distinct CubeCL servers, the buffer check
+returns `DeviceError::Server(ServerError::ForeignHandle { .. })` (ADR-0098).
 
 ```rust
 use cubecl::ir::DeviceProperties;
@@ -895,11 +897,11 @@ tetraloma-device defines `DeviceError` (`#[non_exhaustive]`, `Debug`, `Clone`, `
 
 ### Supported backends
 
-Select the backend at run time with `tetraloma::Device`. The table uses `Device::` for `cubecl::Device` in the GPU rows. Wrap these devices with `tetraloma::Device::from_cubecl`. No tetraloma type carries a runtime parameter (ADR-0098).
+Select the backend at run time with `tetraloma::Device`. The GPU rows abbreviate `cubecl::Device` as `Device`. Use `tetraloma::Device::from_cubecl` for every CubeCL device, including the transitional CubeCL CPU runtime. No tetraloma type carries a runtime parameter (ADR-0098).
 
 | Backend | cubecl feature | Device | f64 | u64 arithmetic | Float atomic add | GPU-aware MPI | Tested on |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Native CPU (default from M26; ADR-0092) | (built-in) | `tetraloma::Client::cpu()` | yes | yes | N/A (deterministic fixed-order) | no | the local Mac (incl. 1–4 rank CPU MPI), `a4000` (routine dev offload; ADR-0093), hosted Linux CI, private AVX-512 VM (ADR-0097), Kathleen, Locust Grace |
+| Native CPU (default from M26; ADR-0092) | (built-in) | `tetraloma::Device::cpu()` | yes | yes | N/A (deterministic fixed-order) | no | the local Mac (incl. 1–4 rank CPU MPI), `a4000` (routine dev offload; ADR-0093), hosted Linux CI, private AVX-512 VM (ADR-0097), Kathleen, Locust Grace |
 | CubeCL CPU runtime (transitional through M25 and M26 comparison benchmarks; removed at the end of M26; ADR-0092, ADR-0096) | `cpu` (removed at end of M26) | `cubecl::Device::cpu()` | yes | yes | f32, f64 | no | default through M25 (including `a4000` routine dev offload, ADR-0093) and private AVX-512 VM checks (ADR-0097) and M26 comparison benchmarks; removed after M26 switchover (`custom_kernel` and CubeCL GPU strategy tests run on Vulkan, Metal and CUDA; ADR-0096) |
 | CUDA | `cuda` | `Device::cuda(i)` | yes | yes | f32; f64 from sm_60 | deferred (`gpu-aware-cuda` reserved; ADR-0059) | Locust; Myriad V100/A100 for multi-GPU, comparisons and fallback |
 | HIP/ROCm | `hip` | `Device::rocm(i)` | yes | yes | f32 | planned (`gpu-aware-hip`) | manual |
@@ -1038,7 +1040,7 @@ pub struct Unique { pub keys: SortKeys, pub first: DeviceBuffer<u32>, pub group:
 pub fn unique_by_key(sorted: &SortKeys, payload: &DeviceBuffer<u32>) -> Result<Unique>;
 ```
 
-The primitives are re-exported at the root of tetraloma-device, together with `Client`, `CubeElement` (ADR-0026) and `ServerError` (ADR-0076) for tetraloma-parallel, which has no cubecl dependency. `pack` and `unpack` plan as `KernelKind::Pack`, are generic over the vector size (lanes over output elements for pack, over input elements for unpack), and require `size_of::<T>()` to be a multiple of 4, as `copy` does. An empty input never launches a kernel over that input. Outputs whose size does not depend on it are still written: by the fill kernel (for example reduce, exclusive scan, the offsets of run-length, histogram, gather from an empty source), or by a kernel over another, non-empty input that binds the empty buffer but reads nothing from it (segmented reduce with empty values) (ADR-0011).
+The root of tetraloma-device exposes its own `Client` and the primitives (ADR-0098). It re-exports CubeCL’s `CubeElement` (ADR-0026) and `ServerError` (ADR-0076) for tetraloma-parallel, which has no cubecl dependency. `pack` and `unpack` plan as `KernelKind::Pack`, are generic over the vector size (lanes over output elements for pack, over input elements for unpack), and require `size_of::<T>()` to be a multiple of 4, as `copy` does. An empty input never launches a kernel over that input. Outputs whose size does not depend on it are still written: by the fill kernel (for example reduce, exclusive scan, the offsets of run-length, histogram, gather from an empty source), or by a kernel over another, non-empty input that binds the empty buffer but reads nothing from it (segmented reduce with empty values) (ADR-0011).
 
 ### Streams and threading
 

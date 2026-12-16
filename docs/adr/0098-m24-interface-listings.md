@@ -7,9 +7,9 @@
 
 ## Context
 
-A caller following [Listing S1](../design.md#L776) would store a CubeCL
+A caller following [Listing S1](https://github.com/tetracl/tetraloma/blob/ec7e2d0b2a8ffd642f41323a6c33fff646f6a567/docs/design.md#L776) would store a CubeCL
 handle in every buffer and call `buffer.arg()` directly. A caller following
-the [§7 prose](../design.md#L875) and ADR-0092 would first obtain a checked
+the [§7 prose](https://github.com/tetracl/tetraloma/blob/ec7e2d0b2a8ffd642f41323a6c33fff646f6a567/docs/design.md#L875) and ADR-0092 would first obtain a checked
 view. Only the second form works with the merged M24 interface.
 
 - [The buffer implementation](../../tetraloma-device/src/buffer.rs#L131)
