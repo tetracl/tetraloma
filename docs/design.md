@@ -217,7 +217,7 @@ impl Real for f64 { fn widen(self) -> f64 { self } fn narrow(x: f64) -> Self { x
 /// The struct carries only the bounds its fields need; struct bounds are not implied on stable
 /// Rust. Constructors and methods require TD: EmbeddedIn<GD>. Mesh is not Clone (see try_clone).
 pub struct Mesh<F: Real, TD: TopoDim, GD: Dim, C: Comm = Serial> {
-    client: Client,                 // runtime-erased CubeCL client
+    client: Client,                 // owned tetraloma-device client (ADR-0098)
     comm: C,                        // Listing S2c
     topology: Topology<TD>,         // cell and entity blocks, connectivity, vertex IndexMap, origin ids
     geometry: Geometry<F, TD, GD>,  // geometry blocks, nodes, node IndexMap, cached factors
@@ -427,7 +427,7 @@ impl<F: Real> EVector<F> {
 
 The launcher is the only place where type-level dimensions become comptime kernel constants. A mismatch between the host result type (e.g. `JacShape<D2, D3>`) and the kernel layout is therefore impossible by construction. The backend never appears in a type: the launch takes the runtime-erased `&Client`.
 
-**Listing B5 — typed launcher and kernel (tetraloma-geometry)**
+**Listing B5 — typed launcher and kernel (tetraloma-geometry, CubeCL path, ADR-0098)**
 
 ```rust
 /// Comptime parameters need Clone + Debug + PartialEq + Eq + Hash + Send + Sync + 'static.
@@ -497,6 +497,8 @@ pub fn jacobians_block<F, TD, GD, G>(g: &G, b: usize, pts: &PointSet<F, TD>)
     -> Result<QuadField<F, JacShape<TD, GD>>>
 where F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, G: DeviceGrid<F = F, TD = TD, GD = GD>,
 {
+    g.client().check_buffer(pts.weights_device())?; // check compatibility first (ADR-0098)
+    let raw = g.client().as_cubecl().ok_or(DeviceError::UnsupportedBackend("CubeCL"))?;
     let gb = g.geometry_block(b);
     let tile = VectorPolicy::for_client(g.client()).quad_tile(size_of::<F>());
     let layout = GeomLayout::new::<TD, GD>(&gb.element, pts.len(), tile);
@@ -509,10 +511,12 @@ where F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, G: DeviceGrid<F = F, TD = 
         let plan = LaunchPlan::elementwise(g.client(), KernelKind::GeomFactors, r.padded_cells,
                                            size_of::<F>(), /* max_vector */ tile, /* live */ 4)?;
         let n = plan.vector_size;
+        // SAFETY: each range lies inside both padded chunks, and n divides the tile.
         unsafe {
             jacobian_kernel::launch_unchecked::<F>(
-                g.client(), plan.cube_count, plan.cube_dim, n,
-                r.x.vector_arg(n), dphi.arg(), r.out.vector_arg(n),
+                raw, plan.cube_count, plan.cube_dim, n,
+                r.x.as_cubecl()?.vector_arg(n), dphi.as_cubecl()?.arg(),
+                r.out.as_cubecl()?.vector_arg(n),
                 (r.x_first_cell / n) as u32, (r.x_stride_cells / n) as u32,
                 (r.out_first_cell / tile) as u32,
                 plan.num_vectors, plan.items_per_unit, layout,
@@ -617,21 +621,27 @@ The file decides the dimensions at run time, the program fixes them once, and th
 
 ### Reading a file and fixing the dimensions once
 
-**Listing B8**
+**Listing B8 (ADR-0098)**
+
+Keep all MPI calls and communicator destruction on the initializing rank thread.
+If MPI supplies only `Single`, limit native CPU execution to one worker.
+This example uses the linked CubeCL runtimes during the M24–M25 transition.
+A native application can select `Device::cpu_with_threads(1)` for the Single fallback.
 
 ```rust
-use cubecl::{Device, device::WgpuDeviceKind};
+use cubecl::{Device as CubeDevice, device::WgpuDeviceKind};
 use tetraloma::prelude::*;
 
-let universe = mpi::initialize().expect("MPI already initialised"); // one host thread per rank
+let (universe, _provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+    .expect("MPI already initialised");
 let comm = Mpi::world(&universe);
-let gpu = local_gpu_index(&comm);                                    // node-local rank (ADR-0026, ADR-0060)
-let device = Device::cuda(gpu)
-    .or_else(|_| Device::rocm(gpu))
-    .or_else(|_| Device::vulkan(WgpuDeviceKind::default()))
-    .or_else(|_| Device::metal_msl(WgpuDeviceKind::default()))
-    .or_else(|_| Device::cpu())?;
-let client = device.client();
+let gpu = local_gpu_index(&comm); // node-local rank (ADR-0026, ADR-0060)
+let raw = CubeDevice::cuda(gpu)
+    .or_else(|_| CubeDevice::rocm(gpu))
+    .or_else(|_| CubeDevice::vulkan(WgpuDeviceKind::DefaultDevice))
+    .or_else(|_| CubeDevice::metal_msl(WgpuDeviceKind::DefaultDevice))
+    .or_else(|_| CubeDevice::cpu())?;
+let client = Device::from_cubecl(raw).client()?;
 
 // The file decides D_TOP and D_GEO at run time ...
 let any: AnyMesh<f64, Mpi> = gmsh::read(&client, comm.clone(), "head.msh",
@@ -769,85 +779,96 @@ tetraloma uses the DefElement conventions (Conventions 1–2 and Definitions 8�
 
 ## 7. Device model and backends
 
-Every large array is a typed wrapper around a CubeCL `Handle`, and host access is always explicit. The same code serves every backend; capability and limit checks happen when a mesh is created, not at JIT time.
+Large arrays use typed buffers. Native CPU storage lives in aligned host
+memory. CubeCL storage uses a `Handle`. Host access is explicit on both paths.
+Mesh creation checks precision and device limits (ADR-0098).
 
 ### Device containers
 
-**Listing S1 — device containers (tetraloma-device) (ADR-0074)**
+**Listing S1 — device containers (tetraloma-device) (ADR-0074, ADR-0092, ADR-0098)**
+
+The listing shows the public interface and omits private storage. `share()`
+preserves allocation identity. `deep_clone()` creates an independent allocation.
+A native buffer rejects `as_cubecl()` with `UnsupportedBackend`. Check input
+compatibility separately before dispatch. Mixed native and CubeCL inputs
+give `BackendMismatch`. For two distinct CubeCL servers, the buffer check
+returns `DeviceError::Server(ServerError::ForeignHandle { .. })` (ADR-0098).
 
 ```rust
-use core::marker::PhantomData;
-use cubecl::prelude::*;                      // Client, BufferArg, CubeElement, ...
+use cubecl::ir::DeviceProperties;
+use cubecl::prelude::{BufferArg, Client as CubeClient, CubeElement};
 use cubecl::server::Handle;
 
-/// Every allocation is padded to a multiple of VECTOR_PAD elements, the widest vector size any
-/// device class uses, so vectorized kernels never need a scalar tail.
-pub const VECTOR_PAD: usize = 16;
-
-/// Typed, length-carrying view of one CubeCL allocation. Not Clone: a second view of the same
-/// memory is made explicitly with share(), an independent copy with deep_clone().
-pub struct DeviceBuffer<T: CubeElement> {
-    handle: Handle,                          // keeps the allocation alive
-    len: usize,                              // logical length in elements, not bytes
-    padded: usize,                           // allocated elements: len rounded up to VECTOR_PAD
-    client: Client,
-    _t: PhantomData<T>,
+#[non_exhaustive]
+#[derive(Clone, Debug)]
+pub enum Device {
+    Cpu,
+    CpuWithThreads(usize),
+    CubeCl(cubecl::Device),
 }
 
-impl<T: CubeElement> DeviceBuffer<T> {
-    /// Uploads `data` and zeroes the padding.
-    pub fn from_host(client: &Client, data: &[T]) -> Result<Self> {
-        let padded = pad_len(data.len())?;
-        let bytes = check_allocation::<T>(client, padded)?;
-        let mut host = T::as_bytes(data).to_vec();
-        host.resize(bytes, 0);
-        let handle = client.create_from_slice(&host);
-        Ok(Self { handle, len: data.len(), padded, client: client.clone(), _t: PhantomData })
-    }
-    /// client.empty() does not clear memory: only for outputs that a kernel fully writes.
-    /// The padding stays unspecified.
-    pub fn uninit(client: &Client, len: usize) -> Result<Self> {
-        let padded = pad_len(len)?;
-        let bytes = check_allocation::<T>(client, padded)?;
-        Ok(Self { handle: client.empty(bytes), len, padded, client: client.clone(), _t: PhantomData })
-    }
-    pub fn zeros(client: &Client, len: usize) -> Result<Self>;   // uninit + fill kernel
-    pub fn share(&self) -> Self;                                 // same allocation; aliasing is explicit
-    pub fn deep_clone(&self) -> Result<Self>;                    // copy kernel (no same-device copy in CubeCL 0.11)
-    pub fn len(&self) -> usize { self.len }
-    pub fn padded_len(&self) -> usize { self.padded }
-    pub fn handle(&self) -> &Handle { &self.handle }
-    pub fn client(&self) -> &Client { &self.client }
+impl Device {
+    pub fn cpu() -> Self;
+    pub fn cpu_with_threads(threads: usize) -> Self;
+    pub fn from_cubecl(device: cubecl::Device) -> Self;
+    pub fn client(&self) -> Result<Client>;
+}
+impl From<cubecl::Device> for Device { /* wraps a CubeCL device */ }
 
-    /// Explicit, blocking device-to-host copy.
-    pub fn to_host(&self) -> Result<Vec<T>> {
-        let bytes = self.client.read_one(self.handle.clone())?;
-        Ok(T::from_bytes(&bytes)[..self.len].to_vec())
-    }
-    pub async fn to_host_async(&self) -> Result<Vec<T>> {
-        let mut out = self.client.read_async(vec![self.handle.clone()]).await?;
-        Ok(T::from_bytes(&out.remove(0))[..self.len].to_vec())
-    }
-    /// Explicit host-to-device copy into this buffer (Client::write); data.len() != len() gives
-    /// LengthMismatch (ADR-0026).
+pub struct Client { /* shared backend identity, Clone + Debug */ }
+impl Client {
+    pub fn cpu() -> Result<Self>;
+    pub fn cpu_with_threads(threads: usize) -> Result<Self>;
+    pub fn from_cubecl(client: CubeClient) -> Self;
+    pub fn as_cubecl(&self) -> Option<&CubeClient>;
+    pub fn is_native_cpu(&self) -> bool;
+    pub fn name(&self) -> &'static str;
+    pub fn properties(&self) -> &DeviceProperties;
+    pub fn sync(&self) -> Result<()>;
+}
+
+pub const VECTOR_PAD: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AllocationId(u64);
+
+pub struct DeviceBuffer<T: CubeElement> { /* private */ }
+impl<T: CubeElement> DeviceBuffer<T> {
+    /// Upload the logical elements and zero the padding.
+    pub fn from_host(client: &Client, data: &[T]) -> Result<Self>;
+    /// Native CPU zeroes the entire allocation, including padding.
+    /// CubeCL leaves contents unspecified. Fully write outputs before reading.
+    pub fn uninit(client: &Client, len: usize) -> Result<Self>;
+    pub fn zeros(client: &Client, len: usize) -> Result<Self>;
+    pub fn share(&self) -> Self;
+    pub fn deep_clone(&self) -> Result<Self>;
+    pub fn len(&self) -> usize;
+    pub fn padded_len(&self) -> usize;
+    pub fn client(&self) -> &Client;
+    pub fn allocation_id(&self) -> AllocationId;
+    pub fn as_cubecl(&self) -> Result<CubeclBufferView<'_, T>>;
+    pub fn to_host(&self) -> Result<Vec<T>>;
+    pub async fn to_host_async(&self) -> Result<Vec<T>>;
+    /// A length different from self.len() gives LengthMismatch (ADR-0026).
     pub fn write_host(&mut self, data: &[T]) -> Result<()>;
-    /// Scalar kernel argument. In CubeCL 0.11 the handle's size, not this length, bounds the
-    /// kernel's slice, so every kernel also takes its lengths as explicit arguments.
-    /// Unsafe: the kernel must stay within `len` and the padding.
-    pub unsafe fn arg(&self) -> BufferArg {
-        unsafe { BufferArg::from_raw_parts(self.handle.clone(), self.len) }
-    }
-    /// Argument for a kernel over Vector<T, n>: the padded length, counted in vectors. Kernels
-    /// take `num_vectors` explicitly, as in Listing B5.
-    pub unsafe fn vector_arg(&self, n: usize) -> BufferArg {
-        debug_assert!(n.is_power_of_two() && VECTOR_PAD % n == 0);
-        unsafe { BufferArg::from_raw_parts(self.handle.clone(), self.padded / n) }
-    }
+}
+
+pub struct CubeclBufferView<'a, T: CubeElement>(&'a DeviceBuffer<T>);
+impl<T: CubeElement> CubeclBufferView<'_, T> {
+    pub fn len(&self) -> usize;
+    pub fn padded_len(&self) -> usize;
+    pub fn handle(&self) -> &Handle;
+    /// Safety: the kernel must stay inside the padded allocation.
+    /// CubeCL 0.11 bounds slices by handle size. Pass logical lengths explicitly.
+    pub unsafe fn arg(&self) -> BufferArg;
+    /// Safety: the same bounds apply. n must be a power of two dividing VECTOR_PAD.
+    /// Count the padded length in vectors and pass num_vectors as in Listing B5.
+    pub unsafe fn vector_arg(&self, n: usize) -> BufferArg;
 }
 
 /// An empty buffer still gets one block, so no handle has zero size (wgpu rejects zero-size
 /// bindings); len() stays 0.
-fn pad_len(len: usize) -> Result<usize> {
+pub fn pad_len(len: usize) -> Result<usize> {
     len.max(1).checked_next_multiple_of(VECTOR_PAD).ok_or(DeviceError::TooLarge)
 }
 
@@ -876,11 +897,11 @@ tetraloma-device defines `DeviceError` (`#[non_exhaustive]`, `Debug`, `Clone`, `
 
 ### Supported backends
 
-The backend is chosen at run time through `cubecl::Device`, and no tetraloma type carries a runtime parameter. The table lists what CubeCL 0.11 registers for each backend.
+Select the backend at run time with `tetraloma::Device`. The GPU rows abbreviate `cubecl::Device` as `Device`. Use `tetraloma::Device::from_cubecl` for every CubeCL device, including the transitional CubeCL CPU runtime. No tetraloma type carries a runtime parameter (ADR-0098).
 
 | Backend | cubecl feature | Device | f64 | u64 arithmetic | Float atomic add | GPU-aware MPI | Tested on |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Native CPU (default from M26; ADR-0092) | (built-in) | `tetraloma::Client::cpu()` | yes | yes | N/A (deterministic fixed-order) | no | the local Mac (incl. 1–4 rank CPU MPI), `a4000` (routine dev offload; ADR-0093), hosted Linux CI, private AVX-512 VM (ADR-0097), Kathleen, Locust Grace |
+| Native CPU (default from M26; ADR-0092) | (built-in) | `tetraloma::Device::cpu()` | yes | yes | N/A (deterministic fixed-order) | no | the local Mac (incl. 1–4 rank CPU MPI), `a4000` (routine dev offload; ADR-0093), hosted Linux CI, private AVX-512 VM (ADR-0097), Kathleen, Locust Grace |
 | CubeCL CPU runtime (transitional through M25 and M26 comparison benchmarks; removed at the end of M26; ADR-0092, ADR-0096) | `cpu` (removed at end of M26) | `cubecl::Device::cpu()` | yes | yes | f32, f64 | no | default through M25 (including `a4000` routine dev offload, ADR-0093) and private AVX-512 VM checks (ADR-0097) and M26 comparison benchmarks; removed after M26 switchover (`custom_kernel` and CubeCL GPU strategy tests run on Vulkan, Metal and CUDA; ADR-0096) |
 | CUDA | `cuda` | `Device::cuda(i)` | yes | yes | f32; f64 from sm_60 | deferred (`gpu-aware-cuda` reserved; ADR-0059) | Locust; Myriad V100/A100 for multi-GPU, comparisons and fallback |
 | HIP/ROCm | `hip` | `Device::rocm(i)` | yes | yes | f32 | planned (`gpu-aware-hip`) | manual |
@@ -1019,7 +1040,7 @@ pub struct Unique { pub keys: SortKeys, pub first: DeviceBuffer<u32>, pub group:
 pub fn unique_by_key(sorted: &SortKeys, payload: &DeviceBuffer<u32>) -> Result<Unique>;
 ```
 
-The primitives are re-exported at the root of tetraloma-device, together with `Client`, `CubeElement` (ADR-0026) and `ServerError` (ADR-0076) for tetraloma-parallel, which has no cubecl dependency. `pack` and `unpack` plan as `KernelKind::Pack`, are generic over the vector size (lanes over output elements for pack, over input elements for unpack), and require `size_of::<T>()` to be a multiple of 4, as `copy` does. An empty input never launches a kernel over that input. Outputs whose size does not depend on it are still written: by the fill kernel (for example reduce, exclusive scan, the offsets of run-length, histogram, gather from an empty source), or by a kernel over another, non-empty input that binds the empty buffer but reads nothing from it (segmented reduce with empty values) (ADR-0011).
+The root of tetraloma-device exposes its own `Client` and the primitives (ADR-0098). It re-exports CubeCL’s `CubeElement` (ADR-0026) and `ServerError` (ADR-0076) for tetraloma-parallel, which has no cubecl dependency. `pack` and `unpack` plan as `KernelKind::Pack`, are generic over the vector size (lanes over output elements for pack, over input elements for unpack), and require `size_of::<T>()` to be a multiple of 4, as `copy` does. An empty input never launches a kernel over that input. Outputs whose size does not depend on it are still written: by the fill kernel (for example reduce, exclusive scan, the offsets of run-length, histogram, gather from an empty source), or by a kernel over another, non-empty input that binds the empty buffer but reads nothing from it (segmented reduce with empty values) (ADR-0011).
 
 ### Streams and threading
 
@@ -1467,9 +1488,10 @@ pub fn local_gpu_index(comm: &dyn CommDyn) -> usize;
 
 // --- tetraloma-parallel (re-exports all public items of tetraloma-comm except Result; ADR-0074) ---
 
-/// Errors of tetraloma-parallel: the 8 variants of CommError ∪ DeviceError
+/// The ten variants of CommError ∪ DeviceError (ADR-0098)
 /// (TooLarge, AllocationTooLarge, UnsupportedPrecision, LengthMismatch, Server(ServerError),
-/// IndexOutOfRange, MessageTooLarge, RemoteFailure), with From<CommError>, From<DeviceError>
+/// IndexOutOfRange, MessageTooLarge, RemoteFailure, BackendMismatch,
+/// UnsupportedBackend(&'static str)), with From<CommError>, From<DeviceError>
 /// and From<ServerError> (ADR-0074).
 #[non_exhaustive]
 #[derive(Debug, Clone)]
@@ -1669,7 +1691,7 @@ impl Partitioner for PtScotch { /* ... */ }              // name(): "ptscotch", 
 - **Rank-0 partitioners** gather the graph on rank 0, partition it and scatter the destinations, through `all_to_all_v`. Rank 0 then needs memory for the whole graph, which limits them to meshes of about 10^7 cells. `Multilevel` is one of them, and `DeviceMultilevel` gathers its levels of at most 2^22 vertices in the same way (ADR-0086).
 - **Default choice** for distributed reads: PT-Scotch when the `ptscotch` feature is enabled and the communicator has an MPI handle, otherwise METIS on rank 0 when `metis` is enabled, otherwise Block with a warning (ADR-0035). Serial meshes need no partitioner. The native partitioners are used only when passed to the builder or reader (ADR-0086).
 - **Reproducibility:** PT-Scotch and Scotch on rank 0 run each call in a `SCOTCH_Context` with `SCOTCH_OPTIONNUMDETERMINISTIC` set and a private random generator seeded with the fixed seed (`SCOTCH_contextRandomSeed`, then `SCOTCH_contextRandomReset`), under a process-wide mutex; threaded Scotch builds are otherwise not deterministic (ADR-0031). Scotch 7.0.18's threaded build is not deterministic even in this context; the verified versions are listed in the backend table (ADR-0034). METIS uses `METIS_OPTION_SEED` under the same mutex; ParMETIS takes the seed in `options`. Results are reproducible for a fixed number of ranks only. `Multilevel` and `DeviceMultilevel` hold no process-wide state and take no mutex; sections 33 and 34 state what fixes their results (ADR-0086).
-- **Checks and balance:** every external partitioner validates the graph (ranges, self-loops, symmetry, non-negative weights, totals within the library's index type) before calling the library, returns zeros for one part, and targets 3% imbalance. PT-Scotch builds with `SCOTCH_PTHREAD_MPI` are not supported (MPI runs at `Threading::Single`). ParMETIS needs every rank to hold a vertex (ADR-0029). The native partitioners run the same checks and target the same 3% (ADR-0086).
+- **Checks and balance:** every external partitioner validates the graph (ranges, self-loops, symmetry, non-negative weights, totals within the library's index type) before calling the library, returns zeros for one part, and targets 3% imbalance. PT-Scotch builds with `SCOTCH_PTHREAD_MPI` remain unsupported. From M24 the rank requests `Threading::Funneled`, keeps MPI on the initializing thread and limits native work to one worker if MPI supplies only `Single` (ADR-0098). ParMETIS needs every rank to hold a vertex (ADR-0029). The native partitioners run the same checks and target the same 3% (ADR-0086).
 
 ## 13. Import and export
 
@@ -1752,7 +1774,7 @@ Users learn tetraloma from a book and from API documentation written for them, p
     - Cargo features and system libraries; troubleshooting; a glossary.
 - **Code in the book.** Every fenced block has a language tag, and the book has no indented code blocks (rustdoc would compile both as Rust).
     - Every `rust` block either runs as a doctest on the CPU runtime (a `#[cfg(doctest)]` module of tetraloma-examples includes each chapter with `include_str!`), or is marked `ignore` and consists only of an mdBook `{{#include}}` of a program in tetraloma-examples, which `scripts/run-examples.sh` runs on the CPU runtime, on Metal and on CUDA (MPI programs under `mpirun` on 1–4 ranks).
-    - Snippets obtain devices the way a user does — through `cubecl::Device` through M25, and through `tetraloma::Client::cpu()` / `tetraloma::Device` (with `Client::from_cubecl` for GPU and optional `cubecl-cpu` backends; ADR-0092) from M26 — never through tetraloma-testing.
+    - Snippets use public constructors. Through the M26 comparison benchmarks they can wrap a CubeCL CPU device with `tetraloma::Device::from_cubecl`. After the M26 switchover they use `tetraloma::Client::cpu()` or `tetraloma::Device::cpu().client()?` for native CPU and wrap CubeCL devices for GPUs. They never use tetraloma-testing (ADR-0092, ADR-0096, ADR-0098).
     - Links from the book into `/api/` target item pages, not method anchors.
 - **API documentation** of the thirteen published library crates (ADR-0071, ADR-0074, ADR-0086). In rendered docs (`///`, `//!`):
     1. no citation of developer documents: no `docs/` path, ADR number, plan question or milestone id. The provenance goes in a plain `//` comment directly above the doc comment (`// Design: "Geometry", "Geometric factors"; ADR-0044.`);
@@ -1913,7 +1935,7 @@ The crate graph keeps serial builds free of MPI and lets kernels live in the cra
 | tetraloma-dims | Dimension markers, `EmbeddedIn`/`Codim`, `CellType`, `Cell1`–`Cell3`, `TopoDim` | – |
 | tetraloma-refcell | Reference cells, sub-entity tables, Lagrange layouts for any p (including the prism and pyramid rules), point families, quadrature, tabulation with its own dense LU, orientation bits, A.6 storage slots, reference facet normals and facet point maps, format permutation generators; the public orthonormal sets (`polyset`) and `DenseLu`, `QuadratureType` and `quadrature_rule` with the stored tables of `tables/`, `sub_entity_points_to_cell`, `rule_permutation` and `permute_vertices` (sections 26–27; ADR-0071). Tests read committed JSON fixtures. | tetraloma-dims; dev: serde_json |
 | tetraloma-comm | Host-only communication layer: `CommDyn`, `Comm`, `CommExt`, `DType`, `CommScalar`, `ReduceOp`, `Serial`, `Mpi` (feature `mpi`), `Neighbourhood`, `owner_hash`, `local_gpu_index`, `CommError`, wrappers over `mpi::ffi`; no CubeCL dependency (ADR-0074) | bytemuck; mpi (optional); dev: proptest, tetraloma-comm-testing |
-| tetraloma-device | `DeviceBuffer` family (including 64-byte-aligned alias-safe native host storage, `AllocationId` and checked `CubeclBufferView` interop from M24; ADR-0092), owned `Client`/`Device` (ADR-0092), `DeviceError` (incl. `BackendMismatch`, `UnsupportedBackend`; ADR-0074, ADR-0092), `Real` and `FieldScalar` (ADR-0074), quarantined in-house `core::arch` SIMD module `src/simd/` and centralized bounded `rayon` pool (ADR-0092), capability and limit checks, launch plans, `NativePlan` and the vector policy, primitives, pack/unpack kernels, re-exports of `Client`, `CubeElement` (ADR-0026), `ServerError` (ADR-0076) and `ReduceOp` (ADR-0074), (GPU-aware pointer access deferred, ADR-0059), test hooks (feature `testing`); the `KernelKind` variants of section 8 (ADR-0071). The only crate that uses CubeCL runtime types, host SIMD intrinsics (`src/simd/`) or `rayon` pool ownership (ADR-0092). | tetraloma-comm (without `mpi`, ADR-0074); cubecl; cubecl-runtime, cubecl-common, cubecl-environment (optional, feature `testing`, ADR-0095); bytemuck, num-complex (feature `bytemuck`, ADR-0074); rayon (from M24, ADR-0092); toml; libc (macOS, ADR-0017); dev: proptest, tetraloma-testing-base (ADR-0074) |
+| tetraloma-device | `DeviceBuffer` family (including 64-byte-aligned alias-safe native host storage, `AllocationId` and checked `CubeclBufferView` interop from M24; ADR-0092), owned `Client`/`Device` (ADR-0092), `DeviceError` (incl. `BackendMismatch`, `UnsupportedBackend`; ADR-0074, ADR-0092), `Real` and `FieldScalar` (ADR-0074), quarantined in-house `core::arch` SIMD module `src/simd/` and centralized bounded `rayon` pool (ADR-0092), capability and limit checks, launch plans, `NativePlan` and the vector policy, primitives, pack/unpack kernels, re-export of `CubeElement` (ADR-0026, ADR-0098), `ServerError` (ADR-0076) and `ReduceOp` (ADR-0074), (GPU-aware pointer access deferred, ADR-0059), test hooks (feature `testing`); the `KernelKind` variants of section 8 (ADR-0071). The only crate that uses CubeCL runtime types, host SIMD intrinsics (`src/simd/`) or `rayon` pool ownership (ADR-0092). | tetraloma-comm (without `mpi`, ADR-0074); cubecl; cubecl-runtime, cubecl-common, cubecl-environment (optional, feature `testing`, ADR-0095); bytemuck, num-complex (feature `bytemuck`, ADR-0074); rayon (from M24, ADR-0092); toml; libc (macOS, ADR-0017); dev: proptest, tetraloma-testing-base (ADR-0074) |
 | tetraloma-parallel | `IndexMap`, `Scatterer`, `ReverseOp`, `ScatterNumeric`, `Transport`, `ParallelError`, re-exports of tetraloma-comm (ADR-0074) | tetraloma-comm (forwards `mpi`, ADR-0074); tetraloma-device; bytemuck; dev: proptest, tetraloma-testing-base (ADR-0074) |
 | tetraloma-topology | `GridError`, `Result`, `ConnKey` (ADR-0074), cell and entity blocks, sort-based entity creation, ownership, connectivity, permutation info, benchmark hooks (feature `bench`) | dims, refcell, device, parallel, cubecl; dev: tetraloma-testing |
 | tetraloma-geometry | Coordinate elements, geometry blocks, `DeviceGrid`, point sets and quadrature rules, factor kernels, orientation, E-vectors, pull-back, GLL → equispaced conversion (`equispaced_nodes`); `QuadRule::new`, `FacetQuadRule::new`, `PointSet::from_points` and `tabulate_element`, `CellPoints` (section 27; ADR-0071), `QuadratureType` re-exported from `tetraloma-refcell` (ADR-0081); hidden `Strategy`, degree-policy reader and device basis evaluator shared with tetraloma-function (section 10; ADR-0071, ADR-0074) | dims, refcell, element (ADR-0071), device, parallel, topology, cubecl; dev: tetraloma-testing |
@@ -1922,7 +1944,7 @@ The crate graph keeps serial builds free of MPI and lets kernels live in the cra
 | tetraloma-io | Gmsh reader and writer (file model and host mesh description), VTU/PVTU (file model, writer, `parse_vtu`), VTKHDF | dims, refcell, device, topology, geometry, parallel (ADR-0078); flate2; hdf5-metno and ndarray (optional, with `hdf5`; `mpio` with feature `mpi`; ADR-0039); dev: mshio, serde_json, tetraloma-testing |
 | tetraloma-element | Finite elements in f64 (section 26): families, variants, Ciarlet construction, tabulation, entity DOFs, interpolation data, map types, base transformations, tensor factors. Host only; usable in `comptime!`. Tests read committed JSON fixtures (ADR-0071). | tetraloma-dims, tetraloma-refcell; dev: serde_json |
 | tetraloma-function | Function spaces, dofmaps, grid functions (re-exporting `FieldScalar` from tetraloma-device, ADR-0074), evaluation, interpolation (sections 28–31); its degree policy (using tetraloma-geometry's hidden `Strategy` and `&str` policy reader, ADR-0074, ADR-0087); test hooks (feature `testing`) and benchmark hooks (feature `bench`, ADR-0087) (ADR-0071) | dims, refcell, element, device, parallel, topology, geometry, cubecl; bytemuck; num-complex (feature `bytemuck`); dev: tetraloma, tetraloma-testing (ADR-0087) |
-| tetraloma | Facade: `Mesh`, builder (distributed with `build_on`, `GhostMode`, `CellOrdering`; ADR-0026), `AnyMesh`, `AnyMeshRef`, `with_mesh!`, `DeviceGrid` (re-exported), `GridError`/`Result`/`ConnKey` (re-exported from tetraloma-topology, ADR-0074), `PartitionError` conversion by a crate-private helper (ADR-0074, ADR-0075), `CommError`, `DeviceError`, `ParallelError` and `PartitionError` (re-exported at the root, ADR-0075), `Multilevel`, `DeviceMultilevel` and `GraphError` (re-exported at the root, ADR-0086), `QuadratureType` and `CellPoints` (re-exported at the root and in `prelude`, ADR-0081), `FieldScalar` and the public items of tetraloma-element and tetraloma-function (re-exported at the root, with `PointSet`, `FacetPointSet`, `FieldScalar`, `Element`, `ElementKey`, `Family`, `Variant`, `MapType`, `Continuity`, `ElementFamily`, `FunctionSpace`, `DofMap`, `GridFunction`, `Op`, `FunctionFields`, `GridFunctionRef` and `Source` in `prelude`, ADR-0085, ADR-0087), tags, submeshes, `gmsh::read` and `GmshWriter`, `VtkWriter`, prelude; `Mesh::create_entities_for` (section 28) and `VtkWriter::function` (section 32) (ADR-0071) | all of the above, including tetraloma-comm, tetraloma-graph, tetraloma-element and tetraloma-function (ADR-0071, ADR-0074, ADR-0086); log; mpi (optional, for `mpi::initialize` in MPI rustdoc examples; ADR-0028, ADR-0079) |
+| tetraloma | Facade: `Client` and `Device` (root and prelude), `AllocationId` and `CubeclBufferView` (root), all from tetraloma-device (ADR-0098), `Mesh`, builder (distributed with `build_on`, `GhostMode`, `CellOrdering`; ADR-0026), `AnyMesh`, `AnyMeshRef`, `with_mesh!`, `DeviceGrid` (re-exported), `GridError`/`Result`/`ConnKey` (re-exported from tetraloma-topology, ADR-0074), `PartitionError` conversion by a crate-private helper (ADR-0074, ADR-0075), `CommError`, `DeviceError`, `ParallelError` and `PartitionError` (re-exported at the root, ADR-0075), `Multilevel`, `DeviceMultilevel` and `GraphError` (re-exported at the root, ADR-0086), `QuadratureType` and `CellPoints` (re-exported at the root and in `prelude`, ADR-0081), `FieldScalar` and the public items of tetraloma-element and tetraloma-function (re-exported at the root, with `PointSet`, `FacetPointSet`, `FieldScalar`, `Element`, `ElementKey`, `Family`, `Variant`, `MapType`, `Continuity`, `ElementFamily`, `FunctionSpace`, `DofMap`, `GridFunction`, `Op`, `FunctionFields`, `GridFunctionRef` and `Source` in `prelude`, ADR-0085, ADR-0087), tags, submeshes, `gmsh::read` and `GmshWriter`, `VtkWriter`, prelude; `Mesh::create_entities_for` (section 28) and `VtkWriter::function` (section 32) (ADR-0071) | all of the above, including tetraloma-comm, tetraloma-graph, tetraloma-element and tetraloma-function (ADR-0071, ADR-0074, ADR-0086); log; mpi (optional, for `mpi::initialize` in MPI rustdoc examples; ADR-0028, ADR-0079) |
 | ptscotch-sys | bindgen FFI to PT-Scotch, with `SCOTCH_Num` width detection | mpi, bindgen, build-probe-mpi (all behind the crate's feature `mpi`) |
 | parmetis-sys | bindgen FFI to ParMETIS, with `idx_t` and `real_t` width detection | mpi, bindgen, build-probe-mpi (all behind the crate's feature `mpi`) |
 | tetraloma-comm-testing (unpublished) | Host-only test support below the mesh (no CubeCL): `ThreadComm`, pure-communicator checks and the rank-count guard (`check_world_size`) (ADR-0074) | tetraloma-comm (feature `mpi` forwards to tetraloma-comm's; ADR-0078) |
@@ -3329,8 +3351,9 @@ k-way graph partitioning on the compute devices of the ranks. The graph is coars
 // tetraloma-graph: depends on tetraloma-partition, tetraloma-parallel, tetraloma-device and
 // cubecl; on no mesh crate (dependency rule 9).
 
-/// Errors of tetraloma-graph: the eight variants of ParallelError (section 11),
-/// PartitionerFailed { name, code } and NeedsMpiCommunicator(&'static str), with
+/// GraphError has twelve variants (ADR-0098). It includes all ten from ParallelError
+/// (section 11), including BackendMismatch and UnsupportedBackend(&'static str),
+/// plus PartitionerFailed { name, code } and NeedsMpiCommunicator(&'static str), with
 /// From<ServerError>, From<CommError>, From<DeviceError>, From<ParallelError> and
 /// From<PartitionError>. tetraloma re-exports it.
 #[non_exhaustive]
@@ -3408,7 +3431,7 @@ impl Partitioner for DeviceMultilevel { /* name(): "device-multilevel" */ }
     - 1 ≤ `nparts` ≤ 4096: part weights are accumulated per cube in shared memory (using commutative `u32` addition atomics), of which section 7 assumes 16 KiB. `nparts` = 0 returns `LengthMismatch { expected: 1, found: 0 }`; more than 4096 parts return `TooLarge`; `nparts` = 1 returns zeros without coarsening; an empty graph returns empty output.
     - At most 2^31 − 1 vertices in total. Per rank at most 2^31 − 1 local vertices and 2^31 − 1 row entries (the global sum of row entries across ranks may exceed 2^31 − 1). Scaled vertex-weight total (after section 33's GCD / power-of-two scaling from `i64`) and the weighted degree of every vertex on every level at most 2^31 − 1. Otherwise `TooLarge`.
     - Every array fits the device's largest allocation (section 7); otherwise `AllocationTooLarge`.
-- **Errors.** `partition_on`, `partition_device`, `from_dist` and `quality` return `GraphError` and agree on it over the ranks, as section 11's collective operations do. Through `Partitioner::partition`, `AllocationTooLarge` becomes `PartitionerFailed { name: "device-multilevel", code: −4 }`, `UnsupportedPrecision` and `Server` become code −5, and the other variants map one to one. Code −6 is stalled coarsening. Codes −2 and −3 are section 12's.
+- **Errors.** `partition_on`, `partition_device`, `from_dist` and `quality` return `GraphError` and agree on it over the ranks, as section 11's collective operations do. Through `Partitioner::partition`, `AllocationTooLarge` becomes `PartitionerFailed { name: "device-multilevel", code: −4 }`, `UnsupportedPrecision` and `Server` become code −5, and variants shared with `PartitionError` map one to one. M21 must decide how to handle `BackendMismatch` and `UnsupportedBackend` before implementing the host adapter. Neither has a host counterpart (ADR-0098). Code −6 is stalled coarsening. Codes −2 and −3 are section 12's.
 
 ### Out of scope
 
