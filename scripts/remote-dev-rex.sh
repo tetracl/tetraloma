@@ -13,17 +13,19 @@ rex_worker() {
     cd "$1"
     umask 077
     trap 'echo "$?" >status.tmp && mv status.tmp status' EXIT
+    echo $$ >pid.tmp
+    mv pid.tmp pid
     exec 9>../dev.lock
     flock 9
     echo "Locked. Waiting for sync."
-    echo $$ >ready.tmp
-    mv ready.tmp ready
+    touch ready
     SECONDS=0
     until [[ -e start ]]; do
         if (( SECONDS >= 1800 )); then
             # Do not release the development lock under an active rsync.
             exec 8>sync.lock
             flock 8
+            if [[ -e start ]]; then exec 8>&-; break; fi
             rm -f ready
             echo "Sync timed out" >&2
             exit 125
@@ -31,12 +33,12 @@ rex_worker() {
         sleep 0.2
     done
     mkfifo out.pipe err.pipe
-    tee stdout <out.pipe &
+    tee stdout <out.pipe 9>&- &
     out=$!
-    tee stderr <err.pipe >&2 &
+    tee stderr <err.pipe >&2 9>&- &
     err=$!
     rc=0
-    bash command >out.pipe 2>err.pipe || rc=$?
+    bash command >out.pipe 2>err.pipe 9>&- || rc=$?
     wait "$out"
     wait "$err"
     echo "Command exited $rc"
@@ -71,14 +73,24 @@ rex_dev_cleanup() {
     if [[ -s $REX_DONE ]]; then REX_DETACHED=0; fi
     rm -f "$REX_DONE"
     # shellcheck disable=SC2153 # REX_PANE comes from rex_open
+    if [[ -z $REX_PANE ]]; then
+        dev_msg "Launch uncertain. Check Rex and $REX_DIR before retrying."
+        return
+    fi
     if [[ ${REX_DETACHED:-0} == 1 ]]; then
-        echo "Retaining $REX_SESSION ($REX_PANE). Check rex -S $DEV_HOST capture -b $REX_PANE and $REX_DIR before retrying." >&2
+        echo "Retaining $REX_SESSION ($REX_PANE). Check rex -S $DEV_HOST capture -s $REX_SESSION -b $REX_PANE --trim and $REX_DIR before retrying." >&2
         return
     fi
     rex_close || return
-    # shellcheck disable=SC2029
-    rex_ssh "cd $REX_DIR && rm -f worker command status status.tmp ready ready.tmp sync.lock start stdout stderr out.pipe err.pipe && rmdir $REX_DIR" </dev/null ||
-        dev_msg "could not clear $REX_DIR"
+    rex_ssh bash -s -- "$REX_DIR" <<'CLEAN' || dev_msg "could not clear $REX_DIR"
+cd "$1" || exit 1
+while [[ -f pid && ! -f status ]] && kill -0 "$(<pid)" 2>/dev/null; do
+    (( SECONDS < 5 )) || exit 1
+    sleep 0.1
+done
+rm -f worker command status status.tmp pid pid.tmp ready sync.lock start stdout stderr out.pipe err.pipe
+rmdir "$1"
+CLEAN
 }
 
 rex_dev_run() {
@@ -99,6 +111,7 @@ rex_dev_run() {
 cd "$1" || exit 1
 until [[ -f ready ]]; do
     [[ ! -f status && $SECONDS -lt 1800 ]] || exit 1
+    if [[ -f pid ]]; then kill -0 "$(<pid)" || exit 1; fi
     sleep 0.2
 done
 WAIT

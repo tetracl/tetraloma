@@ -666,6 +666,9 @@ EOF
 
 build_check_script() {
     printf 'set -u\n'
+    if [[ -n $REX_TARGET ]]; then
+        echo 'command -v python3 >/dev/null || { echo "Rex requires python3" >&2; exit 125; }'
+    fi
     printf 'PINNED_TOOLCHAIN=%q\n' "$PINNED_TOOLCHAIN"
     emit_remote_env_preamble
     cat <<'EOF'
@@ -925,9 +928,6 @@ resolve_tree_name
 
 # shellcheck source=/dev/null
 . "$DEV_DIR/hpc/lib/rex.sh"
-if [[ $OPT_DRY_RUN == 0 ]]; then
-    rex_configure "$DEV_HOST" || dev_die 125 "invalid Rex configuration"
-fi
 
 if [ "$OPT_CHECK" -eq 1 ]; then
     [ $# -eq 0 ] || dev_die 2 "--check takes no command"
@@ -935,6 +935,10 @@ if [ "$OPT_CHECK" -eq 1 ]; then
         printf 'check: host=%s base=%s tree=%s toolchain=%s\n' \
             "$DEV_HOST" "$DEV_BASE" "$REMOTE_TREE" "${PINNED_TOOLCHAIN:-unset}"
         exit 0
+    fi
+    rex_configure "$DEV_HOST" || dev_die 125 "invalid Rex configuration"
+    if [[ -n $REX_TARGET ]]; then
+        rex -S "$REX_TARGET" ls >/dev/null || dev_die 125 "Rex unavailable"
     fi
     check_script=$(build_check_script)
     # shellcheck disable=SC2086 # DEV_SSH_OPTS is an option list
@@ -977,6 +981,7 @@ dev_sync() {
         "$DEV_ROOT/" "$DEV_HOST:$REMOTE_TREE/"
 }
 
+rex_configure "$DEV_HOST" || dev_die 125 "invalid Rex configuration"
 if [ -n "$REX_TARGET" ]; then
     # shellcheck source=/dev/null
     . "$DEV_DIR/remote-dev-rex.sh"

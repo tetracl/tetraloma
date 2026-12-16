@@ -758,11 +758,22 @@ case_cancel_only_own_jobs() {
 }
 
 case_rex_watch() {
+    TETRALOMA_REX_HOSTS="" rt a4000 -- true
+    expect_status 0 "unconfigured A4000"
+    expect_absent "$FAKE_STATE/rex.log" "no Rex without opt-in"
     export TETRALOMA_REX_HOSTS="fake-a4000 fake-locust"
-    rt a4000 -- 'echo gpu-output'
+    FAKE_SHARED=1 rt a4000 -- 'echo gpu-output'
     expect_status 0 "Rex-monitored A4000 job"
     expect_grep "$FAKE_STATE/rex.log" '^fake-a4000 new' "A4000 uses Rex"
     expect_grep "$FAKE_STATE/rex.log" '^closed ' "Rex pane closed"
+    expect_grep "$FAKE_STATE/rex.log" '^fake-a4000 block' "only monitor pane closed"
+    expect_no_grep "$T/stdout" '^closed ' "clean summary"
+    expect_grep "$T/stdout" '^node load: before .*; after ' "monitored load evidence"
+    expect_grep "$LOCAL/target/hpc/a4000/$(job_id)/output.log" gpu-output "job results"
+    FAKE_REX_FAIL=1 rt a4000 -- exit 5
+    expect_status 5 "monitor failure preserves status"
+    expect_grep "$T/stderr" 'monitor unavailable' "monitor failure reported"
+    expect_exists "$LOCAL/target/hpc/a4000/$(job_id)/output.log" "unmonitored results"
     rt locust -- true
     expect_status 0 "Locust stays direct"
     expect_no_grep "$FAKE_STATE/rex.log" 'fake-locust' "no Rex on Locust"

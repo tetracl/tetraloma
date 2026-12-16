@@ -89,6 +89,11 @@ fi
 if [ -n "${FAKE_EVENT_LOG:-}" ]; then
     printf 'rsync-start:%s\n' "${FAKE_RUN_TAG:-run}" >>"$FAKE_EVENT_LOG"
 fi
+if [[ -n ${FAKE_STATE:-} ]]; then
+    [[ $1 == --rsync-path=*' && exec rsync' ]] || exit 1
+    guard=${1#--rsync-path=}
+    eval "${guard% && exec rsync}" || exit 1
+fi
 [[ ${FAKE_RSYNC_FAIL:-0} != 1 ]] || exit 1
 dest="${!#}"
 remote_dir="${dest#*:}"
@@ -132,6 +137,17 @@ while [ $# -gt 0 ]; do
         *) shift; break ;;
     esac
 done
+if [[ ${FAKE_BLOCK_READER:-0} == 1 && "$*" == *rex-follow* ]]; then
+    echo $$ >"$FAKE_STATE/reader.pid"
+    exec sleep 30
+fi
+if [[ ${FAKE_REX_DROP:-0} == 2 && "$*" == *rex-follow* ]]; then
+    echo "$6 $7" >>"$FAKE_STATE/offsets"
+    case $(wc -l <"$FAKE_STATE/offsets" | tr -d ' ') in
+        1) eval "$*" | awk '/^status / {printf "std"; exit} ++seen[$1] <= ($1=="stdout" ? 2 : 1) {print}'; exit 255 ;;
+        2) echo malformed; exit 255 ;;
+    esac
+fi
 if [[ ${FAKE_REX_DROP:-0} == 1 && "$*" == *rex-follow* && ! -f "$FAKE_STATE/drop" ]]; then
     touch "$FAKE_STATE/drop"
     eval "$*" | head -c 10 || :
@@ -175,7 +191,14 @@ fi
 if [ -n "${FAKE_EVENT_LOG:-}" ]; then
     printf 'cargo-start:%s\n' "${FAKE_RUN_TAG:-run}" >>"$FAKE_EVENT_LOG"
 fi
-if [[ -n ${FAKE_REX_DROP:-} ]]; then echo "begin" >&2; fi
+if [[ -n ${FAKE_REX_DROP:-} ]]; then
+    echo "begin" >&2
+    if ( : >&9 ) 2>/dev/null; then echo inherited-lock >&2; fi
+    if [[ $FAKE_REX_DROP == 2 ]]; then
+        printf 'first-out\n%72000s\n' ''
+        printf '%36000s\nlast-err\n' '' >&2
+    fi
+fi
 if [ -n "${FAKE_CARGO_SLEEP:-}" ]; then
     sleep "$FAKE_CARGO_SLEEP"
 fi
@@ -682,6 +705,35 @@ esac
 # 15. Only explicitly configured hosts use Rex. Simulate a dropped SSH reader
 # after it has dispatched the command, then check that it ran exactly once.
 cp "$ROOT/scripts/hpc/tests/fake-bin/rex" "$FAKE_BIN/rex"
+touch "$TMP/login" "$TMP/active"
+for sock in login active; do
+    actual=$(
+        SSH_AUTH_SOCK="$TMP/active"
+        if [[ $sock == login ]]; then unset SSH_AUTH_SOCK; fi
+        # shellcheck source=/dev/null
+        . "$ROOT/scripts/hpc/lib/rex.sh"
+        # A sandbox may deny binding a UNIX socket. Stub only the file type.
+        # shellcheck disable=SC2317,SC2329 # both called by rex_configure
+        launchctl() { [[ $* == "getenv SSH_AUTH_SOCK" ]] && echo "$TMP/login"; }
+        # shellcheck disable=SC2317,SC2329
+        rex_has_socket() { [[ -f $1 ]]; }
+        TETRALOMA_REX_HOSTS="test" rex_configure test
+        echo "${SSH_AUTH_SOCK:-}")
+    assert_eq "agent socket $sock" "$TMP/$sock" "$actual"
+done
+PATH="$FAKE_BIN:$PATH" FAKE_STATE="$TMP" FAKE_BLOCK_READER=1 \
+    python3 "$ROOT/scripts/rex-follow.py" test "" ignored "$TMP/marker" &
+follower=$!
+for _ in {1..100}; do [[ -s $TMP/reader.pid ]] && break; sleep 0.05; done
+kill "$follower"
+wait "$follower" || :
+if [[ ! -s $TMP/reader.pid ]] || kill -0 "$(<"$TMP/reader.pid")" 2>/dev/null; then
+    fail "SSH missing or orphaned"
+else
+    pass "reader reaped SSH"
+fi
+assert_status "unavailable Rex fails check" 125 env PATH="$FAKE_BIN:$PATH" FAKE_STATE="$TMP" \
+    FAKE_REMOTE_HOME="$REMOTE_NET_HOME" TETRALOMA_TARGETS_ENV="$ENV_A4000" TETRALOMA_REX_HOSTS=test-a4000 FAKE_REX_FAIL=1 "$SCRIPT" --check
 rex_dev() {
     env PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" FAKE_STATE="$TMP" \
         FAKE_EVENT_LOG="$TMP/rex-events" FAKE_CARGO_DUMP_ENV=1 \
@@ -698,8 +750,6 @@ FAKE_SHARED=1 assert_status "second configured target" 0 rex_dev "$ENV_OVERRIDE"
 assert_eq "both sessions closed" 2 "$(grep -c '^closed ' "$TMP/rex.log" || :)"
 assert_eq "dedicated session removed" 1 "$(grep -c ' kill$' "$TMP/rex.log")"
 assert_eq "shared session retains other panes" 1 "$(grep -c ' block$' "$TMP/rex.log")"
-FAKE_REX_FAIL=1 assert_status "Rex failure does not silently change runners" 125 rex_dev "$ENV_A4000"
-assert_eq "no execution after Rex failure" 2 "$(grep -c cargo-start "$TMP/rex-events")"
 
 # Disconnect while the compiler holds the lock and start a competing sync.
 # Neither the temporary reader nor its replacement owns the lock.
@@ -720,6 +770,18 @@ assert_contains "recovered output includes the final argument" "filter with spac
 FAKE_RSYNC_FAIL=1 assert_status "failed sync cannot start the command" 125 rex_dev "$ENV_A4000"
 assert_eq "no extra command after failed sync" 2 "$(grep -c cargo-start "$TMP/rex-events")"
 assert_eq "no staged scripts after cleanup" "" "$(find "$REMOTE_NVME" -name 'rex.??????????' -print)"
+FAKE_REX_DROP=2 rex_dev "$ENV_A4000" >"$TMP/data" 2>"$TMP/diag" && rc=0 || rc=$?
+assert_eq "recovered on third connection" 0 "$rc"
+assert_eq "nonzero offsets for both retries" 2 "$(grep -Ec '^[1-9][0-9]* [1-9][0-9]*$' "$TMP/offsets" || :)"
+assert_eq "independent offsets" 2 "$(awk '$1 != $2 {n++} END {print n}' "$TMP/offsets")"
+assert_eq "resumed stdout once" 1 "$(grep -c 'filter with spaces' "$TMP/data" || :)"
+assert_eq "first stdout once" 1 "$(grep -c '^first-out$' "$TMP/data" || :)"
+assert_eq "last stderr once" 1 "$(grep -c '^last-err$' "$TMP/diag" || :)"
+assert_eq "resumed stderr once" 1 "$(grep -c '^begin$' "$TMP/diag" || :)"
+assert_eq "worker alone owns lock" 0 "$(grep -c inherited-lock "$TMP/diag" || :)"
+assert_eq "no cleanup chatter" 0 "$(grep -c '^closed ' "$TMP/data" || :)"
+FAKE_REX_FAIL=1 assert_status "Rex failure does not silently change runners" 125 rex_dev "$ENV_A4000"
+assert_eq "no execution after Rex failure" 3 "$(grep -c cargo-start "$TMP/rex-events")"
 
 # A longer outage loses the reader only. Keep the worker and its evidence
 # for manual recovery, and never dispatch the command a second time.

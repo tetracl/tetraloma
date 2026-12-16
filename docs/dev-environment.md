@@ -166,7 +166,7 @@ try the macOS login agent for their own processes. They install nothing.
   byte offsets for stdout and stderr. The command runs once. An explicit
   interrupt or termination asks Rex to stop the run. If monitoring fails
   entirely, the client exits with 125 and prints the session ID, pane ID and
-  remote job directory. Before retrying, use `rex -S ALIAS capture -b PANE_ID --trim`
+  remote job directory. Before retrying, use `rex -S ALIAS capture -s SESSION_ID -b PANE_ID --trim`
   and inspect the job directory under `DEV_BASE/.locks/`. A completed job
   has `stdout`, `stderr` and `status` files. Collect the result, then close
   the dedicated session with `rex -S ALIAS kill SESSION_ID` after checking

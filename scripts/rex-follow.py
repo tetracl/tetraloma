@@ -2,6 +2,7 @@
 
 import base64
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -9,12 +10,15 @@ import time
 # The remote reader is disposable. Only the Rex worker consumes "start".
 # Frame stderr separately so an SSH banner cannot change the replay offset.
 READER = r"""
-import base64, os, sys, time
+import base64, fcntl, os, sys, time
 os.chdir(sys.argv[2])
 offsets = dict(zip(("stdout", "stderr"), map(int, sys.argv[3:])))
-with open("ready") as f:
+with open("pid") as f:
     worker = int(f.read())
-open("start", "a").close()
+with open("sync.lock", "a") as guard:
+    fcntl.flock(guard, fcntl.LOCK_EX)
+    if os.path.exists("ready"):
+        open("start", "a").close()
 while True:
     finished = os.path.exists("status")
     read = False
@@ -35,9 +39,11 @@ while True:
             break
         try:
             os.kill(worker, 0)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             if not os.path.exists("status"):
-                sys.exit("Rex worker disappeared without a result")
+                print("Rex worker disappeared without a result", file=sys.stderr)
+                print("status 125")
+                break
         time.sleep(0.2)
 """
 
@@ -57,26 +63,32 @@ def follow(host, options, directory, marker):
             try:
                 reader.stdin.write(READER.encode())
                 reader.stdin.close()
-            except BrokenPipeError:
-                continue
-            for line in reader.stdout:
-                if not line.endswith(b"\n"):
-                    break  # Truncated frame. Request it again.
-                channel, value = line.rstrip().split(b" ", 1)
-                if channel == b"status":
-                    status = int(value)
-                    if 0 <= status <= 255:
-                        with open(marker, "w") as result:
-                            result.write(str(status))
-                        return status
-                    return 125
-                name = channel.decode()
-                data = base64.b64decode(value, validate=True)
-                streams[name].write(data)
-                streams[name].flush()
-                offsets[name] += len(data)
+                for line in reader.stdout:
+                    if not line.endswith(b"\n"):
+                        break  # Truncated frame. Request it again.
+                    channel, value = line.rstrip().split(b" ", 1)
+                    if channel == b"status":
+                        status = int(value)
+                        if 0 <= status <= 255:
+                            with open(marker, "w") as result:
+                                result.write(str(status))
+                            return status
+                        return 125
+                    name = channel.decode()
+                    data = base64.b64decode(value, validate=True)
+                    streams[name].write(data)
+                    streams[name].flush()
+                    offsets[name] += len(data)
+            except (BrokenPipeError, ValueError, KeyError):
+                print("Rex: interrupted or invalid frame", file=sys.stderr)
+            finally:
+                # Popen waits on exit. Stop SSH first, even during cancellation.
+                if reader.poll() is None:
+                    reader.kill()
     return 125
 
 
 if __name__ == "__main__":
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda number, frame: sys.exit(128 + number))
     sys.exit(follow(*sys.argv[1:]))

@@ -6,6 +6,7 @@ set -eu
 echo "$2 $3" >>"$FAKE_STATE/rex.log"
 shift 2
 case $1 in
+    ls) [[ ${FAKE_REX_FAIL:-0} == 0 ]] ;;
     new)
         [[ ${FAKE_REX_FAIL:-0} == 0 ]] || exit 4
         while [[ $1 != -- ]]; do shift; done
@@ -34,6 +35,7 @@ case $1 in
         fi
         kill "$(cat "$FAKE_STATE/pid-$id")" 2>/dev/null || :
         echo "closed $id" >>"$FAKE_STATE/rex.log"
+        echo "closed $id"
         ;;
     *) exit 1 ;;
 esac
