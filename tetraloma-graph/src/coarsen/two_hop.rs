@@ -4,14 +4,15 @@
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{
-    DeviceBuffer, KernelKind, LaunchPlan, SortKeys, debug_assert_bindings, exclusive_scan, pad_len,
-    radix_sort_owned, unique_by_key_runs,
+    DeviceBuffer, SortKeys, debug_assert_bindings, exclusive_scan, pad_len, radix_sort_owned,
+    unique_by_key_runs,
 };
 
-use super::UNMATCHED;
 use super::matching::HeavyEdgeMatching;
+use super::{Plan, UNMATCHED, compact};
 use crate::validate::{check_len, validate_single_device};
 use crate::{DeviceGraph, GraphError, Result};
+use tetraloma_device::native_exec::{Access, borrow};
 
 /// Marks each owned vertex as `1` if unmatched (`partner[u] == UNMATCHED`), else `0`.
 #[cube(launch_unchecked)]
@@ -207,7 +208,7 @@ fn two_hop_match_with_gids(
     w_cap: u32,
 ) -> Result<(DeviceBuffer<u32>, bool)> {
     validate_single_device(graph)?;
-    let (partner, unmatched) = matching.into_partner_and_unmatched();
+    let (mut partner, unmatched) = matching.into_partner_and_unmatched();
     let client = graph.client();
     let num_owned = graph.index_map().num_owned();
     check_len(num_owned, global_ids.len())?;
@@ -232,120 +233,251 @@ fn two_hop_match_with_gids(
         .ok_or(GraphError::TooLarge)?;
     let (last_edge, last_local) = (to_u32(num_edges - 1)?, to_u32(num_owned - 1)?);
 
-    let plan_owned = LaunchPlan::elementwise(client, KernelKind::Scalar, num_owned, 4, 1, 1)?;
-    let unmatched_flag = DeviceBuffer::<u32>::uninit(client, num_owned)?;
-    debug_assert_bindings(client, 2);
-    // SAFETY: `partner` and `unmatched_flag` have `num_owned > 0` entries; all accesses stay in bounds.
-    unsafe {
-        unmatched_flags_kernel::launch_unchecked(
-            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-            plan_owned.cube_count.clone(),
-            plan_owned.cube_dim,
-            partner.as_cubecl()?.arg(),
-            unmatched_flag.as_cubecl()?.arg(),
-            n,
-            plan_owned.items_per_unit,
-        );
-        tetraloma_device::native_exec::record_cubecl_launch();
+    let plan_owned = Plan::scalar(client, num_owned)?;
+    let mut unmatched_flag = DeviceBuffer::<u32>::uninit(client, num_owned)?;
+    match &plan_owned {
+        Plan::Native(plan) => {
+            let [src, mut dst] =
+                borrow([Access::read(&partner)?, Access::write(&mut unmatched_flag)?])?;
+            let src = src.slice::<u32>();
+            plan.for_each_mut(&mut dst.slice_mut::<u32>()[..num_owned], |start, out| {
+                for (flag, &p) in out.iter_mut().zip(&src[start..]) {
+                    *flag = u32::from(p == UNMATCHED);
+                }
+            });
+        }
+        Plan::Cube(plan_owned) => {
+            debug_assert_bindings(client, 2);
+            // SAFETY: `partner` and `unmatched_flag` have `num_owned > 0` entries; all accesses stay in bounds.
+            unsafe {
+                unmatched_flags_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    plan_owned.cube_count.clone(),
+                    plan_owned.cube_dim,
+                    partner.as_cubecl()?.arg(),
+                    unmatched_flag.as_cubecl()?.arg(),
+                    n,
+                    plan_owned.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
+        }
     }
 
     let compact_offsets = exclusive_scan(&unmatched_flag)?;
-    let best_nbr_gid = DeviceBuffer::<u32>::uninit(client, num_owned)?;
-    debug_assert_bindings(client, 5);
-    // SAFETY: `offsets` (`num_owned + 1`), `edges` (`2 * num_edges`), `partner`, `global_ids` and
-    // `best_nbr_gid` (`num_owned`) are all indexed within clamped bounds (`u_safe`, `v_safe`, `last_edge`).
-    unsafe {
-        heaviest_neighbour_kernel::launch_unchecked(
-            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-            plan_owned.cube_count.clone(),
-            plan_owned.cube_dim,
-            graph.offsets().as_cubecl()?.arg(),
-            graph.edges().as_cubecl()?.arg(),
-            partner.as_cubecl()?.arg(),
-            global_ids.as_cubecl()?.arg(),
-            best_nbr_gid.as_cubecl()?.arg(),
-            n,
-            last_edge,
-            last_local,
-            plan_owned.items_per_unit,
-        );
-        tetraloma_device::native_exec::record_cubecl_launch();
+    let mut best_nbr_gid = DeviceBuffer::<u32>::uninit(client, num_owned)?;
+    match &plan_owned {
+        Plan::Native(plan) => {
+            let [offsets, edges, partners, ids, mut dst] = borrow([
+                Access::read(graph.offsets())?,
+                Access::read(graph.edges())?,
+                Access::read(&partner)?,
+                Access::read(global_ids)?,
+                Access::write(&mut best_nbr_gid)?,
+            ])?;
+            let offsets = offsets.slice::<u32>();
+            let edges = edges.slice::<u32>().as_chunks::<2>().0;
+            let partners = partners.slice::<u32>();
+            let ids = ids.slice::<u32>();
+            plan.for_each_mut(&mut dst.slice_mut::<u32>()[..num_owned], |start, out| {
+                for (i, best) in out.iter_mut().enumerate() {
+                    let u = start + i;
+                    *best = UNMATCHED;
+                    if partners[u] == UNMATCHED {
+                        let row = &edges[offsets[u] as usize..offsets[u + 1] as usize];
+                        let mut weight = 0;
+                        for &[v, w] in row {
+                            let id = ids[v as usize];
+                            if w > weight || (w == weight && id < *best) {
+                                weight = w;
+                                *best = id;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        Plan::Cube(plan_owned) => {
+            debug_assert_bindings(client, 5);
+            // SAFETY: `offsets` (`num_owned + 1`), `edges` (`2 * num_edges`), `partner`, `global_ids` and
+            // `best_nbr_gid` (`num_owned`) are all indexed within clamped bounds (`u_safe`, `v_safe`, `last_edge`).
+            unsafe {
+                heaviest_neighbour_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    plan_owned.cube_count.clone(),
+                    plan_owned.cube_dim,
+                    graph.offsets().as_cubecl()?.arg(),
+                    graph.edges().as_cubecl()?.arg(),
+                    partner.as_cubecl()?.arg(),
+                    global_ids.as_cubecl()?.arg(),
+                    best_nbr_gid.as_cubecl()?.arg(),
+                    n,
+                    last_edge,
+                    last_local,
+                    plan_owned.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
+        }
     }
 
     let pad = to_u32(pad_len(unmatched)?)?;
-    let sort_keys = SortKeys::uninit(client, unmatched, 2)?;
-    let u_payload = DeviceBuffer::<u32>::uninit(client, unmatched)?;
-    debug_assert_bindings(client, 6);
-    // SAFETY: vertex buffers have `num_owned` entries (`compact_offsets` has `num_owned + 1`);
-    // each unmatched `u` writes a unique `pos < unmatched <= pad` in `sort_keys` (`2 * pad`) and `u_payload`.
-    unsafe {
-        compact_unmatched_kernel::launch_unchecked(
-            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-            plan_owned.cube_count,
-            plan_owned.cube_dim,
-            unmatched_flag.as_cubecl()?.arg(),
-            compact_offsets.as_cubecl()?.arg(),
-            best_nbr_gid.as_cubecl()?.arg(),
-            global_ids.as_cubecl()?.arg(),
-            sort_keys.words().as_cubecl()?.arg(),
-            u_payload.as_cubecl()?.arg(),
-            n,
-            pad,
-            plan_owned.items_per_unit,
-        );
-        tetraloma_device::native_exec::record_cubecl_launch();
+    let mut sort_keys = SortKeys::uninit(client, unmatched, 2)?;
+    let mut u_payload = DeviceBuffer::<u32>::uninit(client, unmatched)?;
+    match &plan_owned {
+        Plan::Native(plan) => {
+            let [scan, best, ids, mut keys, mut payload] = borrow([
+                Access::read(&compact_offsets)?,
+                Access::read(&best_nbr_gid)?,
+                Access::read(global_ids)?,
+                Access::write(sort_keys.words_mut())?,
+                Access::write(&mut u_payload)?,
+            ])?;
+            let best = best.slice::<u32>();
+            let ids = ids.slice::<u32>();
+            compact(
+                client,
+                plan,
+                &scan.slice::<u32>()[..=num_owned],
+                keys.slice_mut::<u32>(),
+                &mut payload.slice_mut::<u32>()[..unmatched],
+                |u| [best[u], ids[u], u as u32],
+            );
+        }
+        Plan::Cube(plan_owned) => {
+            debug_assert_bindings(client, 6);
+            // SAFETY: vertex buffers have `num_owned` entries (`compact_offsets` has `num_owned + 1`);
+            // each unmatched `u` writes a unique `pos < unmatched <= pad` in `sort_keys` (`2 * pad`) and `u_payload`.
+            unsafe {
+                compact_unmatched_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    plan_owned.cube_count.clone(),
+                    plan_owned.cube_dim,
+                    unmatched_flag.as_cubecl()?.arg(),
+                    compact_offsets.as_cubecl()?.arg(),
+                    best_nbr_gid.as_cubecl()?.arg(),
+                    global_ids.as_cubecl()?.arg(),
+                    sort_keys.words().as_cubecl()?.arg(),
+                    u_payload.as_cubecl()?.arg(),
+                    n,
+                    pad,
+                    plan_owned.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
+        }
     }
     drop((unmatched_flag, compact_offsets, best_nbr_gid));
 
     let (sorted_keys, sorted_u) = radix_sort_owned(sort_keys, u_payload)?;
     let (unmatched_u32, last_unmatched) = (to_u32(unmatched)?, to_u32(unmatched - 1)?);
-    let plan_unmatched = LaunchPlan::elementwise(client, KernelKind::Scalar, unmatched, 4, 1, 1)?;
-    let best_nbr_keys = SortKeys::uninit(client, unmatched, 1)?;
-    debug_assert_bindings(client, 2);
-    // SAFETY: both word buffers hold at least `unmatched` entries; accesses stay in `< unmatched`.
-    unsafe {
-        extract_word0_kernel::launch_unchecked(
-            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-            plan_unmatched.cube_count.clone(),
-            plan_unmatched.cube_dim,
-            sorted_keys.words().as_cubecl()?.arg(),
-            best_nbr_keys.words().as_cubecl()?.arg(),
-            unmatched_u32,
-            plan_unmatched.items_per_unit,
-        );
-        tetraloma_device::native_exec::record_cubecl_launch();
+    let plan_unmatched = Plan::scalar(client, unmatched)?;
+    let mut best_nbr_keys = SortKeys::uninit(client, unmatched, 1)?;
+    match &plan_unmatched {
+        Plan::Native(plan) => {
+            let [src, mut dst] = borrow([
+                Access::read(sorted_keys.words())?,
+                Access::write(best_nbr_keys.words_mut())?,
+            ])?;
+            let src = src.slice::<u32>();
+            plan.for_each_mut(&mut dst.slice_mut::<u32>()[..unmatched], |start, out| {
+                out.copy_from_slice(&src[start..start + out.len()]);
+            });
+        }
+        Plan::Cube(plan_unmatched) => {
+            debug_assert_bindings(client, 2);
+            // SAFETY: both word buffers hold at least `unmatched` entries; accesses stay in `< unmatched`.
+            unsafe {
+                extract_word0_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    plan_unmatched.cube_count.clone(),
+                    plan_unmatched.cube_dim,
+                    sorted_keys.words().as_cubecl()?.arg(),
+                    best_nbr_keys.words().as_cubecl()?.arg(),
+                    unmatched_u32,
+                    plan_unmatched.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
+        }
     }
     drop(sorted_keys);
 
-    let (unique, run_offsets) = unique_by_key_runs(&best_nbr_keys, &sorted_u)?;
+    let (mut unique, run_offsets) = unique_by_key_runs(&best_nbr_keys, &sorted_u)?;
     drop(best_nbr_keys);
 
     let runs = unique.keys.len();
     debug_assert!(runs >= 1);
     let last_run = to_u32(runs - 1)?;
-    debug_assert_bindings(client, 6);
-    // SAFETY: `sorted_u`/`group` (`unmatched >= 2`), `run_offsets` (`runs + 1`), `unique.keys.words()`
-    // (`>= runs`), `vwgt`/`partner` (`num_owned`) are all indexed in clamped bounds; run-local even
-    // offsets `(start + 2k, start + 2k + 1)` give one writer per paired vertex in `partner`.
-    unsafe {
-        pair_two_hop_kernel::launch_unchecked(
-            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-            plan_unmatched.cube_count,
-            plan_unmatched.cube_dim,
-            sorted_u.as_cubecl()?.arg(),
-            unique.group.as_cubecl()?.arg(),
-            run_offsets.as_cubecl()?.arg(),
-            unique.keys.words().as_cubecl()?.arg(),
-            graph.vwgt().as_cubecl()?.arg(),
-            partner.as_cubecl()?.arg(),
-            unmatched_u32,
-            last_unmatched,
-            last_run,
-            last_local,
-            w_cap,
-            plan_unmatched.items_per_unit,
-        );
-        tetraloma_device::native_exec::record_cubecl_launch();
+    match &plan_unmatched {
+        Plan::Native(plan) => {
+            let [sorted, mut groups, offsets, keys, weights, mut partners] = borrow([
+                Access::read(&sorted_u)?,
+                Access::write(&mut unique.group)?,
+                Access::read(&run_offsets)?,
+                Access::read(unique.keys.words())?,
+                Access::read(graph.vwgt())?,
+                Access::write(&mut partner)?,
+            ])?;
+            let sorted = &sorted.slice::<u32>()[..unmatched];
+            let offsets = offsets.slice::<u32>();
+            let keys = keys.slice::<u32>();
+            let weights = weights.slice::<u32>();
+            let groups = &mut groups.slice_mut::<u32>()[..unmatched];
+            // Reuse the consumed group ids for the decisions. Even offsets are
+            // relative to the run, including when a pair straddles two jobs.
+            plan.for_each_mut(groups, |start, chunk| {
+                for (j, g) in chunk.iter_mut().enumerate() {
+                    let i = start + j;
+                    let run = *g as usize;
+                    *g = 0;
+                    if keys[run] != UNMATCHED
+                        && (i - offsets[run] as usize).is_multiple_of(2)
+                        && i + 1 < offsets[run + 1] as usize
+                    {
+                        let a = weights[sorted[i] as usize];
+                        let b = weights[sorted[i + 1] as usize];
+                        *g = u32::from(a <= w_cap && b <= w_cap - a);
+                    }
+                }
+            });
+            // The sorted permutation scatters across arbitrary partner slices.
+            // Apply each disjoint pair once, without aliasing mutable references.
+            let partners = partners.slice_mut::<u32>();
+            for (i, &pair) in groups.iter().enumerate() {
+                if pair != 0 {
+                    let (a, b) = (sorted[i], sorted[i + 1]);
+                    partners[a as usize] = b;
+                    partners[b as usize] = a;
+                }
+            }
+        }
+        Plan::Cube(plan_unmatched) => {
+            debug_assert_bindings(client, 6);
+            // SAFETY: `sorted_u`/`group` (`unmatched >= 2`), `run_offsets` (`runs + 1`), `unique.keys.words()`
+            // (`>= runs`), `vwgt`/`partner` (`num_owned`) are all indexed in clamped bounds; run-local even
+            // offsets `(start + 2k, start + 2k + 1)` give one writer per paired vertex in `partner`.
+            unsafe {
+                pair_two_hop_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    plan_unmatched.cube_count.clone(),
+                    plan_unmatched.cube_dim,
+                    sorted_u.as_cubecl()?.arg(),
+                    unique.group.as_cubecl()?.arg(),
+                    run_offsets.as_cubecl()?.arg(),
+                    unique.keys.words().as_cubecl()?.arg(),
+                    graph.vwgt().as_cubecl()?.arg(),
+                    partner.as_cubecl()?.arg(),
+                    unmatched_u32,
+                    last_unmatched,
+                    last_run,
+                    last_local,
+                    w_cap,
+                    plan_unmatched.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
+        }
     }
     Ok((partner, true))
 }
