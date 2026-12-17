@@ -154,13 +154,14 @@ Time a computation after a first run, not including it.
 
 **Mixed buffers.** `BackendMismatch` means an operation mixes native CPU and CubeCL storage,
 even if both run on the same CPU. Use the grid client for all buffers, including empty ones.
-A different CubeCL server usually gives `ServerError::ForeignHandle` inside `Server`.
-Function-space checks on quadrature point sets and gather checks on coefficients or output
-chunks report `GridError::SpaceMismatch` for a different CubeCL server.
+For a different CubeCL server, coefficient buffers and field chunks give
+`GridError::Server` with `ServerError::ForeignHandle`. Function-space checks on
+quadrature point sets give `GridError::SpaceMismatch` in that case.
 
 **Unsupported operations.** If `UnsupportedBackend` names a kernel or CubeCL, check
-[which operations run natively](devices.md#the-cpu-runtime). For submeshes, geometry kernels
-or function spaces, build the mesh and its inputs with a CubeCL client. For custom launches,
+[which operations run natively](devices.md#the-cpu-runtime). For submeshes, manifold
+orientation (`Mesh::orient`), geometry kernels or function spaces, build the mesh and its
+inputs with a CubeCL client. For custom launches,
 `client.as_cubecl()` must return `Some` and `buffer.as_cubecl()?` must yield a view.
 
 **Native CPU thread settings.** Set `TETRALOMA_CPU_THREADS` to a positive integer before

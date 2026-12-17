@@ -846,7 +846,11 @@ where
     /// # Errors
     ///
     /// `LengthMismatch` if `x` does not have one field per cell block, with one cell per local
-    /// cell; the errors of a block's coordinate element; allocation and device errors.
+    /// cell. Each [`pull_back_block`](crate::pull_back_block) call checks the input chunks
+    /// against the mesh client. Mixing native CPU and CubeCL gives `BackendMismatch`.
+    /// Different CubeCL servers give `GridError::Server` with `ServerError::ForeignHandle`.
+    /// Launching the kernel on native CPU gives `UnsupportedBackend`. Coordinate element,
+    /// allocation and device errors propagate from each block.
     ///
     /// # Example
     ///

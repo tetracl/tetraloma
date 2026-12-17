@@ -63,9 +63,10 @@ read-only access to `space()` and `coefficients()`.
 
 Use the grid client for coefficients, point sets and field chunks. Mixing native CPU and
 CubeCL storage gives `GridError::BackendMismatch`. For a different CubeCL server,
-`FunctionFields::uninit` and quadrature evaluation report `GridError::SpaceMismatch` for
-a rule's point set. A foreign coefficient buffer or either buffer of a `CellPoints`
-instead gives `GridError::Server` with `ServerError::ForeignHandle`.
+`FunctionFields::uninit`, quadrature evaluation and `FunctionSpace::integrate_basis` report
+`GridError::SpaceMismatch` for a rule's point set. A foreign field chunk passed to basis
+integration, a foreign coefficient buffer or either foreign buffer of a `CellPoints` gives
+`GridError::Server` with `ServerError::ForeignHandle`.
 
 ```rust
 use tetraloma::prelude::*;
