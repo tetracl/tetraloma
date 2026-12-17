@@ -533,6 +533,10 @@ fn ranges<F: Real>(parts: [&[QuadChunk<F>]; 4], tile: usize) -> Vec<Range> {
 ///
 /// # Errors
 ///
+/// An input chunk mixing native CPU and CubeCL with the grid gives `BackendMismatch`.
+/// A chunk on another CubeCL server gives `GridError::Server` with `ServerError::ForeignHandle`.
+/// Launching the pull-back kernel on native CPU gives `UnsupportedBackend`.
+///
 /// `LengthMismatch` if `x` does not have one cell per local cell of block `b`; the errors of
 /// the block's coordinate element; allocation and device errors.
 ///

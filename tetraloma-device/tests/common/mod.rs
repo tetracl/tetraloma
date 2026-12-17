@@ -4,7 +4,6 @@
 //! Every integration test file includes this module; not every file uses every helper.
 #![allow(dead_code, unused_macros, unused_imports)]
 
-use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::testing::{record_plans, with_vector_size};
 use tetraloma_device::{KernelKind, LaunchPlan, VectorSizeOverride};

@@ -29,12 +29,14 @@ build an LLVM of the same version yourself and place it where the build script l
 
 ### Mismatched types from two CubeCL versions
 
-A type mismatch between two types of the same name, such as `Client`, often with the note that
-two different versions of the crate `cubecl` are being used, means that your program and tetraloma
-use different versions of CubeCL. Their clients are then different types. Depend on exactly the version tetraloma uses,
-`cubecl = { version = "=0.11.0", … }`, and check with `cargo tree -i cubecl` that only one version
-is in the build. The same holds for the MPI crate `mpi`: use version 0.8.2, so that your program
-and tetraloma share one MPI environment type.
+If Rust expects a `tetraloma::Client` and you have a `cubecl::prelude::Client`, use
+`tetraloma::Client::from_cubecl(raw)`. These types differ even with one CubeCL version.
+To open the CubeCL CPU runtime, use `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+The shorter `tetraloma::Device::cpu().client()?` selects the native CPU backend.
+
+If the wrapper rejects the raw client or device and the compiler mentions two versions of
+CubeCL, pin `cubecl = { version = "=0.11.0", … }`. Check `cargo tree -d` for duplicates.
+Likewise, use version 0.8.2 of `mpi` so your program and tetraloma share one MPI environment type.
 
 ### MPI or libclang not found
 
@@ -87,7 +89,7 @@ another crate of your build turns on the other one.
 
 A debug build compiles quickly, but the host code of tetraloma and CubeCL runs much more slowly
 in it, so mesh creation, file reading and partitioning take far longer than in a release build.
-The kernels themselves are compiled at run time and are equally fast in both profiles. Build with
+CubeCL kernels are compiled at run time and are equally fast in both profiles. Build with
 `--release` for real work ([Performance settings](devices.md#performance-settings)).
 
 ## Device problems
@@ -106,7 +108,7 @@ returning `tetraloma::Result`.
 
 A `cubecl::Device` constructor returns `DeviceUnavailable::NotLinked` when your build does not
 link that runtime: turn on the matching feature of the `cubecl` dependency, for example `cuda` for
-`Device::cuda` ([Runtime features of CubeCL](getting-started/installation.md#runtime-features-of-cubecl)).
+`cubecl::Device::cuda` ([Runtime features of CubeCL](getting-started/installation.md#runtime-features-of-cubecl)).
 It returns `DeviceUnavailable::NoSuchDevice` when the runtime is linked but the machine has no
 such device, or fewer than the index you asked for. Under MPI this happens when you start more
 ranks per node than the node has GPUs ([One GPU per MPI rank](devices.md#one-gpu-per-mpi-rank)).
@@ -150,15 +152,25 @@ Time a computation after a first run, not including it.
 
 ### Errors from the compute server
 
-For `DeviceError::BackendMismatch`, create the input and output buffers with the same client
-as the mesh, even for an empty selection. A buffer from another CubeCL server normally
-produces `ServerError::ForeignHandle`. Function-space checks can report
-`GridError::SpaceMismatch` instead for gather inputs, output chunks or quadrature points
-on another device. Create those inputs with the function space's grid client.
+**Mixed buffers.** `BackendMismatch` means an operation mixes native CPU and CubeCL storage,
+even if both run on the same CPU. Use the grid client for all buffers, including empty ones.
+For a different CubeCL server, coefficient buffers and field chunks give
+`GridError::Server` with `ServerError::ForeignHandle`. Function-space checks on
+quadrature point sets give `GridError::SpaceMismatch` in that case.
 
-For `DeviceError::UnsupportedBackend`, check the operation
-named in the error. Custom CubeCL launches require a client whose `as_cubecl()` returns
-`Some` and buffers whose `as_cubecl()` returns a view.
+**Unsupported operations.** If `UnsupportedBackend` names a kernel or CubeCL, check
+[which operations run natively](devices.md#the-cpu-runtime). For submeshes, manifold
+orientation (`Mesh::orient`), geometry kernels or function spaces, build the mesh and its
+inputs with a CubeCL client. For custom launches,
+`client.as_cubecl()` must return `Some` and `buffer.as_cubecl()?` must yield a view.
+
+**Native CPU thread settings.** Set `TETRALOMA_CPU_THREADS` to a positive integer before
+opening the first shared pool, or unset it to use the available parallelism.
+`tetraloma::Client::cpu_with_threads(n)?` overrides the variable for a dedicated pool.
+Zero in either case gives `DeviceError::LengthMismatch`. A count above the pool limit gives
+`TooLarge` for an explicit argument and `UnsupportedBackend` for the environment variable.
+A malformed variable or a failure to create the pool also gives `UnsupportedBackend`.
+Check the value and try fewer workers if thread creation fails.
 
 `GridError::Server` (or `DeviceError::Server` from a device-layer call, or `ParallelError::Server`
 from a halo exchange) passes on an error that the CubeCL runtime reported while it allocated
@@ -209,8 +221,12 @@ Each rank's CubeCL CPU runtime starts one worker thread per hardware thread that
 Without binding, every rank may use every core of the node, so several ranks per node compete for
 the same cores and run far more slowly than one. Bind each rank to its share of the cores: with
 Open MPI, `mpirun --map-by node:PE=<cores per rank> --bind-to core`; with MPICH,
-`mpiexec -bind-to core`. macOS cannot restrict a process to a set of cores, so on a Mac run
-several ranks only with one GPU each, or one CPU rank per machine.
+`mpiexec -bind-to core`. macOS cannot bind ranks to cores, so use one CubeCL CPU rank per Mac.
+
+For native CPU runs you can use multiple ranks on a Mac. Divide the available cores among
+the ranks and set `TETRALOMA_CPU_THREADS` **per rank**. Request `mpi::Threading::Funneled`.
+If MPI supplies only `Single`, use `tetraloma::Device::cpu_with_threads(1)` on each rank
+([Distributed meshes](tutorials/distributed.md)).
 
 ### A collective call hangs or fails on every rank
 

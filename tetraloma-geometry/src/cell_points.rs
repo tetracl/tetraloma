@@ -47,13 +47,15 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// Creates a container of per-cell reference points for cell block `block`.
     ///
     /// Point `i` lies in local cell `cells[i]` at reference coordinates
-    /// `points[i * TD::N .. (i + 1) * TD::N]`. As a precondition, `cells` and `points` must
-    /// have been allocated on `client`. See [Point sets].
+    /// `points[i * TD::N .. (i + 1) * TD::N]`. Both buffers must be compatible with
+    /// `client`, even when empty. See [Point sets].
     ///
     /// # Errors
     ///
-    /// `UnsupportedPrecision` if `client` does not support `F`; `TooLarge` if
-    /// `cells.len() * TD::N` overflows `usize`; `LengthMismatch` if
+    /// Mixing native CPU and CubeCL gives [`GridError::BackendMismatch`]. A buffer from
+    /// another CubeCL server gives [`GridError::Server`] with `ServerError::ForeignHandle`.
+    /// Other errors are `UnsupportedPrecision` if `client` does not support `F`, `TooLarge` if
+    /// `cells.len() * TD::N` overflows `usize` and `LengthMismatch` if
     /// `points.len() != cells.len() * TD::N`.
     ///
     /// # Example

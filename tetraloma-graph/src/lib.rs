@@ -1,8 +1,10 @@
 // Design: "Multilevel partitioning on devices", Listing G2; ADR-0086, ADR-0090.
 //! Graphs on compute devices for multilevel k-way partitioning.
 //!
-//! `tetraloma-graph` holds symmetric, weighted graphs in device memory so coarsening and
-//! partitioning can run on GPUs or on the CPU through CubeCL:
+//! `tetraloma-graph` holds symmetric, weighted graphs in device memory. Build a graph
+//! and measure partition quality with the native CPU backend (`tetraloma_device::Client::cpu()?`)
+//! or wrap a CubeCL CPU or GPU client with `tetraloma_device::Client::from_cubecl`.
+//! Both paths use the same graph representation.
 //!
 //! - [`DeviceGraph`] stores a rank's rows of a compressed sparse row graph on a compute device,
 //!   together with its [`IndexMap`](tetraloma_parallel::IndexMap).

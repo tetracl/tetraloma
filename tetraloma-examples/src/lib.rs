@@ -146,7 +146,8 @@ fn device_for(name: &str, gpu: usize) -> Result<tetraloma::Device, DeviceUnavail
 }
 
 /// Keep MPI calls and job aborts on the initialising thread. When MPI
-/// supplies only `Single`, limit native CPU execution to one worker.
+/// supplies only `Single`, cap native CPU work at one active worker. This
+/// does not restrict how many threads the pool creates.
 #[cfg(feature = "mpi")]
 pub fn on_rank_thread<R>(provided: mpi::Threading, f: impl FnOnce() -> R) -> R {
     use mpi::traits::Communicator;

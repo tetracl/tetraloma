@@ -1,9 +1,9 @@
 # Cargo features
 
-tetraloma's default build is serial and needs no system library: it builds meshes, computes their
-geometry, reads and writes Gmsh files and writes VTU files on any device. Cargo features add MPI,
-VTKHDF output and external partitioners, each with the system libraries it needs. The devices
-themselves come from the runtime features of CubeCL, which your program turns on.
+tetraloma's default build is serial and includes the native CPU backend. For geometry kernels
+and function spaces, enable a runtime on the CubeCL dependency. See
+[Compute devices](devices.md#the-cpu-runtime) for the operations available on each CPU backend.
+tetraloma's own features add MPI, VTKHDF output and external partitioners.
 
 | Feature of `tetraloma` | Adds | Implies | Needs |
 | --- | --- | --- | --- |

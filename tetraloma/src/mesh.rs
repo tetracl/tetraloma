@@ -62,10 +62,12 @@ use crate::{EntityMap, MeshTags, TagRegistry};
 /// # #[cfg(feature = "mpi")] {
 /// use tetraloma::prelude::*;
 ///
-/// let universe = mpi::initialize().expect("MPI is not initialised yet");
+/// let (universe, _provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+///     .expect("MPI is not initialised yet");
+/// // Native CPU work needs a one-worker limit if MPI supplies only Threading::Single.
+/// // Here measure needs CubeCL, so use the CubeCL CPU runtime.
+/// let client = Device::from(cubecl::Device::cpu().unwrap()).client()?;
 /// let comm = Mpi::world(&universe);
-/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
-/// # let client = tetraloma_testing::test_client();
 /// // builder: a `MeshBuilder` with this rank's share of the unit cube in 6 · 8³ tetrahedra.
 /// # let builder = tetraloma_testing::cube_box(Cell3::Tetrahedron, 8, 1)
 /// #     .chunk(comm.rank(), comm.size())
@@ -844,7 +846,11 @@ where
     /// # Errors
     ///
     /// `LengthMismatch` if `x` does not have one field per cell block, with one cell per local
-    /// cell; the errors of a block's coordinate element; allocation and device errors.
+    /// cell. Each [`pull_back_block`](crate::pull_back_block) call checks the input chunks
+    /// against the mesh client. Mixing native CPU and CubeCL gives `BackendMismatch`.
+    /// Different CubeCL servers give `GridError::Server` with `ServerError::ForeignHandle`.
+    /// Launching the kernel on native CPU gives `UnsupportedBackend`. Coordinate element,
+    /// allocation and device errors propagate from each block.
     ///
     /// # Example
     ///

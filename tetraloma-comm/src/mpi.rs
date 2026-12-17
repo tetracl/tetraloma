@@ -18,8 +18,11 @@ use crate::{CommDyn, CommError, DType, Neighbourhood, ReduceOp, Result};
 ///
 /// It wraps a communicator of the `mpi` crate (rsmpi) in a reference count, so clones and
 /// [`CommDyn::duplicate`] refer to the same communicator, and it is not `Send`: each rank keeps its
-/// mesh on one host thread. tetraloma does not initialise MPI: your program does, with
-/// `mpi::initialize()`, and wraps the world communicator with [`Mpi::world`] ([Distributed
+/// mesh on the thread that initialised MPI. Request `mpi::Threading::Funneled` and keep all
+/// MPI calls, communicator access and mesh destruction on that thread. If MPI supplies only
+/// `Threading::Single`, limit native CPU work to one worker per rank with
+/// `tetraloma::Device::cpu_with_threads(1)`. Wrapping the communicator does not set this limit.
+/// Your program initialises MPI and wraps the world communicator with [`Mpi::world`] ([Distributed
 /// meshes](https://tetracl.github.io/tetraloma/tutorials/distributed.html#building-on-a-communicator);
 /// [Cargo features](https://tetracl.github.io/tetraloma/features.html#mpi)).
 ///
@@ -34,7 +37,9 @@ use crate::{CommDyn, CommError, DType, Neighbourhood, ReduceOp, Result};
 /// ```rust,standalone_crate
 /// use tetraloma_comm::{CommDyn, CommExt, Mpi};
 ///
-/// let universe = mpi::initialize().expect("MPI is not initialised yet");
+/// let (universe, _provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+///     .expect("MPI is not initialised yet");
+/// // With Threading::Single, use at most one native CPU worker per rank.
 /// let comm = Mpi::world(&universe);
 /// let n = comm.sum(1_u64);
 /// assert_eq!(n as usize, comm.size());
@@ -44,7 +49,7 @@ pub struct Mpi(Rc<SimpleCommunicator>);
 
 impl Mpi {
     /// The communicator of all ranks of the program, `MPI_COMM_WORLD`, from the `universe` that
-    /// `mpi::initialize()` returns. MPI stays initialised while `universe` lives ([Distributed
+    /// `mpi::initialize_with_threading` returns. MPI stays initialised while `universe` lives ([Distributed
     /// meshes](https://tetracl.github.io/tetraloma/tutorials/distributed.html#building-on-a-communicator)).
     ///
     /// # Example
@@ -53,7 +58,9 @@ impl Mpi {
     /// use tetraloma_comm::{CommDyn, Mpi};
     ///
     /// // Once per process; dropping `universe` finalises MPI.
-    /// let universe = mpi::initialize().expect("MPI is not initialised yet");
+    /// let (universe, _provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+    ///     .expect("MPI is not initialised yet");
+    /// // With Threading::Single, use at most one native CPU worker per rank.
     /// let world = Mpi::world(&universe);
     /// assert!(world.rank() < world.size());
     /// ```
@@ -69,7 +76,9 @@ impl Mpi {
     /// ```rust,standalone_crate
     /// use tetraloma_comm::{CommDyn, CommExt, Mpi};
     ///
-    /// let universe = mpi::initialize().expect("MPI is not initialised yet");
+    /// let (universe, _provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+    ///     .expect("MPI is not initialised yet");
+    /// // With Threading::Single, use at most one native CPU worker per rank.
     /// // Any communicator of the `mpi` crate; here the world communicator itself.
     /// let comm = Mpi::new(universe.world());
     /// assert_eq!(comm.sum(1_u64) as usize, comm.size());

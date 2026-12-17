@@ -7,6 +7,8 @@ use tetraloma_graph::testing::{coarsen_level, path_fixture, to_host_graph};
 
 use crate::{scatter_checks, square_box};
 
+// Single caps active numerical work, even if the default pool is first
+// constructed inside f. Rayon may still create the full set of threads.
 #[cfg(any(feature = "mpi", test))]
 fn with_thread_limit<R>(single: bool, f: impl FnOnce() -> R) -> R {
     if single {

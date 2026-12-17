@@ -12,12 +12,12 @@ The table summarises the backends. The cubecl feature is the one you turn on in 
 | --- | --- | --- | --- | --- |
 | Native CPU (device primitives, halo exchange, topology, graphs and tags) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
 | CubeCL CPU runtime | `cpu` | `cubecl::Device::cpu()` | yes | on every change (macOS, Linux) |
-| CUDA | `cuda` | `Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
-| HIP | `hip` | `Device::rocm(index)` | yes | by hand |
-| Vulkan | `vulkan` | `Device::vulkan(kind)` | if the adapter has `shaderFloat64` | continuous integration, software Vulkan |
-| Metal | `metal` | `Device::metal_msl(kind)` | no | on every change (Apple silicon) |
-| native Metal | `metal-native` | `Device::metal(kind)` | no | not tested |
-| wgpu (WGSL) | `wgpu` | `Device::wgpu(kind)` | with `SHADER_F64` | best effort |
+| CUDA | `cuda` | `cubecl::Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
+| HIP | `hip` | `cubecl::Device::rocm(index)` | yes | by hand |
+| Vulkan | `vulkan` | `cubecl::Device::vulkan(kind)` | if the adapter has `shaderFloat64` | continuous integration, software Vulkan |
+| Metal | `metal` | `cubecl::Device::metal_msl(kind)` | no | on every change (Apple silicon) |
+| native Metal | `metal-native` | `cubecl::Device::metal(kind)` | no | not tested |
+| wgpu (WGSL) | `wgpu` | `cubecl::Device::wgpu(kind)` | with `SHADER_F64` | best effort |
 
 The program `devices` of the repository opens a device and prints what this chapter describes:
 
@@ -40,7 +40,7 @@ On the native CPU, use `DeviceGraph::from_graph` to build a graph and
 `DeviceGraph::quality` to measure a partition's edge cut and part weights. On a
 tagged mesh, select a physical group by value with `mesh.tags().group(dim, value)` or
 by name with `mesh.tags().named(codim, name)`. Use a CubeCL client for submeshes,
-geometry kernels and function spaces.
+manifold orientation (`Mesh::orient`), geometry kernels and function spaces.
 
 ```rust
 use tetraloma::{Client, DeviceBuffer};
@@ -54,7 +54,7 @@ assert_eq!(data.to_host()?, [3.0, 4.0]);
 # }
 ```
 
-`Client::cpu()?` and `Device::cpu().client()?` share a process-wide worker pool.
+`tetraloma::Client::cpu()?` and `tetraloma::Device::cpu().client()?` share a process-wide worker pool.
 Set `TETRALOMA_CPU_THREADS` to a positive integer before opening the first client.
 Otherwise the pool uses the parallelism available to the process. To override that setting,
 use `Client::cpu_with_threads(n)?` or `Device::cpu_with_threads(n).client()?` for a dedicated
@@ -85,16 +85,16 @@ On macOS, some kernels run on the performance cores only, where that is faster.
 ## Metal
 
 On Apple silicon, the supported path to the GPU is wgpu with Metal shading language, the cubecl
-feature `metal`, opened with `Device::metal_msl(WgpuDeviceKind::DefaultDevice)`. Metal has no
+feature `metal`, opened with `cubecl::Device::metal_msl(WgpuDeviceKind::DefaultDevice)`. Metal has no
 64-bit floating-point arithmetic, so meshes on Metal use `f32`; an `f64` mesh is refused (see
 [f64 support](#f64-support)). tetraloma is tested on Metal on every change.
 
-CubeCL also has a native Metal runtime, the feature `metal-native` and `Device::metal`.
+CubeCL also has a native Metal runtime, the feature `metal-native` and `cubecl::Device::metal`.
 tetraloma does not test it; use the wgpu path unless you have a reason not to.
 
 ## CUDA
 
-The cubecl feature `cuda` runs kernels on NVIDIA GPUs, and `Device::cuda(index)` opens the GPU
+The cubecl feature `cuda` runs kernels on NVIDIA GPUs, and `cubecl::Device::cuda(index)` opens the GPU
 with that index. CUDA supports `f32` and `f64`. CubeCL compiles each kernel to PTX with its own
 LLVM, and the NVIDIA driver compiles the PTX for the GPU when the kernel is first loaded.
 
@@ -115,7 +115,7 @@ versions follow:
 ## Vulkan
 
 The cubecl feature `vulkan` runs kernels through wgpu on Vulkan, with kernels compiled to SPIR-V.
-`Device::vulkan(WgpuDeviceKind::DefaultDevice)` opens the default adapter;
+`cubecl::Device::vulkan(WgpuDeviceKind::DefaultDevice)` opens the default adapter;
 `WgpuDeviceKind::DiscreteGpu(i)` and `IntegratedGpu(i)` choose one of several. Vulkan works on
 Linux and Windows with the GPU vendor's driver, and on machines without a GPU with a software
 driver such as Mesa's lavapipe, which tetraloma's continuous integration uses.
@@ -125,12 +125,12 @@ for it at run time as [f64 support](#f64-support) shows.
 
 ## HIP and wgpu
 
-The cubecl feature `hip` runs kernels on AMD GPUs through ROCm, with `Device::rocm(index)`. It
+The cubecl feature `hip` runs kernels on AMD GPUs through ROCm, with `cubecl::Device::rocm(index)`. It
 supports `f32` and `f64`. tetraloma tests HIP by hand only, not after every change.
 
 The cubecl feature `wgpu` lets wgpu choose among the graphics APIs the machine offers, such as
 DirectX 12 on Windows, and compiles kernels to WGSL.
-`Device::wgpu(WgpuDeviceKind::DefaultDevice)` opens it. `f64` needs the wgpu feature
+`cubecl::Device::wgpu(WgpuDeviceKind::DefaultDevice)` opens it. `f64` needs the wgpu feature
 `SHADER_F64`. This backend is supported on a best-effort basis. tetraloma's kernels use at most
 six buffers each and no 64-bit or floating-point atomics, so they fit WebGPU-class devices.
 
@@ -269,18 +269,18 @@ println!("rank {} runs on {}", comm.rank(), client.name());
 
 Start as many ranks per node as the node has GPUs, for example `mpirun -n 4` on a node with four
 GPUs. `local_gpu_index` does not know how many GPUs there are: with more ranks than GPUs,
-`Device::cuda` fails on the extra ranks, and the code above falls back to the CPU there.
+`cubecl::Device::cuda` fails on the extra ranks, and the code above falls back to the CPU there.
 
 Each rank works on its mesh from one host thread: a [`Mesh`](api/tetraloma/struct.Mesh.html) is not
 `Send`, so the compiler stops you from moving it to another thread. tetraloma does not initialise
 MPI. Your program requests `mpi::initialize_with_threading(mpi::Threading::Funneled)`
-and wraps the world
-communicator in tetraloma's `Mpi` ([Distributed meshes](tutorials/distributed.md)). Halo
+and wraps the world communicator in tetraloma's `Mpi`. If MPI provides only `Single`,
+limit native CPU work to one worker per rank ([Distributed meshes](tutorials/distributed.md)). Halo
 exchanges copy the values to the host, send them with MPI and copy them back ([Halo
 exchange](tutorials/halo-exchange.md)). Sending directly from GPU memory, with a GPU-aware
 MPI, is planned but not yet available ([Reserved features](features.md#reserved-features)).
 
-On CPU nodes, each rank's CPU runtime starts one thread per hardware thread that the rank may
+On the CubeCL CPU runtime, each rank starts one thread per hardware thread that the rank may
 use. If you run several ranks per node, bind each rank to its share of the cores (Open MPI:
 `--map-by node:PE=<cores per rank> --bind-to core`), or the ranks' threads compete for the same
 cores.
@@ -341,8 +341,8 @@ the matching `GridError` variant.
 
 ## Performance settings
 
-Build with `--release`. The kernels are compiled at run time and are equally fast in either
-profile, but the host code of tetraloma and CubeCL is much slower in a debug build.
+Build with `--release` to optimise the native CPU kernels and other host code. CubeCL kernels
+compile at run time in both profiles.
 
 tetraloma chooses vector widths, tile widths and kernel strategies from built-in policies, which
 were measured on CPUs and GPUs of several vendors. The defaults are good on every platform tested,

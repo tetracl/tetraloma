@@ -133,7 +133,9 @@ impl Drop for GraphComm {
     fn drop(&mut self) {
         // MPI_Comm_free is collective. On unwind peers may be in another
         // collective, and the rank must reach its abort handler first.
-        // Leave this handle to MPI teardown rather than risking a deadlock.
+        // If the caller catches the panic outside this drop and continues,
+        // the handle can remain allocated until MPI teardown. There is no
+        // safe point here to retry the collective on every rank.
         if std::thread::panicking() || mpi::environment::is_finalized() {
             return;
         }

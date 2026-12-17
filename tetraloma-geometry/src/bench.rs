@@ -272,7 +272,10 @@ impl<F: Real> Interpolant<F> {
     /// # Errors
     ///
     /// `LengthMismatch` if `stride` is not a multiple of `VECTOR_PAD` or `points` does not hold
-    /// tdim rows of it; `TooLarge` and allocation errors.
+    /// tdim rows of it. Mixing native CPU and CubeCL across `points` and the interpolant
+    /// gives `BackendMismatch`. Different CubeCL servers give `GridError::Server` with
+    /// `ServerError::ForeignHandle`, even at zero stride. Non-empty evaluation requires
+    /// CubeCL and gives `UnsupportedBackend` on native CPU. Size and allocation errors propagate.
     pub fn evaluate(&self, points: &DeviceBuffer<F>, stride: usize) -> Result<DeviceBuffer<F>> {
         let td = tdim(self.cell);
         if !stride.is_multiple_of(VECTOR_PAD) || points.len() != td * stride {

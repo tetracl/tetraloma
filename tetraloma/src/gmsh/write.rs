@@ -435,10 +435,15 @@ impl GmshWriter {
     /// # #[cfg(feature = "mpi")] {
     /// use tetraloma::prelude::*;
     ///
-    /// let universe = mpi::initialize().expect("MPI is not initialised yet");
+    /// let (universe, provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+    ///     .expect("MPI is not initialised yet");
+    /// let device = if provided == mpi::Threading::Single {
+    ///     Device::cpu_with_threads(1)
+    /// } else {
+    ///     Device::cpu()
+    /// };
+    /// let client = device.client()?;
     /// let comm = Mpi::world(&universe);
-    /// // client: the client of this rank's compute device.
-    /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit cube as tetrahedra, built on all ranks; the tutorial "Distributed
     /// // meshes" shows how to build one.
     /// # let chunk = tetraloma_testing::cube_box(Cell3::Tetrahedron, 4, 1).chunk(comm.rank(), comm.size());
