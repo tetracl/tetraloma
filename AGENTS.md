@@ -208,6 +208,21 @@ including after failed or retried runs (never close a window shared with
 unrelated panes). Where the `rex` skill is not available, use your own
 read-only subagents.
 
+Close every local and remote Rex session you or your helpers created as
+soon as it is no longer needed. This includes implementation, worktree,
+helper, review, test and monitoring sessions. Keep the full session ID
+and host. The parent agent closes a helper's session after handoff.
+Only close your own active session at the maintainer's explicit request,
+and report the result first.
+
+Collect results and check for live jobs or pending recovery, including
+after failure, timeout or cancellation. Before closing a session, inspect
+its layout and verify that all its panes belong to the finished work.
+Use `rex kill <session_id>` locally or `rex -S <host> kill <session_id>`
+remotely. In a shared session, close only the panes or dedicated windows
+you created. Preserve the maintainer's sessions and unrelated work. If
+access is lost, report the session and finish cleanup once access returns.
+
 ## Reviewers
 
 Task reviews, plan reviews and both gate passes use agy Neon at high
@@ -285,7 +300,7 @@ requests the maintainer merges.
 - A Metal "Device is lost" under heavy load (right after local MPI runs) can fail a whole test binary: rerun once before suspecting the code. (M10c)
 - On Macs with three or more performance levels, Open MPI hangs in hwloc: `scripts/mpi-test.sh` handles it; other local MPI commands set `HWLOC_COMPONENTS=-darwin` (and the mpirun flags of `docs/dev-environment.md`) on the command line, never globally. (ADR-0034)
 - Routine `quick` and `full` CPU builds, `clippy`, and CPU tests can offload from the M6 Mac mini to `a4000` via `scripts/remote-dev.sh` when hosted CI runs (isolated under `<A4000_BASE>/.dev` on `~/local_disk`, enforcing `DEV_BUILD_JOBS <= 16` and rejecting GPU backends/features so all CUDA runs stay on `scripts/hpc/remote-test.sh`). (2026-12-13, ADR-0093)
-- For SSH work on hosts listed under `# Rex SSH sessions` in `scripts/hpc/targets.env` (or `$TETRALOMA_TARGETS_ENV`), use the Rex skill to open a fresh, named remote session visible to the maintainer. If the list is missing, check the main checkout’s copy. Report unavailable Rex access. Save the full session ID. If SSH drops, reconnect and check job status before retrying. Keep required runners and locks. Monitor job status or available logs in Rex. `remote-dev.sh` streams output over SSH and aborts on lock loss. Once the job ends, including failure, timeout or cancellation, collect results and close only the session you created. Leave Locust and Kathleen unchanged. (#380)
+- For hosts in `TETRALOMA_REX_HOSTS` in `scripts/hpc/targets.env` (or `$TETRALOMA_TARGETS_ENV`), use a fresh, named remote Rex session visible to the maintainer for direct SSH work. Check the main checkout’s copy if the list is missing. Report unavailable Rex access. Keep required runners and locks. `scripts/remote-dev.sh` and the CUDA monitor in `scripts/hpc/remote-test.sh a4000` manage their own Rex sessions. Do not create a second session for them. After dispatch, the CPU worker holds the lock through SSH interruptions. If monitoring fails, check the existing job before retrying and follow [Remote Rex sessions](docs/dev-environment.md#remote-rex-sessions) for recovery. Apply the cleanup rules under Orchestration. Leave Locust and Kathleen unchanged. (#380, #383, #390)
 
 ## Conventions on GitHub
 
