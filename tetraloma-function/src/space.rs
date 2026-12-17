@@ -552,6 +552,10 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     ///
     /// - [`GridError::SpaceMismatch`] if geometry blocks differ in polynomial degree or node
     ///   family, or if a geometry block does not match its cell block or coordinate element.
+    /// - [`GridError::BackendMismatch`] if a dofmap and the grid mix native CPU and CubeCL,
+    ///   or [`GridError::Server`] with `ServerError::ForeignHandle` for distinct CubeCL servers.
+    ///   These checks include empty blocks.
+    /// - [`GridError::RemoteFailure`] on ranks without a local error if another rank fails.
     /// - [`GridError::UnsupportedElement`] if a geometry block's coordinate element is outside the
     ///   supported Lagrange table.
     /// - [`GridError::TooLarge`] if the local node count exceeds `u32::MAX` or the total local
@@ -580,12 +584,15 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     /// [Geometry spaces]: https://tetracl.github.io/tetraloma/fem/function-spaces.html#geometry-spaces
     pub fn geometry(grid: &'g G) -> Result<Self> {
         let comm = grid.comm();
+        let client = grid.client();
         let cell_blocks = grid.cell_blocks();
         let index_map = grid.node_index_map().clone();
 
-        let validate = (|| -> Result<(ElementFamily, Vec<Arc<Element>>)> {
+        let validate = (|| -> Result<(ElementFamily, Vec<RawDofBlock>)> {
             fit_u32(index_map.num_local())?;
             let mut degree_family: Option<(u32, NodeFamily)> = None;
+            // Keep the exact views supplied by a custom grid through validation and sharing.
+            let mut dofmaps = Vec::with_capacity(cell_blocks.len());
             for (b, cb) in cell_blocks.iter().enumerate() {
                 let gb = grid.geometry_block(b);
                 if gb.element.cell != cb.cell {
@@ -603,6 +610,7 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
                     }
                     Some(_) => {}
                 }
+                dofmaps.push(&gb.dofmap);
             }
             let (degree, node_family) = degree_family.unwrap_or((1, NodeFamily::Equispaced));
             let family = ElementFamily {
@@ -611,51 +619,37 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
                 variant: Variant::Nodal(node_family),
                 map: None,
             };
-            let mut elements = Vec::with_capacity(cell_blocks.len());
-            for (b, cb) in cell_blocks.iter().enumerate() {
-                let el = family.element(cb.cell.into())?;
-                let gb = grid.geometry_block(b);
-                let expected_len = cb
-                    .index_map
-                    .num_local()
-                    .checked_mul(el.dim())
+            let mut raw = Vec::with_capacity(cell_blocks.len());
+            for (cb, dofmap) in cell_blocks.iter().zip(dofmaps) {
+                let element = family.element(cb.cell.into())?;
+                let num_cells = cb.index_map.num_local();
+                let expected_len = num_cells
+                    .checked_mul(element.dim())
                     .ok_or(GridError::TooLarge)?;
-                if gb.dofmap.stride as usize != el.dim() || gb.dofmap.data.len() != expected_len {
+                if dofmap.stride as usize != element.dim() || dofmap.data.len() != expected_len {
                     return Err(GridError::SpaceMismatch(
                         "geometry block dofmap shape does not match coordinate element",
                     ));
                 }
-                elements.push(el);
-            }
-            check_total_dofmap_entries(
-                cell_blocks
-                    .iter()
-                    .zip(&elements)
-                    .map(|(cb, el)| (cb.index_map.num_local(), el.dim())),
-            )?;
-            Ok((family, elements))
-        })();
-        let (family, elements) = agree(comm, validate)?;
-
-        let client = grid.client();
-        let build_blocks = {
-            let mut raw = Vec::with_capacity(cell_blocks.len());
-            for (b, (cb, element)) in cell_blocks.iter().zip(elements).enumerate() {
-                let gb = grid.geometry_block(b);
+                client.check_buffer(&dofmap.data)?;
                 raw.push(RawDofBlock {
                     element,
                     dofs: DeviceStrided {
-                        data: gb.dofmap.data.share(),
-                        stride: gb.dofmap.stride,
+                        data: dofmap.data.share(),
+                        stride: dofmap.stride,
                     },
                     signs: None,
                     dense_transforms: false,
-                    num_cells: cb.index_map.num_local(),
+                    num_cells,
                     num_owned_cells: cb.index_map.num_owned(),
                 });
             }
-            finalize_blocks(client, raw, index_map.num_local(), index_map.num_owned())
-        };
+            check_total_dofmap_entries(raw.iter().map(|b| (b.num_cells, b.element.dim())))?;
+            Ok((family, raw))
+        })();
+        let (family, raw) = agree(comm, validate)?;
+        let build_blocks =
+            finalize_blocks(client, raw, index_map.num_local(), index_map.num_owned());
         let (dofmaps, transposed) = agree(comm, build_blocks)?;
 
         let dense_transform_caches = (0..dofmaps.len()).map(|_| OnceCell::new()).collect();
@@ -1040,6 +1034,9 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
         self
     }
 }
+
+#[cfg(test)]
+mod geometry_tests;
 
 #[cfg(test)]
 mod tests {
