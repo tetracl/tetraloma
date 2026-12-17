@@ -528,7 +528,7 @@ def parse_api_page(api: Path, page: Path):
     src = _src_of(heading)
     if m and src is None:
         # An item of a crate outside the site (`--no-deps`), inlined by a re-export (CubeCL's
-        # `Client`, re-exported by tetraloma-device): not an item of the audited crates (rule
+        # `CubeElement`, re-exported by tetraloma-device): not an item of the audited crates (rule
         # 6.2), and its docs are that crate's. check_api fails unless it is in FOREIGN_INLINED.
         FOREIGN_SKIPPED.append(rel)
         return page_crate, [], []

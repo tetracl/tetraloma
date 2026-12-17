@@ -28,7 +28,8 @@ mod plan;
 mod policy;
 mod precision;
 pub mod primitives;
-// The numerical primitives consume the rest of the SIMD operations in T3.
+// Some SIMD operations are exercised only by tests until the native
+// geometry and function kernels use them.
 #[cfg_attr(not(feature = "testing"), allow(dead_code))]
 mod simd;
 

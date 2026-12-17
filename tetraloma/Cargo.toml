@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 # Library features, forwarded to the crates concerned (docs/design.md, "Cargo features").
-# `dep:mpi` supplies `mpi::initialize()` for the `no_run` MPI rustdoc examples (Cargo
+# `dep:mpi` supplies `mpi::initialize_with_threading` for the `no_run` MPI rustdoc examples (Cargo
 # dev-dependencies cannot be optional, and dependency rule 5 forbids an unconditional MPI dep;
 # ADR-0028, ADR-0079).
 mpi = ["tetraloma-comm/mpi", "tetraloma-parallel/mpi", "tetraloma-io/mpi", "dep:mpi"]

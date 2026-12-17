@@ -145,10 +145,15 @@ impl GmshOptions {
     /// # fn main() -> tetraloma::Result<()> {
     /// use tetraloma::prelude::*;
     ///
-    /// let universe = mpi::initialize().expect("MPI is not initialised yet");
+    /// let (universe, provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+    ///     .expect("MPI is not initialised yet");
+    /// let device = if provided == mpi::Threading::Single {
+    ///     Device::cpu_with_threads(1)
+    /// } else {
+    ///     Device::cpu()
+    /// };
+    /// let client = device.client()?;
     /// let comm = Mpi::world(&universe);
-    /// // client: the client of this rank's compute device.
-    /// # let client = tetraloma_testing::test_client();
     /// let any: AnyMesh<f64, Mpi> = gmsh::read(&client, comm.clone(), "head.msh",
     ///     GmshOptions::default().partitioner(PtScotch::default()).ghosts(GhostMode::SharedFacet))?;
     /// let head: VolumeMesh<f64, Mpi> = any.try_into()?;

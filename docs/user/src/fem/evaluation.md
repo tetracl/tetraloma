@@ -61,6 +61,12 @@ Both [`GridFunction`](../api/tetraloma/struct.GridFunction.html) and `GridFuncti
 the sealed trait [`Source`](../api/tetraloma/trait.Source.html), giving generic code uniform
 read-only access to `space()` and `coefficients()`.
 
+Use the grid client for coefficients, point sets and field chunks. Mixing native CPU and
+CubeCL storage gives `GridError::BackendMismatch`. For a different CubeCL server,
+`FunctionFields::uninit` and quadrature evaluation report `GridError::SpaceMismatch` for
+a rule's point set. A foreign coefficient buffer or either buffer of a `CellPoints`
+instead gives `GridError::Server` with `ServerError::ForeignHandle`.
+
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {

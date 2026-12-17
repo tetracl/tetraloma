@@ -6,6 +6,12 @@
 //! `FunctionEval`, `FunctionEvalComplex` or `FunctionAccumulate`) so `tetraloma-bench` can
 //! pre-allocate meshes, spaces, E-vectors, tabulations and geometric factors outside the timed
 //! loop.
+//!
+//! Mixing native CPU and CubeCL inputs or outputs gives `BackendMismatch`. A kernel that
+//! requires CubeCL gives `UnsupportedBackend` on native CPU. For different CubeCL servers,
+//! [`gather`] and [`gather_into`] report `SpaceMismatch` for coefficients or output chunks.
+//! [`dof_transform`] and [`accumulate_into`] check the supplied buffers against the grid
+//! client and report `GridError::Server` with `ServerError::ForeignHandle`.
 
 use tetraloma_device::{Client, DeviceBuffer, Real, VectorPolicy};
 use tetraloma_dims::Dim;
@@ -208,6 +214,15 @@ where
 impl<'a, G: DeviceGrid> EvalBench<'a, G> {
     /// Pre-gathers `coefficients`, applies any forward `DofTransform`, caches element tabulations
     /// and precomputes the geometric factors required by `op`.
+    ///
+    /// # Errors
+    ///
+    /// Mixing native CPU and CubeCL across the grid, coefficients and quadrature point sets
+    /// gives `BackendMismatch`. For a different CubeCL server, `coefficients` gives
+    /// `GridError::Server` with `ServerError::ForeignHandle` and a point set gives
+    /// `SpaceMismatch`. A missing rule entry gives `CellNotInRule`, an invalid operator or
+    /// part count gives `SpaceMismatch` and a wrong coefficient length gives `LengthMismatch`.
+    /// Allocation, overflow and kernel errors propagate from setup.
     pub fn new(
         space: &'a FunctionSpace<'a, G>,
         coefficients: &DeviceBuffer<G::F>,
@@ -348,6 +363,12 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
 
     /// Runs `FunctionEval` (`parts = 1`) or `FunctionEvalComplex` (`parts = 2`) into `out`,
     /// launching only that kernel family.
+    ///
+    /// # Errors
+    ///
+    /// A wrong block count, component count or tile width gives `SpaceMismatch`. An output
+    /// chunk on the other backend gives `BackendMismatch`. A chunk on another CubeCL server
+    /// gives `GridError::Server` with `ServerError::ForeignHandle`.
     pub fn run_into(&self, out: &mut FunctionFields<G::F>) -> Result<()> {
         if out.num_blocks() != self.blocks.len()
             || out.components() != self.components

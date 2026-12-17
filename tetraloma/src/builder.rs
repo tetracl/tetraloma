@@ -516,10 +516,12 @@ where
     /// # fn main() -> tetraloma::Result<()> {
     /// use tetraloma::prelude::*;
     ///
-    /// let universe = mpi::initialize().expect("MPI is not initialised yet");
+    /// let (universe, _provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+    ///     .expect("MPI is not initialised yet");
+    /// // Native CPU work needs a one-worker limit if MPI supplies only Threading::Single.
+    /// // Here measure needs CubeCL, so use the CubeCL CPU runtime.
+    /// let client = Device::from(cubecl::Device::cpu().unwrap()).client()?;
     /// let comm = Mpi::world(&universe);
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
-    /// # let client = tetraloma_testing::test_client();
     /// // Rank r passes the intervals [2r, 2r + 1] and [2r + 1, 2r + 2], and their nodes from 2r on
     /// // (the last rank also the final node).
     /// let (r, n) = (comm.rank() as i64, comm.size() as i64);

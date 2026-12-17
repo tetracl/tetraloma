@@ -152,6 +152,10 @@ impl<F: Real> FunctionFields<F> {
     ///
     /// # Errors
     ///
+    /// For each cell block, a point set on the other backend (native CPU or CubeCL) gives
+    /// [`GridError::BackendMismatch`]. A point set on a different CubeCL server from `grid`
+    /// gives [`GridError::SpaceMismatch`].
+    ///
     /// Returns [`GridError::CellNotInRule`] if `rule` does not cover a cell block of `grid`,
     /// [`GridError::TooLarge`] if a block size overflows `usize`, [`GridError::AllocationTooLarge`]
     /// if a single tile exceeds the device's largest allocation, or a device allocation error.

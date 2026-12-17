@@ -1,9 +1,8 @@
 # Installation
 
-You need a Rust toolchain, a dependency on tetraloma and on CubeCL in your project's `Cargo.toml`,
-and at least one CubeCL runtime feature that decides which devices your program can use. Optional
-features such as MPI or HDF5 output need system libraries as well. This chapter goes through these
-steps in order.
+Add tetraloma to your Rust project to use its built-in CPU backend. For the book's geometry
+and finite element examples, also enable a CubeCL runtime. The CubeCL CPU runtime lets you
+run these examples without a GPU. Optional features such as MPI and HDF5 need system libraries.
 
 ## Toolchain
 
@@ -29,9 +28,8 @@ locally and placed where the build script looks for it.
 
 ## Adding tetraloma to a project
 
-tetraloma is not on crates.io yet, so you depend on its Git repository. Your project also depends
-on CubeCL itself, at exactly the version tetraloma uses, because you create the device and its
-client with CubeCL's API:
+tetraloma is not on crates.io yet, so depend on its Git repository. For native CPU work,
+the `tetraloma` dependency alone is enough. Include both lines below to follow the book.
 
 ```toml
 [dependencies]
@@ -39,10 +37,14 @@ tetraloma = { git = "https://github.com/tetracl/tetraloma" }
 cubecl = { version = "=0.11.0", features = ["cpu"] }
 ```
 
-The exact version `=0.11.0` matters. CubeCL is young and announces breaking changes between minor
-versions, and a client from another CubeCL version would be a different type from the one
-tetraloma's functions take. The feature `cpu` turns on the CPU runtime; the next section lists the
-others.
+Both backends give you a `tetraloma::Client` to pass to mesh and buffer constructors.
+
+- `tetraloma::Device::cpu().client()?` opens the built-in CPU backend. It needs no CubeCL
+  runtime feature. See [Compute devices](../devices.md#the-cpu-runtime) for supported operations.
+- `tetraloma::Device::from(cubecl::Device::cpu()?).client()?` opens the CubeCL CPU runtime
+  enabled by the `cpu` feature. If you already have a `cubecl::prelude::Client`, wrap it with
+  `tetraloma::Client::from_cubecl(raw)`. Pin CubeCL to `=0.11.0` so the device and raw client
+  types match the ones the wrappers accept.
 
 tetraloma's own optional features, such as `mpi` or `hdf5`, go on the tetraloma dependency:
 
@@ -58,7 +60,7 @@ depends on the [rsmpi](https://github.com/rsmpi/rsmpi) crate `mpi` as well, to i
 Use the version tetraloma uses, 0.8.2, so that both share one MPI environment type.
 
 In your code, the prelude brings the names most programs need into scope. The check below opens
-the CPU runtime and confirms that your setup builds and runs:
+the CubeCL CPU runtime and confirms that your setup builds and runs:
 
 ```rust
 use tetraloma::prelude::*;
@@ -80,19 +82,19 @@ much slower.
 
 ## Runtime features of CubeCL
 
-tetraloma's library crates enable no CubeCL runtime. Your program does, with features of the
-`cubecl` dependency, and chooses one of the linked runtimes when it runs. Each runtime is
+tetraloma's library crates enable no CubeCL runtime. To use CubeCL, your program sets features on the
+`cubecl` dependency and chooses one of the linked runtimes when it runs. Each runtime is
 independent of the others, so you can link several and decide at run time which device to open.
 
 | cubecl feature | Backend | Device | Needs |
 | --- | --- | --- | --- |
-| `cpu` | the CubeCL CPU runtime | `Device::cpu()` | LLVM, downloaded at build time |
-| `cuda` | CUDA, NVIDIA GPUs | `Device::cuda(index)` | the CUDA toolkit at build time, the NVIDIA driver at run time |
-| `hip` | HIP, AMD GPUs | `Device::rocm(index)` | ROCm |
-| `vulkan` | wgpu with SPIR-V on Vulkan | `Device::vulkan(kind)` | a Vulkan driver |
-| `metal` | wgpu with MSL on Apple GPUs | `Device::metal_msl(kind)` | macOS |
-| `metal-native` | the native Metal runtime | `Device::metal(kind)` | macOS |
-| `wgpu` | wgpu with WGSL (DirectX 12, WebGPU, …) | `Device::wgpu(kind)` | a graphics driver |
+| `cpu` | the CubeCL CPU runtime | `cubecl::Device::cpu()` | LLVM, downloaded at build time |
+| `cuda` | CUDA, NVIDIA GPUs | `cubecl::Device::cuda(index)` | the CUDA toolkit at build time, the NVIDIA driver at run time |
+| `hip` | HIP, AMD GPUs | `cubecl::Device::rocm(index)` | ROCm |
+| `vulkan` | wgpu with SPIR-V on Vulkan | `cubecl::Device::vulkan(kind)` | a Vulkan driver |
+| `metal` | wgpu with MSL on Apple GPUs | `cubecl::Device::metal_msl(kind)` | macOS |
+| `metal-native` | the native Metal runtime | `cubecl::Device::metal(kind)` | macOS |
+| `wgpu` | wgpu with WGSL (DirectX 12, WebGPU, …) | `cubecl::Device::wgpu(kind)` | a graphics driver |
 
 The CPU runtime needs no GPU and supports `f64`, so it is the natural start and the runtime this
 book's examples use. Metal does not support `f64`. The chapter [Compute devices](../devices.md)

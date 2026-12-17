@@ -70,6 +70,9 @@ where
     ///
     /// # Errors
     ///
+    /// A dofmap and `nodes` mixing native CPU and CubeCL give [`GridError::BackendMismatch`].
+    /// Different CubeCL servers give [`GridError::Server`] with `ServerError::ForeignHandle`.
+    ///
     /// `LengthMismatch` if `nodes` does not hold `gdim` values per local node, if a dofmap's
     /// stride is not its element's node count or its length not a whole number of rows, or if
     /// there are no nodes but a dofmap is not empty (`expected: 0`); allocation and device

@@ -1,9 +1,11 @@
 # Introduction
 
-tetraloma is a Rust library for unstructured meshes whose data lives on a compute device: a GPU,
-or the CPU through the CubeCL CPU runtime. It is meant as the foundation for finite element and
-boundary element codes. This book explains what a tetraloma mesh is, how to build, read and write
-one, how to compute geometric data on it, and how to run it on one or many devices.
+tetraloma is a Rust library for unstructured meshes on CPUs and GPUs. It provides the mesh
+operations that finite element and boundary element codes need. You can build topology,
+exchange halo data and work with graphs and tags on the native CPU backend. For geometry
+kernels and function spaces, use a [CubeCL](https://github.com/tracel-ai/cubecl) CPU or GPU
+runtime. This book shows how to build, read and write meshes and run computations on one
+or many devices.
 
 ## What tetraloma is
 
@@ -12,8 +14,7 @@ triangles, quadrilaterals, tetrahedra, hexahedra, prisms and pyramids. Numerical
 partial differential equations integrate over these cells. For that they need the cells'
 geometry at many points: positions, Jacobian matrices, their determinants and inverses, and
 normal vectors. tetraloma stores the mesh in device memory and computes these quantities there,
-with kernels written once in [CubeCL](https://github.com/tracel-ai/cubecl) and compiled for
-each backend.
+with kernels that CubeCL compiles for the selected device.
 
 A mesh has two dimensions. Its topological dimension is the dimension of its cells: 2 for
 triangles. Its geometric dimension is the dimension of the space it lives in: 3 for a triangulated
@@ -24,7 +25,7 @@ A volume mesh has no unit normal field, so calling `normals` on it does not comp
 types and the polynomial degree of the geometry, in contrast, are values that the program reads
 at run time, for example from a file.
 
-The example below builds the unit square from two triangles on the CPU runtime and checks its
+The example below builds the unit square from two triangles on the CubeCL CPU runtime and checks its
 area. The chapter [A first program](getting-started/first-program.md) explains each line.
 
 ```rust
@@ -63,8 +64,9 @@ assert!((mesh.measure(1)? - 1.0).abs() < 1e-12);
   orientation bits of every cell's edges and faces.
 - **Tags and submeshes.** Physical groups from Gmsh files, submeshes of cells, facets and edges,
   boundary meshes, and a consistent orientation of manifold meshes.
-- **Many devices.** The CubeCL CPU runtime, CUDA, HIP, Vulkan, Metal and wgpu, chosen at run
-  time, in `f32` and `f64`.
+- **Many devices.** Choose the native CPU backend or a CubeCL runtime (CPU, CUDA, HIP,
+  Vulkan, Metal or wgpu) at run time. See [Compute devices](devices.md) for supported
+  operations and precisions.
 - **Distributed meshes.** Meshes spread over the ranks of an MPI program, with partitioners
   (built-in `Block` and `Multilevel` partitioners needing no external library, plus METIS, Scotch,
   PT-Scotch and ParMETIS), ghost cells and halo exchange ([Distributed meshes](tutorials/distributed.md)).

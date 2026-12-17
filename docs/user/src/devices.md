@@ -12,12 +12,12 @@ The table summarises the backends. The cubecl feature is the one you turn on in 
 | --- | --- | --- | --- | --- |
 | Native CPU (device primitives, halo exchange, topology, graphs and tags) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
 | CubeCL CPU runtime | `cpu` | `cubecl::Device::cpu()` | yes | on every change (macOS, Linux) |
-| CUDA | `cuda` | `Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
-| HIP | `hip` | `Device::rocm(index)` | yes | by hand |
-| Vulkan | `vulkan` | `Device::vulkan(kind)` | if the adapter has `shaderFloat64` | continuous integration, software Vulkan |
-| Metal | `metal` | `Device::metal_msl(kind)` | no | on every change (Apple silicon) |
-| native Metal | `metal-native` | `Device::metal(kind)` | no | not tested |
-| wgpu (WGSL) | `wgpu` | `Device::wgpu(kind)` | with `SHADER_F64` | best effort |
+| CUDA | `cuda` | `cubecl::Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
+| HIP | `hip` | `cubecl::Device::rocm(index)` | yes | by hand |
+| Vulkan | `vulkan` | `cubecl::Device::vulkan(kind)` | if the adapter has `shaderFloat64` | continuous integration, software Vulkan |
+| Metal | `metal` | `cubecl::Device::metal_msl(kind)` | no | on every change (Apple silicon) |
+| native Metal | `metal-native` | `cubecl::Device::metal(kind)` | no | not tested |
+| wgpu (WGSL) | `wgpu` | `cubecl::Device::wgpu(kind)` | with `SHADER_F64` | best effort |
 
 The program `devices` of the repository opens a device and prints what this chapter describes:
 
@@ -54,7 +54,7 @@ assert_eq!(data.to_host()?, [3.0, 4.0]);
 # }
 ```
 
-`Client::cpu()?` and `Device::cpu().client()?` share a process-wide worker pool.
+`tetraloma::Client::cpu()?` and `tetraloma::Device::cpu().client()?` share a process-wide worker pool.
 Set `TETRALOMA_CPU_THREADS` to a positive integer before opening the first client.
 Otherwise the pool uses the parallelism available to the process. To override that setting,
 use `Client::cpu_with_threads(n)?` or `Device::cpu_with_threads(n).client()?` for a dedicated
@@ -274,13 +274,13 @@ GPUs. `local_gpu_index` does not know how many GPUs there are: with more ranks t
 Each rank works on its mesh from one host thread: a [`Mesh`](api/tetraloma/struct.Mesh.html) is not
 `Send`, so the compiler stops you from moving it to another thread. tetraloma does not initialise
 MPI. Your program requests `mpi::initialize_with_threading(mpi::Threading::Funneled)`
-and wraps the world
-communicator in tetraloma's `Mpi` ([Distributed meshes](tutorials/distributed.md)). Halo
+and wraps the world communicator in tetraloma's `Mpi`. If MPI provides only `Single`,
+limit native CPU work to one worker per rank ([Distributed meshes](tutorials/distributed.md)). Halo
 exchanges copy the values to the host, send them with MPI and copy them back ([Halo
 exchange](tutorials/halo-exchange.md)). Sending directly from GPU memory, with a GPU-aware
 MPI, is planned but not yet available ([Reserved features](features.md#reserved-features)).
 
-On CPU nodes, each rank's CPU runtime starts one thread per hardware thread that the rank may
+On the CubeCL CPU runtime, each rank starts one thread per hardware thread that the rank may
 use. If you run several ranks per node, bind each rank to its share of the cores (Open MPI:
 `--map-by node:PE=<cores per rank> --bind-to core`), or the ranks' threads compete for the same
 cores.

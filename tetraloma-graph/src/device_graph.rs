@@ -205,8 +205,8 @@ impl DeviceGraph {
     /// over the ranks. Collective.
     ///
     /// Computes the cut weight across owned rows on the device (counting each undirected cut edge
-    /// once) and sums each part's owned vertex weights. `parts` must live on the same device
-    /// client as `self`. This call blocks to read back the range-check maximum, per-cube cut
+    /// once) and sums each part's owned vertex weights. Use native buffers for a native graph
+    /// or the graph's CubeCL server for both. This call reads back the range-check maximum, per-cube cut
     /// partials and per-part weights; empty graphs return zero edge cut and `vec![0; nparts]`
     /// without launching device kernels. See [Distributed meshes], [Host–device transfers] and
     /// [Glossary].
@@ -217,8 +217,10 @@ impl DeviceGraph {
     ///   `nparts == 0` (`expected: 1, found: 0`).
     /// - [`GraphError::TooLarge`] if `nparts > 4096` or a launch size exceeds device limits.
     /// - [`GraphError::IndexOutOfRange`] if any entry of `parts` is `>= nparts`.
-    /// - [`GraphError::AllocationTooLarge`], [`GraphError::Server`] (including
-    ///   `ServerError::ForeignHandle` if `parts` lives on a different device client) or
+    /// - [`GraphError::BackendMismatch`] if the graph and `parts` mix native and CubeCL storage,
+    ///   or [`GraphError::Server`] with `ServerError::ForeignHandle` for different CubeCL servers.
+    ///   This check also applies to empty graphs.
+    /// - [`GraphError::AllocationTooLarge`], [`GraphError::Server`] or
     ///   [`GraphError::RemoteFailure`] on device or collective failure.
     ///
     /// # Example

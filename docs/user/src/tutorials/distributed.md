@@ -33,10 +33,16 @@ runs the program in f64 where the device supports it:
 
 Request `mpi::Threading::Funneled` so that native CPU workers can run numerical kernels.
 Only the thread that initialised MPI may call MPI, access the communicator or drop the mesh.
-If MPI supplies only `Threading::Single`, use `Device::cpu_with_threads(1)` in your application.
-The example crate's `on_rank_thread` helper limits native execution to one worker in that case.
+If MPI supplies only `Threading::Single`, use `tetraloma::Device::cpu_with_threads(1).client()?`
+for a dedicated pool with one worker. The example crate's `on_rank_thread` helper caps active
+native work at one worker in that case. The shared pool can still create its full set of threads.
 An uncaught worker panic returns to the initialising thread,
 which aborts the job while MPI is still running.
+
+Drop distributed meshes in the same order on every rank before MPI finalises. During panic
+unwinding, tetraloma skips the collective free of a neighbourhood's graph communicator
+because other ranks may be waiting in a different collective. If you catch the panic after
+that drop and continue, the handle can remain allocated until MPI teardown.
 
 For the native [halo exchange](halo-exchange.md) example, set `TETRALOMA_CPU_THREADS` to
 the number of workers **per rank** before opening the first client. For example, on eight

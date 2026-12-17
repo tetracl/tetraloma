@@ -1,7 +1,8 @@
 //! The book's Rust blocks as doctests (ADR-0067, rule 5): one module per chapter of
 //! docs/user/src, with the chapter as its documentation, so that `cargo test --doc` runs every
-//! `rust` block of the book. The blocks wrap a CubeCL CPU device in `tetraloma::Device`
-//! so they run on the CPU runtime. Compiled only for doctests.
+//! `rust` block of the book. Most examples wrap the CubeCL CPU device in
+//! `tetraloma::Device`. Native CPU examples open a tetraloma client directly.
+//! Compiled only for doctests.
 //!
 //! `cargo test -p tetraloma-examples --doc concepts` runs one part of the book, and
 //! `--doc book::tutorials::kernels` one chapter. scripts/check-user-docs.sh (check g) fails if a

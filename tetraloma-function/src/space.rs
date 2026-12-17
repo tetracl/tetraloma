@@ -967,6 +967,11 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     ///   dimensions, if `values.tile()` is invalid, or if a geometric factor's tile width does not
     ///   match `values.tile()`.
     /// - [`GridError::CellNotInRule`] if `rule` omits a cell type present in the mesh.
+    /// - [`GridError::BackendMismatch`] if the grid, field chunks or rule's point sets mix
+    ///   native CPU and CubeCL. On a different CubeCL server, point sets give
+    ///   [`GridError::SpaceMismatch`] and field chunks give [`GridError::Server`] with
+    ///   `ServerError::ForeignHandle`.
+    /// - [`GridError::UnsupportedBackend`] if a required kernel needs CubeCL on a native grid.
     /// - [`GridError::LengthMismatch`] if `values.components()` is neither `block_size * op_val_size`
     ///   nor `2 * block_size * op_val_size`, if `rule` has a non-empty weightless point set, or if
     ///   `values` has mismatched block/cell/point counts or invalid chunk metadata.
