@@ -38,6 +38,8 @@ pub(crate) fn gather_pairs(
     map: &DeviceBuffer<u32>,
 ) -> Result<DeviceBuffer<u32>> {
     let client = ids.client();
+    client.check_buffer(map)?;
+    let cubecl = client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
     let n = map.len();
     let out = DeviceBuffer::<u32>::uninit(client, n.checked_mul(2).ok_or(GridError::TooLarge)?)?;
     if n > 0 {
@@ -48,7 +50,7 @@ pub(crate) fn gather_pairs(
         // below ids.len() by the caller's contract; it writes out[2i + w] < 2n, its length.
         unsafe {
             gather_pairs_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                cubecl,
                 launch.cube_count,
                 launch.cube_dim,
                 ids.as_cubecl()?.arg(),
