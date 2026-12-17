@@ -717,7 +717,7 @@ for sock in login active; do
         launchctl() { [[ $* == "getenv SSH_AUTH_SOCK" ]] && echo "$TMP/login"; }
         # shellcheck disable=SC2317,SC2329
         rex_has_socket() { [[ -f $1 ]]; }
-        TETRALOMA_REX_HOSTS="test" rex_configure test
+        PATH="$FAKE_BIN:$PATH" TETRALOMA_REX_HOSTS="test" rex_configure test || exit 1
         echo "${SSH_AUTH_SOCK:-}")
     assert_eq "agent socket $sock" "$TMP/$sock" "$actual"
 done
@@ -782,6 +782,9 @@ assert_eq "worker alone owns lock" 0 "$(grep -c inherited-lock "$TMP/diag" || :)
 assert_eq "no cleanup chatter" 0 "$(grep -c '^closed ' "$TMP/data" || :)"
 FAKE_REX_FAIL=1 assert_status "Rex failure does not silently change runners" 125 rex_dev "$ENV_A4000"
 assert_eq "no execution after Rex failure" 3 "$(grep -c cargo-start "$TMP/rex-events")"
+FAKE_CARGO_EXIT=42 rex_dev "$ENV_A4000" 2>"$TMP/closed" | true && rc=0 || rc=$?
+assert_eq "closed local pipe preserves result" 42 "$rc"
+assert_eq "closed local pipe does not reconnect" 0 "$(grep -c reconnecting "$TMP/closed" || :)"
 
 # A longer outage loses the reader only. Keep the worker and its evidence
 # for manual recovery, and never dispatch the command a second time.

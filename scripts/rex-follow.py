@@ -1,6 +1,7 @@
 """Stream a single Rex command over SSH, resuming each channel at its byte offset."""
 
 import base64
+import os
 import shlex
 import signal
 import subprocess
@@ -76,8 +77,14 @@ def follow(host, options, directory, marker):
                         return 125
                     name = channel.decode()
                     data = base64.b64decode(value, validate=True)
-                    streams[name].write(data)
-                    streams[name].flush()
+                    stream = streams[name]
+                    try:
+                        stream.write(data)
+                        stream.flush()
+                    except BrokenPipeError:
+                        # The local consumer left. Drain to the real remote status.
+                        with open(os.devnull, "wb") as sink:
+                            os.dup2(sink.fileno(), stream.fileno())
                     offsets[name] += len(data)
             except (BrokenPipeError, ValueError, KeyError):
                 print("Rex: interrupted or invalid frame", file=sys.stderr)

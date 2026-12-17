@@ -27,7 +27,7 @@ rex_worker() {
             flock 8
             if [[ -e start ]]; then exec 8>&-; break; fi
             rm -f ready
-            echo "Sync timed out" >&2
+            echo "Sync timed out" | tee stderr >&2
             exit 125
         fi
         sleep 0.2
