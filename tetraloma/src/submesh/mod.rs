@@ -10,6 +10,8 @@ mod closure;
 mod edges;
 mod flags;
 mod geometry;
+#[cfg(test)]
+mod native_tests;
 mod nodes;
 mod numbering;
 mod select;
@@ -29,6 +31,7 @@ use tetraloma_parallel::{Comm, CommDyn, CommExt};
 use tetraloma_topology::{GridError, Result, Topology, facet_cell_counts};
 
 use crate::entity_map::EntityMapParts;
+use crate::pipeline::agree;
 use crate::{CurveMesh, EntityMap, Mesh, MeshTags};
 use select::ParentBlock;
 use topology::ChildTopology;
@@ -205,6 +208,23 @@ pub(super) fn iota(client: &Client, len: usize) -> Result<DeviceBuffer<u32>> {
     Ok(out)
 }
 
+// All four submesh operations require CubeCL, even on ranks with no entities.
+// Check once before selection, numbering or child construction can branch on
+// local counts. A separate first agreement keeps a peer's tag error visible
+// even when every rank would also reject the backend.
+fn check_inputs(comm: &dyn CommDyn, client: &Client, tags: Option<&MeshTags>) -> Result<()> {
+    if let Some(tags) = tags {
+        agree(comm, tags.check_buffers(client))?;
+    }
+    agree(
+        comm,
+        client
+            .as_cubecl()
+            .ok_or(GridError::UnsupportedBackend("CubeCL")),
+    )?;
+    Ok(())
+}
+
 /// The child topology of a facet submesh of `mesh`: every boundary facet (`tags = None`) or
 /// the tagged facets, which must be boundary facets (ADR-0039, items 5-8 and 11). Collective.
 ///
@@ -225,9 +245,7 @@ where
     TD::Lower: TopoDim,
 {
     let comm: &dyn CommDyn = &mesh.comm;
-    if let Some(t) = tags {
-        crate::pipeline::agree(comm, t.check_buffers(mesh.client()))?;
-    }
+    check_inputs(comm, mesh.client(), tags)?;
     let fdim = TD::N - 1;
     if let Some(t) = tags
         && t.dim != fdim

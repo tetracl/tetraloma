@@ -793,6 +793,10 @@ where
     ///
     /// # Errors
     ///
+    /// The ranks first check both tag buffers. Mixing native and CubeCL buffers gives
+    /// `BackendMismatch` and a different CubeCL server gives `Server(ForeignHandle)`.
+    /// Native CPU meshes then return `UnsupportedBackend` even for an empty selection.
+    ///
     /// `DimensionMismatch` if `cells.dim` is not tdim; `TooLarge` if a size or index does not fit
     /// its type; allocation, device and communication errors; `RemoteFailure` if another rank
     /// failed.
@@ -1108,6 +1112,9 @@ where
     ///
     /// # Errors
     ///
+    /// Native CPU meshes return `UnsupportedBackend` before checking for facet entities,
+    /// even on ranks with no cells.
+    ///
     /// `EntitiesNotCreated(tdim − 1)` before `create_entities(tdim − 1)`. Agreed across ranks:
     /// `NonManifold` if a facet has more than two cells; `TooLarge` if a child cell's origin id, 8
     /// · c + f for facet f of the parent cell with origin id c, does not fit i64;
@@ -1153,6 +1160,9 @@ where
     /// [Surface meshes]: https://tetracl.github.io/tetraloma/tutorials/tags-submeshes.html#surface-meshes
     ///
     /// # Errors
+    ///
+    /// The same tag buffer and backend checks as [`cell_submesh`](Mesh::cell_submesh)
+    /// run before checking for facet entities.
     ///
     /// `DimensionMismatch` if `facets.dim` is not tdim − 1; agreed across ranks: `InteriorFacet` if
     /// a tagged facet has two cells and `NonManifold` if a facet has more; the errors of
@@ -1216,6 +1226,9 @@ impl<F: Real, C: Comm> Mesh<F, D3, D3, C> {
     /// [Boundary meshes]: https://tetracl.github.io/tetraloma/tutorials/tags-submeshes.html#boundary-meshes
     ///
     /// # Errors
+    ///
+    /// The same tag buffer and backend checks as [`cell_submesh`](Mesh::cell_submesh)
+    /// run before checking for edges and connectivity.
     ///
     /// `DimensionMismatch` if `edges.dim` is not 1; `EntitiesNotCreated(1)`,
     /// `ConnectivityNotCreated`; agreed across ranks: `TooLarge` if a child origin id does not fit
