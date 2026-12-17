@@ -666,6 +666,9 @@ EOF
 
 build_check_script() {
     printf 'set -u\n'
+    if [[ -n $REX_TARGET ]]; then
+        echo 'command -v python3 >/dev/null || { echo "Rex requires python3" >&2; exit 125; }'
+    fi
     printf 'PINNED_TOOLCHAIN=%q\n' "$PINNED_TOOLCHAIN"
     emit_remote_env_preamble
     cat <<'EOF'
@@ -869,7 +872,7 @@ else
 fi
 
 # Distinguish a remote command genuinely exiting 255 from an SSH transport failure (255).
-if [ "$cmd_rc" -eq 255 ]; then
+if [ "$cmd_rc" -eq 255 ] && [[ $RUN_ID != rex-* ]]; then
     : >"$DEV_BASE/.locks/exit255-$RUN_ID"
 fi
 exit "$cmd_rc"
@@ -923,12 +926,19 @@ load_config
 read_pinned_toolchain
 resolve_tree_name
 
+# shellcheck source=/dev/null
+. "$DEV_DIR/hpc/lib/rex.sh"
+
 if [ "$OPT_CHECK" -eq 1 ]; then
     [ $# -eq 0 ] || dev_die 2 "--check takes no command"
     if [ "$OPT_DRY_RUN" -eq 1 ]; then
         printf 'check: host=%s base=%s tree=%s toolchain=%s\n' \
             "$DEV_HOST" "$DEV_BASE" "$REMOTE_TREE" "${PINNED_TOOLCHAIN:-unset}"
         exit 0
+    fi
+    rex_configure "$DEV_HOST" || dev_die 125 "invalid Rex configuration"
+    if [[ -n $REX_TARGET ]]; then
+        rex -S "$REX_TARGET" ls >/dev/null || dev_die 125 "Rex unavailable"
     fi
     check_script=$(build_check_script)
     # shellcheck disable=SC2086 # DEV_SSH_OPTS is an option list
@@ -957,21 +967,31 @@ if [ "$OPT_NO_SYNC" -eq 0 ]; then
     check_rsync
 fi
 
-# Hold one mandatory remote flock across both rsync and command execution.
-acquire_remote_lock
-
-if [ "$OPT_NO_SYNC" -eq 0 ]; then
+# shellcheck disable=SC2317,SC2329 # called through run_while_locked and by the Rex runner
+dev_sync() {
     # Content-aware (--checksum) without --times so equal-length same-second edits are always
     # transferred and receive a fresh remote mtime that invalidates Cargo's fingerprint, while
     # unchanged files keep their existing remote mtimes for incremental rebuilds.
-    run_while_locked rsync -rlpDzc --no-times --omit-dir-times --delete \
+    exec rsync "$@" -rlpDzc --no-times --omit-dir-times --delete \
         --filter='P /cubecl.toml' --filter='- /cubecl.toml' \
         --filter='- /.git' \
         --filter='- /scripts/hpc/targets.env' \
         --filter=':- .gitignore' \
         -e "ssh $DEV_SSH_OPTS" \
-        "$DEV_ROOT/" "$DEV_HOST:$REMOTE_TREE/" ||
-        dev_die 125 "rsync to $DEV_HOST:$REMOTE_TREE failed (check ssh $DEV_HOST true)"
+        "$DEV_ROOT/" "$DEV_HOST:$REMOTE_TREE/"
+}
+
+rex_configure "$DEV_HOST" || dev_die 125 "invalid Rex configuration"
+if [ -n "$REX_TARGET" ]; then
+    # shellcheck source=/dev/null
+    . "$DEV_DIR/remote-dev-rex.sh"
+    rex_dev_run "$@"
+fi
+
+# Hold one mandatory remote flock across both rsync and command execution.
+acquire_remote_lock
+if [ "$OPT_NO_SYNC" -eq 0 ]; then
+    run_while_locked dev_sync || dev_die 125 "rsync to $DEV_HOST:$REMOTE_TREE failed (check ssh $DEV_HOST true)"
 fi
 
 RUN_ID="$$-$(date +%s)"

@@ -140,6 +140,47 @@ cubecl-cuda (both `cuda` and `cuda-cpp`) and the CPU runtime need cubecl-llvm, w
 
 The Spack build matches the bundle: LLVM 23.1.0, Release, static, RTTI, no assertions, targets X86, NVPTX and AMDGPU, 122 LLVM and 6 lld libraries; `llvm-config --system-libs` is `-lrt -ldl -lpthread -lm`. Binaries need at most `GLIBC_2.16` and, at run time, GCC 10's `libstdc++` (`gcc-libs/10.2.0`). Spack builds its own Python and Perl (RHEL 7's are too old or depend on module variables) and uses Myriad's GCC 10.2 and cmake 4.1.2.
 
+## Remote Rex sessions
+
+On the Mac, register each supported SSH alias as the same label in Rex
+(`rex hosts add ALIAS ssh://ALIAS`). Confirm the label in `rex hosts list`.
+Use the git-ignored `scripts/hpc/targets.env` to select the A4000 and private VM
+aliases. Set `TETRALOMA_REX_HOSTS` to the two space-separated aliases under
+the `# Rex SSH sessions` comment. Keep that setting outside the VM conditional.
+The runners preserve an existing SSH agent socket. If it is missing, they
+try the macOS login agent for their own processes. They install nothing.
+
+- The Mac needs Rex and Python 3. The remote machines need Rex, and CPU
+  workers need Python 3, Bash, flock and the usual Linux command-line tools.
+  Only use matching Rex and SSH destinations. A fresh session appears on
+  the selected remote host for each run. The runner prints the full session
+  and pane IDs. Readiness checks and dry runs do not start a session.
+- For CPU builds and tests, use the usual `scripts/remote-dev.sh` commands.
+  The Rex worker holds the same exclusive lock from before sync through
+  command completion. The synchronous SSH client dispatches the command
+  after rsync succeeds and follows stdout and stderr. Losing SSH during
+  staging or sync can abort preparation. A worker that never receives its
+  start signal times out after 30 minutes, allowing an active sync to finish.
+- After dispatch, an interrupted connection leaves the worker and lock on
+  the remote machine. The client reconnects up to twice using independent
+  byte offsets for stdout and stderr. The command runs once. An explicit
+  interrupt or termination asks Rex to stop the run. If monitoring fails
+  entirely, the client exits with 125 and prints the session ID, pane ID and
+  remote job directory. Before retrying, use `rex -S ALIAS capture -s SESSION_ID -b PANE_ID --trim`
+  and inspect the job directory under `DEV_BASE/.locks/`. A completed job
+  has `stdout`, `stderr` and `status` files. Collect the result, then close
+  the dedicated session with `rex -S ALIAS kill SESSION_ID` after checking
+  its layout. Close just the runner pane if the session contains other work.
+- The A4000 CUDA fallback still runs through `scripts/hpc/remote-test.sh a4000`.
+  A separate Rex pane follows the job log. The detached job, its timeout,
+  cancellation and results stay under the HPC runner. Use `scripts/hpc/status.sh`
+  if contact is lost. Locust, Kathleen, Myriad and hosts absent from the
+  private list keep their existing workflows.
+- Normal completion collects results and closes the dedicated session,
+  including on test failure. Cleanup leaves any unrelated panes alone.
+  If Rex cannot be reached during cleanup, use the printed IDs once access
+  returns. Never retry a submission solely because a connection failed.
+
 ## Private AVX-512 VM (ADR-0097)
 
 Use the VM first for non-MPI CPU correctness checks that would otherwise

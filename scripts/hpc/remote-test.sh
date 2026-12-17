@@ -221,6 +221,11 @@ run_job() {
         direct) direct_submit ;;
     esac
     JOB_ACTIVE=$JOB_ID
+    if [[ $TARGET == a4000 && -n ${REX_TARGET:-} ]]; then
+        trap rex_close EXIT
+        rex_open "CUDA $JOB_ID" tail -n +1 -F "$TREE/results/$JOB_ID/output.log" ||
+            hpc_msg "Rex monitor unavailable. Continuing to track the submitted job $JOB_ID"
+    fi
     submit_wait
     if [ "$JOB_STATE" = timeout ] && [ -z "$JOB_ENDED" ]; then
         hpc_msg "--max-wait $OPT_MAX_WAIT exceeded: deleting job $JOB_ID"
@@ -245,6 +250,11 @@ main() {
     HPC_POLL_LIMIT=${TETRALOMA_HPC_POLL_LIMIT:-120}
     printf '%s\n' "$HPC_POLL_LIMIT" | grep -Eqx '[1-9][0-9]*' || HPC_POLL_LIMIT=120
     config_load "$TARGET"
+    if [ "$TARGET" = a4000 ]; then
+        # shellcheck source=lib/rex.sh
+        . "$HPC_DIR/lib/rex.sh"
+        rex_configure "$CFG_HOST" || hpc_die 125 "invalid Rex configuration"
+    fi
     if [ "$CFG_SCHEDULER" = direct ]; then
         if [ -n "$OPT_CORES" ]; then
             hpc_msg "--cores ignored: $TARGET has no scheduler to reserve cores (the node load is recorded instead)"

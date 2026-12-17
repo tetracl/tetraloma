@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# A local terminal that outlives its launcher, like a remote Rex pane.
+set -eu
+: "${FAKE_STATE:?}"
+[[ $1 == -S ]]
+echo "$2 $3" >>"$FAKE_STATE/rex.log"
+shift 2
+case $1 in
+    ls) [[ ${FAKE_REX_FAIL:-0} == 0 ]] ;;
+    new)
+        [[ ${FAKE_REX_FAIL:-0} == 0 ]] || exit 4
+        while [[ $1 != -- ]]; do shift; done
+        shift
+        id=$$
+        export HOME=${FAKE_REMOTE_HOME:-$HOME}
+        unset XDG_CACHE_HOME XDG_DATA_HOME TMPDIR CARGO_HOME RUSTUP_HOME
+        "$@" </dev/null >"$FAKE_STATE/pane-$id" 2>&1 &
+        echo "$!" >"$FAKE_STATE/pid-$id"
+        echo "{\"session_id\":\"session:$id\",\"initial_windows\":[{\"block_ids\":[\"block:$id\"]}]}"
+        ;;
+    session)
+        [[ $2 == inspect && $3 == session:* ]]
+        id=${3#session:}
+        more=""
+        if [[ ${FAKE_SHARED:-0} == 1 ]]; then more=',{"block_id":"other"}'; fi
+        echo "{\"session_id\":\"$3\",\"windows\":[{\"layers\":[{\"blocks\":[{\"block_id\":\"block:$id\"}$more]}]}]}"
+        ;;
+    block | kill)
+        if [[ $1 == block ]]; then
+            [[ $2 == close && $3 == block:* && ${FAKE_SHARED:-0} == 1 ]]
+            id=${3#block:}
+        else
+            [[ $2 == session:* && ${FAKE_SHARED:-0} == 0 ]]
+            id=${2#session:}
+        fi
+        kill "$(cat "$FAKE_STATE/pid-$id")" 2>/dev/null || :
+        echo "closed $id" >>"$FAKE_STATE/rex.log"
+        echo "closed $id"
+        ;;
+    *) exit 1 ;;
+esac
