@@ -1049,6 +1049,10 @@ where
     ///
     /// # Errors
     ///
+    /// Orientation requires CubeCL on every rank. A native CPU rank returns `UnsupportedBackend`,
+    /// even on an empty mesh, and its CubeCL peers return `RemoteFailure`. In this case no rank
+    /// creates facet topology or changes cell flags.
+    ///
     /// Agreed across ranks: `NonManifold` if a facet has more than two cells, `NonOrientable` if a
     /// component cannot be oriented consistently, `NeedsReferencePoint` for `Outward` on a
     /// component with boundary facets. Allocation, device and communication errors; `RemoteFailure`
