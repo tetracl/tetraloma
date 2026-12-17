@@ -210,6 +210,7 @@ pub(crate) fn build_transposed_block(
         return Err(GridError::TooLarge);
     }
     check_strided(dofs, num_cells, dim, "invalid dofmap stride or length")?;
+    client.check_buffer(&dofs.data)?;
     let words_per_cell = dim.div_ceil(32);
     if let Some(s) = signs {
         check_strided(
@@ -218,6 +219,7 @@ pub(crate) fn build_transposed_block(
             words_per_cell,
             "invalid signs stride or length",
         )?;
+        client.check_buffer(&s.data)?;
     }
 
     let num_entries = num_cells.checked_mul(dim).ok_or(GridError::TooLarge)?;
@@ -375,6 +377,10 @@ pub(crate) fn build_writers(
         {
             return Err(GridError::SpaceMismatch("transposed block shape mismatch"));
         }
+        client.check_buffer(&b.dofs.data)?;
+        client.check_buffer(&b.transposed.offsets)?;
+        client.check_buffer(&b.transposed.cells)?;
+        client.check_buffer(&b.transposed.slots)?;
         owned_offsets.push(total_owned_entries);
         let owned_entries = b
             .num_owned_cells
@@ -522,6 +528,62 @@ mod tests {
         build_writers,
     };
     use crate::{Continuity, ElementFamily, FunctionSpace};
+
+    #[test]
+    fn empty_transpose_checks_dofs_and_signs_before_filling_offsets() {
+        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+
+        let client = Client::cpu_with_threads(1).unwrap();
+        let empty = |c| DeviceStrided {
+            data: DeviceBuffer::uninit(c, 0).unwrap(),
+            stride: 1,
+        };
+        let local = empty(&client);
+        let mixed = empty(&foreign_client());
+        for (dofs, signs) in [(&mixed, None), (&local, Some(&mixed))] {
+            let (result, counts) =
+                record_backend_launches(|| build_transposed_block(&client, dofs, signs, 0, 1, 0));
+            assert!(matches!(result, Err(GridError::BackendMismatch)));
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+        }
+    }
+
+    #[test]
+    fn writers_check_every_buffer_even_on_empty_blocks() {
+        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+
+        let client = Client::cpu_with_threads(1).unwrap();
+        let other = foreign_client();
+        for mixed in 0..4 {
+            let buffer = |i, len| {
+                let source = if i == mixed { &other } else { &client };
+                DeviceBuffer::uninit(source, len).unwrap()
+            };
+            let dofs = DeviceStrided {
+                data: buffer(0, 0),
+                stride: 1,
+            };
+            let transposed = TransposedBlock {
+                offsets: buffer(1, 1),
+                cells: buffer(2, 0),
+                slots: buffer(3, 0),
+            };
+            let input = WriterBlockInput {
+                dofs: &dofs,
+                transposed: &transposed,
+                num_cells: 0,
+                num_owned_cells: 0,
+                dim: 1,
+            };
+            let (result, counts) =
+                record_backend_launches(|| build_writers(&client, &[input], 0, 0));
+            assert!(
+                matches!(result, Err(GridError::BackendMismatch)),
+                "input {mixed}"
+            );
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+        }
+    }
 
     fn assert_csr_matches(
         tb: &TransposedBlock,
