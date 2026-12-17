@@ -2,6 +2,7 @@
 
 use tetraloma::prelude::*;
 use tetraloma::{AllocationId, CubeclBufferView, DeviceBuffer};
+use tetraloma_device::{ServerError, testing::foreign_client};
 use tetraloma_graph::DeviceGraph;
 use tetraloma_partition::Graph;
 use tetraloma_testing::{square_box, test_client};
@@ -62,33 +63,43 @@ fn owned_client_device_and_cubecl_buffer_view_interop() {
     client.sync().unwrap();
 }
 
+#[track_caller]
+fn assert_foreign_buffer_error(mesh_client: &Client, error: Option<GridError>) {
+    let error = error.expect("mesh accepted a foreign buffer");
+    // foreign_client() always wraps a separate CubeCL server.
+    if mesh_client.is_native_cpu() {
+        assert!(matches!(error, GridError::BackendMismatch), "{error:?}");
+    } else {
+        assert!(
+            matches!(error, GridError::Server(ServerError::ForeignHandle { .. })),
+            "{error:?}"
+        );
+    }
+}
+
 #[test]
 fn empty_inputs_still_require_the_mesh_server() {
-    use tetraloma_device::{ServerError, SortKeys, testing::foreign_client};
+    use tetraloma_device::SortKeys;
     let client = test_client();
     let other = foreign_client();
     let mut mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(&client).unwrap();
     mesh.create_entities(1).unwrap();
     let keys = SortKeys::uninit(&other, 0, 2).unwrap();
-    assert!(matches!(
-        mesh.topology().match_entities(1, &keys),
-        Err(GridError::Server(ServerError::ForeignHandle { .. }))
-    ));
+    assert_foreign_buffer_error(
+        mesh.client(),
+        mesh.topology().match_entities(1, &keys).err(),
+    );
     let tags = MeshTags {
         dim: 2,
         indices: DeviceBuffer::uninit(&client, 0).unwrap(),
         values: DeviceBuffer::uninit(&other, 0).unwrap(),
     };
-    assert!(matches!(
-        mesh.cell_submesh(&tags),
-        Err(GridError::Server(ServerError::ForeignHandle { .. }))
-    ));
+    assert_foreign_buffer_error(mesh.client(), mesh.cell_submesh(&tags).err());
 }
 
 #[test]
 fn submesh_tag_errors_are_agreed_before_collectives() {
     use tetraloma::CommDyn;
-    use tetraloma_device::{ServerError, testing::foreign_client};
     use tetraloma_testing::ThreadComm;
 
     ThreadComm::run(2, |comm| {
@@ -110,10 +121,7 @@ fn submesh_tag_errors_are_agreed_before_collectives() {
                 _ => mesh.cell_submesh(&tags).err(),
             };
             match rank {
-                0 => assert!(matches!(
-                    error,
-                    Some(GridError::Server(ServerError::ForeignHandle { .. }))
-                )),
+                0 => assert_foreign_buffer_error(mesh.client(), error),
                 _ => assert!(
                     matches!(error, Some(GridError::RemoteFailure { rank: 0 })),
                     "{error:?}"
@@ -125,7 +133,6 @@ fn submesh_tag_errors_are_agreed_before_collectives() {
 
 #[test]
 fn vtk_rejects_foreign_attachments_before_download() {
-    use tetraloma_device::{ServerError, testing::foreign_client};
     let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1)
         .build(&test_client())
         .unwrap();
@@ -133,10 +140,7 @@ fn vtk_rejects_foreign_attachments_before_download() {
     let result = VtkWriter::vtu("unused.vtu")
         .point_data("foreign", &data, 1)
         .write(&mesh);
-    assert!(matches!(
-        result,
-        Err(GridError::Server(ServerError::ForeignHandle { .. }))
-    ));
+    assert_foreign_buffer_error(mesh.client(), result.err());
 }
 
 #[test]
