@@ -5,8 +5,8 @@
 use tetraloma_device::Real;
 use tetraloma_dims::{Codim1, Dim, TopoDim};
 use tetraloma_geometry::OrientationRule;
-use tetraloma_parallel::Comm;
-use tetraloma_topology::Result;
+use tetraloma_parallel::{Comm, agree};
+use tetraloma_topology::{GridError, Result};
 
 use crate::Mesh;
 
@@ -21,6 +21,13 @@ where
     GD: Dim,
     C: Comm,
 {
+    // Even an empty rank must agree before creating any facet topology.
+    agree(
+        &mesh.comm,
+        mesh.client()
+            .as_cubecl()
+            .ok_or(GridError::UnsupportedBackend("CubeCL")),
+    )?;
     let tdim = TD::N;
     mesh.create_entities(tdim - 1)?;
     mesh.create_connectivity(tdim - 1, tdim)?;

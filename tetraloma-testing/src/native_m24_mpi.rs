@@ -127,6 +127,74 @@ pub fn check_graph(comm: &dyn CommDyn, client: &Client) {
     assert_eq!(host.graph.vwgt.unwrap(), vec![2; 512]);
 }
 
+/// One triangle on rank 0 or no cells anywhere. All ranks use native CPU,
+/// except that rank 0 may use CubeCL to exercise peer error agreement.
+pub fn check_orientation_rejection<F: Real>(comm: &impl Comm, client: &Client, empty: bool) {
+    use tetraloma_geometry::{orientation_components, orientation_flags, orientation_neighbours};
+
+    let tri = CoordinateElement::<D2> {
+        cell: Cell2::Triangle,
+        degree: 1,
+        family: NodeFamily::Equispaced,
+    };
+    let populated = !empty && comm.rank() == 0;
+    let builder = MeshBuilder::<F, D2, D3>::new(client);
+    let mut mesh = if populated {
+        builder
+            .nodes(&[0., 0., 0., 1., 0., 0., 0., 1., 0.], None)
+            .cell_block(tri, &[0, 1, 2], None)
+    } else {
+        builder.cell_block(tri, &[], None)
+    }
+    .build_on(comm.clone())
+    .unwrap();
+    let block = &mesh.cell_blocks()[0];
+    assert_eq!(block.index_map.num_local(), usize::from(populated));
+    let flags = block.flags.allocation_id();
+    let original = vec![1; block.index_map.num_local()];
+    block.flags.share().write_host(&original).unwrap();
+
+    let rejected = |operation: &str, error: Option<GridError>| {
+        let expected = if client.is_native_cpu() {
+            matches!(error, Some(GridError::UnsupportedBackend("CubeCL")))
+        } else {
+            matches!(error, Some(GridError::RemoteFailure { rank: 1 }))
+        };
+        assert!(
+            expected,
+            "{operation} on rank {} returned error {error:?}",
+            comm.rank()
+        );
+    };
+    let rule = OrientationRule::AwayFrom([0., 0., -1.]);
+    let (result, launches) = record_backend_launches(|| mesh.orient(rule));
+    rejected("orient", result.err());
+    assert_eq!((launches.native, launches.cubecl), (0, 0));
+    assert!(matches!(
+        mesh.entity_blocks(1),
+        Err(GridError::EntitiesNotCreated(1))
+    ));
+    assert_eq!(mesh.cell_blocks()[0].flags.allocation_id(), flags);
+    assert_eq!(mesh.cell_blocks()[0].flags.to_host().unwrap(), original);
+
+    // The geometry hooks are callable independently on a prepared grid.
+    mesh.create_entities(1).unwrap();
+    mesh.create_connectivity(1, 2).unwrap();
+    let (_, launches) = record_backend_launches(|| {
+        rejected(
+            "orientation_neighbours",
+            orientation_neighbours(&mesh).err(),
+        );
+        rejected(
+            "orientation_components",
+            orientation_components(&mesh).err(),
+        );
+        rejected("orientation_flags", orientation_flags(&mesh, rule).err());
+    });
+    assert_eq!((launches.native, launches.cubecl), (0, 0));
+    assert_eq!(comm.sum(1_u64), comm.size() as u64);
+}
+
 /// Run on every rank. A caught worker panic must return to this thread and
 /// leave the communicator usable for the following collective checks.
 pub fn check_all(comm: &impl Comm) {

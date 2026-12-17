@@ -380,3 +380,57 @@ fn native_m24_mpi_check_suite() {
         });
     }
 }
+
+// Isolate the rank pool so a hung exchange cannot strand later ThreadComm tests.
+fn orientation_ranks(empty: bool, mixed: bool) {
+    use std::time::{Duration, Instant};
+    use std::{env, process::Command, thread};
+    use tetraloma_testing::{native_m24_mpi::check_orientation_rejection, run_thread_ranks};
+
+    const CHILD: &str = "TETRALOMA_ORIENTATION_TEST_CHILD";
+    if env::var_os(CHILD).is_none() {
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args(["--exact", thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "orientation ranks failed with {status}");
+                return;
+            }
+            if start.elapsed() >= Duration::from_secs(60) {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("orientation ranks did not finish (empty={empty}, mixed={mixed})");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    run_thread_ranks(2, |comm| {
+        let client = if mixed && comm.rank() == 0 {
+            tetraloma_testing::cubecl_cpu_client()
+        } else {
+            Client::cpu().unwrap()
+        };
+        check_orientation_rejection::<f32>(&comm, &client, empty);
+        check_orientation_rejection::<f64>(&comm, &client, empty);
+    });
+}
+
+#[test]
+fn native_orientation_uneven_ranks() {
+    orientation_ranks(false, false);
+}
+
+#[test]
+fn native_orientation_all_empty() {
+    orientation_ranks(true, false);
+}
+
+#[test]
+fn native_orientation_agrees_with_cubecl_peer() {
+    orientation_ranks(false, true);
+}

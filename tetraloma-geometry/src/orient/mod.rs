@@ -8,7 +8,8 @@ mod propagate;
 
 use tetraloma_device::{DeviceBuffer, DeviceStrided, Real};
 use tetraloma_dims::{Codim1, Dim, TopoDim};
-use tetraloma_topology::{Result, facet_cells_of_parts, facet_rows};
+use tetraloma_parallel::agree;
+use tetraloma_topology::{GridError, Result, facet_cells_of_parts, facet_rows};
 
 use crate::DeviceGrid;
 use parity::{Neighbours, SideExchange};
@@ -57,6 +58,7 @@ pub enum OrientationRule {
 ///
 /// # Errors
 ///
+/// `UnsupportedBackend` on native CPU, `RemoteFailure` on its CubeCL peers;
 /// `NonManifold`, `NonOrientable`, `NeedsReferencePoint` (agreed across ranks);
 /// `EntitiesNotCreated`, `ConnectivityNotCreated`; allocation, device and communication
 /// errors.
@@ -129,6 +131,14 @@ where
 {
     let tdim = <G::TD as tetraloma_dims::Dim>::N;
     let client = g.client();
+    // All three geometry hooks can be called without Mesh::orient. A rank with
+    // no facets skips the CubeCL launches but still joins the side exchanges.
+    agree(
+        g.comm(),
+        client
+            .as_cubecl()
+            .ok_or(GridError::UnsupportedBackend("CubeCL")),
+    )?;
     let facet_blocks = g.entity_blocks(tdim - 1)?;
     let up = parity::upward(g.connectivity(parity::facet_to_cell(tdim))?);
     let rows = facet_rows(g.cell_blocks(), |key| g.connectivity(key))?;
