@@ -523,6 +523,23 @@ fn validate_chunks<F: Real>(
     Ok(has_cells)
 }
 
+pub(crate) fn validate_perm_info<'a>(
+    client: &Client,
+    perm_info: Option<&'a DeviceBuffer<u32>>,
+    num_block_cells: usize,
+) -> Result<&'a DeviceBuffer<u32>> {
+    let perm_info = perm_info.ok_or(GridError::SpaceMismatch(
+        "missing permutation_info for dense DOF transformation",
+    ))?;
+    if perm_info.len() < num_block_cells {
+        return Err(GridError::SpaceMismatch(
+            "permutation_info length smaller than cell block size",
+        ));
+    }
+    client.check_buffer(perm_info)?;
+    Ok(perm_info)
+}
+
 fn validate_dof_transform_inputs<F: Real>(
     client: &Client,
     el: &Element,
@@ -534,27 +551,23 @@ fn validate_dof_transform_inputs<F: Real>(
     if width == 0 {
         return Err(GridError::SpaceMismatch("E-vector width must be positive"));
     }
-    if perm_info.len() < num_block_cells {
-        return Err(GridError::SpaceMismatch(
-            "permutation_info length smaller than cell block size",
-        ));
-    }
-    client.check_buffer(perm_info)?;
+    validate_perm_info(client, Some(perm_info), num_block_cells)?;
     validate_chunks(client, chunks, num_block_cells, el.dim(), width)
 }
 
 /// Applies the dense DOF transformation (`M_c` or `M_cᵀ`) in-place to every block of `e_vec`
-/// whose `DofMap::dense_transforms` is `true`.
-#[allow(dead_code)] // called by evaluation (T2) and integrate_basis (T4)
-pub(crate) fn apply_dof_transform<G: DeviceGrid>(
+/// whose `DofMap::dense_transforms` is `true`, reusing per-block `permutation_info` buffers
+/// already captured by the caller.
+pub(crate) fn apply_dof_transform_with_perms<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     e_vec: &mut FunctionEVector<G::F>,
+    perm_infos: &[Option<&DeviceBuffer<u32>>],
     parts: usize,
     direction: TransformDirection,
 ) -> Result<()> {
     check_parts(parts)?;
     let cell_blocks = space.grid().cell_blocks();
-    if e_vec.blocks.len() != cell_blocks.len() {
+    if e_vec.blocks.len() != cell_blocks.len() || perm_infos.len() != cell_blocks.len() {
         return Err(GridError::SpaceMismatch(
             "E-vector block count does not match function space",
         ));
@@ -572,12 +585,7 @@ pub(crate) fn apply_dof_transform<G: DeviceGrid>(
             continue;
         }
         let num_block_cells = cell_blocks[b].index_map.num_local();
-        let perm_info = space
-            .grid()
-            .permutation_info(b)
-            .ok_or(GridError::SpaceMismatch(
-                "missing permutation_info for dense DOF transformation",
-            ))?;
+        let perm_info = validate_perm_info(client, perm_infos[b], num_block_cells)?;
         let has_cells = validate_dof_transform_inputs(
             client,
             &dm.element,
@@ -607,8 +615,71 @@ pub(crate) fn apply_dof_transform<G: DeviceGrid>(
     Ok(())
 }
 
+/// Applies the dense DOF transformation (`M_c` or `M_cᵀ`) in-place to every block of `e_vec`
+/// whose `DofMap::dense_transforms` is `true`.
+#[allow(dead_code)] // called by benchmark hooks and tests
+pub(crate) fn apply_dof_transform<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    e_vec: &mut FunctionEVector<G::F>,
+    parts: usize,
+    direction: TransformDirection,
+) -> Result<()> {
+    let cell_blocks = space.grid().cell_blocks();
+    if e_vec.blocks.len() != cell_blocks.len() {
+        return Err(GridError::SpaceMismatch(
+            "E-vector block count does not match function space",
+        ));
+    }
+    let perm_infos: Vec<Option<&DeviceBuffer<u32>>> = (0..cell_blocks.len())
+        .map(|b| {
+            if space.dofmap(b).dense_transforms {
+                space.grid().permutation_info(b)
+            } else {
+                None
+            }
+        })
+        .collect();
+    apply_dof_transform_with_perms(space, e_vec, &perm_infos, parts, direction)
+}
+
+/// Applies the dense DOF transformation (`M_c` or `M_cᵀ`) in-place to the E-vector chunks of
+/// cell block `b`, reusing a `permutation_info` buffer already captured by the caller.
+pub(crate) fn apply_block_dof_transform_with_perm<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    b: usize,
+    perm_info: Option<&DeviceBuffer<u32>>,
+    chunks: &mut [QuadChunk<G::F>],
+    width: usize,
+    direction: TransformDirection,
+) -> Result<()> {
+    let cell_blocks = space.grid().cell_blocks();
+    if b >= cell_blocks.len() {
+        return Err(GridError::SpaceMismatch("cell block index out of range"));
+    }
+    if width == 0 {
+        return Err(GridError::SpaceMismatch("E-vector width must be positive"));
+    }
+    let dm = space.dofmap(b);
+    if !dm.dense_transforms {
+        return Ok(());
+    }
+    let num_block_cells = cell_blocks[b].index_map.num_local();
+    let perm_info = validate_perm_info(space.grid().client(), perm_info, num_block_cells)?;
+    apply_dof_transform_chunks(
+        space.grid().client(),
+        &dm.element,
+        space.dense_transform_cache(b),
+        perm_info,
+        chunks,
+        num_block_cells,
+        width,
+        direction,
+    )
+}
+
 /// Applies the dense DOF transformation (`M_c` or `M_cᵀ`) in-place to the E-vector chunks of
 /// cell block `b` (no-op when `!space.dofmap(b).dense_transforms`).
+#[allow(dead_code)] // called by tests
 pub(crate) fn apply_block_dof_transform<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     b: usize,
@@ -627,23 +698,8 @@ pub(crate) fn apply_block_dof_transform<G: DeviceGrid>(
     if !dm.dense_transforms {
         return Ok(());
     }
-    let num_block_cells = cell_blocks[b].index_map.num_local();
-    let perm_info = space
-        .grid()
-        .permutation_info(b)
-        .ok_or(GridError::SpaceMismatch(
-            "missing permutation_info for dense DOF transformation",
-        ))?;
-    apply_dof_transform_chunks(
-        space.grid().client(),
-        &dm.element,
-        space.dense_transform_cache(b),
-        perm_info,
-        chunks,
-        num_block_cells,
-        width,
-        direction,
-    )
+    let perm_info = space.grid().permutation_info(b);
+    apply_block_dof_transform_with_perm(space, b, perm_info, chunks, width, direction)
 }
 
 #[allow(clippy::too_many_arguments)]

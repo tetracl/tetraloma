@@ -2565,6 +2565,10 @@ mod tests {
                         "normals_block",
                         record_backend_launches(|| normals_block(&grid, 0, &pts).err()),
                     ),
+                    (
+                        "measure_block",
+                        record_backend_launches(|| crate::measure_block(&grid, 0, &pts).err()),
+                    ),
                 ] {
                     if is_foreign {
                         assert!(
@@ -2670,6 +2674,56 @@ mod tests {
             .unwrap()
         };
 
+        struct DofmapOnlyGrid<'a> {
+            inner: MeshAdapter<'a, f32, D2, D3>,
+            geom_block: GeometryBlock<D2>,
+        }
+        impl DeviceGrid for DofmapOnlyGrid<'_> {
+            type F = f32;
+            type TD = D2;
+            type GD = D3;
+            fn client(&self) -> &Client {
+                self.inner.client()
+            }
+            fn comm(&self) -> &dyn CommDyn {
+                self.inner.comm()
+            }
+            fn cell_blocks(&self) -> &[CellBlock<D2>] {
+                self.inner.cell_blocks()
+            }
+            fn geometry_block(&self, b: usize) -> &GeometryBlock<D2> {
+                assert_eq!(b, 0);
+                &self.geom_block
+            }
+            fn nodes(&self) -> &DeviceBuffer<f32> {
+                self.inner.nodes()
+            }
+            fn origin(&self) -> [f64; 3] {
+                self.inner.origin()
+            }
+            fn evector(&self, b: usize) -> Result<&EVector<f32>> {
+                self.inner.evector(b)
+            }
+            fn node_index_map(&self) -> &IndexMap {
+                self.inner.node_index_map()
+            }
+            fn vertex_index_map(&self) -> &IndexMap {
+                self.inner.vertex_index_map()
+            }
+            fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
+                self.inner.vertex_origin_ids()
+            }
+            fn entity_blocks(&self, d: usize) -> Result<&[EntityBlock]> {
+                self.inner.entity_blocks(d)
+            }
+            fn connectivity(&self, key: ConnKey) -> Result<&Connectivity> {
+                self.inner.connectivity(key)
+            }
+            fn permutation_info(&self, b: usize) -> Option<&DeviceBuffer<u32>> {
+                self.inner.permutation_info(b)
+            }
+        }
+
         for (grid_client, geom_client, is_foreign) in [
             (&native, &cube, false),
             (&cube, &native, false),
@@ -2687,6 +2741,8 @@ mod tests {
                     vec![0.5],
                 )
                 .unwrap();
+                let pts_empty =
+                    PointSet::<f32, D2>::new(grid_client, Cell2::Triangle, vec![], vec![]).unwrap();
                 let x = crate::QuadField::<f32, crate::VecShape<D3>>::uninit(
                     grid_client,
                     n_cells,
@@ -2696,13 +2752,31 @@ mod tests {
                 )
                 .unwrap();
                 let cp = make_cp(grid_client, n_cells);
+
+                let dofmap_inner = MeshAdapter::new(&host_mesh);
+                let dofmap_element = dofmap_inner.geometry_block(0).element;
+                let dofmap_only = DofmapOnlyGrid {
+                    inner: dofmap_inner,
+                    geom_block: GeometryBlock {
+                        element: dofmap_element,
+                        dofmap: DeviceStrided {
+                            data: DeviceBuffer::from_host(
+                                geom_client,
+                                if empty_cells { &[] } else { &[0u32, 1, 2] },
+                            )
+                            .unwrap(),
+                            stride: 3,
+                        },
+                    },
+                };
+
                 for (name, (res, counts)) in [
                     (
-                        "jacobians_block",
+                        "nodes+dofmap jacobians_block",
                         record_backend_launches(|| jacobians_block(&adapter, 0, &pts).err()),
                     ),
                     (
-                        "pull_back_block",
+                        "nodes+dofmap pull_back_block",
                         record_backend_launches(|| {
                             crate::pull_back_block(
                                 &adapter,
@@ -2714,9 +2788,53 @@ mod tests {
                         }),
                     ),
                     (
-                        "cell_points_factors",
+                        "nodes+dofmap cell_points_factors",
                         record_backend_launches(|| {
                             cell_points_factors(&adapter, &cp, true, false, false).err()
+                        }),
+                    ),
+                    (
+                        "nodes+dofmap measure_block",
+                        record_backend_launches(|| crate::measure_block(&adapter, 0, &pts).err()),
+                    ),
+                    (
+                        "nodes+dofmap measure_block empty_pts",
+                        record_backend_launches(|| {
+                            crate::measure_block(&adapter, 0, &pts_empty).err()
+                        }),
+                    ),
+                    (
+                        "dofmap_only jacobians_block",
+                        record_backend_launches(|| jacobians_block(&dofmap_only, 0, &pts).err()),
+                    ),
+                    (
+                        "dofmap_only pull_back_block",
+                        record_backend_launches(|| {
+                            crate::pull_back_block(
+                                &dofmap_only,
+                                0,
+                                &x,
+                                &crate::PullBackOptions::default(),
+                            )
+                            .err()
+                        }),
+                    ),
+                    (
+                        "dofmap_only cell_points_factors",
+                        record_backend_launches(|| {
+                            cell_points_factors(&dofmap_only, &cp, true, false, false).err()
+                        }),
+                    ),
+                    (
+                        "dofmap_only measure_block",
+                        record_backend_launches(|| {
+                            crate::measure_block(&dofmap_only, 0, &pts).err()
+                        }),
+                    ),
+                    (
+                        "dofmap_only measure_block empty_pts",
+                        record_backend_launches(|| {
+                            crate::measure_block(&dofmap_only, 0, &pts_empty).err()
                         }),
                     ),
                 ] {

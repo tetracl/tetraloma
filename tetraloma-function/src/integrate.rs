@@ -17,7 +17,11 @@ use tetraloma_geometry::{
 use tetraloma_parallel::{Scatterer, agree};
 use tetraloma_topology::{GridError, Result};
 
-use crate::dof_transform::{TransformDirection, apply_block_dof_transform};
+#[cfg(test)]
+use crate::dof_transform::apply_block_dof_transform;
+use crate::dof_transform::{
+    TransformDirection, apply_block_dof_transform_with_perm, validate_perm_info,
+};
 use crate::eval::{
     EvalLayout, EvalMode, effective_map_type, load_flip_bit, load_mat, tab_at,
     validate_eval_chunks, validate_values_chunks,
@@ -1793,26 +1797,52 @@ fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
         });
     }
 
-    // Validate every block's rule entry, quadrature weights, cell/point counts and chunk metadata
-    // upfront before allocating or launching any kernel.
+    let layout = EvalLayout {
+        tdim: td,
+        gdim: gd,
+        tile,
+        parts,
+        mode,
+    };
+    let needs_detj = needs_detj_for_integrate(layout);
+    let needs_geom = mode.needs_jac() || mode.needs_pinv() || needs_detj;
     let surface_signed = mode.needs_detj() && td == 2 && gd == 3;
+    if needs_geom {
+        client.check_buffer(grid.nodes())?;
+    }
+
+    // Validate every block's rule entry, quadrature weights, grid buffers, cell/point counts and
+    // chunk metadata upfront before allocating or launching any kernel.
     let mut sets = Vec::with_capacity(cell_blocks.len());
+    let mut perm_infos = Vec::with_capacity(cell_blocks.len());
     for (b, cb) in cell_blocks.iter().enumerate() {
         let ps = point_sets(cb.cell)?;
         crate::util::check_point_set_client(client, ps.client())?;
+        let num_local = cb.index_map.num_local();
         if surface_signed && cb.flags.len() < cb.index_map.num_owned() {
             return Err(GridError::SpaceMismatch(
                 "missing or short cell flags for codimension-1 surface integration",
             ));
         }
         client.check_buffer(&cb.flags)?;
+        if needs_geom {
+            client.check_buffer(&grid.geometry_block(b).dofmap.data)?;
+        }
+        let perm_info = if space.dofmap(b).dense_transforms {
+            Some(validate_perm_info(
+                client,
+                grid.permutation_info(b),
+                num_local,
+            )?)
+        } else {
+            None
+        };
         if ps.weights().len() != ps.len() {
             return Err(GridError::LengthMismatch {
                 expected: ps.len(),
                 found: ps.weights().len(),
             });
         }
-        let num_local = cb.index_map.num_local();
         if values.num_cells(b) != num_local {
             return Err(GridError::LengthMismatch {
                 expected: num_local,
@@ -1832,16 +1862,9 @@ fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
         }
         validate_values_chunks(values.block(b), num_local, per_cell, tile)?;
         sets.push(ps);
+        perm_infos.push(perm_info);
     }
 
-    let layout = EvalLayout {
-        tdim: td,
-        gdim: gd,
-        tile,
-        parts,
-        mode,
-    };
-    let needs_detj = needs_detj_for_integrate(layout);
     let any_active_block = cell_blocks
         .iter()
         .zip(&sets)
@@ -1850,7 +1873,7 @@ fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
             cb.index_map.num_owned() > 0 && !ps.is_empty() && space.dofmap(b).element.dim() > 0
         });
     if any_active_block
-        && (mode.needs_jac() || mode.needs_pinv() || needs_detj)
+        && needs_geom
         && VectorPolicy::for_client(client).quad_tile(size_of::<G::F>()) != tile
     {
         return Err(GridError::SpaceMismatch(
@@ -1870,7 +1893,7 @@ fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
     fit_u32(l_len)?;
     let mut l_vec = DeviceBuffer::<G::F>::zeros(client, l_len)?;
 
-    for (b, (cb, ps)) in cell_blocks.iter().zip(sets).enumerate() {
+    for (b, ((cb, ps), perm_info)) in cell_blocks.iter().zip(sets).zip(perm_infos).enumerate() {
         let num_owned = cb.index_map.num_owned();
         let num_local = cb.index_map.num_local();
         let nq = ps.len();
@@ -1930,9 +1953,10 @@ fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
             flags,
             &mut e_chunks,
         )?;
-        apply_block_dof_transform(
+        apply_block_dof_transform_with_perm(
             space,
             b,
+            perm_info,
             &mut e_chunks,
             width,
             TransformDirection::Transpose,

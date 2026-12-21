@@ -19,7 +19,9 @@ use tetraloma_geometry::{
 };
 use tetraloma_topology::{GridError, Result};
 
-use crate::dof_transform::{TransformDirection, apply_block_dof_transform};
+use crate::dof_transform::{
+    TransformDirection, apply_block_dof_transform_with_perm, validate_perm_info,
+};
 use crate::eval::{
     EvalLayout, EvalMode, apply_j_div_det_store, apply_kt_store, effective_map_type, load_mat,
     validate_eval_chunks,
@@ -723,6 +725,18 @@ pub(crate) fn evaluate_source_at<G: DeviceGrid, S: Source<G>>(
         }
         client.check_buffer(&cb0.flags)?;
     }
+    client.check_buffer(grid.nodes())?;
+    client.check_buffer(&grid.geometry_block(b0).dofmap.data)?;
+    let dm = space.dofmap(b0);
+    let perm_info = if dm.dense_transforms {
+        Some(validate_perm_info(
+            client,
+            grid.permutation_info(b0),
+            num_cells,
+        )?)
+    } else {
+        None
+    };
 
     let width = space
         .block_size()
@@ -760,14 +774,20 @@ pub(crate) fn evaluate_source_at<G: DeviceGrid, S: Source<G>>(
         .ok_or(GridError::TooLarge)?;
     let mut out = FunctionFields::<G::F>::uninit_with_shapes(client, &shapes, components)?;
 
-    let dm = space.dofmap(b0);
     let dim = dm.element.dim();
     if num_points == 0 || dim == 0 {
         return Ok(out);
     }
 
     let mut e_chunks = gather_block_to_evector(space, b0, coeffs, parts)?;
-    apply_block_dof_transform(space, b0, &mut e_chunks, width, TransformDirection::Forward)?;
+    apply_block_dof_transform_with_perm(
+        space,
+        b0,
+        perm_info,
+        &mut e_chunks,
+        width,
+        TransformDirection::Forward,
+    )?;
 
     let elem_c =
         element_polyset_coeffs_buffer(client, &dm.element, space.element_coeffs_cache(b0))?;

@@ -21,7 +21,9 @@ use tetraloma_geometry::{
 };
 use tetraloma_topology::{GridError, Result};
 
-use crate::dof_transform::{TransformDirection, apply_dof_transform};
+use crate::dof_transform::{
+    TransformDirection, apply_dof_transform, apply_dof_transform_with_perms, validate_perm_info,
+};
 use crate::eval::{EvalLayout, EvalMode, effective_map_type, eval_block};
 use crate::kernels::{
     FunctionEVector, accumulate_owned_block_into, alloc_evector, gather_to_evector,
@@ -257,19 +259,38 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
 
         let cell_blocks = grid.cell_blocks();
         let surface_signed = mode.needs_detj() && td == 2 && gd == 3;
+        let needs_geom = mode.needs_jac() || mode.needs_pinv() || mode.needs_detj();
+        if needs_geom {
+            client.check_buffer(grid.nodes())?;
+        }
         let mut sets = Vec::with_capacity(cell_blocks.len());
         let mut shapes = Vec::with_capacity(cell_blocks.len());
-        for cb in cell_blocks {
+        let mut perm_infos = Vec::with_capacity(cell_blocks.len());
+        for (b, cb) in cell_blocks.iter().enumerate() {
             let ps = rule.get(cb.cell)?;
             crate::util::check_point_set_client(client, ps.client())?;
-            if surface_signed && cb.flags.len() < cb.index_map.num_local() {
+            let num_local = cb.index_map.num_local();
+            if surface_signed && cb.flags.len() < num_local {
                 return Err(GridError::SpaceMismatch(
                     "missing or short cell flags for codimension-1 surface evaluation",
                 ));
             }
             client.check_buffer(&cb.flags)?;
+            if needs_geom {
+                client.check_buffer(&grid.geometry_block(b).dofmap.data)?;
+            }
+            let perm_info = if space.dofmap(b).dense_transforms {
+                Some(validate_perm_info(
+                    client,
+                    grid.permutation_info(b),
+                    num_local,
+                )?)
+            } else {
+                None
+            };
             sets.push(ps);
-            shapes.push((cb.index_map.num_local(), ps.len()));
+            shapes.push((num_local, ps.len()));
+            perm_infos.push(perm_info);
         }
 
         let op_vs = mode.op_val_size(gd);
@@ -288,7 +309,13 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
         };
 
         let mut e_vec = gather_to_evector(space, coefficients, parts)?;
-        apply_dof_transform(space, &mut e_vec, parts, TransformDirection::Forward)?;
+        apply_dof_transform_with_perms(
+            space,
+            &mut e_vec,
+            &perm_infos,
+            parts,
+            TransformDirection::Forward,
+        )?;
 
         let mut blocks = Vec::with_capacity(cell_blocks.len());
         for (b, (cb, ps)) in cell_blocks.iter().zip(sets).enumerate() {
@@ -394,7 +421,18 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
             ));
         }
         for (b, cb) in cell_blocks.iter().enumerate() {
-            if self.layout.surface_signed() && cb.flags.len() < cb.index_map.num_local() {
+            let (expected_cells, expected_points) = self.shapes[b];
+            if cb.index_map.num_local() != expected_cells {
+                return Err(GridError::SpaceMismatch(
+                    "grid cell count changed after EvalBench creation",
+                ));
+            }
+            if out.num_cells(b) != expected_cells || out.num_points(b) != expected_points {
+                return Err(GridError::SpaceMismatch(
+                    "FunctionFields shape does not match EvalBench",
+                ));
+            }
+            if self.layout.surface_signed() && cb.flags.len() < expected_cells {
                 return Err(GridError::SpaceMismatch(
                     "missing or short cell flags for codimension-1 surface evaluation",
                 ));
@@ -1384,5 +1422,353 @@ mod tests {
             assert!(matches!(err_len, Some(GridError::SpaceMismatch(_))));
             assert_eq!((counts.native, counts.cubecl), (0, 0));
         }
+    }
+
+    #[test]
+    fn eval_bench_validates_custom_grid_geom_perm_and_cell_count() {
+        use std::cell::Cell;
+        use tetraloma::{CommDyn, CoordinateElement, GhostMode, MeshBuilder};
+        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+        use tetraloma_device::{DeviceStrided, ServerError};
+        use tetraloma_geometry::{DeviceGrid, EVector, GeometryBlock};
+        use tetraloma_parallel::{IndexMap, Serial};
+        use tetraloma_testing::cubecl_reference_client;
+        use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock};
+
+        struct TetBenchGrid {
+            mesh: Mesh<f32, D3, D3>,
+            alt_nodes: DeviceBuffer<f32>,
+            alt_geom_block: GeometryBlock<D3>,
+            alt_perm: DeviceBuffer<u32>,
+            short_perm: DeviceBuffer<u32>,
+            nodes_mode: Cell<u8>,  // 0: ok, 1: alt
+            dofmap_mode: Cell<u8>, // 0: ok, 1: alt
+            perm_mode: Cell<u8>,   // 0: ok, 1: alt, 2: missing, 3: short
+            perm_reads: Cell<usize>,
+        }
+        impl TetBenchGrid {
+            fn new(client: &Client, other: &Client, foreign: &Client) -> Self {
+                let elem = CoordinateElement {
+                    cell: Cell3::Tetrahedron,
+                    degree: 1,
+                    family: NodeFamily::Equispaced,
+                };
+                let mut mesh = MeshBuilder::new(client)
+                    .nodes(
+                        &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                        None,
+                    )
+                    .cell_block(elem, &[0, 1, 2, 3], None)
+                    .ghosts(GhostMode::None)
+                    .build()
+                    .unwrap();
+                mesh.create_entities(1).unwrap();
+                mesh.create_entities(2).unwrap();
+                let alt_nodes =
+                    DeviceBuffer::from_host(other, &mesh.nodes().to_host().unwrap()).unwrap();
+                let gb = mesh.geometry_block(0);
+                let alt_geom_block = GeometryBlock {
+                    element: gb.element,
+                    dofmap: DeviceStrided {
+                        data: DeviceBuffer::from_host(other, &gb.dofmap.data.to_host().unwrap())
+                            .unwrap(),
+                        stride: gb.dofmap.stride,
+                    },
+                };
+                let alt_perm = DeviceBuffer::from_host(
+                    other,
+                    &mesh.permutation_info(0).unwrap().to_host().unwrap(),
+                )
+                .unwrap();
+                let short_perm = DeviceBuffer::<u32>::uninit(foreign, 0).unwrap();
+                Self {
+                    mesh,
+                    alt_nodes,
+                    alt_geom_block,
+                    alt_perm,
+                    short_perm,
+                    nodes_mode: Cell::new(0),
+                    dofmap_mode: Cell::new(0),
+                    perm_mode: Cell::new(0),
+                    perm_reads: Cell::new(0),
+                }
+            }
+        }
+        impl DeviceGrid for TetBenchGrid {
+            type F = f32;
+            type TD = D3;
+            type GD = D3;
+            fn client(&self) -> &Client {
+                self.mesh.client()
+            }
+            fn comm(&self) -> &dyn CommDyn {
+                self.mesh.comm()
+            }
+            fn cell_blocks(&self) -> &[CellBlock<D3>] {
+                self.mesh.cell_blocks()
+            }
+            fn geometry_block(&self, b: usize) -> &GeometryBlock<D3> {
+                if self.dofmap_mode.get() == 1 {
+                    &self.alt_geom_block
+                } else {
+                    self.mesh.geometry_block(b)
+                }
+            }
+            fn nodes(&self) -> &DeviceBuffer<f32> {
+                if self.nodes_mode.get() == 1 {
+                    &self.alt_nodes
+                } else {
+                    self.mesh.nodes()
+                }
+            }
+            fn origin(&self) -> [f64; 3] {
+                self.mesh.origin()
+            }
+            fn evector(&self, b: usize) -> Result<&EVector<f32>> {
+                self.mesh.evector(b)
+            }
+            fn node_index_map(&self) -> &IndexMap {
+                self.mesh.node_index_map()
+            }
+            fn vertex_index_map(&self) -> &IndexMap {
+                self.mesh.vertex_index_map()
+            }
+            fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
+                self.mesh.vertex_origin_ids()
+            }
+            fn entity_blocks(&self, d: usize) -> Result<&[EntityBlock]> {
+                self.mesh.entity_blocks(d)
+            }
+            fn connectivity(&self, key: ConnKey) -> Result<&Connectivity> {
+                self.mesh.connectivity(key)
+            }
+            fn permutation_info(&self, b: usize) -> Option<&DeviceBuffer<u32>> {
+                self.perm_reads.set(self.perm_reads.get() + 1);
+                match self.perm_mode.get() {
+                    0 => self.mesh.permutation_info(b),
+                    1 => Some(&self.alt_perm),
+                    2 => None,
+                    _ => Some(&self.short_perm),
+                }
+            }
+        }
+
+        let cube = cubecl_reference_client();
+        let native = Client::cpu_with_threads(1).unwrap();
+        let foreign = foreign_client();
+        let n1curl2 = ElementFamily {
+            family: Family::N1curl,
+            degree: 2,
+            variant: Variant::Legendre,
+            map: None,
+        };
+
+        for (other, is_foreign) in [(&native, false), (&foreign, true)] {
+            let grid = TetBenchGrid::new(&cube, other, &foreign);
+            let space = FunctionSpace::new(&grid, n1curl2, Continuity::Continuous, &[]).unwrap();
+            assert!(space.dofmap(0).dense_transforms);
+            let coeffs = DeviceBuffer::<f32>::zeros(&cube, space.index_map().num_local()).unwrap();
+            let rule = QuadRule::for_grid(&grid, 2).unwrap();
+
+            // 1. Mismatched `nodes()` fails before gather, transform, or cache population.
+            grid.nodes_mode.set(1);
+            let (err, counts) = record_backend_launches(|| {
+                EvalBench::new(&space, &coeffs, 1, &rule, Op::Value).err()
+            });
+            if is_foreign {
+                assert!(matches!(
+                    err,
+                    Some(GridError::Server(ServerError::ForeignHandle { .. }))
+                ));
+            } else {
+                assert!(matches!(err, Some(GridError::BackendMismatch)));
+            }
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+            assert!(space.dense_transform_cache(0).get().is_none());
+            grid.nodes_mode.set(0);
+
+            // 2. Mismatched `dofmap.data` alone (with valid `nodes()`) fails upfront.
+            grid.dofmap_mode.set(1);
+            let (err, counts) = record_backend_launches(|| {
+                EvalBench::new(&space, &coeffs, 1, &rule, Op::Value).err()
+            });
+            if is_foreign {
+                assert!(matches!(
+                    err,
+                    Some(GridError::Server(ServerError::ForeignHandle { .. }))
+                ));
+            } else {
+                assert!(matches!(err, Some(GridError::BackendMismatch)));
+            }
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+            assert!(space.dense_transform_cache(0).get().is_none());
+            grid.dofmap_mode.set(0);
+
+            // 3. Swapped `permutation_info(0)` fails upfront on a single read.
+            grid.perm_reads.set(0);
+            grid.perm_mode.set(1);
+            let (err, counts) = record_backend_launches(|| {
+                EvalBench::new(&space, &coeffs, 1, &rule, Op::Value).err()
+            });
+            if is_foreign {
+                assert!(matches!(
+                    err,
+                    Some(GridError::Server(ServerError::ForeignHandle { .. }))
+                ));
+            } else {
+                assert!(matches!(err, Some(GridError::BackendMismatch)));
+            }
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+            assert_eq!(grid.perm_reads.get(), 1);
+            assert!(space.dense_transform_cache(0).get().is_none());
+
+            // 4. Missing or short `permutation_info(0)` (even on foreign client) gives SpaceMismatch.
+            for mode in [2u8, 3u8] {
+                grid.perm_reads.set(0);
+                grid.perm_mode.set(mode);
+                let (err, counts) = record_backend_launches(|| {
+                    EvalBench::new(&space, &coeffs, 1, &rule, Op::Value).err()
+                });
+                assert!(matches!(err, Some(GridError::SpaceMismatch(_))), "{err:?}");
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
+                assert_eq!(grid.perm_reads.get(), 1);
+                assert!(space.dense_transform_cache(0).get().is_none());
+            }
+            grid.perm_mode.set(0);
+        }
+
+        // Part B (F2): Shrinking `cb.index_map.num_local()` and `cb.flags` on a later block
+        // after `EvalBench::new` must reject upfront in `run_into` without dispatching block 0.
+        struct MixedSurfaceBenchGrid {
+            mesh: Mesh<f32, D2, D3>,
+            ok_blocks: Vec<CellBlock<D2>>,
+            shrunk_blocks: Vec<CellBlock<D2>>,
+            shrunk: Cell<bool>,
+        }
+        impl MixedSurfaceBenchGrid {
+            fn new(client: &Client) -> Self {
+                let tri = CoordinateElement {
+                    cell: Cell2::Triangle,
+                    degree: 1,
+                    family: NodeFamily::Equispaced,
+                };
+                let quad = CoordinateElement {
+                    cell: Cell2::Quadrilateral,
+                    degree: 1,
+                    family: NodeFamily::Equispaced,
+                };
+                let mut mesh = MeshBuilder::new(client)
+                    .nodes(
+                        &[
+                            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 2.0, 0.0,
+                            0.0, 2.0, 1.0, 0.0,
+                        ],
+                        None,
+                    )
+                    .cell_block(tri, &[0, 1, 2], None)
+                    .cell_block(quad, &[1, 4, 3, 5], None)
+                    .ghosts(GhostMode::None)
+                    .build()
+                    .unwrap();
+                mesh.create_entities(1).unwrap();
+                let clone_cb = |cb: &CellBlock<D2>| {
+                    CellBlock::new(
+                        cb.cell,
+                        cb.index_map.clone(),
+                        DeviceStrided {
+                            data: cb.vertices.data.share(),
+                            stride: cb.vertices.stride,
+                        },
+                        cb.origin_ids.share(),
+                        cb.flags.share(),
+                    )
+                };
+                let cb0 = &mesh.cell_blocks()[0];
+                let cb1 = &mesh.cell_blocks()[1];
+                let ok_blocks = vec![clone_cb(cb0), clone_cb(cb1)];
+                let shrunk_cb1 = CellBlock::new(
+                    cb1.cell,
+                    IndexMap::new(&Serial, 0).unwrap(),
+                    DeviceStrided {
+                        data: DeviceBuffer::<u32>::zeros(client, 0).unwrap(),
+                        stride: cb1.vertices.stride,
+                    },
+                    DeviceBuffer::<u32>::zeros(client, 0).unwrap(),
+                    DeviceBuffer::<u32>::zeros(client, 0).unwrap(),
+                );
+                let shrunk_blocks = vec![clone_cb(cb0), shrunk_cb1];
+                Self {
+                    mesh,
+                    ok_blocks,
+                    shrunk_blocks,
+                    shrunk: Cell::new(false),
+                }
+            }
+        }
+        impl DeviceGrid for MixedSurfaceBenchGrid {
+            type F = f32;
+            type TD = D2;
+            type GD = D3;
+            fn client(&self) -> &Client {
+                self.mesh.client()
+            }
+            fn comm(&self) -> &dyn CommDyn {
+                self.mesh.comm()
+            }
+            fn cell_blocks(&self) -> &[CellBlock<D2>] {
+                if self.shrunk.get() {
+                    &self.shrunk_blocks
+                } else {
+                    &self.ok_blocks
+                }
+            }
+            fn geometry_block(&self, b: usize) -> &GeometryBlock<D2> {
+                self.mesh.geometry_block(b)
+            }
+            fn nodes(&self) -> &DeviceBuffer<f32> {
+                self.mesh.nodes()
+            }
+            fn origin(&self) -> [f64; 3] {
+                self.mesh.origin()
+            }
+            fn evector(&self, b: usize) -> Result<&EVector<f32>> {
+                self.mesh.evector(b)
+            }
+            fn node_index_map(&self) -> &IndexMap {
+                self.mesh.node_index_map()
+            }
+            fn vertex_index_map(&self) -> &IndexMap {
+                self.mesh.vertex_index_map()
+            }
+            fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
+                self.mesh.vertex_origin_ids()
+            }
+            fn entity_blocks(&self, d: usize) -> Result<&[EntityBlock]> {
+                self.mesh.entity_blocks(d)
+            }
+            fn connectivity(&self, key: ConnKey) -> Result<&Connectivity> {
+                self.mesh.connectivity(key)
+            }
+            fn permutation_info(&self, b: usize) -> Option<&DeviceBuffer<u32>> {
+                self.mesh.permutation_info(b)
+            }
+        }
+
+        let rt1 = ElementFamily {
+            family: Family::RaviartThomas,
+            degree: 1,
+            variant: Variant::Legendre,
+            map: None,
+        };
+        let mixed = MixedSurfaceBenchGrid::new(&cube);
+        let space = FunctionSpace::new(&mixed, rt1, Continuity::Continuous, &[]).unwrap();
+        let coeffs = DeviceBuffer::<f32>::zeros(&cube, space.index_map().num_local()).unwrap();
+        let rule = QuadRule::for_grid(&mixed, 1).unwrap();
+        let bench = EvalBench::new(&space, &coeffs, 1, &rule, Op::Value).unwrap();
+        let mut out = bench.alloc_output().unwrap();
+        mixed.shrunk.set(true);
+        let (err, counts) = record_backend_launches(|| bench.run_into(&mut out).err());
+        assert!(matches!(err, Some(GridError::SpaceMismatch(_))), "{err:?}");
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
     }
 }

@@ -154,7 +154,12 @@ where
     }
     let client = g.client();
     client.check_buffer(pts.weights_device())?;
-    let owned = g.cell_blocks()[b].index_map.num_owned();
+    let cb = &g.cell_blocks()[b];
+    client.check_buffer(&cb.flags)?;
+    let gb = g.geometry_block(b);
+    client.check_buffer(g.nodes())?;
+    client.check_buffer(&gb.dofmap.data)?;
+    let owned = cb.index_map.num_owned();
     if owned == 0 || pts.is_empty() {
         return Ok(0.0);
     }
