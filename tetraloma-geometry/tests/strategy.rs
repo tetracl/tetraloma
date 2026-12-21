@@ -1230,10 +1230,17 @@ where
 
 #[test]
 fn native_cpu_geometry_launchers_reject_before_allocating_planning_or_recording() {
-    use tetraloma_device::testing::{record_backend_launches, record_plans};
+    use tetraloma_device::testing::{
+        device_properties, record_backend_launches, record_plans, with_properties,
+    };
 
     let native = Client::cpu().unwrap();
     let mesh = tetraloma_testing::square_box(Cell2::Quadrilateral, 2, 1)
+        .build::<f32, D2, D2>(&native)
+        .unwrap();
+    // Degree-2 GLL block exercises `equispaced_nodes` (degree 1 is a no-op).
+    let gll_mesh = tetraloma_testing::square_box(Cell2::Quadrilateral, 1, 2)
+        .with_node_family(NodeFamily::Gll)
         .build::<f32, D2, D2>(&native)
         .unwrap();
     let rule = QuadRule::for_grid(&mesh, 2).unwrap();
@@ -1245,70 +1252,104 @@ fn native_cpu_geometry_launchers_reject_before_allocating_planning_or_recording(
         4,
     )
     .unwrap();
+    let a_chunk = tetraloma_device::DeviceBuffer::<f32>::zeros(&native, 4).unwrap();
+    let a_cells = tetraloma_device::DeviceBuffer::<u32>::zeros(&native, 1).unwrap();
+    let a_pts = tetraloma_device::DeviceBuffer::<f32>::zeros(&native, 4).unwrap();
 
-    // Check every unsupported geometry launcher: E-vector, factors, measure and pull-back.
+    // Lower `max_page_size` to 1 byte so even a transient allocation before rejecting trips
+    // `AllocationTooLarge` instead of `UnsupportedBackend("CubeCL")`.
+    let mut no_alloc_props = (*device_properties(&native)).clone();
+    no_alloc_props.memory.max_page_size = 1;
+
+    // Check every unsupported geometry launcher: E-vector, factors, measure, pull-back,
+    // equispaced_nodes (GLL) and gather_cell_a_to_points.
     let before_bytes = native.memory_usage_bytes().0;
-    for (label, (res, plans, counts, ran)) in [
-        ("evector", {
-            let (((res, plans), counts), ran) = record_strategies(|| {
-                record_backend_launches(|| record_plans(|| mesh.evector(0).map(|_| ())))
-            });
-            (res, plans, counts, ran)
-        }),
-        ("physical_points", {
-            let (((res, plans), counts), ran) = record_strategies(|| {
-                record_backend_launches(|| record_plans(|| mesh.physical_points(&rule).map(|_| ())))
-            });
-            (res, plans, counts, ran)
-        }),
-        ("jacobians", {
-            let (((res, plans), counts), ran) = record_strategies(|| {
-                record_backend_launches(|| record_plans(|| mesh.jacobians(&rule).map(|_| ())))
-            });
-            (res, plans, counts, ran)
-        }),
-        ("detj", {
-            let (((res, plans), counts), ran) = record_strategies(|| {
-                record_backend_launches(|| record_plans(|| mesh.detj(&rule).map(|_| ())))
-            });
-            (res, plans, counts, ran)
-        }),
-        ("measure", {
-            let (((res, plans), counts), ran) = record_strategies(|| {
-                record_backend_launches(|| {
-                    record_plans(|| tetraloma::measure_block(&mesh, 0, pts).map(|_| ()))
-                })
-            });
-            (res, plans, counts, ran)
-        }),
-        ("pull_back", {
-            let (((res, plans), counts), ran) = record_strategies(|| {
-                record_backend_launches(|| {
-                    record_plans(|| {
-                        tetraloma_geometry::pull_back_block(
-                            &mesh,
-                            0,
-                            &x,
-                            &PullBackOptions::default(),
-                        )
-                        .map(|_| ())
+    with_properties(no_alloc_props, || {
+        for (label, (res, plans, counts, ran)) in [
+            ("evector", {
+                let (((res, plans), counts), ran) = record_strategies(|| {
+                    record_backend_launches(|| record_plans(|| mesh.evector(0).map(|_| ())))
+                });
+                (res, plans, counts, ran)
+            }),
+            ("physical_points", {
+                let (((res, plans), counts), ran) = record_strategies(|| {
+                    record_backend_launches(|| {
+                        record_plans(|| mesh.physical_points(&rule).map(|_| ()))
                     })
-                })
-            });
-            (res, plans, counts, ran)
-        }),
-    ] {
-        assert!(
-            matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
-            "{label}: {res:?}"
-        );
-        assert!(
-            plans.is_empty(),
-            "{label} planned before rejecting: {plans:?}"
-        );
-        assert!(ran.is_empty(), "{label} recorded strategies: {ran:?}");
-        assert_eq!((counts.native, counts.cubecl), (0, 0), "{label}");
-    }
+                });
+                (res, plans, counts, ran)
+            }),
+            ("jacobians", {
+                let (((res, plans), counts), ran) = record_strategies(|| {
+                    record_backend_launches(|| record_plans(|| mesh.jacobians(&rule).map(|_| ())))
+                });
+                (res, plans, counts, ran)
+            }),
+            ("detj", {
+                let (((res, plans), counts), ran) = record_strategies(|| {
+                    record_backend_launches(|| record_plans(|| mesh.detj(&rule).map(|_| ())))
+                });
+                (res, plans, counts, ran)
+            }),
+            ("measure", {
+                let (((res, plans), counts), ran) = record_strategies(|| {
+                    record_backend_launches(|| {
+                        record_plans(|| tetraloma::measure_block(&mesh, 0, pts).map(|_| ()))
+                    })
+                });
+                (res, plans, counts, ran)
+            }),
+            ("pull_back", {
+                let (((res, plans), counts), ran) = record_strategies(|| {
+                    record_backend_launches(|| {
+                        record_plans(|| {
+                            tetraloma_geometry::pull_back_block(
+                                &mesh,
+                                0,
+                                &x,
+                                &PullBackOptions::default(),
+                            )
+                            .map(|_| ())
+                        })
+                    })
+                });
+                (res, plans, counts, ran)
+            }),
+            ("equispaced_nodes", {
+                let (((res, plans), counts), ran) = record_strategies(|| {
+                    record_backend_launches(|| {
+                        record_plans(|| tetraloma_geometry::equispaced_nodes(&gll_mesh).map(|_| ()))
+                    })
+                });
+                (res, plans, counts, ran)
+            }),
+            ("gather_cell_a_to_points", {
+                let a_chunks = [(0usize, 1usize, 4usize, a_chunk.share())];
+                let (((res, plans), counts), ran) = record_strategies(|| {
+                    record_backend_launches(|| {
+                        record_plans(|| {
+                            tetraloma_geometry::gather_cell_a_to_points(
+                                &native, &a_chunks, &a_cells, &a_pts, 0, 1, 4, 1, 1,
+                            )
+                        })
+                    })
+                });
+                (res, plans, counts, ran)
+            }),
+        ] {
+            assert!(
+                matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
+                "{label}: {res:?}"
+            );
+            assert!(
+                plans.is_empty(),
+                "{label} planned before rejecting: {plans:?}"
+            );
+            assert!(ran.is_empty(), "{label} recorded strategies: {ran:?}");
+            assert_eq!((counts.native, counts.cubecl), (0, 0), "{label}");
+        }
+    });
     assert_eq!(
         native.memory_usage_bytes().0,
         before_bytes,

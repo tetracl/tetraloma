@@ -2004,10 +2004,10 @@ mod tests {
         use crate::policy::{FunctionStrategyFamily, hook};
         use tetraloma_device::testing::{record_backend_launches, record_plans};
         use tetraloma_geometry::testing::Strategy;
-        use tetraloma_testing::cubecl_cpu_client;
+        use tetraloma_testing::cubecl_reference_client;
 
         let native = Client::cpu().unwrap();
-        let cubecl = cubecl_cpu_client();
+        let cubecl = cubecl_reference_client();
         let cell = CellType::Triangle;
         let superdeg = 1u32;
         let dim = 3usize;

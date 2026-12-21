@@ -523,7 +523,9 @@ mod tests {
 
     #[test]
     fn native_cpu_evaluate_rejects_before_allocating_planning_or_recording() {
-        use tetraloma_device::testing::{record_backend_launches, record_plans};
+        use tetraloma_device::testing::{
+            device_properties, record_backend_launches, record_plans, with_properties,
+        };
 
         let native = Client::cpu().unwrap();
         let f = Interpolant::<f32>::new(
@@ -535,9 +537,13 @@ mod tests {
         )
         .unwrap();
         let rows = DeviceBuffer::<f32>::zeros(&native, 2 * VECTOR_PAD).unwrap();
+        let mut no_alloc_props = (*device_properties(&native)).clone();
+        no_alloc_props.memory.max_page_size = 1;
         let before_bytes = native.memory_usage_bytes().0;
-        let (((res, plans), counts), ran) = crate::strategy::hook::recording(|| {
-            record_backend_launches(|| record_plans(|| f.evaluate(&rows, VECTOR_PAD)))
+        let (((res, plans), counts), ran) = with_properties(no_alloc_props, || {
+            crate::strategy::hook::recording(|| {
+                record_backend_launches(|| record_plans(|| f.evaluate(&rows, VECTOR_PAD)))
+            })
         });
         assert!(matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))));
         assert!(plans.is_empty(), "planned before rejecting: {plans:?}");

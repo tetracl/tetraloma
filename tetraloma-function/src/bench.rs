@@ -1103,5 +1103,101 @@ mod tests {
             |e| matches!(e, GridError::Server(ServerError::ForeignHandle { .. })),
             "EvalBench::run_into foreign output chunk",
         );
+
+        // Reverse mixed-backend direction: an empty native FunctionSpace rejects CubeCL inputs.
+        let empty_native_mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1)
+            .first_cells(0)
+            .build(&native)
+            .unwrap();
+        let empty_native_space = FunctionSpace::geometry(&empty_native_mesh).unwrap();
+        let empty_native_rule = QuadRule::for_grid(&empty_native_mesh, 2).unwrap();
+        let empty_native_coeffs = DeviceBuffer::<f32>::zeros(&native, 0).unwrap();
+        let mut empty_native_lvec = DeviceBuffer::<f32>::zeros(&native, 0).unwrap();
+        let mut empty_native_ev = BenchEVector::uninit(&empty_native_space, 1).unwrap();
+        let empty_cubecl_coeffs = DeviceBuffer::<f32>::zeros(&cubecl, 0).unwrap();
+        let mut empty_cubecl_lvec = DeviceBuffer::<f32>::zeros(&cubecl, 0).unwrap();
+        let mut cubecl_ev_nonempty = BenchEVector::uninit(&space, 1).unwrap();
+        assert_clean_err(
+            &mut || gather(&empty_native_space, &empty_cubecl_coeffs, 1).map(|_| ()),
+            |e| matches!(e, GridError::BackendMismatch),
+            "native gather cubecl coeffs",
+        );
+        assert_clean_err(
+            &mut || {
+                gather_into(
+                    &empty_native_space,
+                    &empty_cubecl_coeffs,
+                    &mut empty_native_ev,
+                )
+            },
+            |e| matches!(e, GridError::BackendMismatch),
+            "native gather_into cubecl coeffs",
+        );
+        assert_clean_err(
+            &mut || {
+                gather_into(
+                    &empty_native_space,
+                    &empty_native_coeffs,
+                    &mut cubecl_ev_nonempty,
+                )
+            },
+            |e| matches!(e, GridError::BackendMismatch),
+            "native gather_into cubecl output",
+        );
+        assert_clean_err(
+            &mut || dof_transform(&empty_native_space, &mut cubecl_ev_nonempty),
+            |e| matches!(e, GridError::BackendMismatch),
+            "native dof_transform cubecl e_vec",
+        );
+        assert_clean_err(
+            &mut || {
+                accumulate_into(
+                    &empty_native_space,
+                    &empty_native_ev,
+                    &mut empty_cubecl_lvec,
+                )
+            },
+            |e| matches!(e, GridError::BackendMismatch),
+            "native accumulate_into cubecl l_vec",
+        );
+        assert_clean_err(
+            &mut || {
+                accumulate_into(
+                    &empty_native_space,
+                    &cubecl_ev_nonempty,
+                    &mut empty_native_lvec,
+                )
+            },
+            |e| matches!(e, GridError::BackendMismatch),
+            "native accumulate_into cubecl e_vec",
+        );
+        assert_clean_err(
+            &mut || {
+                EvalBench::new(
+                    &empty_native_space,
+                    &empty_cubecl_coeffs,
+                    1,
+                    &empty_native_rule,
+                    Op::Value,
+                )
+                .map(|_| ())
+            },
+            |e| matches!(e, GridError::BackendMismatch),
+            "native EvalBench::new cubecl coeffs",
+        );
+        assert_clean_err(
+            &mut || {
+                EvalBench::new(
+                    &empty_native_space,
+                    &empty_native_coeffs,
+                    1,
+                    &rule,
+                    Op::Value,
+                )
+                .map(|_| ())
+            },
+            |e| matches!(e, GridError::BackendMismatch),
+            "native EvalBench::new cubecl rule",
+        );
     }
 }

@@ -354,7 +354,12 @@ fn run<G: DeviceGrid>(
         if grid_client.as_cubecl().is_some() {
             (grid_client, g.nodes(), &gb.dofmap.data, &tab, flags)
         } else {
-            staged_client = tetraloma_testing::cubecl_reference_client();
+            let candidate = tetraloma_testing::cubecl_reference_client();
+            staged_client = if tetraloma_testing::supports::<G::F>(&candidate) {
+                candidate
+            } else {
+                tetraloma_testing::cubecl_cpu_client()
+            };
             staged_nodes =
                 DeviceBuffer::from_host(&staged_client, &g.nodes().to_host().expect("nodes"))
                     .expect("stage nodes");

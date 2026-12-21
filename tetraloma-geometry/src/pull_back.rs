@@ -1160,6 +1160,10 @@ pub fn gather_cell_a_to_points<F: Real>(
     let last_cell = fit(num_cells - 1)?;
     let num_cols_u32 = fit(num_cols)?;
 
+    if a_chunks.iter().any(|(_, ch_num, _, _)| *ch_num > 0) {
+        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
+    }
+
     // Scalar copy kernel: plans under `KernelKind::Scalar` (design §8).
     let gather_plan =
         LaunchPlan::elementwise(client, KernelKind::Scalar, sub_padded, size_of::<F>(), 1, 2)?;

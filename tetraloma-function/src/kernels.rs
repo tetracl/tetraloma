@@ -2565,9 +2565,9 @@ mod tests {
     #[test]
     fn gather_and_accumulate_failed_conversions_and_invalid_args_record_no_strategy() {
         use tetraloma_device::testing::{record_backend_launches, record_plans};
-        use tetraloma_testing::cubecl_cpu_client;
+        use tetraloma_testing::cubecl_reference_client;
 
-        let cubecl = cubecl_cpu_client();
+        let cubecl = cubecl_reference_client();
         let native = Client::cpu().unwrap();
         let mesh: Mesh<f32, D1, D1> = interval_box(4, 1).build(&cubecl).unwrap();
         let space = FunctionSpace::geometry(&mesh).unwrap();

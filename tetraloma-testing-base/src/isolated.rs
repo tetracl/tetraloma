@@ -128,26 +128,36 @@ pub fn try_run_isolated_case(
     let marker = completion_marker(case);
     let start = Instant::now();
     loop {
-        if let Some(status) = child.try_wait().map_err(IsolatedRunError::Wait)? {
-            let stdout = stdout_reader.join().unwrap_or_default();
-            let stderr = stderr_reader.join().unwrap_or_default();
-            if !status.success() {
-                return Err(IsolatedRunError::Failed {
-                    case: case.to_owned(),
-                    status,
-                    stdout,
-                    stderr,
-                });
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = stdout_reader.join().unwrap_or_default();
+                let stderr = stderr_reader.join().unwrap_or_default();
+                if !status.success() {
+                    return Err(IsolatedRunError::Failed {
+                        case: case.to_owned(),
+                        status,
+                        stdout,
+                        stderr,
+                    });
+                }
+                if !stdout.lines().any(|line| line == marker) {
+                    return Err(IsolatedRunError::MissingMarker {
+                        case: case.to_owned(),
+                        status,
+                        stdout,
+                        stderr,
+                    });
+                }
+                return Ok(());
             }
-            if !stdout.lines().any(|line| line == marker) {
-                return Err(IsolatedRunError::MissingMarker {
-                    case: case.to_owned(),
-                    status,
-                    stdout,
-                    stderr,
-                });
+            Ok(None) => {}
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(IsolatedRunError::Wait(err));
             }
-            return Ok(());
         }
         if start.elapsed() >= timeout {
             let _ = child.kill();

@@ -307,7 +307,7 @@ fn native_topology_graph_and_tags_zero_cubecl_launches() {
     use crate::graph_coarsen::{build_spec, format_a10_fixture};
     use tetraloma_device::testing::record_backend_launches;
     use tetraloma_graph::testing::{coarsen_hierarchy, coarsen_level, to_host_graph};
-    use tetraloma_testing::{ThreadComm, native_m24_mpi};
+    use tetraloma_testing::{native_m24_mpi, run_thread_ranks};
 
     let default = Client::cpu().unwrap();
     let (_, _, graph) = build_spec(3);
@@ -364,7 +364,7 @@ fn native_topology_graph_and_tags_zero_cubecl_launches() {
         });
         assert!(counts.native > 0 && counts.cubecl == 0);
         assert_eq!(baseline.get_or_insert_with(|| snapshot.clone()), &snapshot);
-        ThreadComm::run(2, |comm| {
+        run_thread_ranks(2, |comm| {
             let (_, counts) =
                 record_backend_launches(|| native_m24_mpi::check_graph(&comm, &client));
             assert!(counts.native > 0 && counts.cubecl == 0);
@@ -426,67 +426,83 @@ fn native_orientation_agrees_with_cubecl_peer() {
 fn cubecl_reference_handles_native_cpu_grid() {
     use crate::common::reference::{self, RefFactor};
     use tetraloma::{FacetQuadRule, QuadRule};
-    use tetraloma_testing::{cubecl_reference_client, mixed_surface};
+    use tetraloma_testing::{cubecl_cpu_client, cubecl_reference_client, mixed_surface, supports};
 
-    let native = Client::cpu().unwrap();
-    let cubecl = cubecl_reference_client();
+    fn check<F: Real>() {
+        let native = Client::cpu().unwrap();
+        let candidate = cubecl_reference_client();
+        let cubecl = if supports::<F>(&candidate) {
+            candidate
+        } else {
+            cubecl_cpu_client()
+        };
 
-    let host_sq = square_box(Cell2::Triangle, 2, 2).perturbed(0.03);
-    let m_nat: Mesh<f32, D2, D2> = host_sq.build(&native).unwrap();
-    let m_cub: Mesh<f32, D2, D2> = host_sq.build(&cubecl).unwrap();
-    let r_nat = QuadRule::for_grid(&m_nat, 2).unwrap();
-    let r_cub = QuadRule::for_grid(&m_cub, 2).unwrap();
-    let pts_nat = r_nat.get(Cell2::Triangle).unwrap();
-    let pts_cub = r_cub.get(Cell2::Triangle).unwrap();
+        let host_sq = square_box(Cell2::Triangle, 2, 2).perturbed(0.03);
+        let m_nat: Mesh<F, D2, D2> = host_sq.build(&native).unwrap();
+        let m_cub: Mesh<F, D2, D2> = host_sq.build(&cubecl).unwrap();
+        let r_nat = QuadRule::for_grid(&m_nat, 2).unwrap();
+        let r_cub = QuadRule::for_grid(&m_cub, 2).unwrap();
+        let pts_nat = r_nat.get(Cell2::Triangle).unwrap();
+        let pts_cub = r_cub.get(Cell2::Triangle).unwrap();
 
-    let to_bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
-    assert_eq!(
-        to_bits(reference::points(&m_nat, 0, pts_nat)),
-        to_bits(reference::points(&m_cub, 0, pts_cub))
-    );
-    for factor in [RefFactor::Jacobian, RefFactor::DetJ, RefFactor::Pinv] {
+        let to_bits = |v: Vec<F>| {
+            v.into_iter()
+                .map(|x| x.widen().to_bits())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            to_bits(reference::factor(&m_nat, 0, pts_nat, factor)),
-            to_bits(reference::factor(&m_cub, 0, pts_cub, factor)),
-            "{factor:?}"
+            to_bits(reference::points(&m_nat, 0, pts_nat)),
+            to_bits(reference::points(&m_cub, 0, pts_cub))
         );
+        for factor in [RefFactor::Jacobian, RefFactor::DetJ, RefFactor::Pinv] {
+            assert_eq!(
+                to_bits(reference::factor(&m_nat, 0, pts_nat, factor)),
+                to_bits(reference::factor(&m_cub, 0, pts_cub, factor)),
+                "{} {factor:?}",
+                std::any::type_name::<F>()
+            );
+        }
+
+        let fr_nat = FacetQuadRule::for_grid(&m_nat, 2).unwrap();
+        let fr_cub = FacetQuadRule::for_grid(&m_cub, 2).unwrap();
+        assert_eq!(
+            to_bits(reference::facet_normals(
+                &m_nat,
+                0,
+                fr_nat.get(Cell2::Triangle).unwrap()
+            )),
+            to_bits(reference::facet_normals(
+                &m_cub,
+                0,
+                fr_cub.get(Cell2::Triangle).unwrap()
+            ))
+        );
+
+        let host_surf = mixed_surface(1, 2);
+        let s_nat: Mesh<F, D2, D3> = host_surf.build(&native).unwrap();
+        let s_cub: Mesh<F, D2, D3> = host_surf.build(&cubecl).unwrap();
+        let sr_nat = QuadRule::for_grid(&s_nat, 2).unwrap();
+        let sr_cub = QuadRule::for_grid(&s_cub, 2).unwrap();
+        for (b, blk) in s_nat.cell_blocks().iter().enumerate() {
+            assert_eq!(
+                to_bits(reference::factor(
+                    &s_nat,
+                    b,
+                    sr_nat.get(blk.cell).unwrap(),
+                    RefFactor::Normals
+                )),
+                to_bits(reference::factor(
+                    &s_cub,
+                    b,
+                    sr_cub.get(blk.cell).unwrap(),
+                    RefFactor::Normals
+                )),
+                "{} surface block {b}",
+                std::any::type_name::<F>()
+            );
+        }
     }
 
-    let fr_nat = FacetQuadRule::for_grid(&m_nat, 2).unwrap();
-    let fr_cub = FacetQuadRule::for_grid(&m_cub, 2).unwrap();
-    assert_eq!(
-        to_bits(reference::facet_normals(
-            &m_nat,
-            0,
-            fr_nat.get(Cell2::Triangle).unwrap()
-        )),
-        to_bits(reference::facet_normals(
-            &m_cub,
-            0,
-            fr_cub.get(Cell2::Triangle).unwrap()
-        ))
-    );
-
-    let host_surf = mixed_surface(1, 2);
-    let s_nat: Mesh<f32, D2, D3> = host_surf.build(&native).unwrap();
-    let s_cub: Mesh<f32, D2, D3> = host_surf.build(&cubecl).unwrap();
-    let sr_nat = QuadRule::for_grid(&s_nat, 2).unwrap();
-    let sr_cub = QuadRule::for_grid(&s_cub, 2).unwrap();
-    for (b, blk) in s_nat.cell_blocks().iter().enumerate() {
-        assert_eq!(
-            to_bits(reference::factor(
-                &s_nat,
-                b,
-                sr_nat.get(blk.cell).unwrap(),
-                RefFactor::Normals
-            )),
-            to_bits(reference::factor(
-                &s_cub,
-                b,
-                sr_cub.get(blk.cell).unwrap(),
-                RefFactor::Normals
-            )),
-            "surface block {b}"
-        );
-    }
+    check::<f32>();
+    check::<f64>();
 }
