@@ -619,6 +619,7 @@ where
         true,
         || {
             let xe = g.evector(b)?;
+            client.check_buffer(xe.origin())?;
             let table = if sumfact {
                 xe.tensor_coefficients(cell, degree, family, origin.as_ref())?
             } else {
@@ -630,6 +631,7 @@ where
     let staged = s == Strategy::Shared;
     let layout = GeomLayout::new::<TD, GD>(&gb.element, num_points, tile);
     let xe = g.evector(b)?;
+    client.check_buffer(xe.origin())?;
     // The tolerance as an f32 pair whose sum in F rounds like the tolerance itself (a float
     // scalar argument of generic F is not a CubeCL launch argument).
     let tolerance = opts
@@ -1368,11 +1370,22 @@ where
     client.check_buffer(points.points())?;
     let tile = VectorPolicy::for_client(client).quad_tile(size_of::<F>());
     let num_points = points.len();
-    let num_cells = cell_blocks[b].index_map.num_local();
+    let cb = &cell_blocks[b];
+    let num_cells = cb.index_map.num_local();
     if num_points > 0 && num_cells == 0 {
         return Err(GridError::SpaceMismatch(
             "CellPoints references an empty cell block",
         ));
+    }
+    let (td, gd) = (TD::N, GD::N);
+    let surface_signed = needs_det_s && td == 2 && gd == 3;
+    if surface_signed {
+        if cb.flags.len() < num_cells {
+            return Err(GridError::SpaceMismatch(
+                "missing or short cell flags for codimension-1 surface factors",
+            ));
+        }
+        client.check_buffer(&cb.flags)?;
     }
     if num_points == 0 || (!needs_jac && !needs_pinv && !needs_det_s) {
         return Ok(CellPointsFactors {
@@ -1383,7 +1396,6 @@ where
         });
     }
 
-    let (td, gd) = (TD::N, GD::N);
     let expected_coords = num_points.checked_mul(td).ok_or(GridError::TooLarge)?;
     if points.points().len() != expected_coords {
         return Err(GridError::LengthMismatch {
@@ -1394,12 +1406,6 @@ where
     fit(num_points)?;
     fit(expected_coords)?;
     let last_cell = fit(num_cells - 1)?;
-    let surface_signed = needs_det_s && td == 2 && gd == 3;
-    if surface_signed && cell_blocks[b].flags.len() < num_cells {
-        return Err(GridError::SpaceMismatch(
-            "missing or short cell flags for codimension-1 surface factors",
-        ));
-    }
 
     let gb = g.geometry_block(b);
     let cell: CellType = gb.element.cell.into();
@@ -1408,7 +1414,9 @@ where
     let nb_u32 = fit(nb)?;
     let per_cell_a = nb.checked_mul(gd).ok_or(GridError::TooLarge)?;
 
+    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
     let xe = g.evector(b)?;
+    client.check_buffer(xe.origin())?;
     let coefficients = xe.coefficients(cell, degree, family, origin.as_ref())?;
 
     // Step 1: compute cell-indexed geometry polyset expansion coefficients `geom_a` per E-vector
@@ -1522,7 +1530,7 @@ where
     // Reuse read-only `points.cells()` (non-empty `DeviceBuffer<u32>` of length `num_points >= 1`)
     // when `!surface_signed` instead of allocating a 1-element dummy buffer per call.
     let flags_buf = if surface_signed {
-        &cell_blocks[b].flags
+        &cb.flags
     } else {
         points.cells()
     };
@@ -2397,6 +2405,226 @@ mod tests {
         run_factors_vector_size_and_tile_invariance::<f32>(&client);
         if supports::<f64>(&client) {
             run_factors_vector_size_and_tile_invariance::<f64>(&client);
+        }
+    }
+
+    #[test]
+    fn cell_points_factors_validates_custom_grid_surface_flags_before_dispatch() {
+        use tetraloma::{GhostMode, MeshBuilder, NodeFamily};
+        use tetraloma_device::ServerError;
+        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+        use tetraloma_testing::cubecl_cpu_client;
+
+        struct SurfaceFlagGrid<'a> {
+            inner: MeshAdapter<'a, f32, D2, D3>,
+            cell_blocks: Vec<CellBlock<D2>>,
+        }
+
+        impl<'a> SurfaceFlagGrid<'a> {
+            fn new(mesh: &'a Mesh<f32, D2, D3>, flags: DeviceBuffer<u32>) -> Self {
+                let inner = MeshAdapter::new(mesh);
+                let cb = &inner.cell_blocks()[0];
+                let cell_blocks = vec![CellBlock::new(
+                    cb.cell,
+                    cb.index_map.clone(),
+                    DeviceStrided {
+                        data: cb.vertices.data.share(),
+                        stride: cb.vertices.stride,
+                    },
+                    cb.origin_ids.share(),
+                    flags,
+                )];
+                Self { inner, cell_blocks }
+            }
+        }
+
+        impl DeviceGrid for SurfaceFlagGrid<'_> {
+            type F = f32;
+            type TD = D2;
+            type GD = D3;
+            fn client(&self) -> &Client {
+                self.inner.client()
+            }
+            fn comm(&self) -> &dyn CommDyn {
+                self.inner.comm()
+            }
+            fn cell_blocks(&self) -> &[CellBlock<D2>] {
+                &self.cell_blocks
+            }
+            fn geometry_block(&self, b: usize) -> &GeometryBlock<D2> {
+                self.inner.geometry_block(b)
+            }
+            fn nodes(&self) -> &DeviceBuffer<f32> {
+                self.inner.nodes()
+            }
+            fn origin(&self) -> [f64; 3] {
+                self.inner.origin()
+            }
+            fn evector(&self, b: usize) -> Result<&EVector<f32>> {
+                self.inner.evector(b)
+            }
+            fn node_index_map(&self) -> &IndexMap {
+                self.inner.node_index_map()
+            }
+            fn vertex_index_map(&self) -> &IndexMap {
+                self.inner.vertex_index_map()
+            }
+            fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
+                self.inner.vertex_origin_ids()
+            }
+            fn entity_blocks(&self, d: usize) -> Result<&[EntityBlock]> {
+                self.inner.entity_blocks(d)
+            }
+            fn connectivity(&self, key: ConnKey) -> Result<&Connectivity> {
+                self.inner.connectivity(key)
+            }
+            fn permutation_info(&self, b: usize) -> Option<&DeviceBuffer<u32>> {
+                self.inner.permutation_info(b)
+            }
+        }
+
+        let build_surface = |client: &Client, empty: bool| -> Mesh<f32, D2, D3> {
+            let elem = tetraloma::CoordinateElement {
+                cell: Cell2::Triangle,
+                degree: 1,
+                family: NodeFamily::Equispaced,
+            };
+            let coords: &[f64] = if empty {
+                &[]
+            } else {
+                &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+            };
+            let dofs: &[u32] = if empty { &[] } else { &[0, 1, 2] };
+            MeshBuilder::new(client)
+                .nodes(coords, None)
+                .cell_block(elem, dofs, None)
+                .ghosts(GhostMode::None)
+                .build()
+                .unwrap()
+        };
+
+        let make_cp = |client: &Client, n_pts: usize| -> CellPoints<f32, D2> {
+            let cells = DeviceBuffer::from_host(client, &vec![0u32; n_pts]).unwrap();
+            let pts = DeviceBuffer::from_host(client, &vec![0.25f32; n_pts * 2]).unwrap();
+            CellPoints::<f32, D2>::new(client, 0, cells, pts).unwrap()
+        };
+
+        let selected = test_client();
+        let cube = if selected.is_native_cpu() {
+            cubecl_cpu_client()
+        } else {
+            selected
+        };
+        let native = Client::cpu_with_threads(1).unwrap();
+        let native_other = Client::cpu_with_threads(2).unwrap();
+        let foreign = foreign_client();
+
+        use crate::{PointSet, normals_block};
+
+        for (client, other, is_foreign) in [
+            (&native, &cube, false),
+            (&cube, &native, false),
+            (&cube, &foreign, true),
+        ] {
+            for (empty_cells, n_pts) in [(true, 0usize), (false, 0usize), (false, 1usize)] {
+                let mesh = build_surface(client, empty_cells);
+                let n_cells = usize::from(!empty_cells);
+                let bad_flags = DeviceBuffer::<u32>::zeros(other, n_cells).unwrap();
+                let grid = SurfaceFlagGrid::new(&mesh, bad_flags);
+                let cp = make_cp(client, n_pts);
+                let pts = if n_pts == 0 {
+                    PointSet::<f32, D2>::new(client, Cell2::Triangle, vec![], vec![]).unwrap()
+                } else {
+                    PointSet::<f32, D2>::new(client, Cell2::Triangle, vec![0.25, 0.25], vec![0.5])
+                        .unwrap()
+                };
+                for (name, (res, counts)) in [
+                    (
+                        "cell_points_factors",
+                        record_backend_launches(|| {
+                            cell_points_factors(&grid, &cp, false, false, true).err()
+                        }),
+                    ),
+                    (
+                        "jacobians_block",
+                        record_backend_launches(|| jacobians_block(&grid, 0, &pts).err()),
+                    ),
+                    (
+                        "normals_block",
+                        record_backend_launches(|| normals_block(&grid, 0, &pts).err()),
+                    ),
+                ] {
+                    if is_foreign {
+                        assert!(
+                            matches!(
+                                res,
+                                Some(GridError::Server(ServerError::ForeignHandle { .. }))
+                            ),
+                            "{name} empty_cells={empty_cells} n_pts={n_pts}: {res:?}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(res, Some(GridError::BackendMismatch)),
+                            "{name} empty_cells={empty_cells} n_pts={n_pts}: {res:?}"
+                        );
+                    }
+                    assert_eq!((counts.native, counts.cubecl), (0, 0));
+                }
+            }
+        }
+
+        // Shape error (short flags) stays SpaceMismatch with zero launches.
+        let mesh_cube = build_surface(&cube, false);
+        let short_flags = DeviceBuffer::<u32>::zeros(&cube, 0).unwrap();
+        let short_grid = SurfaceFlagGrid::new(&mesh_cube, short_flags);
+        let cp_one = make_cp(&cube, 1);
+        let (res, counts) = record_backend_launches(|| {
+            cell_points_factors(&short_grid, &cp_one, false, false, true).err()
+        });
+        assert!(matches!(res, Some(GridError::SpaceMismatch(_))), "{res:?}");
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+
+        // Compatible distinct native clients: empty succeeds, populated reaches UnsupportedBackend.
+        let mesh_native = build_surface(&native, false);
+        let compat_flags = DeviceBuffer::<u32>::zeros(&native_other, 1).unwrap();
+        let compat_grid = SurfaceFlagGrid::new(&mesh_native, compat_flags);
+        let cp_empty = make_cp(&native, 0);
+        let pts_empty = PointSet::<f32, D2>::new(&native, Cell2::Triangle, vec![], vec![]).unwrap();
+        let pts_one =
+            PointSet::<f32, D2>::new(&native, Cell2::Triangle, vec![0.25, 0.25], vec![0.5])
+                .unwrap();
+        let (res_empty, counts) = record_backend_launches(|| {
+            cell_points_factors(&compat_grid, &cp_empty, false, false, true)
+        });
+        assert!(res_empty.is_ok());
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+        let (norm_empty, counts) =
+            record_backend_launches(|| normals_block(&compat_grid, 0, &pts_empty));
+        assert!(norm_empty.is_ok());
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+
+        let empty_native = build_surface(&native, true);
+        let compat_empty_grid = SurfaceFlagGrid::new(
+            &empty_native,
+            DeviceBuffer::<u32>::zeros(&native_other, 0).unwrap(),
+        );
+        let (norm_empty_cells, counts) =
+            record_backend_launches(|| normals_block(&compat_empty_grid, 0, &pts_one));
+        assert!(norm_empty_cells.is_ok());
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+
+        let cp_pop = make_cp(&native, 1);
+        for (res_pop, counts) in [
+            record_backend_launches(|| {
+                cell_points_factors(&compat_grid, &cp_pop, false, false, true).err()
+            }),
+            record_backend_launches(|| normals_block(&compat_grid, 0, &pts_one).err()),
+        ] {
+            assert!(
+                matches!(res_pop, Some(GridError::UnsupportedBackend("CubeCL"))),
+                "{res_pop:?}"
+            );
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
         }
     }
 }
