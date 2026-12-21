@@ -1,19 +1,51 @@
 #!/usr/bin/env bash
-# Fast remote CPU build, clippy and test offload helper (ADR-0093).
+# Fast remote CPU build, clippy and test offload helper (ADR-0093; managed Rex sessions in #383).
 #
-# Holds one mandatory remote flock across an incremental content-aware rsync and a synchronous
-# SSH execution of an allowlisted CPU development command under ~/local_disk (defaulting to the
-# configured a4000 workstation under <A4000_BASE>/.dev, a dot-prefixed namespace that
-# remote-test.sh rejects and skips). GPU runs stay exclusively on scripts/hpc/remote-test.sh
-# (CUDA) or the local Mac (Metal); CPU benchmarks, cargo fmt and MPI are rejected here.
+# Holds one mandatory remote flock (DEV_BASE/.locks/dev.lock) across an incremental content-aware
+# rsync and execution of an allowlisted CPU development command (defaulting to the configured a4000
+# workstation under <A4000_BASE>/.dev on ~/local_disk, a dot-prefixed namespace that
+# scripts/hpc/remote-test.sh rejects and skips; other CPU hosts such as the private AVX-512 VM
+# override defaults via DEV_*). GPU runs stay exclusively on scripts/hpc/remote-test.sh (CUDA) or
+# the local Mac (Metal); CPU benchmarks, cargo fmt and MPI are rejected here.
+#
+# Remote Rex sessions (TETRALOMA_REX_HOSTS; see docs/dev-environment.md, "Remote Rex sessions"):
+#   - Unlisted hosts keep the synchronous SSH lock and execution path unchanged (aborts with 125 on
+#     lock loss).
+#   - When DEV_HOST is listed in TETRALOMA_REX_HOSTS (space-separated SSH aliases matching
+#     registered Rex labels, with no silent fallback to plain SSH), scripts/remote-dev-rex.sh runs
+#     the CPU worker itself inside a fresh dedicated remote Rex session ("CPU rex.<id>") and prints
+#     the full session and pane IDs. Unlike scripts/hpc/remote-test.sh a4000, which submits a
+#     detached CUDA job and opens only a separate Rex log-monitor pane ("CUDA <job id>") while
+#     keeping timeout, cancellation and results under the HPC runner, this CPU worker owns
+#     DEV_BASE/.locks/dev.lock from before rsync through command completion and executes the job.
+#   - Readiness: neither --check nor --dry-run starts a remote Rex session. For listed hosts,
+#     --check additionally verifies local rex/python3 (preserving SSH_AUTH_SOCK or trying macOS
+#     launchctl getenv SSH_AUTH_SOCK), `rex -S <host> ls` reachability, and remote python3.
+#   - Pre-dispatch failure: if staging, launch, locking or rsync fails before dispatch, the command
+#     is never started and the client exits 125 (cleanup closes a started session/pane and removes
+#     the staged dir; an uncertain launch prints a check message; an undispatched worker times out
+#     after 30 minutes after letting an active rsync finish via sync.lock).
+#   - Post-dispatch reconnection and status 125 recovery: once sync succeeds (or with --no-sync),
+#     scripts/rex-follow.py dispatches the command once and streams stdout/stderr with independent
+#     byte offsets. After dispatch, the remote worker and lock survive SSH drops while the client
+#     reconnects up to twice (3 attempts total) without replaying the command. If monitoring still
+#     fails, the client exits 125 and retains the remote session, pane and DEV_BASE/.locks/rex.*
+#     job dir (stdout, stderr, status) for recovery via
+#     `rex -S <host> capture -s <session> -b <pane> --trim` before retrying.
+#   - Cleanup and explicit cancellation: normal completion (including nonzero command exit / test
+#     failure) and explicit SIGINT (130) or SIGTERM (143) stop the local reader, ask Rex to close
+#     the dedicated session (or only the runner pane if unrelated panes exist), and remove the
+#     staged dir; if Rex is unreachable during cleanup, the printed IDs identify what to close.
+#     SIGHUP (129) after dispatch retains the remote session for recovery.
 #
 # Usage:
 #   scripts/remote-dev.sh --check [--dry-run]
 #   scripts/remote-dev.sh [--device cpu|native-cpu|cubecl-cpu] [--no-sync] [--dry-run] -- <command> [args...]
 #
 # Configuration:
-#   Reads scripts/hpc/targets.env (or $TETRALOMA_TARGETS_ENV). Optional DEV_* keys override the
-#   a4000 defaults:
+#   Reads scripts/hpc/targets.env (or $TETRALOMA_TARGETS_ENV). Optional keys override defaults:
+#     TETRALOMA_REX_HOSTS    space-separated SSH aliases (matching Rex labels) that use managed
+#                            remote Rex sessions (hosts absent from this list use plain SSH)
 #     DEV_HOST               SSH host alias (default: A4000_HOST)
 #     DEV_BASE               remote base dir for dev trees/target (default: <A4000_BASE>/.dev)
 #     DEV_MODULES            shell setup lines before running command (default: A4000_MODULES)
@@ -28,7 +60,12 @@
 #
 # Exit statuses:
 #   2    usage error, disallowed command/subcommand, GPU/MPI feature, or resource-limit override
-#   125  runner error (missing/invalid config, storage/flock/toolchain check, lock loss, rsync/ssh)
+#   125  runner error (missing/invalid config, Rex/Python/storage/flock/toolchain check, lock loss,
+#        pre-dispatch staging/launch/sync failure, lost post-dispatch monitoring with retained Rex
+#        session and job dir, or worker loss without status)
+#   129  SIGHUP in Rex mode (cleans up before dispatch; retains remote session after dispatch)
+#   130  explicit SIGINT (stops and cleans up the Rex session/pane, or releases the SSH lock)
+#   143  explicit SIGTERM (stops and cleans up the Rex session/pane, or releases the SSH lock)
 #   *    remote command's exact exit status (including 255)
 set -u
 set -o pipefail
@@ -93,16 +130,39 @@ usage:
   scripts/remote-dev.sh --check [--dry-run]
   scripts/remote-dev.sh [--device cpu|native-cpu|cubecl-cpu] [--no-sync] [--dry-run] -- <command> [args...]
 
-Holds a mandatory remote flock across a content-aware incremental rsync and synchronous SSH
-execution on the configured remote CPU dev host (default: a4000 under <A4000_BASE>/.dev,
-isolated from remote-test.sh CUDA trees) with a persistent shared CARGO_TARGET_DIR.
+Holds a mandatory remote flock across a content-aware incremental rsync and execution on the
+configured remote CPU dev host (default: a4000 under <A4000_BASE>/.dev, isolated from
+remote-test.sh CUDA trees) with a persistent shared CARGO_TARGET_DIR. Hosts absent from
+TETRALOMA_REX_HOSTS use a synchronous SSH lock and execution; listed hosts run the CPU worker
+in a managed remote Rex session.
 
   --device <dev>  TETRALOMA_TEST_DEVICE for the command: cpu, native-cpu or cubecl-cpu
                   (default: ${TETRALOMA_TEST_DEVICE:-cpu}; GPU backends are rejected)
   --no-sync       skip incremental rsync before running the command
-  --dry-run       validate config and print the sync/ssh plan without executing
-  --check         verify config, SSH reachability, local_disk storage, flock and pinned cargo
+  --dry-run       validate config/command and print the plan without starting SSH or Rex
+  --check         verify config, SSH, local_disk storage (when required), flock and pinned cargo
+                  (plus local rex/python3, `rex -S <host> ls` and remote python3 for
+                  TETRALOMA_REX_HOSTS; starts no Rex session)
   -h, --help      show this help text
+
+Remote Rex mode (when DEV_HOST is listed in TETRALOMA_REX_HOSTS):
+  - Opens one dedicated remote Rex session for the CPU worker (holding DEV_BASE/.locks/dev.lock
+    from before rsync through completion) and prints the full session and pane IDs. Unlike the
+    separate CUDA log-monitor pane opened by `scripts/hpc/remote-test.sh a4000` for detached
+    GPU jobs, the CPU worker here executes the command and owns the lock.
+  - Pre-dispatch failure: if staging, launch, locking or rsync fails before dispatch, the command
+    is never started and the client exits 125 (cleanup closes a started session/pane and removes
+    staged files; an uncertain launch prints a check message; an undispatched worker times out
+    after 30 minutes after letting an active rsync finish).
+  - Post-dispatch reconnection: once sync succeeds (or with --no-sync), the worker and lock
+    survive SSH drops; the client reconnects up to twice with independent stdout/stderr byte
+    offsets without replaying the command. If monitoring still fails, it exits 125 and retains
+    the session, pane and DEV_BASE/.locks/rex.* job dir (stdout, stderr, status) for recovery
+    via `rex -S <host> capture -s <session> -b <pane> --trim` before retrying.
+  - Cancellation and cleanup: normal completion (including test failure) and explicit SIGINT
+    (130) or SIGTERM (143) ask Rex to close the dedicated session (or only the runner pane if
+    unrelated panes exist) and remove the staged dir; SIGHUP (129) after dispatch retains the
+    remote session. Hosts absent from TETRALOMA_REX_HOSTS keep the synchronous SSH path unchanged.
 
 Allowed commands (optionally preceded by `env VAR=VAL...` for allowlisted dev vars):
   cargo {check,clippy,test,build,doc,metadata,tree}
@@ -110,8 +170,12 @@ Allowed commands (optionally preceded by `env VAR=VAL...` for allowlisted dev va
   scripts/check-foundation-names.sh, scripts/check-ci-shards.sh,
   scripts/ci-tetraloma-shard.sh
 
-Settings: scripts/hpc/targets.env (or $TETRALOMA_TARGETS_ENV). See scripts/hpc/targets.example.env.
-Exit status: remote command's exact exit status; 2 on usage/policy error; 125 on runner error.
+Settings: scripts/hpc/targets.env (or $TETRALOMA_TARGETS_ENV; see scripts/hpc/targets.example.env
+and docs/dev-environment.md, "Remote Rex sessions").
+Exit status: remote command's exact exit status (including 255); 2 on usage/policy error;
+125 on runner error (including Rex/readiness failure, pre-dispatch sync failure, lock loss, or
+lost post-dispatch monitoring with retained session); 130/143 on SIGINT/SIGTERM (129 on SIGHUP
+in Rex mode).
 EOF
 }
 

@@ -797,5 +797,19 @@ assert_eq "exactly two reader retries" 2 "$(grep -c reconnecting "$TMP/lost.err"
 assert_eq "lost monitoring does not replay command" 1 "$(grep -c cargo-start "$TMP/rex-events")"
 assert_eq "remote result remains available" 0 "$(find "$REMOTE_NVME" -name status -exec cat {} \;)"
 
+# 16. Help output matches the runner's managed Rex mode and unchanged unlisted-host behavior (#388).
+help_out=$(TETRALOMA_TARGETS_ENV="$TMP/nonexistent.env" "$SCRIPT" --help)
+short_help_out=$(TETRALOMA_TARGETS_ENV="$TMP/nonexistent.env" "$SCRIPT" -h)
+assert_eq "-h matches --help" "$help_out" "$short_help_out"
+assert_contains "help documents TETRALOMA_REX_HOSTS" "TETRALOMA_REX_HOSTS" "$help_out"
+assert_contains "help documents --check readiness without starting Rex session" "starts no Rex session" "$help_out"
+assert_contains "help documents pre-dispatch sync failure" "Pre-dispatch" "$help_out"
+assert_contains "help documents post-dispatch reconnection" "reconnects up to twice" "$help_out"
+assert_contains "help documents status 125 recovery" "capture -s <session> -b <pane> --trim" "$help_out"
+assert_contains "help documents explicit cancellation" "SIGINT" "$help_out"
+assert_contains "help documents SIGHUP retention" "SIGHUP" "$help_out"
+assert_contains "help distinguishes CUDA monitor pane from CPU worker" "scripts/hpc/remote-test.sh a4000" "$help_out"
+assert_contains "help documents unlisted hosts unchanged" "absent from TETRALOMA_REX_HOSTS" "$help_out"
+
 printf 'Summary: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
