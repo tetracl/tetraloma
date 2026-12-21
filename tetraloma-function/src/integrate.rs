@@ -1319,12 +1319,17 @@ pub(crate) fn integrate_block<F: Real>(
             "num_owned exceeds num_local in basis integration",
         ));
     }
-    if let Some(fl) = flags {
-        if layout.surface_signed() && fl.len() < num_owned {
-            return Err(GridError::SpaceMismatch(
-                "missing or short cell flags for codimension-1 surface integration",
-            ));
+    if layout.surface_signed() && num_owned > 0 {
+        match flags {
+            Some(fl) if fl.len() >= num_owned => {}
+            _ => {
+                return Err(GridError::SpaceMismatch(
+                    "missing or short cell flags for codimension-1 surface integration",
+                ));
+            }
         }
+    }
+    if let Some(fl) = flags {
         client.check_buffer(fl)?;
     }
     if num_owned == 0 || num_points == 0 || dim == 0 {
@@ -1409,16 +1414,6 @@ pub(crate) fn integrate_block<F: Real>(
             tile,
             "invalid det J chunks for basis integration",
         )?;
-    }
-    if layout.surface_signed() {
-        match flags {
-            Some(fl) if fl.len() >= num_owned => {}
-            _ => {
-                return Err(GridError::SpaceMismatch(
-                    "missing or short cell flags for codimension-1 surface integration",
-                ));
-            }
-        }
     }
 
     let (family, kernel_kind) = if layout.parts == 1 {
@@ -1800,10 +1795,16 @@ fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
 
     // Validate every block's rule entry, quadrature weights, cell/point counts and chunk metadata
     // upfront before allocating or launching any kernel.
+    let surface_signed = mode.needs_detj() && td == 2 && gd == 3;
     let mut sets = Vec::with_capacity(cell_blocks.len());
     for (b, cb) in cell_blocks.iter().enumerate() {
         let ps = point_sets(cb.cell)?;
         crate::util::check_point_set_client(client, ps.client())?;
+        if surface_signed && cb.flags.len() < cb.index_map.num_owned() {
+            return Err(GridError::SpaceMismatch(
+                "missing or short cell flags for codimension-1 surface integration",
+            ));
+        }
         client.check_buffer(&cb.flags)?;
         if ps.weights().len() != ps.len() {
             return Err(GridError::LengthMismatch {

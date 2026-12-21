@@ -713,6 +713,16 @@ pub(crate) fn evaluate_source_at<G: DeviceGrid, S: Source<G>>(
             "CellPoints block index out of range",
         ));
     }
+    let cb0 = &cell_blocks[b0];
+    let num_cells = cb0.index_map.num_local();
+    if mode.needs_detj() && td == 2 && gd == 3 {
+        if cb0.flags.len() < num_cells {
+            return Err(GridError::SpaceMismatch(
+                "missing or short cell flags for codimension-1 surface factors",
+            ));
+        }
+        client.check_buffer(&cb0.flags)?;
+    }
 
     let width = space
         .block_size()
@@ -733,7 +743,6 @@ pub(crate) fn evaluate_source_at<G: DeviceGrid, S: Source<G>>(
     }
 
     let num_points = points.len();
-    let num_cells = cell_blocks[b0].index_map.num_local();
     if num_points > 0 && num_cells == 0 {
         return Err(GridError::SpaceMismatch(
             "CellPoints references an empty cell block",
@@ -2216,6 +2225,170 @@ mod tests {
             ));
             assert!(ran_for.is_empty());
             assert_eq!((counts_for.native, counts_for.cubecl), (0, 0));
+        }
+    }
+
+    #[test]
+    fn evaluate_at_validates_surface_flags_before_empty_return_or_gather() {
+        use tetraloma::{CommDyn, CoordinateElement, GhostMode, MeshBuilder};
+        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+        use tetraloma_device::{DeviceStrided, ServerError};
+        use tetraloma_geometry::{DeviceGrid, EVector, GeometryBlock};
+        use tetraloma_parallel::IndexMap;
+        use tetraloma_testing::cubecl_reference_client;
+        use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock};
+
+        struct SurfaceFlagsGrid {
+            mesh: Mesh<f32, D2, D3>,
+            cell_blocks: Vec<CellBlock<D2>>,
+        }
+        impl SurfaceFlagsGrid {
+            fn new(client: &Client, flags: DeviceBuffer<u32>, empty: bool) -> Self {
+                let elem = CoordinateElement {
+                    cell: Cell2::Triangle,
+                    degree: 1,
+                    family: NodeFamily::Equispaced,
+                };
+                let coords: &[f64] = if empty {
+                    &[]
+                } else {
+                    &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+                };
+                let dofs: &[u32] = if empty { &[] } else { &[0, 1, 2] };
+                let mut mesh = MeshBuilder::new(client)
+                    .nodes(coords, None)
+                    .cell_block(elem, dofs, None)
+                    .ghosts(GhostMode::None)
+                    .build()
+                    .unwrap();
+                mesh.create_entities(1).unwrap();
+                let cb = &mesh.cell_blocks()[0];
+                let cell_blocks = vec![CellBlock::new(
+                    cb.cell,
+                    cb.index_map.clone(),
+                    DeviceStrided {
+                        data: cb.vertices.data.share(),
+                        stride: cb.vertices.stride,
+                    },
+                    cb.origin_ids.share(),
+                    flags,
+                )];
+                Self { mesh, cell_blocks }
+            }
+        }
+        impl DeviceGrid for SurfaceFlagsGrid {
+            type F = f32;
+            type TD = D2;
+            type GD = D3;
+            fn client(&self) -> &Client {
+                self.mesh.client()
+            }
+            fn comm(&self) -> &dyn CommDyn {
+                self.mesh.comm()
+            }
+            fn cell_blocks(&self) -> &[CellBlock<D2>] {
+                &self.cell_blocks
+            }
+            fn geometry_block(&self, b: usize) -> &GeometryBlock<D2> {
+                self.mesh.geometry_block(b)
+            }
+            fn nodes(&self) -> &DeviceBuffer<f32> {
+                self.mesh.nodes()
+            }
+            fn origin(&self) -> [f64; 3] {
+                self.mesh.origin()
+            }
+            fn evector(&self, b: usize) -> tetraloma_topology::Result<&EVector<f32>> {
+                self.mesh.evector(b)
+            }
+            fn node_index_map(&self) -> &IndexMap {
+                self.mesh.node_index_map()
+            }
+            fn vertex_index_map(&self) -> &IndexMap {
+                self.mesh.vertex_index_map()
+            }
+            fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
+                self.mesh.vertex_origin_ids()
+            }
+            fn entity_blocks(&self, d: usize) -> tetraloma_topology::Result<&[EntityBlock]> {
+                self.mesh.entity_blocks(d)
+            }
+            fn connectivity(&self, key: ConnKey) -> tetraloma_topology::Result<&Connectivity> {
+                self.mesh.connectivity(key)
+            }
+            fn permutation_info(&self, b: usize) -> Option<&DeviceBuffer<u32>> {
+                self.mesh.permutation_info(b)
+            }
+        }
+
+        let cube = cubecl_reference_client();
+        let native = Client::cpu_with_threads(1).unwrap();
+        let foreign = foreign_client();
+        let rt1 = ElementFamily {
+            family: Family::RaviartThomas,
+            degree: 1,
+            variant: Variant::Legendre,
+            map: None,
+        };
+
+        let make_cp = |client: &Client, n: usize| {
+            CellPoints::<f32, D2>::new(
+                client,
+                0,
+                DeviceBuffer::<u32>::zeros(client, n).unwrap(),
+                DeviceBuffer::<f32>::zeros(client, n * 2).unwrap(),
+            )
+            .unwrap()
+        };
+
+        // Short flags on populated surface fail with SpaceMismatch before gather/cache/dispatch.
+        let short_grid = SurfaceFlagsGrid::new(
+            &cube,
+            DeviceBuffer::<u32>::zeros(&foreign, 0).unwrap(),
+            false,
+        );
+        let space = FunctionSpace::new(&short_grid, rt1, Continuity::Continuous, &[]).unwrap();
+        let gf = GridFunction::<_, f32>::zeros(&space).unwrap();
+        for n in [0usize, 1usize] {
+            let cp = make_cp(&cube, n);
+            let (res, counts) = record_backend_launches(|| gf.evaluate_at(&cp, Op::Value).err());
+            assert!(matches!(res, Some(GridError::SpaceMismatch(_))), "{res:?}");
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+            assert!(space.element_coeffs_cache(0).get().is_none());
+        }
+
+        // Mixed-backend and foreign-server flags fail before empty return, gather or cache write.
+        for (client, other, is_foreign) in [
+            (&native, &cube, false),
+            (&cube, &native, false),
+            (&cube, &foreign, true),
+        ] {
+            for (empty_cells, n_pts) in [(true, 0usize), (false, 0usize), (false, 1usize)] {
+                if client.is_native_cpu() && !empty_cells {
+                    continue;
+                }
+                let n_cells = usize::from(!empty_cells);
+                let grid = SurfaceFlagsGrid::new(
+                    client,
+                    DeviceBuffer::<u32>::zeros(other, n_cells).unwrap(),
+                    empty_cells,
+                );
+                let space = FunctionSpace::new(&grid, rt1, Continuity::Continuous, &[]).unwrap();
+                let gf = GridFunction::<_, f32>::zeros(&space).unwrap();
+                let cp = make_cp(client, n_pts);
+                let (res, counts) =
+                    record_backend_launches(|| gf.evaluate_at(&cp, Op::Value).err());
+                if is_foreign {
+                    assert!(matches!(
+                        res,
+                        Some(GridError::Server(ServerError::ForeignHandle { .. }))
+                    ));
+                } else {
+                    assert!(matches!(res, Some(GridError::BackendMismatch)));
+                }
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
+                assert!(space.element_coeffs_cache(0).get().is_none());
+            }
         }
     }
 }

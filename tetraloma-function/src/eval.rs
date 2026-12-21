@@ -1514,12 +1514,17 @@ pub(crate) fn eval_block<F: Real>(
     flags: Option<&DeviceBuffer<u32>>,
     out_chunks: &mut [QuadChunk<F>],
 ) -> Result<()> {
-    if let Some(fl) = flags {
-        if layout.surface_signed() && fl.len() < num_cells {
-            return Err(GridError::SpaceMismatch(
-                "missing or short cell flags for codimension-1 surface evaluation",
-            ));
+    if layout.surface_signed() && num_cells > 0 {
+        match flags {
+            Some(fl) if fl.len() >= num_cells => {}
+            _ => {
+                return Err(GridError::SpaceMismatch(
+                    "missing or short cell flags for codimension-1 surface evaluation",
+                ));
+            }
         }
+    }
+    if let Some(fl) = flags {
         client.check_buffer(fl)?;
     }
     if num_cells == 0 || num_points == 0 || dim == 0 {
@@ -1610,16 +1615,6 @@ pub(crate) fn eval_block<F: Real>(
             tile,
             "invalid det J chunks for evaluation",
         )?;
-    }
-    if layout.surface_signed() {
-        match flags {
-            Some(fl) if fl.len() >= num_cells => {}
-            _ => {
-                return Err(GridError::SpaceMismatch(
-                    "missing or short cell flags for codimension-1 surface evaluation",
-                ));
-            }
-        }
     }
 
     let (family, kernel_kind) = if layout.parts == 1 {
@@ -1935,11 +1930,17 @@ fn evaluate_source_points<'p, G: DeviceGrid, S: Source<G>>(
     }
 
     let cell_blocks = grid.cell_blocks();
+    let surface_signed = mode.needs_detj() && td == 2 && gd == 3;
     let mut sets = Vec::with_capacity(cell_blocks.len());
     let mut shapes = Vec::with_capacity(cell_blocks.len());
     for cb in cell_blocks {
         let ps = point_sets(cb.cell)?;
         crate::util::check_point_set_client(client, ps.client())?;
+        if surface_signed && cb.flags.len() < cb.index_map.num_local() {
+            return Err(GridError::SpaceMismatch(
+                "missing or short cell flags for codimension-1 surface evaluation",
+            ));
+        }
         client.check_buffer(&cb.flags)?;
         sets.push(ps);
         shapes.push((cb.index_map.num_local(), ps.len()));

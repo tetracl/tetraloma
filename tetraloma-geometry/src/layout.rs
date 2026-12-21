@@ -512,6 +512,8 @@ where
     let flags = &cb.flags;
     client.check_buffer(flags)?;
     let gb = g.geometry_block(b);
+    client.check_buffer(g.nodes())?;
+    client.check_buffer(&gb.dofmap.data)?;
     let tile = VectorPolicy::for_client(client).quad_tile(size_of::<F>());
     let layout = GeomLayout::new::<TD, GD>(&gb.element, pts.len(), tile);
     assert_eq!(S::LEN, f.len(&layout), "field shape and factor disagree");

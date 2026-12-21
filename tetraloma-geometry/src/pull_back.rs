@@ -595,6 +595,9 @@ where
             found: x.num_cells(),
         });
     }
+    let gb = g.geometry_block(b);
+    client.check_buffer(g.nodes())?;
+    client.check_buffer(&gb.dofmap.data)?;
     let (tile, num_points) = (x.tile(), x.num_points());
     if num_cells == 0 || num_points == 0 {
         let xi = QuadField::<F, VecShape<TD>>::uninit(client, num_cells, num_points, tile)?;
@@ -604,12 +607,12 @@ where
     client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
     let xi = QuadField::<F, VecShape<TD>>::uninit(client, num_cells, num_points, tile)?;
     let step = QuadField::<F, ScalarShape>::uninit(client, num_cells, num_points, tile)?;
-    let gb = g.geometry_block(b);
     let cell: CellType = gb.element.cell.into();
     let (degree, family, origin) = (gb.element.degree, gb.element.family, g.origin());
     // `shared` stages the set-up's table: the tensor data of `sumfact` on tensor cells, else
     // `loops`' C′.
     let sumfact = strategy::sum_factorises(StrategyFamily::PullBack, cell, degree, true);
+    let mut xe_slot: Option<&crate::EVector<F>> = None;
     let s = strategy::choose(
         client,
         StrategyFamily::PullBack,
@@ -620,6 +623,7 @@ where
         || {
             let xe = g.evector(b)?;
             client.check_buffer(xe.origin())?;
+            xe_slot = Some(xe);
             let table = if sumfact {
                 xe.tensor_coefficients(cell, degree, family, origin.as_ref())?
             } else {
@@ -630,8 +634,14 @@ where
     )?;
     let staged = s == Strategy::Shared;
     let layout = GeomLayout::new::<TD, GD>(&gb.element, num_points, tile);
-    let xe = g.evector(b)?;
-    client.check_buffer(xe.origin())?;
+    let xe = match xe_slot {
+        Some(xe) => xe,
+        None => {
+            let xe = g.evector(b)?;
+            client.check_buffer(xe.origin())?;
+            xe
+        }
+    };
     // The tolerance as an f32 pair whose sum in F rounds like the tolerance itself (a float
     // scalar argument of generic F is not a CubeCL launch argument).
     let tolerance = opts
@@ -1387,6 +1397,9 @@ where
         }
         client.check_buffer(&cb.flags)?;
     }
+    let gb = g.geometry_block(b);
+    client.check_buffer(g.nodes())?;
+    client.check_buffer(&gb.dofmap.data)?;
     if num_points == 0 || (!needs_jac && !needs_pinv && !needs_det_s) {
         return Ok(CellPointsFactors {
             tile,
@@ -1407,7 +1420,6 @@ where
     fit(expected_coords)?;
     let last_cell = fit(num_cells - 1)?;
 
-    let gb = g.geometry_block(b);
     let cell: CellType = gb.element.cell.into();
     let (degree, family, origin) = (gb.element.degree, gb.element.family, g.origin());
     let nb = tetraloma_refcell::num_lagrange_nodes(cell, degree);
@@ -2626,5 +2638,229 @@ mod tests {
             );
             assert_eq!((counts.native, counts.cubecl), (0, 0));
         }
+
+        // Mixed-backend and foreign-server Geometry (unbuilt E-vector) and overridden E-vector
+        // are rejected before any kernel launch across `launch_factor`, `pull_back_block` and
+        // `cell_points_factors`.
+        let make_geom = |client: &Client, empty: bool| -> Geometry<f32, D2, D3> {
+            let elem = CoordinateElement {
+                cell: Cell2::Triangle,
+                degree: 1,
+                family: NodeFamily::Equispaced,
+            };
+            let coords: &[f32] = if empty {
+                &[]
+            } else {
+                &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+            };
+            let dofs: &[u32] = if empty { &[] } else { &[0, 1, 2] };
+            let n_nodes = if empty { 0 } else { 3 };
+            Geometry::new(
+                vec![GeometryBlock {
+                    element: elem,
+                    dofmap: DeviceStrided {
+                        data: DeviceBuffer::from_host(client, dofs).unwrap(),
+                        stride: 3,
+                    },
+                }],
+                DeviceBuffer::from_host(client, coords).unwrap(),
+                IndexMap::new(&Serial, n_nodes).unwrap(),
+                [0.0, 0.0, 0.0],
+            )
+            .unwrap()
+        };
+
+        for (grid_client, geom_client, is_foreign) in [
+            (&native, &cube, false),
+            (&cube, &native, false),
+            (&cube, &foreign, true),
+        ] {
+            for empty_cells in [true, false] {
+                let host_mesh = build_surface(grid_client, empty_cells);
+                let mut adapter = MeshAdapter::new(&host_mesh);
+                adapter.geometry = make_geom(geom_client, empty_cells);
+                let n_cells = usize::from(!empty_cells);
+                let pts = PointSet::<f32, D2>::new(
+                    grid_client,
+                    Cell2::Triangle,
+                    vec![0.25, 0.25],
+                    vec![0.5],
+                )
+                .unwrap();
+                let x = crate::QuadField::<f32, crate::VecShape<D3>>::uninit(
+                    grid_client,
+                    n_cells,
+                    1,
+                    tetraloma_device::VectorPolicy::for_client(grid_client)
+                        .quad_tile(size_of::<f32>()),
+                )
+                .unwrap();
+                let cp = make_cp(grid_client, n_cells);
+                for (name, (res, counts)) in [
+                    (
+                        "jacobians_block",
+                        record_backend_launches(|| jacobians_block(&adapter, 0, &pts).err()),
+                    ),
+                    (
+                        "pull_back_block",
+                        record_backend_launches(|| {
+                            crate::pull_back_block(
+                                &adapter,
+                                0,
+                                &x,
+                                &crate::PullBackOptions::default(),
+                            )
+                            .err()
+                        }),
+                    ),
+                    (
+                        "cell_points_factors",
+                        record_backend_launches(|| {
+                            cell_points_factors(&adapter, &cp, true, false, false).err()
+                        }),
+                    ),
+                ] {
+                    if is_foreign {
+                        assert!(
+                            matches!(
+                                res,
+                                Some(GridError::Server(ServerError::ForeignHandle { .. }))
+                            ),
+                            "unbuilt evector {name} empty={empty_cells}: {res:?}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(res, Some(GridError::BackendMismatch)),
+                            "unbuilt evector {name} empty={empty_cells}: {res:?}"
+                        );
+                    }
+                    assert_eq!((counts.native, counts.cubecl), (0, 0));
+                }
+            }
+        }
+
+        // Custom grid with valid nodes/dofmap/flags on `foreign` whose `evector(0)` returns a
+        // pre-built `EVector` from `cube` (distinct CubeCL server): each entry point calls
+        // `evector(0)` at most once and rejects with `ForeignHandle` before dispatch.
+        struct ForeignEVectorGrid<'a> {
+            client: Client,
+            cell_blocks: Vec<CellBlock<D2>>,
+            local_geom: Geometry<f32, D2, D3>,
+            other_geom: Geometry<f32, D2, D3>,
+            mesh: &'a Mesh<f32, D2, D3>,
+            evector_reads: std::cell::Cell<usize>,
+        }
+        impl DeviceGrid for ForeignEVectorGrid<'_> {
+            type F = f32;
+            type TD = D2;
+            type GD = D3;
+            fn client(&self) -> &Client {
+                &self.client
+            }
+            fn comm(&self) -> &dyn CommDyn {
+                &Serial
+            }
+            fn cell_blocks(&self) -> &[CellBlock<D2>] {
+                &self.cell_blocks
+            }
+            fn geometry_block(&self, b: usize) -> &GeometryBlock<D2> {
+                &self.local_geom.blocks()[b]
+            }
+            fn nodes(&self) -> &DeviceBuffer<f32> {
+                self.local_geom.nodes()
+            }
+            fn origin(&self) -> [f64; 3] {
+                self.local_geom.origin()
+            }
+            fn evector(&self, b: usize) -> Result<&EVector<f32>> {
+                self.evector_reads.set(self.evector_reads.get() + 1);
+                self.other_geom.evector(b)
+            }
+            fn node_index_map(&self) -> &IndexMap {
+                self.local_geom.node_index_map()
+            }
+            fn vertex_index_map(&self) -> &IndexMap {
+                tetraloma::DeviceGrid::vertex_index_map(self.mesh)
+            }
+            fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
+                tetraloma::DeviceGrid::vertex_origin_ids(self.mesh)
+            }
+            fn entity_blocks(&self, d: usize) -> Result<&[EntityBlock]> {
+                tetraloma::DeviceGrid::entity_blocks(self.mesh, d)
+            }
+            fn connectivity(&self, key: ConnKey) -> Result<&Connectivity> {
+                tetraloma::DeviceGrid::connectivity(self.mesh, key)
+            }
+            fn permutation_info(&self, b: usize) -> Option<&DeviceBuffer<u32>> {
+                tetraloma::DeviceGrid::permutation_info(self.mesh, b)
+            }
+        }
+        let cube_adapter = MeshAdapter::new(&mesh_cube);
+        let _ = cube_adapter.geometry.evector(0).unwrap();
+        let cb_cube = &cube_adapter.cell_blocks()[0];
+        let ev_grid = ForeignEVectorGrid {
+            client: foreign.clone(),
+            cell_blocks: vec![CellBlock::new(
+                cb_cube.cell,
+                cb_cube.index_map.clone(),
+                DeviceStrided {
+                    data: DeviceBuffer::<u32>::zeros(&foreign, 3).unwrap(),
+                    stride: 3,
+                },
+                DeviceBuffer::<u32>::zeros(&foreign, 2).unwrap(),
+                DeviceBuffer::<u32>::zeros(&foreign, 1).unwrap(),
+            )],
+            local_geom: make_geom(&foreign, false),
+            other_geom: cube_adapter.geometry,
+            mesh: &mesh_cube,
+            evector_reads: std::cell::Cell::new(0),
+        };
+        with_properties(cube.properties().clone(), || {
+            let pts_for =
+                PointSet::<f32, D2>::new(&foreign, Cell2::Triangle, vec![0.25, 0.25], vec![0.5])
+                    .unwrap();
+            let x_for = crate::QuadField::<f32, crate::VecShape<D3>>::uninit(
+                &foreign,
+                1,
+                1,
+                tetraloma_device::VectorPolicy::for_client(&foreign).quad_tile(size_of::<f32>()),
+            )
+            .unwrap();
+            let cp_for = make_cp(&foreign, 1);
+            for (name, (res, counts)) in [
+                (
+                    "jacobians_block",
+                    record_backend_launches(|| jacobians_block(&ev_grid, 0, &pts_for).err()),
+                ),
+                (
+                    "pull_back_block",
+                    record_backend_launches(|| {
+                        crate::pull_back_block(
+                            &ev_grid,
+                            0,
+                            &x_for,
+                            &crate::PullBackOptions::default(),
+                        )
+                        .err()
+                    }),
+                ),
+                (
+                    "cell_points_factors",
+                    record_backend_launches(|| {
+                        cell_points_factors(&ev_grid, &cp_for, true, false, false).err()
+                    }),
+                ),
+            ] {
+                assert!(
+                    matches!(
+                        res,
+                        Some(GridError::Server(ServerError::ForeignHandle { .. }))
+                    ),
+                    "foreign evector {name}: {res:?}"
+                );
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
+            }
+            assert_eq!(ev_grid.evector_reads.get(), 3);
+        });
     }
 }
