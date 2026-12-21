@@ -842,9 +842,12 @@ run_closed_stderr_follow() {
         for _ in {1..200}; do [[ -e "$1/start" ]] && break; sleep 0.05; done
         [[ -e "$1/start" ]] || exit 0
         echo run >>"$1/runs"
-        printf "first-chunk\n%40000s\nsecond-chunk\n" "" >"$1/stdout"
-        printf "remote-stderr-line\n" >"$1/stderr"
-        echo 42 >"$1/status"
+        printf "first-chunk\n%40000s\nsecond-chunk\n" "" >"$1/stdout.tmp"
+        mv "$1/stdout.tmp" "$1/stdout"
+        printf "remote-stderr-line\n" >"$1/stderr.tmp"
+        mv "$1/stderr.tmp" "$1/stderr"
+        echo 42 >"$1/status.tmp"
+        mv "$1/status.tmp" "$1/status"
     ' _ "$wdir" &
     local wpid=$!
     for _ in {1..100}; do [[ -s "$wdir/pid" ]] && break; sleep 0.02; done
@@ -1019,6 +1022,15 @@ held_before=0
 status_before=0
 worker_dir=""
 
+release_gate() {
+    local gate=$1 tag=$2 i
+    touch "$gate"
+    for ((i = 0; i < 40; i++)); do
+        grep -q "^cargo-end:$tag$" "$TMP/sig-events" && return 0
+        sleep 0.05
+    done
+}
+
 # 17a. SIGINT during execution: exits 130, closes dedicated session, cleans staging, releases lock, reaps SSH.
 closed_before=$(grep -c '^closed ' "$TMP/rex.log" || :)
 kill_before=$(grep -c ' kill$' "$TMP/rex.log" || :)
@@ -1035,12 +1047,12 @@ if dev_lock_held "$DEV_LOCK"; then
 else
     pass "SIGINT: dev.lock released"
 fi
-if [[ -s "$TMP/last-follow-ssh.pid" ]] && kill -0 "$(<"$TMP/last-follow-ssh.pid")" 2>/dev/null; then
-    fail "SIGINT: follow SSH child orphaned"
+if [[ ! -s "$TMP/last-follow-ssh.pid" ]] || kill -0 "$(<"$TMP/last-follow-ssh.pid")" 2>/dev/null; then
+    fail "SIGINT: follow SSH child missing or orphaned"
 else
     pass "SIGINT: follow SSH child reaped"
 fi
-touch "$TMP/gate-int"
+release_gate "$TMP/gate-int" INT
 
 # 17b. SIGTERM during execution (shared session): exits 143, closes only runner pane, cleans staging, releases lock.
 closed_before=$(grep -c '^closed ' "$TMP/rex.log" || :)
@@ -1058,12 +1070,12 @@ if dev_lock_held "$DEV_LOCK"; then
 else
     pass "SIGTERM: dev.lock released"
 fi
-if [[ -s "$TMP/last-follow-ssh.pid" ]] && kill -0 "$(<"$TMP/last-follow-ssh.pid")" 2>/dev/null; then
-    fail "SIGTERM: follow SSH child orphaned"
+if [[ ! -s "$TMP/last-follow-ssh.pid" ]] || kill -0 "$(<"$TMP/last-follow-ssh.pid")" 2>/dev/null; then
+    fail "SIGTERM: follow SSH child missing or orphaned"
 else
     pass "SIGTERM: follow SSH child reaped"
 fi
-touch "$TMP/gate-term"
+release_gate "$TMP/gate-term" TERM
 
 # 17c. SIGHUP during execution: exits 129, retains session, staging dir and dev.lock until worker completes.
 closed_before=$(grep -c '^closed ' "$TMP/rex.log" || :)
@@ -1080,8 +1092,8 @@ if dev_lock_held "$DEV_LOCK"; then
 else
     fail "SIGHUP: dev.lock released prematurely while worker still running"
 fi
-if [[ -s "$TMP/last-follow-ssh.pid" ]] && kill -0 "$(<"$TMP/last-follow-ssh.pid")" 2>/dev/null; then
-    fail "SIGHUP: follow SSH child orphaned"
+if [[ ! -s "$TMP/last-follow-ssh.pid" ]] || kill -0 "$(<"$TMP/last-follow-ssh.pid")" 2>/dev/null; then
+    fail "SIGHUP: follow SSH child missing or orphaned"
 else
     pass "SIGHUP: follow SSH child reaped"
 fi
@@ -1119,7 +1131,7 @@ if dev_lock_held "$DEV_LOCK"; then
 else
     pass "vanished worker: dev.lock released"
 fi
-touch "$TMP/gate-vanish"
+release_gate "$TMP/gate-vanish" VANISH
 
 # 18. Help output matches the runner's managed Rex mode and unchanged unlisted-host behavior (#388).
 help_out=$(TETRALOMA_TARGETS_ENV="$TMP/nonexistent.env" "$SCRIPT" --help)
