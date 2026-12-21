@@ -43,7 +43,7 @@ SGE_CASES="usage missing_targets_env job_script_sge_lines exit_status_passthroug
 failing_command_first_error summary_header_and_length max_wait_deletes_job results_copied
 results_survive_resync busy_tree_refused cubecl_toml_written myriad_cpu_job_script
 myriad_cpu_rejects_gpus"
-DIRECT_CASES="rex_watch status_lists_jobs cancel_deletes_job direct_remote_timeout prune_merged_branch_trees
+DIRECT_CASES="rex_watch rex_watch_lost_contact status_lists_jobs cancel_deletes_job direct_remote_timeout prune_merged_branch_trees
 job_environment direct_start_returns direct_job_group_ended no_answer_ends_runner"
 SLURM_CASES="kathleen_job_script kathleen_two_nodes kathleen_rejects kathleen_max_wait_cancels
 kathleen_status_and_cancel cancel_only_own_jobs"
@@ -758,18 +758,49 @@ case_cancel_only_own_jobs() {
 }
 
 case_rex_watch() {
+    local mon_id mon_pid
     TETRALOMA_REX_HOSTS="" rt a4000 -- true
     expect_status 0 "unconfigured A4000"
     expect_absent "$FAKE_STATE/rex.log" "no Rex without opt-in"
     export TETRALOMA_REX_HOSTS="fake-a4000 fake-locust"
+
+    # Dedicated monitor session: closes whole session with kill.
+    FAKE_SHARED=0 rt a4000 -- 'echo gpu-dedicated'
+    expect_status 0 "Rex-monitored A4000 job (dedicated)"
+    expect_grep "$FAKE_STATE/rex.log" '^fake-a4000 new$' "A4000 uses Rex (dedicated)"
+    expect_grep "$FAKE_STATE/rex.log" '^fake-a4000 kill$' "dedicated monitor session killed"
+    expect_no_grep "$FAKE_STATE/rex.log" '^fake-a4000 block$' "dedicated monitor did not use block close"
+    expect_grep "$FAKE_STATE/rex.log" '^closed ' "dedicated Rex session closed"
+    mon_id=$(sed -n 's/^closed //p' "$FAKE_STATE/rex.log" | tail -n 1)
+    mon_pid=$(cat "$FAKE_STATE/pid-$mon_id" 2>/dev/null)
+    sleep 0.2
+    if [ -z "$mon_pid" ] || kill -0 "$mon_pid" 2>/dev/null; then
+        fail "dedicated monitor process $mon_pid still running"
+    fi
+    expect_no_grep "$T/stdout" '^closed ' "clean summary (dedicated)"
+    expect_no_grep "$T/stderr" 'may still be running' "completed job does not warn about active job (dedicated)"
+    expect_grep "$T/stdout" '^node load: before .*; after ' "monitored load evidence (dedicated)"
+    expect_grep "$LOCAL/target/hpc/a4000/$(job_id)/output.log" gpu-dedicated "dedicated job results"
+
+    # Shared monitor session: closes only the monitor pane with block close.
+    : >"$FAKE_STATE/rex.log"
     FAKE_SHARED=1 rt a4000 -- 'echo gpu-output'
-    expect_status 0 "Rex-monitored A4000 job"
-    expect_grep "$FAKE_STATE/rex.log" '^fake-a4000 new' "A4000 uses Rex"
+    expect_status 0 "Rex-monitored A4000 job (shared)"
+    expect_grep "$FAKE_STATE/rex.log" '^fake-a4000 new$' "A4000 uses Rex (shared)"
     expect_grep "$FAKE_STATE/rex.log" '^closed ' "Rex pane closed"
-    expect_grep "$FAKE_STATE/rex.log" '^fake-a4000 block' "only monitor pane closed"
-    expect_no_grep "$T/stdout" '^closed ' "clean summary"
-    expect_grep "$T/stdout" '^node load: before .*; after ' "monitored load evidence"
-    expect_grep "$LOCAL/target/hpc/a4000/$(job_id)/output.log" gpu-output "job results"
+    expect_grep "$FAKE_STATE/rex.log" '^fake-a4000 block$' "only monitor pane closed"
+    expect_no_grep "$FAKE_STATE/rex.log" '^fake-a4000 kill$' "shared session not killed"
+    mon_id=$(sed -n 's/^closed //p' "$FAKE_STATE/rex.log" | tail -n 1)
+    mon_pid=$(cat "$FAKE_STATE/pid-$mon_id" 2>/dev/null)
+    sleep 0.2
+    if [ -z "$mon_pid" ] || kill -0 "$mon_pid" 2>/dev/null; then
+        fail "shared monitor process $mon_pid still running"
+    fi
+    expect_no_grep "$T/stdout" '^closed ' "clean summary (shared)"
+    expect_no_grep "$T/stderr" 'may still be running' "completed job does not warn about active job (shared)"
+    expect_grep "$T/stdout" '^node load: before .*; after ' "monitored load evidence (shared)"
+    expect_grep "$LOCAL/target/hpc/a4000/$(job_id)/output.log" gpu-output "shared job results"
+
     FAKE_REX_FAIL=1 rt a4000 -- exit 5
     expect_status 5 "monitor failure preserves status"
     expect_grep "$T/stderr" 'monitor unavailable' "monitor failure reported"
@@ -777,6 +808,54 @@ case_rex_watch() {
     rt locust -- true
     expect_status 0 "Locust stays direct"
     expect_no_grep "$FAKE_STATE/rex.log" 'fake-locust' "no Rex on Locust"
+}
+
+case_rex_watch_lost_contact() {
+    export TETRALOMA_REX_HOSTS="fake-a4000"
+    local mode shared expect_cmd forbid_cmd sleep_arg mon_id mon_pid pidfile did
+    for mode in dedicated shared; do
+        if [ "$mode" = dedicated ]; then
+            shared=0 expect_cmd=kill forbid_cmd=block sleep_arg=43
+        else
+            shared=1 expect_cmd=block forbid_cmd=kill sleep_arg=44
+        fi
+        : >"$FAKE_STATE/rex.log"
+        FAKE_SHARED=$shared FAKE_SSH_HANG_ON=r_poll TETRALOMA_HPC_POLL_LIMIT=1 \
+            rt a4000 --max-wait 00:01:00 -- "sleep $sleep_arg"
+        expect_status 125 "lost contact ($mode monitor)"
+        expect_grep "$T/stderr" 'lost contact with fake-a4000' "lost-contact message ($mode)"
+        expect_grep "$FAKE_STATE/rex.log" "^fake-a4000 $expect_cmd$" "$mode monitor cleanup used $expect_cmd"
+        expect_no_grep "$FAKE_STATE/rex.log" "^fake-a4000 $forbid_cmd$" "$mode monitor did not use $forbid_cmd"
+        expect_grep "$FAKE_STATE/rex.log" '^closed ' "$mode monitor closed on lost contact"
+        mon_id=$(sed -n 's/^closed //p' "$FAKE_STATE/rex.log" | tail -n 1)
+        mon_pid=$(cat "$FAKE_STATE/pid-$mon_id" 2>/dev/null)
+        sleep 0.2
+        if [ -z "$mon_pid" ] || kill -0 "$mon_pid" 2>/dev/null; then
+            fail "$mode monitor process $mon_pid still running"
+        fi
+
+        # Monitor ended, while the detached direct job is still running and visible to status.sh.
+        pidfile=$(pid_files | head -n 1)
+        if [ -z "$pidfile" ]; then
+            fail "$mode lost contact: detached direct job pid file missing"
+            continue
+        fi
+        did=$(basename "$pidfile" .pid)
+        expect_grep "$T/stderr" "Rex monitor ended; detached job $did may still be running on a4000" \
+            "distinguishes ended $mode monitor from possibly active detached job"
+        "$STATUS" >"$T/status" 2>"$T/status.err"
+        RC=$?
+        expect_status 0 "status after lost contact ($mode)"
+        expect_grep "$T/status" "^$did  running " "detached job still running after $mode monitor closed"
+
+        "$CANCEL" "$did" >"$T/cancel" 2>&1
+        RC=$?
+        expect_status 0 "cancel detached job after lost contact ($mode)"
+        expect_absent "$pidfile" "pid file removed after cancel ($mode)"
+        no_process "sleep $sleep_arg" || fail "detached job sleep $sleep_arg still running ($mode)"
+        "$STATUS" >"$T/status" 2>"$T/status.err"
+        [ ! -s "$T/status" ] || fail "status not empty after cancel ($mode): $(head -n 3 "$T/status")"
+    done
 }
 
 case_direct_remote_timeout() {

@@ -195,10 +195,24 @@ on_signal() { # on_signal <status>: deletes a submitted job that has not ended
     trap - INT TERM HUP
     if [ -n "${JOB_ACTIVE:-}" ]; then
         hpc_msg "interrupted: deleting job $JOB_ACTIVE"
-        submit_delete >/dev/null 2>&1
+        if submit_delete >/dev/null 2>&1; then
+            JOB_ENDED=yes
+        fi
         hpc_remote r_collect "$TREE" "$JOB_ACTIVE" >/dev/null 2>&1
     fi
     exit "$1"
+}
+
+# shellcheck disable=SC2329 # invoked by the EXIT trap in run_job
+rex_watch_cleanup() { # closes the A4000 log monitor and notes when the detached job may still run
+    [[ -n ${REX_PANE:-} ]] || return 0
+    if rex_close; then
+        if [ -z "${JOB_ENDED:-}" ]; then
+            hpc_msg "Rex monitor ended; detached job $JOB_ID may still be running on $TARGET (check scripts/hpc/status.sh)"
+        fi
+    elif [ -z "${JOB_ENDED:-}" ]; then
+        hpc_msg "Rex monitor cleanup failed for $REX_SESSION ($REX_PANE); detached job $JOB_ID may still be running on $TARGET (check scripts/hpc/status.sh)"
+    fi
 }
 
 run_job() {
@@ -221,15 +235,20 @@ run_job() {
         direct) direct_submit ;;
     esac
     JOB_ACTIVE=$JOB_ID
+    JOB_ENDED=""
     if [[ $TARGET == a4000 && -n ${REX_TARGET:-} ]]; then
-        trap rex_close EXIT
+        trap rex_watch_cleanup EXIT
         rex_open "CUDA $JOB_ID" tail -n +1 -F "$TREE/results/$JOB_ID/output.log" ||
             hpc_msg "Rex monitor unavailable. Continuing to track the submitted job $JOB_ID"
     fi
     submit_wait
     if [ "$JOB_STATE" = timeout ] && [ -z "$JOB_ENDED" ]; then
         hpc_msg "--max-wait $OPT_MAX_WAIT exceeded: deleting job $JOB_ID"
-        submit_delete || hpc_msg "deleting job $JOB_ID failed; check scripts/hpc/status.sh"
+        if submit_delete; then
+            JOB_ENDED=yes
+        else
+            hpc_msg "deleting job $JOB_ID failed; check scripts/hpc/status.sh"
+        fi
     elif [ "$JOB_STATE" = timeout ]; then
         hpc_msg "--max-wait $OPT_MAX_WAIT exceeded: job $JOB_ID was stopped on the node"
     fi
