@@ -16,7 +16,9 @@ use tetraloma_geometry::{
 };
 use tetraloma_topology::{GridError, Result};
 
-use crate::dof_transform::{TransformDirection, apply_dof_transform};
+use crate::dof_transform::{
+    TransformDirection, apply_dof_transform_with_perms, validate_perm_info,
+};
 use crate::kernels::gather_to_evector;
 use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose, record_launch};
 use crate::util::{check_parts, fit_u32};
@@ -1514,6 +1516,19 @@ pub(crate) fn eval_block<F: Real>(
     flags: Option<&DeviceBuffer<u32>>,
     out_chunks: &mut [QuadChunk<F>],
 ) -> Result<()> {
+    if layout.surface_signed() && num_cells > 0 {
+        match flags {
+            Some(fl) if fl.len() >= num_cells => {}
+            _ => {
+                return Err(GridError::SpaceMismatch(
+                    "missing or short cell flags for codimension-1 surface evaluation",
+                ));
+            }
+        }
+    }
+    if let Some(fl) = flags {
+        client.check_buffer(fl)?;
+    }
     if num_cells == 0 || num_points == 0 || dim == 0 {
         return Ok(());
     }
@@ -1602,16 +1617,6 @@ pub(crate) fn eval_block<F: Real>(
             tile,
             "invalid det J chunks for evaluation",
         )?;
-    }
-    if layout.surface_signed() {
-        match flags {
-            Some(fl) if fl.len() >= num_cells => {}
-            _ => {
-                return Err(GridError::SpaceMismatch(
-                    "missing or short cell flags for codimension-1 surface evaluation",
-                ));
-            }
-        }
     }
 
     let (family, kernel_kind) = if layout.parts == 1 {
@@ -1927,13 +1932,39 @@ fn evaluate_source_points<'p, G: DeviceGrid, S: Source<G>>(
     }
 
     let cell_blocks = grid.cell_blocks();
+    let surface_signed = mode.needs_detj() && td == 2 && gd == 3;
+    let needs_geom = mode.needs_jac() || mode.needs_pinv() || mode.needs_detj();
+    if needs_geom {
+        client.check_buffer(grid.nodes())?;
+    }
     let mut sets = Vec::with_capacity(cell_blocks.len());
     let mut shapes = Vec::with_capacity(cell_blocks.len());
-    for cb in cell_blocks {
+    let mut perm_infos = Vec::with_capacity(cell_blocks.len());
+    for (b, cb) in cell_blocks.iter().enumerate() {
         let ps = point_sets(cb.cell)?;
         crate::util::check_point_set_client(client, ps.client())?;
+        let num_local = cb.index_map.num_local();
+        if surface_signed && cb.flags.len() < num_local {
+            return Err(GridError::SpaceMismatch(
+                "missing or short cell flags for codimension-1 surface evaluation",
+            ));
+        }
+        client.check_buffer(&cb.flags)?;
+        if needs_geom {
+            client.check_buffer(&grid.geometry_block(b).dofmap.data)?;
+        }
+        let perm_info = if space.dofmap(b).dense_transforms {
+            Some(validate_perm_info(
+                client,
+                grid.permutation_info(b),
+                num_local,
+            )?)
+        } else {
+            None
+        };
         sets.push(ps);
-        shapes.push((cb.index_map.num_local(), ps.len()));
+        shapes.push((num_local, ps.len()));
+        perm_infos.push(perm_info);
     }
 
     let op_vs = mode.op_val_size(gd);
@@ -1956,7 +1987,13 @@ fn evaluate_source_points<'p, G: DeviceGrid, S: Source<G>>(
     }
 
     let mut e_vec = gather_to_evector(space, coeffs, parts)?;
-    apply_dof_transform(space, &mut e_vec, parts, TransformDirection::Forward)?;
+    apply_dof_transform_with_perms(
+        space,
+        &mut e_vec,
+        &perm_infos,
+        parts,
+        TransformDirection::Forward,
+    )?;
 
     let layout = EvalLayout {
         tdim: td,

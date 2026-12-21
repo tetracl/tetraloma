@@ -508,11 +508,16 @@ where
     if let Some(extra) = extra {
         client.check_buffer(extra)?;
     }
+    let cb = &g.cell_blocks()[b];
+    let flags = &cb.flags;
+    client.check_buffer(flags)?;
     let gb = g.geometry_block(b);
+    client.check_buffer(g.nodes())?;
+    client.check_buffer(&gb.dofmap.data)?;
     let tile = VectorPolicy::for_client(client).quad_tile(size_of::<F>());
     let layout = GeomLayout::new::<TD, GD>(&gb.element, pts.len(), tile);
     assert_eq!(S::LEN, f.len(&layout), "field shape and factor disagree");
-    let num_cells = g.cell_blocks()[b].index_map.num_local();
+    let num_cells = cb.index_map.num_local();
     if num_cells == 0 || pts.is_empty() {
         return QuadField::<F, S>::uninit(client, num_cells, pts.len(), tile);
     }
@@ -537,13 +542,13 @@ where
         || Ok(Some(table(sumfact)?.len())),
     )?;
     let xe = g.evector(b)?;
+    client.check_buffer(xe.origin())?;
     let tab = table(match s {
         Strategy::SumFactorised => true,
         Strategy::Shared => sumfact,
         _ => false,
     })?;
     let live = factor_live(s, &layout, f, cell, gb.element.degree, sumfact);
-    let flags = &g.cell_blocks()[b].flags;
     // The last cell whose flags the Normals kernel reads: num_cells − 1, since Topology::new
     // checks flags.len() = num_cells; the min with flags.len() keeps the reads inside `flags`
     // for any DeviceGrid (0 for empty flags reads the first padding word).

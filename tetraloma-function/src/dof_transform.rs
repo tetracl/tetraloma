@@ -487,6 +487,7 @@ fn dof_transform_direct_kernel<F: Float, N: Size>(
 }
 
 fn validate_chunks<F: Real>(
+    client: &Client,
     chunks: &[QuadChunk<F>],
     num_block_cells: usize,
     dim: usize,
@@ -516,22 +517,57 @@ fn validate_chunks<F: Real>(
             ));
         }
         fit_u32(want_len)?;
+        client.check_buffer(&ch.data)?;
         has_cells |= ch.num_cells > 0;
     }
     Ok(has_cells)
 }
 
+pub(crate) fn validate_perm_info<'a>(
+    client: &Client,
+    perm_info: Option<&'a DeviceBuffer<u32>>,
+    num_block_cells: usize,
+) -> Result<&'a DeviceBuffer<u32>> {
+    let perm_info = perm_info.ok_or(GridError::SpaceMismatch(
+        "missing permutation_info for dense DOF transformation",
+    ))?;
+    if perm_info.len() < num_block_cells {
+        return Err(GridError::SpaceMismatch(
+            "permutation_info length smaller than cell block size",
+        ));
+    }
+    client.check_buffer(perm_info)?;
+    Ok(perm_info)
+}
+
+fn validate_dof_transform_inputs<F: Real>(
+    client: &Client,
+    el: &Element,
+    perm_info: &DeviceBuffer<u32>,
+    chunks: &[QuadChunk<F>],
+    num_block_cells: usize,
+    width: usize,
+) -> Result<bool> {
+    if width == 0 {
+        return Err(GridError::SpaceMismatch("E-vector width must be positive"));
+    }
+    validate_perm_info(client, Some(perm_info), num_block_cells)?;
+    validate_chunks(client, chunks, num_block_cells, el.dim(), width)
+}
+
 /// Applies the dense DOF transformation (`M_c` or `M_cᵀ`) in-place to every block of `e_vec`
-/// whose `DofMap::dense_transforms` is `true`.
-#[allow(dead_code)] // called by evaluation (T2) and integrate_basis (T4)
-pub(crate) fn apply_dof_transform<G: DeviceGrid>(
+/// whose `DofMap::dense_transforms` is `true`, reusing per-block `permutation_info` buffers
+/// already captured by the caller.
+pub(crate) fn apply_dof_transform_with_perms<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     e_vec: &mut FunctionEVector<G::F>,
+    perm_infos: &[Option<&DeviceBuffer<u32>>],
     parts: usize,
     direction: TransformDirection,
 ) -> Result<()> {
     check_parts(parts)?;
-    if e_vec.blocks.len() != space.grid().cell_blocks().len() {
+    let cell_blocks = space.grid().cell_blocks();
+    if e_vec.blocks.len() != cell_blocks.len() || perm_infos.len() != cell_blocks.len() {
         return Err(GridError::SpaceMismatch(
             "E-vector block count does not match function space",
         ));
@@ -540,14 +576,110 @@ pub(crate) fn apply_dof_transform<G: DeviceGrid>(
         .block_size()
         .checked_mul(parts)
         .ok_or(GridError::TooLarge)?;
-    for (b, chunks) in e_vec.blocks.iter_mut().enumerate() {
-        apply_block_dof_transform(space, b, chunks, width, direction)?;
+    let client = space.grid().client();
+    let mut prepared = Vec::with_capacity(cell_blocks.len());
+    for (b, chunks) in e_vec.blocks.iter().enumerate() {
+        let dm = space.dofmap(b);
+        if !dm.dense_transforms {
+            prepared.push(None);
+            continue;
+        }
+        let num_block_cells = cell_blocks[b].index_map.num_local();
+        let perm_info = validate_perm_info(client, perm_infos[b], num_block_cells)?;
+        let has_cells = validate_dof_transform_inputs(
+            client,
+            &dm.element,
+            perm_info,
+            chunks,
+            num_block_cells,
+            width,
+        )?;
+        prepared.push(has_cells.then_some((perm_info, num_block_cells)));
+    }
+    for (b, (chunks, prep)) in e_vec.blocks.iter_mut().zip(prepared).enumerate() {
+        let Some((perm_info, num_block_cells)) = prep else {
+            continue;
+        };
+        let dm = space.dofmap(b);
+        dispatch_dof_transform_chunks(
+            client,
+            &dm.element,
+            space.dense_transform_cache(b),
+            perm_info,
+            chunks,
+            num_block_cells,
+            width,
+            direction,
+        )?;
     }
     Ok(())
 }
 
+/// Applies the dense DOF transformation (`M_c` or `M_cᵀ`) in-place to every block of `e_vec`
+/// whose `DofMap::dense_transforms` is `true`.
+#[allow(dead_code)] // called by benchmark hooks and tests
+pub(crate) fn apply_dof_transform<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    e_vec: &mut FunctionEVector<G::F>,
+    parts: usize,
+    direction: TransformDirection,
+) -> Result<()> {
+    let cell_blocks = space.grid().cell_blocks();
+    if e_vec.blocks.len() != cell_blocks.len() {
+        return Err(GridError::SpaceMismatch(
+            "E-vector block count does not match function space",
+        ));
+    }
+    let perm_infos: Vec<Option<&DeviceBuffer<u32>>> = (0..cell_blocks.len())
+        .map(|b| {
+            if space.dofmap(b).dense_transforms {
+                space.grid().permutation_info(b)
+            } else {
+                None
+            }
+        })
+        .collect();
+    apply_dof_transform_with_perms(space, e_vec, &perm_infos, parts, direction)
+}
+
+/// Applies the dense DOF transformation (`M_c` or `M_cᵀ`) in-place to the E-vector chunks of
+/// cell block `b`, reusing a `permutation_info` buffer already captured by the caller.
+pub(crate) fn apply_block_dof_transform_with_perm<G: DeviceGrid>(
+    space: &FunctionSpace<'_, G>,
+    b: usize,
+    perm_info: Option<&DeviceBuffer<u32>>,
+    chunks: &mut [QuadChunk<G::F>],
+    width: usize,
+    direction: TransformDirection,
+) -> Result<()> {
+    let cell_blocks = space.grid().cell_blocks();
+    if b >= cell_blocks.len() {
+        return Err(GridError::SpaceMismatch("cell block index out of range"));
+    }
+    if width == 0 {
+        return Err(GridError::SpaceMismatch("E-vector width must be positive"));
+    }
+    let dm = space.dofmap(b);
+    if !dm.dense_transforms {
+        return Ok(());
+    }
+    let num_block_cells = cell_blocks[b].index_map.num_local();
+    let perm_info = validate_perm_info(space.grid().client(), perm_info, num_block_cells)?;
+    apply_dof_transform_chunks(
+        space.grid().client(),
+        &dm.element,
+        space.dense_transform_cache(b),
+        perm_info,
+        chunks,
+        num_block_cells,
+        width,
+        direction,
+    )
+}
+
 /// Applies the dense DOF transformation (`M_c` or `M_cᵀ`) in-place to the E-vector chunks of
 /// cell block `b` (no-op when `!space.dofmap(b).dense_transforms`).
+#[allow(dead_code)] // called by tests
 pub(crate) fn apply_block_dof_transform<G: DeviceGrid>(
     space: &FunctionSpace<'_, G>,
     b: usize,
@@ -566,23 +698,8 @@ pub(crate) fn apply_block_dof_transform<G: DeviceGrid>(
     if !dm.dense_transforms {
         return Ok(());
     }
-    let num_block_cells = cell_blocks[b].index_map.num_local();
-    let perm_info = space
-        .grid()
-        .permutation_info(b)
-        .ok_or(GridError::SpaceMismatch(
-            "missing permutation_info for dense DOF transformation",
-        ))?;
-    apply_dof_transform_chunks(
-        space.grid().client(),
-        &dm.element,
-        space.dense_transform_cache(b),
-        perm_info,
-        chunks,
-        num_block_cells,
-        width,
-        direction,
-    )
+    let perm_info = space.grid().permutation_info(b);
+    apply_block_dof_transform_with_perm(space, b, perm_info, chunks, width, direction)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -596,17 +713,32 @@ fn apply_dof_transform_chunks<F: Real>(
     width: usize,
     direction: TransformDirection,
 ) -> Result<()> {
-    if width == 0 {
-        return Err(GridError::SpaceMismatch("E-vector width must be positive"));
-    }
-    if perm_info.len() < num_block_cells {
-        return Err(GridError::SpaceMismatch(
-            "permutation_info length smaller than cell block size",
-        ));
-    }
-    if !validate_chunks(chunks, num_block_cells, el.dim(), width)? {
+    if !validate_dof_transform_inputs(client, el, perm_info, chunks, num_block_cells, width)? {
         return Ok(());
     }
+    dispatch_dof_transform_chunks(
+        client,
+        el,
+        cache_cell,
+        perm_info,
+        chunks,
+        num_block_cells,
+        width,
+        direction,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_dof_transform_chunks<F: Real>(
+    client: &Client,
+    el: &Element,
+    cache_cell: &OnceCell<DenseTransformCache<F>>,
+    perm_info: &DeviceBuffer<u32>,
+    chunks: &mut [QuadChunk<F>],
+    _num_block_cells: usize,
+    width: usize,
+    direction: TransformDirection,
+) -> Result<()> {
     let cache = match cache_cell.get() {
         Some(c) => c,
         None => {
@@ -1867,5 +1999,239 @@ mod tests {
             assert!(ran.is_empty());
             assert_eq!((counts.native, counts.cubecl), (0, 0));
         }
+    }
+
+    #[test]
+    fn dof_transform_validates_perm_and_chunks_before_cache_and_dispatch() {
+        use std::cell::{Cell, OnceCell};
+        use tetraloma::{CommDyn, GhostMode, MeshBuilder};
+        use tetraloma_device::ServerError;
+        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+        use tetraloma_geometry::{CoordinateElement, EVector, GeometryBlock};
+        use tetraloma_parallel::IndexMap;
+        use tetraloma_testing::cubecl_cpu_client;
+        use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock};
+
+        let el = ef(Family::N1curl, 2, Variant::Legendre)
+            .element(CellType::Tetrahedron)
+            .unwrap();
+        let selected = test_client();
+        let cube = if selected.is_native_cpu() {
+            cubecl_cpu_client()
+        } else {
+            selected
+        };
+        let native = Client::cpu_with_threads(1).unwrap();
+        let native_other = Client::cpu_with_threads(2).unwrap();
+        let foreign = foreign_client();
+
+        // 1. Direct `apply_dof_transform_chunks` audit: empty (&[] and 0-cell chunk) + populated.
+        for (client, other, is_foreign) in [
+            (&native, &cube, false),
+            (&cube, &native, false),
+            (&cube, &foreign, true),
+        ] {
+            for mode in 0..3 {
+                // mode 0: empty slice `&[]` with bad perm
+                // mode 1: 0-cell chunk with bad perm or bad chunk
+                // mode 2: 1-cell chunk with bad perm or bad chunk
+                let num_block_cells = usize::from(mode == 2);
+                let bad_targets: &[usize] = if mode == 0 { &[0] } else { &[0, 1] };
+                for &bad in bad_targets {
+                    let perm_src = if bad == 0 { other } else { client };
+                    let chunk_src = if bad == 1 { other } else { client };
+                    let perm = DeviceBuffer::<u32>::zeros(perm_src, num_block_cells).unwrap();
+                    let mut chunks: Vec<QuadChunk<f32>> = match mode {
+                        0 => vec![],
+                        1 => vec![QuadChunk {
+                            first_cell: 0,
+                            num_cells: 0,
+                            data: DeviceBuffer::<f32>::uninit(chunk_src, 0).unwrap(),
+                        }],
+                        _ => vec![QuadChunk {
+                            first_cell: 0,
+                            num_cells: 1,
+                            data: DeviceBuffer::<f32>::zeros(chunk_src, el.dim() * VECTOR_PAD)
+                                .unwrap(),
+                        }],
+                    };
+                    let cache_cell: OnceCell<DenseTransformCache<f32>> = OnceCell::new();
+                    let ((res, plans), counts) = record_backend_launches(|| {
+                        record_plans(|| {
+                            apply_dof_transform_chunks(
+                                client,
+                                &el,
+                                &cache_cell,
+                                &perm,
+                                &mut chunks,
+                                num_block_cells,
+                                1,
+                                TransformDirection::Forward,
+                            )
+                        })
+                    });
+                    if is_foreign {
+                        assert!(
+                            matches!(
+                                res,
+                                Err(GridError::Server(ServerError::ForeignHandle { .. }))
+                            ),
+                            "mode={mode} bad={bad}: {res:?}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(res, Err(GridError::BackendMismatch)),
+                            "mode={mode} bad={bad}: {res:?}"
+                        );
+                    }
+                    assert!(cache_cell.get().is_none(), "cache must not be written");
+                    assert!(plans.is_empty(), "must fail before planning");
+                    assert_eq!((counts.native, counts.cubecl), (0, 0));
+                }
+            }
+        }
+
+        // 2. Compatible distinct native clients: empty succeeds without cache write; populated reaches UnsupportedBackend.
+        let empty_perm = DeviceBuffer::<u32>::zeros(&native_other, 0).unwrap();
+        let mut zero_chunk = vec![QuadChunk {
+            first_cell: 0,
+            num_cells: 0,
+            data: DeviceBuffer::<f32>::uninit(&native_other, 0).unwrap(),
+        }];
+        let cache_empty: OnceCell<DenseTransformCache<f32>> = OnceCell::new();
+        let (res, counts) = record_backend_launches(|| {
+            apply_dof_transform_chunks(
+                &native,
+                &el,
+                &cache_empty,
+                &empty_perm,
+                &mut zero_chunk,
+                0,
+                1,
+                TransformDirection::Forward,
+            )
+        });
+        assert!(res.is_ok(), "{res:?}");
+        assert!(cache_empty.get().is_none());
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+
+        let pop_perm = DeviceBuffer::<u32>::zeros(&native_other, 1).unwrap();
+        let mut pop_chunk = vec![QuadChunk {
+            first_cell: 0,
+            num_cells: 1,
+            data: DeviceBuffer::<f32>::zeros(&native_other, el.dim() * VECTOR_PAD).unwrap(),
+        }];
+        let cache_pop: OnceCell<DenseTransformCache<f32>> = OnceCell::new();
+        let (res, counts) = record_backend_launches(|| {
+            apply_dof_transform_chunks(
+                &native,
+                &el,
+                &cache_pop,
+                &pop_perm,
+                &mut pop_chunk,
+                1,
+                1,
+                TransformDirection::Forward,
+            )
+        });
+        assert!(matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))));
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+
+        // 3. Custom DeviceGrid that swaps `permutation_info(0)` after FunctionSpace construction.
+        struct SwappingPermGrid {
+            mesh: Mesh<f32, D3, D3>,
+            bad_perm: DeviceBuffer<u32>,
+            swap: Cell<bool>,
+        }
+        impl DeviceGrid for SwappingPermGrid {
+            type F = f32;
+            type TD = D3;
+            type GD = D3;
+            fn client(&self) -> &Client {
+                self.mesh.client()
+            }
+            fn comm(&self) -> &dyn CommDyn {
+                self.mesh.comm()
+            }
+            fn cell_blocks(&self) -> &[CellBlock<D3>] {
+                self.mesh.cell_blocks()
+            }
+            fn geometry_block(&self, b: usize) -> &GeometryBlock<D3> {
+                self.mesh.geometry_block(b)
+            }
+            fn nodes(&self) -> &DeviceBuffer<f32> {
+                self.mesh.nodes()
+            }
+            fn origin(&self) -> [f64; 3] {
+                self.mesh.origin()
+            }
+            fn evector(&self, b: usize) -> tetraloma_topology::Result<&EVector<f32>> {
+                self.mesh.evector(b)
+            }
+            fn node_index_map(&self) -> &IndexMap {
+                self.mesh.node_index_map()
+            }
+            fn vertex_index_map(&self) -> &IndexMap {
+                self.mesh.vertex_index_map()
+            }
+            fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
+                self.mesh.vertex_origin_ids()
+            }
+            fn entity_blocks(&self, dim: usize) -> tetraloma_topology::Result<&[EntityBlock]> {
+                self.mesh.entity_blocks(dim)
+            }
+            fn connectivity(&self, key: ConnKey) -> tetraloma_topology::Result<&Connectivity> {
+                self.mesh.connectivity(key)
+            }
+            fn permutation_info(&self, b: usize) -> Option<&DeviceBuffer<u32>> {
+                if self.swap.get() {
+                    Some(&self.bad_perm)
+                } else {
+                    self.mesh.permutation_info(b)
+                }
+            }
+        }
+
+        let elem = CoordinateElement {
+            cell: Cell3::Tetrahedron,
+            degree: 1,
+            family: NodeFamily::Equispaced,
+        };
+        let mut mesh = MeshBuilder::new(&cube)
+            .nodes(
+                &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                None,
+            )
+            .cell_block(elem, &[0, 1, 2, 3], None)
+            .ghosts(GhostMode::None)
+            .build()
+            .unwrap();
+        mesh.create_entities(1).unwrap();
+        mesh.create_entities(2).unwrap();
+        let grid = SwappingPermGrid {
+            bad_perm: DeviceBuffer::<u32>::zeros(&foreign, 1).unwrap(),
+            mesh,
+            swap: Cell::new(false),
+        };
+        let space = FunctionSpace::new(
+            &grid,
+            ef(Family::N1curl, 2, Variant::Legendre),
+            Continuity::Continuous,
+            &[],
+        )
+        .unwrap();
+        assert!(space.dofmap(0).dense_transforms);
+        let u = DeviceBuffer::<f32>::zeros(&cube, space.index_map().num_local()).unwrap();
+        let mut ev = gather_to_evector(&space, &u, 1).unwrap();
+        grid.swap.set(true);
+        let (res, counts) = record_backend_launches(|| {
+            apply_dof_transform(&space, &mut ev, 1, TransformDirection::Forward)
+        });
+        assert!(matches!(
+            res,
+            Err(GridError::Server(ServerError::ForeignHandle { .. }))
+        ));
+        assert!(space.dense_transform_cache(0).get().is_none());
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
     }
 }
