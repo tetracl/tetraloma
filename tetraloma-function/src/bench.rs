@@ -261,6 +261,7 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
         for cb in cell_blocks {
             let ps = rule.get(cb.cell)?;
             crate::util::check_point_set_client(client, ps.client())?;
+            client.check_buffer(&cb.flags)?;
             sets.push(ps);
             shapes.push((cb.index_map.num_local(), ps.len()));
         }
@@ -382,6 +383,7 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
         let client = grid.client();
         let cell_blocks = grid.cell_blocks();
         for b in 0..out.num_blocks() {
+            client.check_buffer(&cell_blocks[b].flags)?;
             for chunk in out.block(b) {
                 client.check_buffer(&chunk.data)?;
             }

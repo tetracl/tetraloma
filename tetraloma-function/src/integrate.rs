@@ -1319,6 +1319,14 @@ pub(crate) fn integrate_block<F: Real>(
             "num_owned exceeds num_local in basis integration",
         ));
     }
+    if let Some(fl) = flags {
+        if layout.surface_signed() && fl.len() < num_owned {
+            return Err(GridError::SpaceMismatch(
+                "missing or short cell flags for codimension-1 surface integration",
+            ));
+        }
+        client.check_buffer(fl)?;
+    }
     if num_owned == 0 || num_points == 0 || dim == 0 {
         return Ok(());
     }
@@ -1796,6 +1804,7 @@ fn integrate_basis_points_local<'s, 'p, G: DeviceGrid>(
     for (b, cb) in cell_blocks.iter().enumerate() {
         let ps = point_sets(cb.cell)?;
         crate::util::check_point_set_client(client, ps.client())?;
+        client.check_buffer(&cb.flags)?;
         if ps.weights().len() != ps.len() {
             return Err(GridError::LengthMismatch {
                 expected: ps.len(),

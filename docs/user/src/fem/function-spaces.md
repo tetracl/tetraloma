@@ -256,12 +256,13 @@ coordinate space directly as a `FunctionSpace` without copying any coordinate do
   (otherwise `FunctionSpace::geometry` returns `GridError::SpaceMismatch`). An empty mesh with zero
   cell blocks uses degree-1 equispaced Lagrange with block shape `&[GD::N]`.
 
-If you implement `DeviceGrid`, supply dofmaps compatible with `grid.client()` even for empty
-blocks. Separate native CPU clients can share buffers. Mixing native CPU and CubeCL gives
-`GridError::BackendMismatch`. Using different CubeCL servers gives
-`GridError::Server(ServerError::ForeignHandle { .. })`. All ranks agree on these errors before
-transposing any block. Ranks without a local error receive `GridError::RemoteFailure` with the
-lowest failing rank.
+If you implement `DeviceGrid`, supply buffers compatible with `grid.client()` even for empty
+blocks: geometry dofmaps for `FunctionSpace::geometry`, and vertex, downward-connectivity and
+permutation buffers for continuous `FunctionSpace::new`. Separate native CPU clients can share
+buffers. Mixing native CPU and CubeCL gives `GridError::BackendMismatch`. Using different CubeCL
+servers gives `GridError::Server(ServerError::ForeignHandle { .. })`. All ranks agree on these
+errors before numbering or transposing any block. Ranks without a local error receive
+`GridError::RemoteFailure` with the lowest failing rank.
 
 Wrap a geometry space in
 [`GridFunctionRef`](../api/tetraloma/struct.GridFunctionRef.html)`::geometry` to evaluate the mesh

@@ -469,8 +469,74 @@ fn fill_interior_dofs_kernel(
     }
 }
 
+/// Validated external inputs for one continuous cell block.
+pub(crate) struct ValidatedContinuousInputs<'a> {
+    pub(crate) vertices: &'a DeviceStrided<u32>,
+    pub(crate) permutation_info: Option<&'a DeviceBuffer<u32>>,
+}
+
+/// Validates external grid buffers (`vertices`, intermediate downward connectivity and
+/// `permutation_info`) for one continuous cell block before allocation, numbering exchange or
+/// dispatch. Shape checks run before client checks so shape errors stay `SpaceMismatch`.
+pub(crate) fn validate_continuous_inputs<'a>(
+    client: &Client,
+    el: &Element,
+    vertices: &'a DeviceStrided<u32>,
+    permutation_info: Option<&'a DeviceBuffer<u32>>,
+    num_cells: usize,
+    downward_dims: &[(usize, &DeviceStrided<u32>)],
+) -> Result<ValidatedContinuousInputs<'a>> {
+    let cell_ty = el.key().cell;
+    let num_verts = num_sub_entities(cell_ty, 0);
+    let has_vertex_dofs = (0..num_verts).any(|v| !el.entity_dofs(0, v).is_empty());
+    if has_vertex_dofs {
+        check_strided(
+            vertices,
+            num_cells,
+            num_verts,
+            "cell block vertices stride or length mismatch",
+        )?;
+    }
+    client.check_buffer(&vertices.data)?;
+
+    let mut needs_perm = false;
+    for &(d, downward) in downward_dims {
+        let n_sub = num_sub_entities(cell_ty, d);
+        let has_active = (0..n_sub).any(|le| !el.entity_dofs(d, le).is_empty());
+        if has_active {
+            check_strided(
+                downward,
+                num_cells,
+                n_sub,
+                "downward connectivity stride or length mismatch",
+            )?;
+            needs_perm = true;
+        }
+        client.check_buffer(&downward.data)?;
+    }
+
+    if needs_perm {
+        let perm_info = permutation_info.ok_or(GridError::SpaceMismatch(
+            "missing permutation_info for cell block",
+        ))?;
+        if perm_info.len() < num_cells {
+            return Err(GridError::SpaceMismatch(
+                "permutation_info length does not cover cell block",
+            ));
+        }
+        client.check_buffer(perm_info)?;
+    } else if let Some(perm_info) = permutation_info {
+        client.check_buffer(perm_info)?;
+    }
+    Ok(ValidatedContinuousInputs {
+        vertices,
+        permutation_info,
+    })
+}
+
 /// Assembles continuous `dofs`, optional `signs` bitset and `dense_transforms` flag for one cell
-/// block on the device.
+/// block on the device after validating its external inputs.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_continuous_block(
     client: &Client,
@@ -483,6 +549,43 @@ pub(crate) fn build_continuous_block(
     sub_dims: &[SubEntityDimInput<'_>],
     cell_carrier: &Carrier<'_>,
 ) -> Result<AssembledDofBlock> {
+    let downward_dims: Vec<(usize, &DeviceStrided<u32>)> =
+        sub_dims.iter().map(|s| (s.dim, s.downward)).collect();
+    let validated = validate_continuous_inputs(
+        client,
+        el,
+        vertices,
+        permutation_info,
+        num_cells,
+        &downward_dims,
+    )?;
+    assemble_continuous_block(
+        client,
+        el,
+        validated,
+        num_cells,
+        num_owned_cells,
+        vertex_carrier,
+        sub_dims,
+        cell_carrier,
+    )
+}
+
+/// Assembles continuous `dofs`, optional `signs` bitset and `dense_transforms` flag for one cell
+/// block on the device from inputs already checked by [`validate_continuous_inputs`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assemble_continuous_block(
+    client: &Client,
+    el: &Element,
+    inputs: ValidatedContinuousInputs<'_>,
+    num_cells: usize,
+    num_owned_cells: usize,
+    vertex_carrier: &Carrier<'_>,
+    sub_dims: &[SubEntityDimInput<'_>],
+    cell_carrier: &Carrier<'_>,
+) -> Result<AssembledDofBlock> {
+    let vertices = inputs.vertices;
+    let permutation_info = inputs.permutation_info;
     let cell_ty = el.key().cell;
     let td = tdim(cell_ty);
     let dim = el.dim();
@@ -576,6 +679,10 @@ pub(crate) fn build_continuous_block(
         }
     }
 
+    if num_cells > 0 && dim > 0 {
+        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
+    }
+
     let dofs = DeviceBuffer::<u32>::uninit(client, dofs_len)?;
     let signs = if block_has_signs {
         Some(DeviceBuffer::<u32>::zeros(client, signs_len)?)
@@ -592,12 +699,6 @@ pub(crate) fn build_continuous_block(
 
         // 1. d = 0 (vertices).
         if k_v > 0 {
-            check_strided(
-                vertices,
-                num_cells,
-                num_verts,
-                "cell block vertices stride or length mismatch",
-            )?;
             // Pad by `k_v + 1` trailing zeros: Mesa lavapipe 25.2.8's AVX-512 JIT runs one
             // predicated exit pass of `for v` (`v == num_verts`) and `for i` (`i == k_v`) with
             // `exec_mask == 0` while lowering uniform `slot_map` loads to unmasked scalar reads.
@@ -633,25 +734,13 @@ pub(crate) fn build_continuous_block(
 
         // 2. 1 <= d < tdim (edges / faces).
         let mut dummy_signs: Option<DeviceBuffer<u32>> = None;
-        for (sub, prep) in sub_dims.iter().zip(&mut prepared_dims) {
+        for prep in &mut prepared_dims {
             if prep.num_active_subs == 0 {
                 continue;
             }
             let perm_info = permutation_info.ok_or(GridError::SpaceMismatch(
                 "missing permutation_info for cell block",
             ))?;
-            if perm_info.len() < num_cells {
-                return Err(GridError::SpaceMismatch(
-                    "permutation_info length does not cover cell block",
-                ));
-            }
-            let n_sub = num_sub_entities(cell_ty, sub.dim);
-            check_strided(
-                prep.downward,
-                num_cells,
-                n_sub,
-                "downward connectivity stride or length mismatch",
-            )?;
             // Append one zeroed sentinel record to `sub_meta` and one trailing zero to
             // `perm_and_slots`: Mesa lavapipe 25.2.8's AVX-512 JIT runs one predicated exit pass
             // of `for m` (`m == num_active_subs`) and `for i` (`i == k`) with `exec_mask == 0`
@@ -891,5 +980,134 @@ mod tests {
         if tetraloma_testing::supports::<f64>(&client) {
             check_continuous_transposed_signs::<f64>(&client);
         }
+    }
+
+    #[test]
+    fn build_continuous_block_validates_external_buffers_even_when_empty() {
+        use tetraloma_device::ServerError;
+        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+        use tetraloma_parallel::{IndexMap, Serial};
+        use tetraloma_testing::{cubecl_cpu_client, test_client};
+
+        let el = Element::get(ElementKey {
+            family: Family::Lagrange,
+            cell: CellType::Triangle,
+            degree: 2,
+            variant: Variant::Nodal(NodeFamily::Equispaced),
+        })
+        .unwrap();
+
+        let selected = test_client();
+        let cube = if selected.is_native_cpu() {
+            cubecl_cpu_client()
+        } else {
+            selected
+        };
+        let native = Client::cpu_with_threads(1).unwrap();
+        let native_other = Client::cpu_with_threads(2).unwrap();
+
+        let run_case =
+            |client: &Client, v_src: &Client, d_src: &Client, p_src: &Client, num_cells: usize| {
+                let v_map = IndexMap::new(&Serial, if num_cells == 0 { 0 } else { 3 }).unwrap();
+                let e_map = IndexMap::new(&Serial, if num_cells == 0 { 0 } else { 3 }).unwrap();
+                let c_map = IndexMap::new(&Serial, num_cells).unwrap();
+                let v_carrier = Carrier {
+                    index_map: &v_map,
+                    dofs_per_entity: 1,
+                    owned_dof_offset: 0,
+                    ghost_dof_offset: v_map.num_owned() as u32,
+                };
+                let e_carrier = Carrier {
+                    index_map: &e_map,
+                    dofs_per_entity: 1,
+                    owned_dof_offset: v_map.num_owned() as u32,
+                    ghost_dof_offset: (v_map.num_owned() + e_map.num_owned()) as u32,
+                };
+                let c_carrier = Carrier {
+                    index_map: &c_map,
+                    dofs_per_entity: 0,
+                    owned_dof_offset: 0,
+                    ghost_dof_offset: 0,
+                };
+                let verts = DeviceStrided {
+                    data: DeviceBuffer::<u32>::zeros(v_src, num_cells * 3).unwrap(),
+                    stride: 3,
+                };
+                let down = DeviceStrided {
+                    data: DeviceBuffer::<u32>::zeros(d_src, num_cells * 3).unwrap(),
+                    stride: 3,
+                };
+                let perm = DeviceBuffer::<u32>::zeros(p_src, num_cells).unwrap();
+                let eb = [EntityBlock {
+                    cell: CellType::Interval,
+                    index_map: e_map.clone(),
+                    vertices: DeviceStrided {
+                        data: DeviceBuffer::<u32>::zeros(client, e_map.num_local() * 2).unwrap(),
+                        stride: 2,
+                    },
+                    offset: 0,
+                }];
+                let sub = [SubEntityDimInput {
+                    dim: 1,
+                    entity_blocks: &eb,
+                    carriers: &[e_carrier],
+                    downward: &down,
+                }];
+                record_backend_launches(|| {
+                    build_continuous_block(
+                        client,
+                        &el,
+                        &verts,
+                        Some(&perm),
+                        num_cells,
+                        num_cells,
+                        &v_carrier,
+                        &sub,
+                        &c_carrier,
+                    )
+                })
+            };
+
+        let foreign = foreign_client();
+        for num_cells in [0usize, 1usize] {
+            for (client, other, is_foreign) in [
+                (&native, &cube, false),
+                (&cube, &native, false),
+                (&cube, &foreign, true),
+            ] {
+                for which in 0..3 {
+                    let v_src = if which == 0 { other } else { client };
+                    let d_src = if which == 1 { other } else { client };
+                    let p_src = if which == 2 { other } else { client };
+                    let (res, counts) = run_case(client, v_src, d_src, p_src, num_cells);
+                    if is_foreign {
+                        assert!(
+                            matches!(
+                                res,
+                                Err(GridError::Server(ServerError::ForeignHandle { .. }))
+                            ),
+                            "num_cells={num_cells} which={which}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(res, Err(GridError::BackendMismatch)),
+                            "num_cells={num_cells} which={which}"
+                        );
+                    }
+                    assert_eq!((counts.native, counts.cubecl), (0, 0));
+                }
+            }
+        }
+
+        // Distinct compatible native clients succeed when empty and reach UnsupportedBackend when populated.
+        let (res_empty, counts) = run_case(&native, &native_other, &native_other, &native_other, 0);
+        assert!(res_empty.is_ok());
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+        let (res_pop, counts) = run_case(&native, &native_other, &native_other, &native_other, 1);
+        assert!(matches!(
+            res_pop,
+            Err(GridError::UnsupportedBackend("CubeCL"))
+        ));
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
     }
 }

@@ -1514,6 +1514,14 @@ pub(crate) fn eval_block<F: Real>(
     flags: Option<&DeviceBuffer<u32>>,
     out_chunks: &mut [QuadChunk<F>],
 ) -> Result<()> {
+    if let Some(fl) = flags {
+        if layout.surface_signed() && fl.len() < num_cells {
+            return Err(GridError::SpaceMismatch(
+                "missing or short cell flags for codimension-1 surface evaluation",
+            ));
+        }
+        client.check_buffer(fl)?;
+    }
     if num_cells == 0 || num_points == 0 || dim == 0 {
         return Ok(());
     }
@@ -1932,6 +1940,7 @@ fn evaluate_source_points<'p, G: DeviceGrid, S: Source<G>>(
     for cb in cell_blocks {
         let ps = point_sets(cb.cell)?;
         crate::util::check_point_set_client(client, ps.client())?;
+        client.check_buffer(&cb.flags)?;
         sets.push(ps);
         shapes.push((cb.index_map.num_local(), ps.len()));
     }

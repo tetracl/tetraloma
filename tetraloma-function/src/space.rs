@@ -15,7 +15,10 @@ use tetraloma_parallel::{IndexMap, Scatterer, agree};
 use tetraloma_refcell::{NodeFamily, sub_entity_types};
 use tetraloma_topology::{ConnKey, Connectivity, EntityBlock, GridError, Result};
 
-use crate::dofmap::{SubEntityDimInput, build_continuous_block};
+use crate::dofmap::{
+    SubEntityDimInput, ValidatedContinuousInputs, assemble_continuous_block,
+    validate_continuous_inputs,
+};
 use crate::family::{Continuity, ElementFamily, validate_space_args};
 use crate::numbering;
 use crate::transpose::{TransposedBlock, WriterBlockInput, build_transposed_block, build_writers};
@@ -255,6 +258,7 @@ struct ContinuousCarrierSpecs<'a> {
     specs: Vec<(&'a IndexMap, usize)>,
     dim_starts: Vec<usize>,
     cell_start: usize,
+    validated_blocks: Vec<ValidatedContinuousInputs<'a>>,
 }
 
 fn check_total_dofmap_entries(
@@ -322,6 +326,11 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     ///   types.
     /// - [`GridError::EntitiesNotCreated`] for the first required intermediate dimension `d`
     ///   missing from `grid`.
+    /// - [`GridError::BackendMismatch`] if continuous vertex, downward-connectivity or
+    ///   permutation buffers and the grid mix native CPU and CubeCL, or [`GridError::Server`] with
+    ///   `ServerError::ForeignHandle` for distinct CubeCL servers. These checks include empty
+    ///   blocks.
+    /// - [`GridError::RemoteFailure`] on ranks without a local error if another rank fails.
     /// - [`GridError::TooLarge`] if the local DOF count exceeds `u32::MAX`, the total local
     ///   dofmap entries across all cell blocks (`Σ num_cells · element.dim()`) reaches
     ///   `u32::MAX`, or the global count reaches `2⁶³`.
@@ -465,20 +474,43 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
                             }
                         }
                         let cell_start = specs.len();
-                        for (cb, el) in cell_blocks.iter().zip(&elements) {
+                        let mut validated_blocks = Vec::with_capacity(cell_blocks.len());
+                        let mut downward_dims = Vec::with_capacity(dim_data.len());
+                        for (b, (cb, el)) in cell_blocks.iter().zip(&elements).enumerate() {
                             specs.push((&cb.index_map, el.entity_dofs(G::TD::N, 0).len()));
+                            downward_dims.clear();
+                            for de in &dim_data {
+                                downward_dims.push((de.dim, &de.downward[b]));
+                            }
+                            // Keep each block's exact permutation_info view through validation and
+                            // dofmap assembly.
+                            let perm_info = grid.permutation_info(b);
+                            validated_blocks.push(validate_continuous_inputs(
+                                client,
+                                el,
+                                &cb.vertices,
+                                perm_info,
+                                cb.index_map.num_local(),
+                                &downward_dims,
+                            )?);
                         }
                         Ok(ContinuousCarrierSpecs {
                             specs,
                             dim_starts,
                             cell_start,
+                            validated_blocks,
                         })
                     })(),
                 )?;
                 let (carriers, index_map) = numbering::build_index_map(comm, &carrier_specs.specs)?;
                 let build_blocks = (|| -> Result<(Vec<DofMap>, Vec<TransposedBlock>)> {
                     let mut raw = Vec::with_capacity(cell_blocks.len());
-                    for (b, (cb, element)) in cell_blocks.iter().zip(elements).enumerate() {
+                    for (b, ((cb, element), validated)) in cell_blocks
+                        .iter()
+                        .zip(elements)
+                        .zip(carrier_specs.validated_blocks)
+                        .enumerate()
+                    {
                         let num_cells = cb.index_map.num_local();
                         let num_owned_cells = cb.index_map.num_owned();
                         let sub_dims: Vec<SubEntityDimInput<'_>> = dim_data
@@ -491,11 +523,10 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
                                 downward: &de.downward[b],
                             })
                             .collect();
-                        let assembled = build_continuous_block(
+                        let assembled = assemble_continuous_block(
                             client,
                             &element,
-                            &cb.vertices,
-                            grid.permutation_info(b),
+                            validated,
                             num_cells,
                             num_owned_cells,
                             &carriers[0],
@@ -1040,6 +1071,8 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     }
 }
 
+#[cfg(test)]
+mod continuous_tests;
 #[cfg(test)]
 mod geometry_tests;
 
