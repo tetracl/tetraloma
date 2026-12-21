@@ -84,7 +84,7 @@ pub(super) fn scatter<T: CubeElement>(
             k
         }
     };
-    let stride = grain * blocks.div_ceil(grain).div_ceil(plan.threads());
+    let stride = plan.job_size_for(blocks, grain);
     let mut jobs = vec![Vec::new(); blocks.div_ceil(stride)];
     for i in 0..indices.len() {
         let k = target(i);
@@ -110,11 +110,7 @@ pub(super) fn histogram(values: &DeviceBuffer<u32>, out: &mut DeviceBuffer<u32>)
     let values = &input.slice::<u32>()[..values.len()];
     let out = &mut result.slice_mut::<u32>()[..bins];
     if bins <= LOCAL {
-        let stride = plan.chunk_size()
-            * values
-                .len()
-                .div_ceil(plan.chunk_size())
-                .div_ceil(plan.threads());
+        let stride = plan.job_size(values.len());
         let mut locals = vec![vec![0u32; bins]; values.len().div_ceil(stride)];
         plan.for_each_grain_mut(&mut locals, 1, |i, job| {
             let counts = &mut job[0];

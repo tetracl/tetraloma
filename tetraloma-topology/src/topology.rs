@@ -162,7 +162,13 @@ impl<TD: TopoDim> Topology<TD> {
         let permutation_info = cell_blocks
             .iter()
             .map(|b| {
-                crate::permutation::permutation_info(b.cell.into(), &b.vertices, &ids, ids_fit_u32)
+                crate::permutation::permutation_info(
+                    client,
+                    b.cell.into(),
+                    &b.vertices,
+                    &ids,
+                    ids_fit_u32,
+                )
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Topology {
@@ -1132,21 +1138,142 @@ mod tests {
     use tetraloma_dims::{Cell2, D2};
     use tetraloma_parallel::Serial;
 
-    /// Two triangles sharing the edge (1, 2).
-    fn two_triangles() -> Topology<D2> {
-        let client = tetraloma_testing::test_client();
-        let block = CellBlock::<D2>::new(
+    /// Two triangles sharing the edge (1, 2), with buffers allocated on `owner`.
+    fn two_triangles_block(owner: &Client) -> CellBlock<D2> {
+        CellBlock::<D2>::new(
             Cell2::Triangle,
             IndexMap::new(&Serial, 2).unwrap(),
             DeviceStrided {
-                data: DeviceBuffer::from_host(&client, &[0u32, 1, 2, 3, 2, 1]).unwrap(),
+                data: DeviceBuffer::from_host(owner, &[0u32, 1, 2, 3, 2, 1]).unwrap(),
                 stride: 3,
             },
-            DeviceBuffer::from_host(&client, &encode_origin_ids(&[0, 1])).unwrap(),
-            DeviceBuffer::zeros(&client, 2).unwrap(),
-        );
+            DeviceBuffer::from_host(owner, &encode_origin_ids(&[0, 1])).unwrap(),
+            DeviceBuffer::zeros(owner, 2).unwrap(),
+        )
+    }
+
+    /// Two triangles sharing the edge (1, 2).
+    fn two_triangles() -> Topology<D2> {
+        let client = tetraloma_testing::test_client();
+        let block = two_triangles_block(&client);
         let map = IndexMap::new(&Serial, 4).unwrap();
         Topology::new(&client, vec![block], map, &[10, 11, 12, 13]).unwrap()
+    }
+
+    /// `Topology::new` and `Topology::from_device_ids` must plan and allocate permutation info
+    /// (and any transpose scratch) on the caller's client, not the vertex buffer owner's client,
+    /// while preserving cross-client compatibility across native pools (M24 G21).
+    #[test]
+    fn assemble_uses_caller_client_across_distinct_native_thread_limits() {
+        use tetraloma_device::testing::{
+            record_backend_launches, record_plans, with_cpu_units, with_vector_size,
+        };
+        use tetraloma_device::{CpuUnits, KernelKind, VectorSizeOverride};
+
+        for (owner_threads, caller_threads) in [(4usize, 1usize), (1usize, 3usize)] {
+            let owner = Client::cpu_with_threads(owner_threads).unwrap();
+            let caller = Client::cpu_with_threads(caller_threads).unwrap();
+            for width in [VectorSizeOverride::Scalar, VectorSizeOverride::Fixed(4)] {
+                let block = two_triangles_block(&owner);
+                let (mut topo_new, plans_new) = record_plans(|| {
+                    with_cpu_units(CpuUnits::All, || {
+                        with_vector_size(width, || {
+                            Topology::new(
+                                &caller,
+                                vec![block],
+                                IndexMap::new(&Serial, 4).unwrap(),
+                                &[10, 11, 12, 13],
+                            )
+                            .unwrap()
+                        })
+                    })
+                });
+                assert_eq!(
+                    topo_new.client().properties().hardware.num_cpu_cores,
+                    Some(caller_threads as u32)
+                );
+                let perm = topo_new.permutation_info(0).unwrap();
+                assert_eq!(
+                    perm.client().properties().hardware.num_cpu_cores,
+                    Some(caller_threads as u32),
+                    "owner={owner_threads}, caller={caller_threads}, width={width:?}"
+                );
+                assert_eq!(perm.to_host().unwrap(), [0b000, 0b111]);
+                assert!(
+                    plans_new
+                        .iter()
+                        .any(|(kind, _)| *kind == KernelKind::PermutationInfo)
+                );
+                for (kind, plan) in &plans_new {
+                    assert_eq!(
+                        plan.cube_dim.num_elems(),
+                        caller_threads as u32,
+                        "Topology::new {kind:?}: owner={owner_threads}, caller={caller_threads}, width={width:?}"
+                    );
+                }
+
+                // `from_device_ids` with origin ids also owned by `owner`.
+                let block_dev = two_triangles_block(&owner);
+                let device_ids =
+                    DeviceBuffer::from_host(&owner, &encode_origin_ids(&[10, 11, 12, 13])).unwrap();
+                let (topo_dev, plans_dev) = record_plans(|| {
+                    with_cpu_units(CpuUnits::All, || {
+                        with_vector_size(width, || {
+                            Topology::from_device_ids(
+                                &caller,
+                                vec![block_dev],
+                                IndexMap::new(&Serial, 4).unwrap(),
+                                device_ids,
+                            )
+                            .unwrap()
+                        })
+                    })
+                });
+                let perm_dev = topo_dev.permutation_info(0).unwrap();
+                assert_eq!(
+                    perm_dev.client().properties().hardware.num_cpu_cores,
+                    Some(caller_threads as u32),
+                    "from_device_ids owner={owner_threads}, caller={caller_threads}, width={width:?}"
+                );
+                assert_eq!(perm_dev.to_host().unwrap(), [0b000, 0b111]);
+                assert!(
+                    plans_dev
+                        .iter()
+                        .any(|(kind, _)| *kind == KernelKind::PermutationInfo)
+                );
+                for (kind, plan) in &plans_dev {
+                    assert_eq!(
+                        plan.cube_dim.num_elems(),
+                        caller_threads as u32,
+                        "from_device_ids {kind:?}: owner={owner_threads}, caller={caller_threads}, width={width:?}"
+                    );
+                }
+
+                // Cross-client entity creation (including `transpose::vertices` at Fixed(4)) stays
+                // compatible and runs natively on the caller's client.
+                let (((), plans_ent), counts) = record_backend_launches(|| {
+                    record_plans(|| {
+                        with_cpu_units(CpuUnits::All, || {
+                            with_vector_size(width, || {
+                                topo_new.create_entities(&Serial, 1).unwrap()
+                            })
+                        })
+                    })
+                });
+                assert!(counts.native > 0 && counts.cubecl == 0);
+                assert_eq!(
+                    topo_new.entity_blocks(1).unwrap()[0].index_map.num_local(),
+                    5
+                );
+                for (kind, plan) in &plans_ent {
+                    assert_eq!(
+                        plan.cube_dim.num_elems(),
+                        caller_threads as u32,
+                        "create_entities {kind:?}: owner={owner_threads}, caller={caller_threads}, width={width:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// Rows with more than one rank are shared; the neighbourhood is the union of their ranks;

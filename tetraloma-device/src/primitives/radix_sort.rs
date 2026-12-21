@@ -500,6 +500,7 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
             VECTOR_PAD,
             2,
         )?;
+        let mut scratch = NativeScratch::new(&plan, len)?;
         let mut temp = fresh()?;
         let (mut initial, mut result) = match source {
             Source::Borrowed(k, p) => (Some((k, p)), fresh()?),
@@ -507,7 +508,7 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
         };
         for pass in 0..4 * num_words {
             let (k, p) = initial.take().unwrap_or((&result.0, &result.1));
-            native_pass(&plan, k, p, &mut temp, pad, pass)?;
+            native_pass(&plan, &mut scratch, k, p, &mut temp, pad, pass)?;
             std::mem::swap(&mut temp, &mut result);
         }
         return Ok(result);
@@ -688,11 +689,29 @@ fn scheme(plan: &LaunchPlan, shared: usize) -> Result<Scheme> {
     }
 }
 
-// Group adjacent blocks in input order, with at most one histogram
-// per worker even when injected properties give one key per block.
-fn native_grain(plan: &crate::native_exec::NativePlan, len: usize) -> usize {
-    let chunk = plan.chunk_size();
-    chunk * len.div_ceil(chunk).div_ceil(plan.threads())
+// Reusable scratch shared across all 4 * num_words digit passes: each pass
+// resets its bucket counters before counting and overwrites every entry of
+// `order` because the prefix offsets partition `0..len`.
+struct NativeScratch {
+    grain: usize,
+    buckets: Vec<[u32; RADIX]>,
+    order: Vec<std::sync::atomic::AtomicU32>,
+}
+
+impl NativeScratch {
+    fn new(plan: &crate::native_exec::NativePlan, len: usize) -> Result<Self> {
+        let grain = plan.job_size(len);
+        let blocks = len.div_ceil(grain);
+        u32::try_from(blocks.checked_mul(RADIX).ok_or(DeviceError::TooLarge)?)
+            .map_err(|_| DeviceError::TooLarge)?;
+        Ok(Self {
+            grain,
+            buckets: vec![[0u32; RADIX]; blocks],
+            order: (0..len)
+                .map(|_| std::sync::atomic::AtomicU32::new(0))
+                .collect(),
+        })
+    }
 }
 
 // Stable LSD digit pass. Each block owns a consecutive subrange of
@@ -701,6 +720,7 @@ fn native_grain(plan: &crate::native_exec::NativePlan, len: usize) -> usize {
 // The dispatch joins before the permutation is read.
 fn native_pass(
     plan: &crate::native_exec::NativePlan,
+    scratch: &mut NativeScratch,
     keys: &SortKeys,
     payload: &DeviceBuffer<u32>,
     dest: &mut (SortKeys, DeviceBuffer<u32>),
@@ -708,14 +728,12 @@ fn native_pass(
     pass: usize,
 ) -> Result<()> {
     use crate::native_exec::{Access, borrow};
-    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use std::sync::atomic::Ordering::Relaxed;
     let len = keys.len();
     let width = plan.vector_size();
-    let grain = native_grain(plan, len);
-    let blocks = len.div_ceil(grain);
-    u32::try_from(blocks.checked_mul(RADIX).ok_or(DeviceError::TooLarge)?)
-        .map_err(|_| DeviceError::TooLarge)?;
-    let mut buckets = vec![[0u32; RADIX]; blocks];
+    let grain = scratch.grain;
+    debug_assert_eq!(scratch.buckets.len(), len.div_ceil(grain));
+    debug_assert_eq!(scratch.order.len(), len);
     let [k, p, mut sorted, mut permuted] = borrow([
         Access::read(keys.words())?,
         Access::read(payload)?,
@@ -726,23 +744,26 @@ fn native_pass(
     let plane = (keys.num_words() - 1 - pass / 4) * pad;
     let digit = |v: u32| ((v >> (8 * (pass % 4))) & 255) as usize;
     let block = |i: usize| &words[plane + i * grain..plane + len.min((i + 1) * grain)];
-    plan.for_each_grain_mut(&mut buckets, 1, |i, job| {
+    let buckets = &mut scratch.buckets;
+    let order = &scratch.order;
+    plan.for_each_grain_mut(buckets, 1, |i, job| {
+        job[0].fill(0);
         for group in block(i).chunks(width) {
             for &v in group {
                 job[0][digit(v)] += 1;
             }
         }
     });
-    let mut start = 0;
+    let mut start = 0u32;
     for d in 0..RADIX {
-        for counts in &mut buckets {
+        for counts in buckets.iter_mut() {
             let count = counts[d];
             counts[d] = start;
             start += count;
         }
     }
-    let order: Vec<_> = (0..len).map(|_| AtomicU32::new(0)).collect();
-    plan.for_each_grain_mut(&mut buckets, 1, |i, job| {
+    debug_assert_eq!(start as usize, len);
+    plan.for_each_grain_mut(buckets, 1, |i, job| {
         for (j, &v) in block(i).iter().enumerate() {
             let pos = &mut job[0][digit(v)];
             order[*pos as usize].store((i * grain + j) as u32, Relaxed);
@@ -779,5 +800,93 @@ fn native_radix_histograms_are_bounded_by_workers() {
         })
     });
     assert_eq!(plan.chunk_size(), 1);
-    assert!(len.div_ceil(native_grain(&plan, len)) <= plan.threads());
+    assert!(len.div_ceil(plan.job_size(len)) <= plan.threads());
+}
+
+#[test]
+fn native_radix_reuses_scratch_and_overwrites_full_order_stably() {
+    use crate::{Client, CpuUnits, VectorSizeOverride, native_exec::NativePlan};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let len = 5000usize;
+    let num_words = 2usize;
+    // Construct keys with duplicate pairs across all byte positions to test stability and coverage.
+    let mut host_keys = Vec::with_capacity(len * num_words);
+    let mut expected: Vec<([u32; 2], u32)> = Vec::with_capacity(len);
+    for i in 0..len {
+        let g = (i / 3) as u32;
+        let hi = g.wrapping_mul(0x0103_070b) ^ (g << 17);
+        let lo = g.wrapping_mul(0x9e37_79b9).rotate_left(g & 31);
+        host_keys.extend_from_slice(&[hi, lo]);
+        expected.push(([hi, lo], i as u32));
+    }
+    expected.sort_by_key(|&(k, _)| k);
+    let want_keys: Vec<u32> = expected.iter().flat_map(|&(k, _)| k).collect();
+    let want_payload: Vec<u32> = expected.iter().map(|&(_, p)| p).collect();
+    let host_payload: Vec<u32> = (0..len as u32).collect();
+
+    let client = Client::cpu_with_threads(4).unwrap();
+    let pad = pad_len(len).unwrap();
+    let plan = testing::with_cpu_units(CpuUnits::All, || {
+        testing::with_cpu_block_bytes(4096, || {
+            NativePlan::elementwise(&client, KernelKind::SortDigits, len, 4, VECTOR_PAD, 2).unwrap()
+        })
+    });
+    let mut scratch = NativeScratch::new(&plan, len).unwrap();
+    let buckets_ptr = scratch.buckets.as_ptr();
+    let order_ptr = scratch.order.as_ptr();
+    // Poison bucket counts before pass 0; subsequent passes also test resetting dirty
+    // post-scatter counters from the previous pass.
+    for row in &mut scratch.buckets {
+        row.fill(777);
+    }
+
+    let keys_in = SortKeys::from_host(&client, &host_keys, num_words).unwrap();
+    let payload_in = DeviceBuffer::from_host(&client, &host_payload).unwrap();
+    let mut temp = (
+        SortKeys::uninit(&client, len, num_words).unwrap(),
+        DeviceBuffer::<u32>::uninit(&client, len).unwrap(),
+    );
+    let mut result = (
+        SortKeys::uninit(&client, len, num_words).unwrap(),
+        DeviceBuffer::<u32>::uninit(&client, len).unwrap(),
+    );
+    let mut initial = Some((&keys_in, &payload_in));
+    for pass in 0..4 * num_words {
+        // Poison `order` before every pass to prove each pass overwrites every slot.
+        for slot in &scratch.order {
+            slot.store(u32::MAX, Relaxed);
+        }
+        let (k, p) = initial.take().unwrap_or((&result.0, &result.1));
+        native_pass(&plan, &mut scratch, k, p, &mut temp, pad, pass).unwrap();
+        assert_eq!(scratch.buckets.as_ptr(), buckets_ptr);
+        assert_eq!(scratch.order.as_ptr(), order_ptr);
+        let mut covered: Vec<u32> = scratch.order.iter().map(|a| a.load(Relaxed)).collect();
+        covered.sort_unstable();
+        assert_eq!(
+            covered, host_payload,
+            "pass {pass} left uncovered order slots"
+        );
+        std::mem::swap(&mut temp, &mut result);
+    }
+    assert_eq!(result.0.to_host().unwrap(), want_keys);
+    assert_eq!(result.1.to_host().unwrap(), want_payload);
+
+    // Determinism across thread counts, borrowed vs owned, and vector sizes.
+    for threads in [1usize, 2, 4] {
+        let c = Client::cpu_with_threads(threads).unwrap();
+        for width in [VectorSizeOverride::Scalar, VectorSizeOverride::Widest] {
+            let (sk, sp) = testing::with_vector_size(width, || {
+                let k = SortKeys::from_host(&c, &host_keys, num_words).unwrap();
+                let p = DeviceBuffer::from_host(&c, &host_payload).unwrap();
+                let (bk, bp) = radix_sort(&k, &p).unwrap();
+                let (ok, op) = radix_sort_owned(k, p).unwrap();
+                assert_eq!(bk.to_host().unwrap(), ok.to_host().unwrap());
+                assert_eq!(bp.to_host().unwrap(), op.to_host().unwrap());
+                (bk.to_host().unwrap(), bp.to_host().unwrap())
+            });
+            assert_eq!(sk, want_keys);
+            assert_eq!(sp, want_payload);
+        }
+    }
 }

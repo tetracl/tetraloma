@@ -1,6 +1,6 @@
 //! Shared host launch paths for topology's u32 arrays.
 use crate::Result;
-use tetraloma_device::native_exec::{Access, NativePlan, borrow, par_chunks_mut};
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{Client, DeviceBuffer, KernelKind, LaunchPlan};
 
 // Transposes are planned before their consumers, even at width one.
@@ -44,16 +44,6 @@ pub(crate) fn scalar(client: &Client, len: usize) -> Result<NativePlan> {
     )?)
 }
 
-// For paired outputs or strided records, partition all streams on the same
-// logical block boundary. Give the pool at most the resolved number of jobs.
-pub(crate) fn stride(plan: &NativePlan, len: usize) -> usize {
-    let grain = plan.chunk_size();
-    len.max(1)
-        .div_ceil(grain)
-        .div_ceil(plan.threads())
-        .saturating_mul(grain)
-}
-
 pub(crate) fn map_words(
     src: &DeviceBuffer<u32>,
     dst: &mut DeviceBuffer<u32>,
@@ -78,7 +68,6 @@ pub(crate) fn map_words(
 // One payload stream and up to four key planes. Split each plane just
 // once per job, so sorting a key emits all words without scratch copies.
 pub(crate) fn emit(
-    client: &Client,
     plan: &NativePlan,
     keys: &mut [u32],
     payload: &mut [u32],
@@ -89,7 +78,7 @@ pub(crate) fn emit(
     if range.is_empty() {
         return;
     }
-    let size = stride(plan, range.len());
+    let size = plan.job_size(range.len());
     let mut jobs: Vec<_> = payload[range.clone()]
         .chunks_mut(size)
         .enumerate()
@@ -101,7 +90,7 @@ pub(crate) fn emit(
         }
     }
     let width = plan.vector_size();
-    par_chunks_mut(client, &mut jobs, 1, |job| {
+    plan.for_each_grain_mut(&mut jobs, 1, |_, job| {
         let (start, indices, planes) = &mut job[0];
         for (v, lanes) in indices.chunks_mut(width).enumerate() {
             for (lane, payload) in lanes.iter_mut().enumerate() {
@@ -159,7 +148,7 @@ mod tests {
         let mut payload = [0u32; 4];
         let (_, counts) = record_backend_launches(|| {
             for range in [0..0, 1..4] {
-                emit(&client, &plan, &mut keys, &mut payload, 4, range, |i| {
+                emit(&plan, &mut keys, &mut payload, 4, range, |i| {
                     [i as u32, 10 + i as u32, 0, 0]
                 });
             }

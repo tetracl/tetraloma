@@ -9,7 +9,7 @@ use tetraloma_device::{
 };
 use tetraloma_parallel::IndexMap;
 
-use super::{Plan, UNMATCHED, compact, for_each_output};
+use super::{Plan, UNMATCHED, compact};
 use crate::validate::{check_len, validate_single_device};
 use crate::{DeviceGraph, GraphError, Result};
 use tetraloma_device::native_exec::{Access, borrow};
@@ -313,9 +313,7 @@ pub(crate) fn number_leaders<'a>(
                 Access::write(&mut is_leader)?,
             ])?;
             let partners = partners.slice::<u32>();
-            for_each_output(
-                client,
-                plan,
+            plan.for_each_slices_mut(
                 [
                     &mut reps.slice_mut::<u32>()[..num_owned],
                     &mut flags.slice_mut::<u32>()[..num_owned],
@@ -599,7 +597,6 @@ fn contract_edges(
             let map = map.slice::<u32>();
             let mut row = None;
             compact(
-                client,
                 plan,
                 &scan.slice::<u32>()[..=num_edges],
                 keys.slice_mut::<u32>(),
@@ -662,8 +659,9 @@ fn contract_edges(
         DeviceBuffer::<u32>::zeros(client, n_coarse)?,
         DeviceBuffer::<u32>::zeros(client, n_coarse)?,
     );
-    match &plan_mc {
-        Plan::Native(plan) => {
+    match (plan_coarse, &plan_mc) {
+        (Plan::Native(plan), _) => {
+            debug_assert_eq!(plan.padded_len(), pad_len(n_coarse)?);
             let [keys, mut starts, mut ends] = borrow([
                 Access::read(runs.keys.words())?,
                 Access::write(&mut row_start)?,
@@ -672,9 +670,7 @@ fn contract_edges(
             let rows = &keys.slice::<u32>()[..m_coarse];
             // Own whole rows, including empty ones. Find each job's first edge
             // once and advance through the sorted row ids in order.
-            for_each_output(
-                client,
-                plan,
+            plan.for_each_slices_mut(
                 [
                     &mut starts.slice_mut::<u32>()[..n_coarse],
                     &mut ends.slice_mut::<u32>()[..n_coarse],
@@ -691,7 +687,7 @@ fn contract_edges(
                 },
             );
         }
-        Plan::Cube(plan_mc) => {
+        (_, Plan::Cube(plan_mc)) => {
             debug_assert_bindings(client, 3);
             // SAFETY: `runs.keys.words()` has `>= m_coarse > 0` word-0 entries; `row_start`/`row_end` have
             // `n_coarse > 0` entries; sorted `cu` guarantees one writer per distinct `cu`.
@@ -711,6 +707,7 @@ fn contract_edges(
                 tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
+        _ => unreachable!("vertex and edge plans belong to the same client"),
     }
 
     let mut row_counts = DeviceBuffer::<u32>::uninit(client, n_coarse)?;
@@ -1094,5 +1091,61 @@ mod tests {
             to_host_graph(&c_exact).unwrap().graph.validate(),
             Err(PartitionError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn native_row_bounds_uses_vertex_plan_when_edges_outnumber_vertices() {
+        // 512 disjoint K_8 cliques + 64 isolated vertices (32 in the middle, 32 at the end):
+        // pairing each clique into 4 vertices gives n_coarse = 2112 (pad_len = 2112 > 2 * 1024,
+        // so threads = 2, 4 split row_bounds across multiple jobs with non-zero start offsets)
+        // while m_coarse = 512 * 12 = 6144 (pad_len = 6144 != pad_len(n_coarse)).
+        const CLIQUES: usize = 512;
+        const HALF_ISO: usize = 32;
+        let num_vertices = CLIQUES * 8 + 2 * HALF_ISO;
+        let mut edges = Vec::with_capacity(CLIQUES * 28);
+        let mut partner = Vec::with_capacity(num_vertices);
+        let mut base = 0_u32;
+        for c in 0..CLIQUES {
+            if c == CLIQUES / 2 {
+                partner.extend(std::iter::repeat_n(UNMATCHED, HALF_ISO));
+                base += HALF_ISO as u32;
+            }
+            for u in 0..8_u32 {
+                for v in (u + 1)..8_u32 {
+                    edges.push((base + u, base + v, 1 + ((u + v) % 5)));
+                }
+                partner.push(base + (u ^ 1));
+            }
+            base += 8;
+        }
+        partner.extend(std::iter::repeat_n(UNMATCHED, HALF_ISO));
+
+        let host = undirected(num_vertices, &edges, Some(vec![1; num_vertices]), true);
+        let (want_g, want_gids, want_f2c) = host_contract(&host, &partner).unwrap();
+
+        for threads in [1usize, 2, 4] {
+            let client = tetraloma_device::Client::cpu_with_threads(threads).unwrap();
+            let dg = DeviceGraph::from_graph(&client, &host).unwrap();
+            let p = DeviceBuffer::from_host(&client, &partner).unwrap();
+            let (out, counts) = tetraloma_device::testing::record_backend_launches(|| {
+                tetraloma_device::testing::with_cpu_units(tetraloma_device::CpuUnits::All, || {
+                    tetraloma_device::testing::with_cpu_block_bytes(4096, || {
+                        contract(&dg, &p).unwrap()
+                    })
+                })
+            });
+            assert!(counts.native > 0 && counts.cubecl == 0);
+            let got = to_host_graph(&out.graph).unwrap();
+            assert_eq!(got.graph.num_vertices(), CLIQUES * 4 + 2 * HALF_ISO);
+            assert_eq!(got.graph.adjncy.len(), CLIQUES * 12);
+            assert_eq!(
+                (
+                    got.graph,
+                    got.global_ids,
+                    out.fine_to_coarse.to_host().unwrap()
+                ),
+                (want_g.clone(), want_gids.clone(), want_f2c.clone())
+            );
+        }
     }
 }

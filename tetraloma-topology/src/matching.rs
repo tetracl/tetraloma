@@ -206,7 +206,6 @@ impl<TD: TopoDim> Topology<TD> {
             let vertices = vertices.slice::<u32>();
             let tags = tags.slice::<u32>();
             native::emit(
-                client,
                 &plan,
                 dst.slice_mut(),
                 indices.slice_mut(),

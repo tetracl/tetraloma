@@ -336,7 +336,6 @@ fn two_hop_match_with_gids(
             let best = best.slice::<u32>();
             let ids = ids.slice::<u32>();
             compact(
-                client,
                 plan,
                 &scan.slice::<u32>()[..=num_owned],
                 keys.slice_mut::<u32>(),

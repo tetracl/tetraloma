@@ -15,7 +15,7 @@ use tetraloma_device::DeviceError::UnsupportedBackend;
 use crate::native;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
-use tetraloma_device::native_exec::{Access, borrow, par_chunks_mut};
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{
     DeviceBuffer, KernelKind, ReduceOp, SortKeys, debug_assert_bindings, exclusive_scan, reduce,
 };
@@ -300,29 +300,28 @@ pub(crate) fn candidates(
         let ids = ids.slice::<u32>();
         // The exclusive scan is nondecreasing. Locate each worker's first
         // candidate once and scan forward over just that run of input flags.
-        let size = native::stride(plan, n);
-        let mut jobs: Vec<_> = dst.slice_mut::<u32>()[..n * row_len]
-            .chunks_mut(size * row_len)
-            .enumerate()
-            .collect();
-        par_chunks_mut(client, &mut jobs, 1, |job| {
-            let (index, chunk) = &mut job[0];
-            let mut g = pos.partition_point(|&p| (p as usize) < *index * size);
-            for row in chunk.chunks_exact_mut(row_len) {
-                while flags[g] == 0 {
+        let size = plan.job_size(n);
+        plan.for_each_grain_mut(
+            &mut dst.slice_mut::<u32>()[..n * row_len],
+            size * row_len,
+            |start, chunk| {
+                let mut g = pos.partition_point(|&p| (p as usize) < start / row_len);
+                for row in chunk.chunks_exact_mut(row_len) {
+                    while flags[g] == 0 {
+                        g += 1;
+                    }
+                    row[0] = g as u32;
+                    row[1] = u32::from(mins[g] < GHOST_CELL);
+                    for j in 0..words {
+                        let v = keys[j * plane as usize + g].min(last_vertex);
+                        row[2 + j] = v;
+                        let at = 2 + words + 2 * j;
+                        row[at..at + 2].copy_from_slice(&ids[2 * v as usize..2 * v as usize + 2]);
+                    }
                     g += 1;
                 }
-                row[0] = g as u32;
-                row[1] = u32::from(mins[g] < GHOST_CELL);
-                for j in 0..words {
-                    let v = keys[j * plane as usize + g].min(last_vertex);
-                    row[2 + j] = v;
-                    let at = 2 + words + 2 * j;
-                    row[at..at + 2].copy_from_slice(&ids[2 * v as usize..2 * v as usize + 2]);
-                }
-                g += 1;
-            }
-        });
+            },
+        );
     } else if let native::Plan::Cube(launch) = &launch {
         debug_assert_bindings(client, 6);
         // SAFETY: as above for `keys` and the vertex reads; flags, pos and mins hold at least count
