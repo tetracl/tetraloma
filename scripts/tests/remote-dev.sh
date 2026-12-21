@@ -141,6 +141,9 @@ if [[ ${FAKE_BLOCK_READER:-0} == 1 && "$*" == *rex-follow* ]]; then
     echo $$ >"$FAKE_STATE/reader.pid"
     exec sleep 30
 fi
+if [[ -n ${FAKE_STATE:-} && "$*" == *rex-follow* ]]; then
+    echo $$ >"$FAKE_STATE/last-follow-ssh.pid"
+fi
 if [[ ${FAKE_REX_DROP:-0} == 2 && "$*" == *rex-follow* ]]; then
     echo "$6 $7" >>"$FAKE_STATE/offsets"
     case $(wc -l <"$FAKE_STATE/offsets" | tr -d ' ') in
@@ -219,6 +222,12 @@ if [[ -n ${FAKE_REX_DROP:-} ]]; then
         printf 'first-out\n%72000s\n' ''
         printf '%36000s\nlast-err\n' '' >&2
     fi
+fi
+if [ -n "${FAKE_CARGO_WAIT_FILE:-}" ]; then
+    for ((i = 0; i < 600; i++)); do
+        [ -e "$FAKE_CARGO_WAIT_FILE" ] && break
+        sleep 0.05
+    done
 fi
 if [ -n "${FAKE_CARGO_SLEEP:-}" ]; then
     sleep "$FAKE_CARGO_SLEEP"
@@ -903,7 +912,216 @@ run_closed_stderr_follow "invalid-pipe" "invalid-stdout" "broken-pipe" "file"
 run_closed_stderr_follow "both-closed-fd" "both-stdout" "closed-fd" "file"
 run_closed_stderr_follow "both-pipes-closed" "reconnect-stdout" "broken-pipe" "broken-pipe"
 
-# 17. Help output matches the runner's managed Rex mode and unchanged unlisted-host behavior (#388).
+# 17. Outer CPU runner signals (SIGINT, SIGTERM, SIGHUP) during execution and
+# worker disappearance before writing status (#389).
+find "$REMOTE_NVME/hpc/.dev/.locks" -maxdepth 1 -name 'rex.??????????' -exec rm -rf {} +
+
+dev_lock_held() {
+    python3 - "$1" <<'PY'
+import fcntl, sys
+with open(sys.argv[1], "a+") as fh:
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+    fcntl.flock(fh, fcntl.LOCK_UN)
+    sys.exit(1)
+PY
+}
+
+# Run the outer scripts/remote-dev.sh with default signal dispositions (so SIGINT
+# is not ignored as in a non-interactive background subshell), wait until cargo
+# starts inside the Rex worker, verify dev.lock is held, then either signal the
+# outer runner (INT/TERM/HUP) or SIGKILL the remote worker (VANISH).
+run_outer_rex_action() {
+    local action=$1 shared=$2 exit_code=$3 gate=$4 err_file=$5 meta_file=$6
+    rm -f "$gate" "$TMP/last-follow-ssh.pid"
+    : >"$TMP/sig-events"
+    PATH="$FAKE_BIN:$PATH" FAKE_REMOTE_HOME="$REMOTE_NET_HOME" FAKE_STATE="$TMP" \
+        FAKE_EVENT_LOG="$TMP/sig-events" FAKE_RUN_TAG="$action" \
+        FAKE_CARGO_WAIT_FILE="$gate" FAKE_CARGO_EXIT="$exit_code" FAKE_SHARED="$shared" \
+        TETRALOMA_REX_HOSTS="test-a4000" TETRALOMA_TARGETS_ENV="$ENV_A4000" \
+        python3 - "$SCRIPT" "$TMP/sig-events" "$REMOTE_NVME/hpc/.dev/.locks" "$action" "$err_file" "$meta_file" <<'PY'
+import fcntl, glob, os, signal, subprocess, sys, time
+
+script, event_log, locks_dir, action, err_file, meta_file = sys.argv[1:]
+dev_lock = os.path.join(locks_dir, "dev.lock")
+
+def lock_is_held():
+    with open(dev_lock, "a+") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return False
+
+def restore_signals():
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_DFL)
+
+with open(err_file, "wb") as err_fh:
+    proc = subprocess.Popen(
+        [script, "--", "cargo", "test"],
+        stdout=subprocess.DEVNULL,
+        stderr=err_fh,
+        preexec_fn=restore_signals,
+    )
+    deadline = time.monotonic() + 15.0
+    started = False
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            break
+        try:
+            with open(event_log) as fh:
+                if f"cargo-start:{action}\n" in fh.read():
+                    started = True
+                    break
+        except OSError:
+            pass
+        time.sleep(0.05)
+
+    held_before = 1 if (started and lock_is_held()) else 0
+    rex_dirs = sorted(glob.glob(os.path.join(locks_dir, "rex.??????????")))
+    worker_dir = rex_dirs[-1] if rex_dirs else ""
+    status_before = 1 if (worker_dir and os.path.exists(os.path.join(worker_dir, "status"))) else 0
+
+    if started:
+        if action == "INT":
+            os.kill(proc.pid, signal.SIGINT)
+        elif action == "TERM":
+            os.kill(proc.pid, signal.SIGTERM)
+        elif action == "HUP":
+            os.kill(proc.pid, signal.SIGHUP)
+        elif action == "VANISH":
+            with open(os.path.join(worker_dir, "pid")) as pf:
+                wpid = int(pf.read().strip())
+            os.kill(wpid, signal.SIGKILL)
+        else:
+            raise ValueError(action)
+    else:
+        proc.kill()
+
+    try:
+        rc = proc.wait(timeout=15.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        rc = proc.wait()
+
+with open(meta_file, "w") as mf:
+    mf.write(f"rc={rc}\nheld_before={held_before}\nstatus_before={status_before}\nworker_dir={worker_dir}\n")
+PY
+}
+
+DEV_LOCK="$REMOTE_NVME/hpc/.dev/.locks/dev.lock"
+rc=0
+held_before=0
+status_before=0
+worker_dir=""
+
+# 17a. SIGINT during execution: exits 130, closes dedicated session, cleans staging, releases lock, reaps SSH.
+closed_before=$(grep -c '^closed ' "$TMP/rex.log" || :)
+kill_before=$(grep -c ' kill$' "$TMP/rex.log" || :)
+run_outer_rex_action INT 0 0 "$TMP/gate-int" "$TMP/sig-int.err" "$TMP/sig-int.meta"
+# shellcheck source=/dev/null
+. "$TMP/sig-int.meta"
+assert_eq "SIGINT: lock held during execution" 1 "$held_before"
+assert_eq "SIGINT: outer runner exits 130" 130 "$rc"
+assert_eq "SIGINT: dedicated session closed" $((closed_before + 1)) "$(grep -c '^closed ' "$TMP/rex.log" || :)"
+assert_eq "SIGINT: dedicated session used kill" $((kill_before + 1)) "$(grep -c ' kill$' "$TMP/rex.log" || :)"
+assert_eq "SIGINT: staged dir cleaned up" "" "$(find "$REMOTE_NVME/hpc/.dev/.locks" -maxdepth 1 -name 'rex.??????????' -print)"
+if dev_lock_held "$DEV_LOCK"; then
+    fail "SIGINT: dev.lock still held after interrupt"
+else
+    pass "SIGINT: dev.lock released"
+fi
+if [[ -s "$TMP/last-follow-ssh.pid" ]] && kill -0 "$(<"$TMP/last-follow-ssh.pid")" 2>/dev/null; then
+    fail "SIGINT: follow SSH child orphaned"
+else
+    pass "SIGINT: follow SSH child reaped"
+fi
+touch "$TMP/gate-int"
+
+# 17b. SIGTERM during execution (shared session): exits 143, closes only runner pane, cleans staging, releases lock.
+closed_before=$(grep -c '^closed ' "$TMP/rex.log" || :)
+block_before=$(grep -c ' block$' "$TMP/rex.log" || :)
+run_outer_rex_action TERM 1 0 "$TMP/gate-term" "$TMP/sig-term.err" "$TMP/sig-term.meta"
+# shellcheck source=/dev/null
+. "$TMP/sig-term.meta"
+assert_eq "SIGTERM: lock held during execution" 1 "$held_before"
+assert_eq "SIGTERM: outer runner exits 143" 143 "$rc"
+assert_eq "SIGTERM: shared session pane closed" $((closed_before + 1)) "$(grep -c '^closed ' "$TMP/rex.log" || :)"
+assert_eq "SIGTERM: shared session kept other panes" $((block_before + 1)) "$(grep -c ' block$' "$TMP/rex.log" || :)"
+assert_eq "SIGTERM: staged dir cleaned up" "" "$(find "$REMOTE_NVME/hpc/.dev/.locks" -maxdepth 1 -name 'rex.??????????' -print)"
+if dev_lock_held "$DEV_LOCK"; then
+    fail "SIGTERM: dev.lock still held after termination"
+else
+    pass "SIGTERM: dev.lock released"
+fi
+if [[ -s "$TMP/last-follow-ssh.pid" ]] && kill -0 "$(<"$TMP/last-follow-ssh.pid")" 2>/dev/null; then
+    fail "SIGTERM: follow SSH child orphaned"
+else
+    pass "SIGTERM: follow SSH child reaped"
+fi
+touch "$TMP/gate-term"
+
+# 17c. SIGHUP during execution: exits 129, retains session, staging dir and dev.lock until worker completes.
+closed_before=$(grep -c '^closed ' "$TMP/rex.log" || :)
+run_outer_rex_action HUP 0 7 "$TMP/gate-hup" "$TMP/sig-hup.err" "$TMP/sig-hup.meta"
+# shellcheck source=/dev/null
+. "$TMP/sig-hup.meta"
+assert_eq "SIGHUP: lock held during execution" 1 "$held_before"
+assert_eq "SIGHUP: outer runner exits 129" 129 "$rc"
+assert_contains "SIGHUP: reports retained session" "Retaining session:" "$(cat "$TMP/sig-hup.err")"
+assert_eq "SIGHUP: remote session not closed" "$closed_before" "$(grep -c '^closed ' "$TMP/rex.log" || :)"
+assert_eq "SIGHUP: staged dir retained" "$worker_dir" "$(find "$REMOTE_NVME/hpc/.dev/.locks" -maxdepth 1 -name 'rex.??????????' -print)"
+if dev_lock_held "$DEV_LOCK"; then
+    pass "SIGHUP: dev.lock retained by live worker"
+else
+    fail "SIGHUP: dev.lock released prematurely while worker still running"
+fi
+if [[ -s "$TMP/last-follow-ssh.pid" ]] && kill -0 "$(<"$TMP/last-follow-ssh.pid")" 2>/dev/null; then
+    fail "SIGHUP: follow SSH child orphaned"
+else
+    pass "SIGHUP: follow SSH child reaped"
+fi
+touch "$TMP/gate-hup"
+for ((i = 0; i < 100; i++)); do
+    [[ -f "$worker_dir/status" ]] && break
+    sleep 0.05
+done
+assert_eq "SIGHUP: detached worker writes final status 7" 7 "$(cat "$worker_dir/status" 2>/dev/null || :)"
+assert_eq "SIGHUP: detached worker ran command once" 1 "$(grep -c '^cargo-start:HUP$' "$TMP/sig-events" || :)"
+for ((i = 0; i < 100; i++)); do
+    dev_lock_held "$DEV_LOCK" || break
+    sleep 0.05
+done
+if dev_lock_held "$DEV_LOCK"; then
+    fail "SIGHUP: dev.lock still held after detached worker completed"
+else
+    pass "SIGHUP: dev.lock released after detached worker completed"
+fi
+rm -rf "$worker_dir"
+
+# 17d. Worker disappears (SIGKILL) before writing status: exits 125, reports loss, cleans up, releases lock.
+closed_before=$(grep -c '^closed ' "$TMP/rex.log" || :)
+run_outer_rex_action VANISH 0 0 "$TMP/gate-vanish" "$TMP/sig-vanish.err" "$TMP/sig-vanish.meta"
+# shellcheck source=/dev/null
+. "$TMP/sig-vanish.meta"
+assert_eq "vanished worker: lock held before kill" 1 "$held_before"
+assert_eq "vanished worker: no status file existed before kill" 0 "$status_before"
+assert_eq "vanished worker: outer runner exits 125" 125 "$rc"
+assert_contains "vanished worker: reports worker loss" "Rex worker disappeared without a result" "$(cat "$TMP/sig-vanish.err")"
+assert_eq "vanished worker: dead session closed" $((closed_before + 1)) "$(grep -c '^closed ' "$TMP/rex.log" || :)"
+assert_eq "vanished worker: staged dir cleaned up" "" "$(find "$REMOTE_NVME/hpc/.dev/.locks" -maxdepth 1 -name 'rex.??????????' -print)"
+if dev_lock_held "$DEV_LOCK"; then
+    fail "vanished worker: dev.lock still held after worker loss"
+else
+    pass "vanished worker: dev.lock released"
+fi
+touch "$TMP/gate-vanish"
+
+# 18. Help output matches the runner's managed Rex mode and unchanged unlisted-host behavior (#388).
 help_out=$(TETRALOMA_TARGETS_ENV="$TMP/nonexistent.env" "$SCRIPT" --help)
 short_help_out=$(TETRALOMA_TARGETS_ENV="$TMP/nonexistent.env" "$SCRIPT" -h)
 assert_eq "-h matches --help" "$help_out" "$short_help_out"
