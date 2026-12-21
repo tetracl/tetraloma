@@ -382,8 +382,8 @@ impl<'a, G: DeviceGrid> EvalBench<'a, G> {
         let grid = self.space.grid();
         let client = grid.client();
         let cell_blocks = grid.cell_blocks();
-        for b in 0..out.num_blocks() {
-            client.check_buffer(&cell_blocks[b].flags)?;
+        for (b, cb) in cell_blocks.iter().enumerate().take(out.num_blocks()) {
+            client.check_buffer(&cb.flags)?;
             for chunk in out.block(b) {
                 client.check_buffer(&chunk.data)?;
             }
