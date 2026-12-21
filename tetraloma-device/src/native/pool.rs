@@ -1,4 +1,10 @@
-//! Native clients share the default worker pool. Explicit clients own a pool.
+//! Native clients share the default worker pool; explicit clients own a pool.
+//!
+//! Pool size follows `Client::cpu_with_threads(n)` > `TETRALOMA_CPU_THREADS` >
+//! `std::thread::available_parallelism()` (clamped by `rayon::max_num_threads()`).
+//! Per-dispatch concurrency limits such as `CpuUnits::Performance` and
+//! `testing::with_native_thread_cap` are applied when resolving each `NativePlan`
+//! in `native::exec`, leaving the underlying pool size unchanged.
 use std::{
     ffi::OsStr,
     sync::{Arc, OnceLock, atomic::AtomicUsize},

@@ -52,6 +52,9 @@ impl NativePlan {
             .cpu_block_bytes(kind, elem_bytes)
             .expect("CPU policy always defines block bytes");
         let launch = LaunchPlan::elementwise(client, kind, items, elem_bytes, max_vector, live)?;
+        // The pool itself is sized from available parallelism, TETRALOMA_CPU_THREADS,
+        // or an explicit client count. Cap each dispatch separately by any scoped
+        // thread cap and by the resolved launch shape (including CpuUnits::Performance).
         let threads = pool
             .current_num_threads()
             .min(testing::native_thread_cap())
@@ -495,5 +498,28 @@ mod tests {
         let mut a = [0u32; 3];
         let mut b = [0u32; 4];
         plan.for_each_slices_mut([&mut a[..], &mut b[..]], |_, _| {});
+    }
+
+    #[test]
+    fn performance_core_cap_limits_dispatch_without_resizing_pool() {
+        let c = Client::cpu_with_threads(4).unwrap();
+        assert_eq!(c.native().unwrap().pool.current_num_threads(), 4);
+        assert_eq!(c.properties().hardware.num_cpu_cores, Some(4));
+
+        let all_plan = with_cpu_units(crate::CpuUnits::All, || {
+            NativePlan::elementwise(&c, KernelKind::Reduce, 100_000, 4, 16, 2).unwrap()
+        });
+        assert_eq!(all_plan.threads(), 4);
+
+        let perf_plan = with_performance_cores(Some(2), || {
+            with_cpu_units(crate::CpuUnits::Performance, || {
+                NativePlan::elementwise(&c, KernelKind::Reduce, 100_000, 4, 16, 2).unwrap()
+            })
+        });
+        assert_eq!(perf_plan.threads(), 2);
+        assert!(100_000usize.div_ceil(perf_plan.job_size(100_000)) <= 2);
+        // The underlying pool and synthesized client properties are unchanged.
+        assert_eq!(c.native().unwrap().pool.current_num_threads(), 4);
+        assert_eq!(c.properties().hardware.num_cpu_cores, Some(4));
     }
 }
