@@ -426,10 +426,10 @@ fn native_orientation_agrees_with_cubecl_peer() {
 fn cubecl_reference_handles_native_cpu_grid() {
     use crate::common::reference::{self, RefFactor};
     use tetraloma::{FacetQuadRule, QuadRule};
-    use tetraloma_testing::{cubecl_cpu_client, mixed_surface};
+    use tetraloma_testing::{cubecl_reference_client, mixed_surface};
 
     let native = Client::cpu().unwrap();
-    let cubecl = cubecl_cpu_client();
+    let cubecl = cubecl_reference_client();
 
     let host_sq = square_box(Cell2::Triangle, 2, 2).perturbed(0.03);
     let m_nat: Mesh<f32, D2, D2> = host_sq.build(&native).unwrap();
