@@ -1,6 +1,7 @@
 """Stream a single Rex command over SSH, resuming each channel at its byte offset."""
 
 import base64
+import errno
 import os
 import shlex
 import signal
@@ -49,18 +50,60 @@ while True:
 """
 
 
+def _silence_stream(streams, name):
+    stream = streams[name]
+    streams[name] = None
+    if stream is None:
+        return
+    try:
+        fd = stream.fileno()
+    except (OSError, ValueError):
+        return
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    if devnull != fd:
+        try:
+            os.dup2(devnull, fd)
+        finally:
+            os.close(devnull)
+    try:
+        stream.flush()
+    except OSError:
+        pass
+
+
+def _write_channel(streams, name, data):
+    stream = streams[name]
+    if stream is None:
+        return
+    try:
+        stream.write(data)
+        stream.flush()
+    except OSError as exc:
+        if name != "stderr" and exc.errno not in (errno.EPIPE, errno.EBADF):
+            raise
+        # The local consumer left (or stderr is closed). Silence this stream
+        # and keep draining to the real remote status.
+        _silence_stream(streams, name)
+
+
 def follow(host, options, directory, marker):
-    streams = {"stdout": sys.stdout.buffer, "stderr": sys.stderr.buffer}
+    streams = {
+        "stdout": None if sys.stdout is None else sys.stdout.buffer,
+        "stderr": None if sys.stderr is None else sys.stderr.buffer,
+    }
     offsets = dict.fromkeys(streams, 0)
     for attempt in range(3):
         if attempt:
-            print("Rex: reconnecting to the same job", file=sys.stderr)
+            _write_channel(streams, "stderr", b"Rex: reconnecting to the same job\n")
             time.sleep(attempt)
         cmd = [
             "ssh", *shlex.split(options), host, "python3", "-u", "-", "rex-follow",
             directory, *map(str, offsets.values()),
         ]
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as reader:
+        stderr_target = subprocess.DEVNULL if streams["stderr"] is None else None
+        with subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr_target
+        ) as reader:
             try:
                 reader.stdin.write(READER.encode())
                 reader.stdin.close()
@@ -77,17 +120,10 @@ def follow(host, options, directory, marker):
                         return 125
                     name = channel.decode()
                     data = base64.b64decode(value, validate=True)
-                    stream = streams[name]
-                    try:
-                        stream.write(data)
-                        stream.flush()
-                    except BrokenPipeError:
-                        # The local consumer left. Drain to the real remote status.
-                        with open(os.devnull, "wb") as sink:
-                            os.dup2(sink.fileno(), stream.fileno())
+                    _write_channel(streams, name, data)
                     offsets[name] += len(data)
             except (BrokenPipeError, ValueError, KeyError):
-                print("Rex: interrupted or invalid frame", file=sys.stderr)
+                _write_channel(streams, "stderr", b"Rex: interrupted or invalid frame\n")
             finally:
                 # Popen waits on exit. Stop SSH first, even during cancellation.
                 if reader.poll() is None:

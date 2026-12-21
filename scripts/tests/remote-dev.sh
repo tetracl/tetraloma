@@ -148,6 +148,27 @@ if [[ ${FAKE_REX_DROP:-0} == 2 && "$*" == *rex-follow* ]]; then
         2) echo malformed; exit 255 ;;
     esac
 fi
+if [[ ${FAKE_REX_DROP:-0} == reconnect-stdout && "$*" == *rex-follow* ]]; then
+    echo "$6 $7" >>"$FAKE_STATE/closed-offsets"
+    if [[ $(wc -l <"$FAKE_STATE/closed-offsets" | tr -d ' ') == 1 ]]; then
+        eval "$*" | awk '$1 == "stdout" {print; printf "std"; exit}' || :
+        exit 255
+    fi
+fi
+if [[ ${FAKE_REX_DROP:-0} == invalid-stdout && "$*" == *rex-follow* ]]; then
+    echo "$6 $7" >>"$FAKE_STATE/closed-offsets"
+    if [[ $(wc -l <"$FAKE_STATE/closed-offsets" | tr -d ' ') == 1 ]]; then
+        eval "$*" | awk '$1 == "stdout" {print; print "malformed"; exit}' || :
+        exit 255
+    fi
+fi
+if [[ ${FAKE_REX_DROP:-0} == both-stdout && "$*" == *rex-follow* ]]; then
+    echo "$6 $7" >>"$FAKE_STATE/closed-offsets"
+    case $(wc -l <"$FAKE_STATE/closed-offsets" | tr -d ' ') in
+        1) eval "$*" | awk '$1 == "stdout" {print; printf "std"; exit}' || :; exit 255 ;;
+        2) echo malformed; exit 255 ;;
+    esac
+fi
 if [[ ${FAKE_REX_DROP:-0} == 1 && "$*" == *rex-follow* && ! -f "$FAKE_STATE/drop" ]]; then
     touch "$FAKE_STATE/drop"
     eval "$*" | head -c 10 || :
@@ -797,7 +818,92 @@ assert_eq "exactly two reader retries" 2 "$(grep -c reconnecting "$TMP/lost.err"
 assert_eq "lost monitoring does not replay command" 1 "$(grep -c cargo-start "$TMP/rex-events")"
 assert_eq "remote result remains available" 0 "$(find "$REMOTE_NVME" -name status -exec cat {} \;)"
 
-# 16. Help output matches the runner's managed Rex mode and unchanged unlisted-host behavior (#388).
+# 16. Closed stderr in scripts/rex-follow.py must not abort reconnect or
+# invalid-frame diagnostics, lose the completion marker, or replay work (#389).
+run_closed_stderr_follow() {
+    local label=$1 drop_mode=$2 stderr_mode=$3 stdout_mode=$4
+    local wdir="$TMP/follow-$label" marker="$TMP/marker-$label" out_file="$TMP/out-$label"
+    mkdir -p "$wdir"
+    : >"$TMP/closed-offsets"
+    touch "$wdir/ready"
+    # Simulate a Rex worker that consumes "start" once and writes >32 KiB stdout
+    # plus stderr and status 42 so the first drop lands at a nonzero offset.
+    bash -c '
+        echo $$ >"$1/pid"
+        for _ in {1..200}; do [[ -e "$1/start" ]] && break; sleep 0.05; done
+        [[ -e "$1/start" ]] || exit 0
+        echo run >>"$1/runs"
+        printf "first-chunk\n%40000s\nsecond-chunk\n" "" >"$1/stdout"
+        printf "remote-stderr-line\n" >"$1/stderr"
+        echo 42 >"$1/status"
+    ' _ "$wdir" &
+    local wpid=$!
+    for _ in {1..100}; do [[ -s "$wdir/pid" ]] && break; sleep 0.02; done
+    local rc=0
+    PATH="$FAKE_BIN:$PATH" FAKE_STATE="$TMP" FAKE_REX_DROP="$drop_mode" \
+        python3 - "$ROOT/scripts/rex-follow.py" "$wdir" "$marker" "$out_file" "$stderr_mode" "$stdout_mode" <<'PY' || rc=$?
+import os, subprocess, sys
+script, wdir, marker, out_file, stderr_mode, stdout_mode = sys.argv[1:]
+close_fds_after = []
+if stderr_mode == "broken-pipe":
+    r_err, w_err = os.pipe()
+    os.close(r_err)
+    err_arg = w_err
+    close_fds_after.append(w_err)
+elif stderr_mode == "closed-fd":
+    err_arg = None
+else:
+    raise ValueError(stderr_mode)
+if stdout_mode == "broken-pipe":
+    r_out, w_out = os.pipe()
+    os.close(r_out)
+    out_arg = w_out
+    close_fds_after.append(w_out)
+else:
+    out_fh = open(out_file, "wb")
+    out_arg = out_fh
+
+def preexec():
+    if stderr_mode == "closed-fd":
+        os.close(2)
+
+try:
+    proc = subprocess.run(
+        [sys.executable, script, "test-a4000", "", wdir, marker],
+        stdout=out_arg,
+        stderr=err_arg,
+        preexec_fn=preexec if stderr_mode == "closed-fd" else None,
+    )
+finally:
+    for fd in close_fds_after:
+        os.close(fd)
+    if stdout_mode != "broken-pipe":
+        out_fh.close()
+sys.exit(proc.returncode)
+PY
+    kill "$wpid" 2>/dev/null || :
+    wait "$wpid" 2>/dev/null || :
+    assert_eq "closed stderr ($label) preserves status 42" 42 "$rc"
+    assert_eq "closed stderr ($label) writes completion marker" 42 "$(cat "$marker" 2>/dev/null || :)"
+    assert_eq "closed stderr ($label) resumes at nonzero stdout offset" 1 \
+        "$(awk 'NR >= 2 && $1 == 32768 && $2 == 0 {found=1} END {print found+0}' "$TMP/closed-offsets")"
+    assert_eq "closed stderr ($label) does not replay worker" 1 \
+        "$(if [[ -f "$wdir/runs" ]]; then wc -l <"$wdir/runs" | tr -d ' '; else echo 0; fi)"
+    if [[ $stdout_mode != broken-pipe ]]; then
+        if cmp -s "$wdir/stdout" "$out_file"; then
+            pass "closed stderr ($label) preserves exact stdout without duplication"
+        else
+            fail "closed stderr ($label) stdout differed from worker output"
+        fi
+    fi
+}
+
+run_closed_stderr_follow "reconnect-pipe" "reconnect-stdout" "broken-pipe" "file"
+run_closed_stderr_follow "invalid-pipe" "invalid-stdout" "broken-pipe" "file"
+run_closed_stderr_follow "both-closed-fd" "both-stdout" "closed-fd" "file"
+run_closed_stderr_follow "both-pipes-closed" "reconnect-stdout" "broken-pipe" "broken-pipe"
+
+# 17. Help output matches the runner's managed Rex mode and unchanged unlisted-host behavior (#388).
 help_out=$(TETRALOMA_TARGETS_ENV="$TMP/nonexistent.env" "$SCRIPT" --help)
 short_help_out=$(TETRALOMA_TARGETS_ENV="$TMP/nonexistent.env" "$SCRIPT" -h)
 assert_eq "-h matches --help" "$help_out" "$short_help_out"
