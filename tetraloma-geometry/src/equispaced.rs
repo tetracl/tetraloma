@@ -196,10 +196,11 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
         });
         total = total.checked_add(len).ok_or(GridError::TooLarge)?;
     }
-    let out = nodes.deep_clone()?;
     if total == 0 {
-        return Ok(out);
+        return Ok(nodes.deep_clone()?);
     }
+    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
+    let out = nodes.deep_clone()?;
     fit(total)?;
     let num_nodes = fit(nodes.len() / gdim)?;
     fit(out.len())?;

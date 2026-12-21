@@ -1548,7 +1548,6 @@ pub(crate) fn integrate_block<F: Real>(
         }
 
         debug_assert_bindings(client, 6);
-        record_launch(family, strategy);
         match strategy {
             Strategy::Direct => {
                 debug_assert!(degree <= DIRECT_MAX_DEGREE);
@@ -1697,6 +1696,7 @@ pub(crate) fn integrate_block<F: Real>(
                 }
             }
         }
+        record_launch(family, strategy);
     }
 
     // Populate trailing `ch.num_cells..padded` lanes (both partial-tile ghost/junk slots and
@@ -4861,6 +4861,144 @@ mod tests {
         run::<f32>(&client);
         if supports::<f64>(&client) {
             run::<f64>(&client);
+        }
+    }
+
+    #[test]
+    fn integrate_block_failed_conversion_and_invalid_args_record_no_strategy() {
+        use tetraloma_device::testing::{record_backend_launches, record_plans};
+
+        let native = Client::cpu().unwrap();
+        let tile = 4usize;
+        let num_cells = 4usize;
+        let num_points = 2usize;
+        let dim = 3usize;
+        for parts in [1usize, 2] {
+            let layout = EvalLayout {
+                tdim: 2,
+                gdim: 2,
+                tile,
+                parts,
+                mode: EvalMode::IdentityValue,
+            };
+            let family = if parts == 1 {
+                FunctionStrategyFamily::FunctionEval
+            } else {
+                FunctionStrategyFamily::FunctionEvalComplex
+            };
+            let values_chunks = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&native, tile * num_points * parts).unwrap(),
+            }];
+            let detj_chunks = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&native, tile * num_points).unwrap(),
+            }];
+            let w_tab = DeviceBuffer::<f32>::zeros(&native, num_points * dim).unwrap();
+            let mut e_chunks = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&native, VECTOR_PAD * dim * parts).unwrap(),
+            }];
+
+            for strat in [
+                Strategy::Direct,
+                Strategy::Loops,
+                Strategy::Shared,
+                Strategy::Cooperative,
+            ] {
+                let (((res, plans), counts), ran) = hook::recording(|| {
+                    record_backend_launches(|| {
+                        record_plans(|| {
+                            hook::with(family, StrategyOverride::Fixed(strat), || {
+                                integrate_block(
+                                    &native,
+                                    CellType::Triangle,
+                                    1,
+                                    dim,
+                                    layout,
+                                    1,
+                                    num_cells,
+                                    num_cells,
+                                    num_points,
+                                    &values_chunks,
+                                    &w_tab,
+                                    None,
+                                    Some(&detj_chunks),
+                                    None,
+                                    &mut e_chunks,
+                                )
+                            })
+                        })
+                    })
+                });
+                assert!(
+                    matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
+                    "parts={parts} {strat:?}: {res:?}"
+                );
+                assert!(
+                    !plans.is_empty(),
+                    "parts={parts} {strat:?}: expected LaunchPlan before conversion failure"
+                );
+                assert!(
+                    ran.is_empty(),
+                    "parts={parts} {strat:?}: failed launch recorded {ran:?}"
+                );
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
+            }
+
+            // Invalid launch arguments leave strategy records and backend counts empty.
+            let ((res_owned, counts_owned), ran_owned) = hook::recording(|| {
+                record_backend_launches(|| {
+                    integrate_block(
+                        &native,
+                        CellType::Triangle,
+                        1,
+                        dim,
+                        layout,
+                        1,
+                        num_cells + 1,
+                        num_cells,
+                        num_points,
+                        &values_chunks,
+                        &w_tab,
+                        None,
+                        Some(&detj_chunks),
+                        None,
+                        &mut e_chunks,
+                    )
+                })
+            });
+            assert!(res_owned.is_err());
+            assert!(ran_owned.is_empty());
+            assert_eq!((counts_owned.native, counts_owned.cubecl), (0, 0));
+
+            let ((res_detj, counts_detj), ran_detj) = hook::recording(|| {
+                record_backend_launches(|| {
+                    integrate_block(
+                        &native,
+                        CellType::Triangle,
+                        1,
+                        dim,
+                        layout,
+                        1,
+                        num_cells,
+                        num_cells,
+                        num_points,
+                        &values_chunks,
+                        &w_tab,
+                        None,
+                        None,
+                        None,
+                        &mut e_chunks,
+                    )
+                })
+            });
+            assert!(res_detj.is_err());
+            assert!(ran_detj.is_empty());
+            assert_eq!((counts_detj.native, counts_detj.cubecl), (0, 0));
         }
     }
 }

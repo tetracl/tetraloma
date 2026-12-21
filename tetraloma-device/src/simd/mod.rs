@@ -505,6 +505,40 @@ mod tests {
                     check_all(c.min(splat(<$f>::NAN)), -1.);
                     check_all(splat(<$f>::NAN).max(c), -1.);
                     check_all(c.max(splat(<$f>::NAN)), -1.);
+                    let inf = splat(<$f>::INFINITY);
+                    let ninf = splat(<$f>::NEG_INFINITY);
+                    let nan = splat(<$f>::NAN);
+                    let one = splat(1.);
+                    let zero = splat(0.);
+                    // Infinities and ordered NaN comparisons, selection and extrema.
+                    check_all(A::$v::select(ninf.cmp_lt(inf), one, zero), 1.);
+                    check_all(
+                        A::$v::select(inf.cmp_lt(ninf), nan, ninf),
+                        <$f>::NEG_INFINITY,
+                    );
+                    check_all(A::$v::select(inf.cmp_eq(inf), one, zero), 1.);
+                    check_all(A::$v::select(nan.cmp_lt(inf), one, zero), 0.);
+                    check_all(A::$v::select(nan.cmp_le(inf), one, zero), 0.);
+                    check_all(A::$v::select(nan.cmp_eq(nan), one, zero), 0.);
+                    check_all(A::$v::select(inf.cmp_lt(nan), one, c), -1.);
+                    check_all(nan.min(ninf), <$f>::NEG_INFINITY);
+                    check_all(inf.max(nan), <$f>::INFINITY);
+                    check_all(ninf.abs(), <$f>::INFINITY);
+                    assert!(nan.reduce_min(lanes, None).unwrap().is_nan());
+                    assert!(nan.reduce_max(lanes, None).unwrap().is_nan());
+                    assert!(nan.reduce_add(lanes, None).unwrap().is_nan());
+                    assert_eq!(
+                        nan.reduce_min(lanes, Some(<$f>::INFINITY))
+                            .unwrap()
+                            .to_bits(),
+                        <$f>::INFINITY.to_bits()
+                    );
+                    assert_eq!(
+                        nan.reduce_max(lanes, Some(<$f>::NEG_INFINITY))
+                            .unwrap()
+                            .to_bits(),
+                        <$f>::NEG_INFINITY.to_bits()
+                    );
                     let src: [$f; 17] = std::array::from_fn(|i| i as $f + 1.);
                     for n in 0..=lanes {
                         // Deliberately offset the slice by one element. Check

@@ -4,13 +4,13 @@
 //! M14.T4b and M14.T6) and call the same check functions in `tetraloma_testing::function_space`.
 
 use tetraloma_device::Client;
-use tetraloma_testing::{ThreadComm, function_space, test_client};
+use tetraloma_testing::{ThreadComm, function_space, run_thread_ranks, test_client};
 
 const RANKS: [usize; 4] = [1, 2, 3, 4];
 
 fn run_ranks(check: impl Fn(&ThreadComm, &Client) + Sync) {
     for n in RANKS {
-        ThreadComm::run(n, |comm| {
+        run_thread_ranks(n, |comm| {
             let client = test_client();
             check(&comm, &client);
         });

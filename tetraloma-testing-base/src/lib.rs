@@ -17,10 +17,14 @@
 //! [Compute devices]: https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time
 
 pub mod comm_checks;
+pub mod isolated;
 pub mod primitive_checks;
 pub mod scatter_checks;
 
 pub use comm_checks::{ghost_layout, ghost_layout_sized};
+pub use isolated::{
+    ISOLATED_TEST_CHILD_VAR, IsolatedRunError, run_isolated_thread_ranks, try_run_isolated_case,
+};
 pub use tetraloma_comm_testing::{
     EXPECT_RANKS_VAR, ThreadComm, check_world_size, check_world_size_against,
 };

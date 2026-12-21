@@ -162,3 +162,238 @@ macro_rules! check_tiles {
 }
 check_tiles!(tile_oracle_f32, f32, eval_f32);
 check_tiles!(tile_oracle_f64, f64, eval_f64);
+
+#[test]
+fn native_isa_matches_scalar_on_infinities_and_ordered_nans() {
+    let tier = simd_test::active_tier();
+
+    macro_rules! check {
+        ($t:ty, $eval:ident) => {{
+            let inf = <$t>::INFINITY;
+            let ninf = <$t>::NEG_INFINITY;
+            let nan = <$t>::NAN;
+            let lanes = simd_test::lanes(size_of::<$t>());
+
+            let assert_equiv = |actual: [$t; 16], expected: [$t; 16], ctx: &str| {
+                for (i, (&got, &want)) in actual.iter().zip(&expected).enumerate() {
+                    if want.is_nan() {
+                        assert!(got.is_nan(), "{ctx} lane {i}: expected NaN, got {got:?}");
+                    } else {
+                        assert_eq!(
+                            got.to_bits(),
+                            want.to_bits(),
+                            "{ctx} lane {i}: got {got:?}, want {want:?}"
+                        );
+                    }
+                }
+            };
+
+            let oracle_min = |x: $t, y: $t| -> $t {
+                if x.is_nan() {
+                    y
+                } else if y.is_nan() {
+                    x
+                } else if x == y {
+                    <$t>::from_bits(x.to_bits() | y.to_bits())
+                } else if x < y {
+                    x
+                } else {
+                    y
+                }
+            };
+            let oracle_max = |x: $t, y: $t| -> $t {
+                if x.is_nan() {
+                    y
+                } else if y.is_nan() {
+                    x
+                } else if x == y {
+                    <$t>::from_bits(x.to_bits() & y.to_bits())
+                } else if x > y {
+                    x
+                } else {
+                    y
+                }
+            };
+
+            // 1. Ordered comparisons, mask combinators, selection and extrema on infinities & NaNs.
+            let cmp_data: [[$t; 3]; 16] = [
+                [ninf, inf, 42.0],
+                [inf, ninf, nan],
+                [inf, inf, -1.0],
+                [ninf, ninf, 1.0],
+                [nan, 3.0, -7.0],
+                [3.0, nan, -7.0],
+                [1.0, 2.0, nan],
+                [nan, 1.0, 2.0],
+                [nan, ninf, inf],
+                [nan, inf, ninf],
+                [nan, nan, 5.0],
+                [-0.0, 0.0, ninf],
+                [ninf, -0.0, 0.0],
+                [inf, nan, 0.0],
+                [ninf, nan, 0.0],
+                [1.0, inf, ninf],
+            ];
+            for tile in [1, 2, 4, 8, 16] {
+                let step = tile.min(lanes);
+                for valid in 0..=step {
+                    let n = tile - step + valid;
+                    for op in [Lt, Le, Eq, Select, MaskAnd, MaskOr, Min, Max, Abs] {
+                        let scalar = simd_test::$eval("scalar", op, &cmp_data, tile, valid);
+                        let active = simd_test::$eval(tier, op, &cmp_data, tile, valid);
+                        let ctx = format!(
+                            "{} {op:?} tile={tile} valid={valid}",
+                            std::any::type_name::<$t>()
+                        );
+                        assert_equiv(active, scalar, &ctx);
+                        #[cfg(target_arch = "x86_64")]
+                        if tier == "avx512"
+                            && is_x86_feature_detected!("avx2")
+                            && is_x86_feature_detected!("fma")
+                        {
+                            let avx2 = simd_test::$eval("avx2-fma", op, &cmp_data, tile, valid);
+                            assert_equiv(avx2, scalar, &format!("AVX2 {ctx}"));
+                        }
+                        let oracle: [$t; 16] = std::array::from_fn(|i| {
+                            let base = i / tile * tile;
+                            if i - base >= n {
+                                return 0.0;
+                            }
+                            let [a, b, c] = cmp_data[i];
+                            let flag = |v: bool| if v { 1.0 } else { 0.0 };
+                            match op {
+                                Lt => flag(a < b),
+                                Le => flag(a <= b),
+                                Eq => flag(a == b),
+                                Select => {
+                                    if a < b {
+                                        c
+                                    } else {
+                                        b
+                                    }
+                                }
+                                MaskAnd => flag(a < b && b <= c),
+                                MaskOr => flag(a < b || b <= c),
+                                Min => oracle_min(a, b),
+                                Max => oracle_max(a, b),
+                                Abs => a.abs(),
+                                _ => unreachable!(),
+                            }
+                        });
+                        assert_equiv(active, oracle, &format!("oracle {ctx}"));
+                    }
+                }
+            }
+
+            // 2. Reductions with leading/middle/trailing NaNs, infinities and masked inactive lanes.
+            let reduction_cases: [(&str, [[$t; 3]; 16]); 4] = [
+                (
+                    "leading_nan_and_infinities",
+                    [
+                        [nan, 0.0, 0.0],
+                        [2.0, 0.0, 0.0],
+                        [ninf, 0.0, 0.0],
+                        [inf, 0.0, 0.0],
+                        [-3.0, 0.0, 0.0],
+                        [nan, 0.0, 0.0],
+                        [-0.0, 0.0, 0.0],
+                        [0.0, 0.0, 0.0],
+                        [nan, 0.0, 0.0],
+                        [5.0, 0.0, 0.0],
+                        [inf, 0.0, 0.0],
+                        [-1.0, 0.0, 0.0],
+                        [ninf, 0.0, 0.0],
+                        [nan, 0.0, 0.0],
+                        [0.0, 0.0, 0.0],
+                        [-0.0, 0.0, 0.0],
+                    ],
+                ),
+                (
+                    "inactive_tail_nan_isolation",
+                    [
+                        [1.5, 0.0, 0.0],
+                        [-2.5, 0.0, 0.0],
+                        [inf, 0.0, 0.0],
+                        [nan, 0.0, 0.0],
+                        [4.0, 0.0, 0.0],
+                        [ninf, 0.0, 0.0],
+                        [nan, 0.0, 0.0],
+                        [nan, 0.0, 0.0],
+                        [-0.0, 0.0, 0.0],
+                        [0.0, 0.0, 0.0],
+                        [3.0, 0.0, 0.0],
+                        [nan, 0.0, 0.0],
+                        [2.0, 0.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                        [inf, 0.0, 0.0],
+                        [nan, 0.0, 0.0],
+                    ],
+                ),
+                (
+                    "opposite_infinities",
+                    [
+                        [inf, 0.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                        [2.0, 0.0, 0.0],
+                        [ninf, 0.0, 0.0],
+                        [ninf, 0.0, 0.0],
+                        [-1.0, 0.0, 0.0],
+                        [inf, 0.0, 0.0],
+                        [3.0, 0.0, 0.0],
+                        [inf, 0.0, 0.0],
+                        [inf, 0.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                        [ninf, 0.0, 0.0],
+                        [ninf, 0.0, 0.0],
+                        [ninf, 0.0, 0.0],
+                        [-2.0, 0.0, 0.0],
+                        [inf, 0.0, 0.0],
+                    ],
+                ),
+                ("all_nan", [[nan, 0.0, 0.0]; 16]),
+            ];
+            for (name, data) in reduction_cases {
+                for tile in [1, 2, 4, 8, 16] {
+                    let step = tile.min(lanes);
+                    for valid in 0..=step {
+                        let n = tile - step + valid;
+                        for op in [ReduceAdd, ReduceMin, ReduceMax] {
+                            let scalar = simd_test::$eval("scalar", op, &data, tile, valid);
+                            let active = simd_test::$eval(tier, op, &data, tile, valid);
+                            let ctx = format!(
+                                "{} {name} {op:?} tile={tile} valid={valid}",
+                                std::any::type_name::<$t>()
+                            );
+                            assert_equiv(active, scalar, &ctx);
+                            #[cfg(target_arch = "x86_64")]
+                            if tier == "avx512"
+                                && is_x86_feature_detected!("avx2")
+                                && is_x86_feature_detected!("fma")
+                            {
+                                let avx2 = simd_test::$eval("avx2-fma", op, &data, tile, valid);
+                                assert_equiv(avx2, scalar, &format!("AVX2 {ctx}"));
+                            }
+                            let oracle: [$t; 16] = std::array::from_fn(|i| {
+                                let base = i / tile * tile;
+                                if i - base >= n {
+                                    return 0.0;
+                                }
+                                let slice = &data[base..base + n];
+                                match op {
+                                    ReduceAdd => slice.iter().map(|r| r[0]).reduce(|x, y| x + y).unwrap(),
+                                    ReduceMin => slice.iter().map(|r| r[0]).reduce(oracle_min).unwrap(),
+                                    ReduceMax => slice.iter().map(|r| r[0]).reduce(oracle_max).unwrap(),
+                                    _ => unreachable!(),
+                                }
+                            });
+                            assert_equiv(active, oracle, &format!("oracle {ctx}"));
+                        }
+                    }
+                }
+            }
+        }};
+    }
+
+    check!(f32, eval_f32);
+    check!(f64, eval_f64);
+}

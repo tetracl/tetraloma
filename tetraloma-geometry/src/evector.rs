@@ -305,6 +305,9 @@ pub(crate) fn build<F: Real>(
     s: Strategy,
 ) -> Result<EVector<F>> {
     let client = nodes.client();
+    if num_cells > 0 {
+        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
+    }
     let per_cell = nodes_per_cell
         .checked_mul(gdim)
         .ok_or(GridError::TooLarge)?;

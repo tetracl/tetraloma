@@ -732,7 +732,6 @@ fn launch_gather_block<G: DeviceGrid>(
         let stride_vectors = fit_u32(padded / n)?;
         let first_cell = fit_u32(chunk.first_cell)?;
         debug_assert_bindings(client, 4);
-        record_launch(FunctionStrategyFamily::FunctionGather, strategy);
         match strategy {
             Strategy::Direct => {
                 debug_assert!(degree <= DIRECT_MAX_DEGREE);
@@ -804,6 +803,7 @@ fn launch_gather_block<G: DeviceGrid>(
                 }
             }
         }
+        record_launch(FunctionStrategyFamily::FunctionGather, strategy);
     }
     Ok(())
 }
@@ -969,7 +969,6 @@ fn launch_accumulate_block<G: DeviceGrid>(
         )?;
         let n = plan.vector_size;
         debug_assert_bindings(client, 5);
-        record_launch(FunctionStrategyFamily::FunctionAccumulate, strategy);
         if width == 1 {
             // SAFETY: `l_vec` holds `pad_len(num_local_dofs)` elements (`num_vectors =
             // pad_len / n`), `offsets` holds `num_local_dofs + 1` u32s (`d <= num_local_dofs
@@ -1029,6 +1028,7 @@ fn launch_accumulate_block<G: DeviceGrid>(
                 tetraloma_device::native_exec::record_cubecl_launch();
             }
         }
+        record_launch(FunctionStrategyFamily::FunctionAccumulate, strategy);
     }
     Ok(())
 }
@@ -2092,7 +2092,12 @@ mod tests {
     #[test]
     fn accumulation_rejects_foreign_buffers_before_shape_checks() {
         use tetraloma_device::{ServerError, testing::foreign_client};
-        let mesh: Mesh<f32, D1, D1> = interval_box(1, 1).build(&test_client()).unwrap();
+        use tetraloma_testing::cubecl_reference_client;
+
+        // Keep an explicit CubeCL mesh so foreign-server assertions remain valid even when
+        // `TETRALOMA_TEST_DEVICE=native-cpu`.
+        let cubecl = cubecl_reference_client();
+        let mesh: Mesh<f32, D1, D1> = interval_box(1, 1).build(&cubecl).unwrap();
         let space = FunctionSpace::geometry(&mesh).unwrap();
         let other = foreign_client();
         let mut output = DeviceBuffer::uninit(&other, 0).unwrap();
@@ -2110,6 +2115,25 @@ mod tests {
         assert!(matches!(
             accumulate_from_evector(&space, &inputs, 1),
             Err(GridError::Server(ServerError::ForeignHandle { .. }))
+        ));
+
+        // Mixed native CPU / CubeCL buffers are rejected with `BackendMismatch` before shape checks.
+        let native = Client::cpu().unwrap();
+        let mut native_out = DeviceBuffer::uninit(&native, 0).unwrap();
+        assert!(matches!(
+            super::accumulate_owned_block_into(&space, 0, &[], 1, &mut native_out),
+            Err(GridError::BackendMismatch)
+        ));
+        let native_inputs = FunctionEVector {
+            blocks: vec![vec![QuadChunk {
+                first_cell: 0,
+                num_cells: 1,
+                data: native_out,
+            }]],
+        };
+        assert!(matches!(
+            accumulate_from_evector(&space, &native_inputs, 1),
+            Err(GridError::BackendMismatch)
         ));
     }
 
@@ -2536,5 +2560,106 @@ mod tests {
                 assert_eq!(got[k * VECTOR_PAD + c].to_bits(), want.to_bits());
             }
         }
+    }
+
+    #[test]
+    fn gather_and_accumulate_failed_conversions_and_invalid_args_record_no_strategy() {
+        use tetraloma_device::testing::{record_backend_launches, record_plans};
+        use tetraloma_testing::cubecl_reference_client;
+
+        let cubecl = cubecl_reference_client();
+        let native = Client::cpu().unwrap();
+        let mesh: Mesh<f32, D1, D1> = interval_box(4, 1).build(&cubecl).unwrap();
+        let space = FunctionSpace::geometry(&mesh).unwrap();
+        let num_cells = mesh.cell_blocks()[0].index_map.num_local();
+        let num_dofs = space.index_map().num_local();
+        let dim = space.dofmap(0).element.dim();
+
+        // Gather failed conversion after planning (native buffer on CubeCL space).
+        let native_lvec = DeviceBuffer::<f32>::zeros(&native, num_dofs).unwrap();
+        let mut cubecl_chunks = super::alloc_evector_block(&space, 0, 1).unwrap();
+        for strat in [Strategy::Direct, Strategy::Loops] {
+            let (((res, plans), counts), ran) = hook::recording(|| {
+                record_backend_launches(|| {
+                    record_plans(|| {
+                        hook::with(
+                            FunctionStrategyFamily::FunctionGather,
+                            StrategyOverride::Fixed(strat),
+                            || {
+                                super::launch_gather_block(
+                                    &space,
+                                    0,
+                                    num_cells,
+                                    &native_lvec,
+                                    1,
+                                    (num_dofs - 1) as u32,
+                                    &mut cubecl_chunks,
+                                )
+                            },
+                        )
+                    })
+                })
+            });
+            assert!(
+                matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
+                "gather {strat:?}: {res:?}"
+            );
+            assert!(!plans.is_empty(), "gather {strat:?}: expected LaunchPlan");
+            assert!(ran.is_empty(), "gather {strat:?}: recorded {ran:?}");
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+        }
+
+        // Accumulate failed conversion after planning, both scalar-width (1) and strided (2).
+        for width in [1usize, 2] {
+            let native_e = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&native, dim * width * VECTOR_PAD).unwrap(),
+            }];
+            let mut cubecl_lvec = DeviceBuffer::<f32>::zeros(&cubecl, num_dofs * width).unwrap();
+            let (((res, plans), counts), ran) = hook::recording(|| {
+                record_backend_launches(|| {
+                    record_plans(|| {
+                        super::launch_accumulate_block(
+                            &space,
+                            0,
+                            &native_e,
+                            width,
+                            num_cells,
+                            &mut cubecl_lvec,
+                        )
+                    })
+                })
+            });
+            assert!(
+                matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
+                "accumulate width={width}: {res:?}"
+            );
+            assert!(
+                !plans.is_empty(),
+                "accumulate width={width}: expected LaunchPlan"
+            );
+            assert!(ran.is_empty(), "accumulate width={width}: recorded {ran:?}");
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+        }
+
+        // Invalid launch arguments at validated entry points leave strategy and backend counts empty.
+        let short_lvec = DeviceBuffer::<f32>::zeros(&cubecl, 1).unwrap();
+        let mut out_lvec = DeviceBuffer::<f32>::zeros(&cubecl, num_dofs).unwrap();
+        let ((res_g, counts_g), ran_g) = hook::recording(|| {
+            record_backend_launches(|| gather_to_evector(&space, &short_lvec, 1))
+        });
+        assert!(matches!(res_g, Err(GridError::LengthMismatch { .. })));
+        assert!(ran_g.is_empty());
+        assert_eq!((counts_g.native, counts_g.cubecl), (0, 0));
+
+        let ((res_a, counts_a), ran_a) = hook::recording(|| {
+            record_backend_launches(|| {
+                super::accumulate_owned_block_into(&space, 0, &[], 0, &mut out_lvec)
+            })
+        });
+        assert!(matches!(res_a, Err(GridError::SpaceMismatch(_))));
+        assert!(ran_a.is_empty());
+        assert_eq!((counts_a.native, counts_a.cubecl), (0, 0));
     }
 }

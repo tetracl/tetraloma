@@ -238,4 +238,32 @@ mod tests {
         assert_eq!(plan.vector_size, 1);
         assert!(plan.items_per_unit >= 1);
     }
+
+    #[test]
+    fn check_point_set_client_distinguishes_mixed_backends_and_foreign_servers() {
+        use tetraloma_device::{Client, testing::foreign_client};
+        use tetraloma_testing::cubecl_reference_client;
+
+        let cubecl = cubecl_reference_client();
+        let other_cubecl = foreign_client();
+        let native = Client::cpu().unwrap();
+        let native_other = Client::cpu_with_threads(2).unwrap();
+
+        assert!(super::check_point_set_client(&cubecl, &cubecl).is_ok());
+        assert!(super::check_point_set_client(&native, &native_other).is_ok());
+        assert!(matches!(
+            super::check_point_set_client(&cubecl, &native),
+            Err(GridError::BackendMismatch)
+        ));
+        assert!(matches!(
+            super::check_point_set_client(&native, &cubecl),
+            Err(GridError::BackendMismatch)
+        ));
+        assert!(matches!(
+            super::check_point_set_client(&cubecl, &other_cubecl),
+            Err(GridError::SpaceMismatch(
+                "point set does not belong to the grid's device"
+            ))
+        ));
+    }
 }

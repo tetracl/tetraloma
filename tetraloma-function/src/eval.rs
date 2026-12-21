@@ -1741,7 +1741,6 @@ pub(crate) fn eval_block<F: Real>(
         }
 
         debug_assert_bindings(client, 6);
-        record_launch(family, strategy);
         match strategy {
             Strategy::Direct => {
                 debug_assert!(degree <= DIRECT_MAX_DEGREE);
@@ -1889,6 +1888,7 @@ pub(crate) fn eval_block<F: Real>(
                 }
             }
         }
+        record_launch(family, strategy);
     }
     Ok(())
 }
@@ -4023,5 +4023,232 @@ mod tests {
                 found: usize::MAX
             })
         ));
+    }
+
+    #[test]
+    fn eval_block_failed_conversion_and_invalid_args_record_no_strategy() {
+        use tetraloma_device::testing::{record_backend_launches, record_plans};
+
+        let native = Client::cpu().unwrap();
+        let tile = 4usize;
+        let num_cells = 4usize;
+        let num_points = 2usize;
+        let dim = 3usize;
+        for parts in [1usize, 2] {
+            let layout = EvalLayout {
+                tdim: 2,
+                gdim: 2,
+                tile,
+                parts,
+                mode: EvalMode::IdentityValue,
+            };
+            let family = if parts == 1 {
+                FunctionStrategyFamily::FunctionEval
+            } else {
+                FunctionStrategyFamily::FunctionEvalComplex
+            };
+            let e_chunks = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&native, VECTOR_PAD * dim * parts).unwrap(),
+            }];
+            let tab = DeviceBuffer::<f32>::zeros(&native, num_points * dim).unwrap();
+            let mut out_chunks = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&native, tile * num_points * parts).unwrap(),
+            }];
+
+            // Failed CubeCL conversion after planning: a plan alone is not a launch.
+            for strat in [
+                Strategy::Direct,
+                Strategy::Loops,
+                Strategy::Shared,
+                Strategy::Cooperative,
+            ] {
+                let (((res, plans), counts), ran) = hook::recording(|| {
+                    record_backend_launches(|| {
+                        record_plans(|| {
+                            hook::with(family, StrategyOverride::Fixed(strat), || {
+                                eval_block(
+                                    &native,
+                                    CellType::Triangle,
+                                    1,
+                                    dim,
+                                    layout,
+                                    1,
+                                    num_cells,
+                                    num_points,
+                                    &e_chunks,
+                                    &tab,
+                                    None,
+                                    None,
+                                    None,
+                                    &mut out_chunks,
+                                )
+                            })
+                        })
+                    })
+                });
+                assert!(
+                    matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
+                    "parts={parts} {strat:?}: {res:?}"
+                );
+                assert!(
+                    !plans.is_empty(),
+                    "parts={parts} {strat:?}: expected LaunchPlan before conversion failure"
+                );
+                assert!(
+                    ran.is_empty(),
+                    "parts={parts} {strat:?}: failed launch recorded {ran:?}"
+                );
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
+            }
+
+            // Invalid launch arguments leave strategy records and backend counts empty.
+            let bad_tile = EvalLayout { tile: 3, ..layout };
+            let short_tab = DeviceBuffer::<f32>::zeros(&native, 1).unwrap();
+            for (label, call_res, call_counts, call_ran) in [
+                {
+                    let ((res, counts), ran) = hook::recording(|| {
+                        record_backend_launches(|| {
+                            eval_block(
+                                &native,
+                                CellType::Triangle,
+                                1,
+                                dim,
+                                bad_tile,
+                                1,
+                                num_cells,
+                                num_points,
+                                &e_chunks,
+                                &tab,
+                                None,
+                                None,
+                                None,
+                                &mut out_chunks,
+                            )
+                        })
+                    });
+                    ("bad_tile", res, counts, ran)
+                },
+                {
+                    let ((res, counts), ran) = hook::recording(|| {
+                        record_backend_launches(|| {
+                            eval_block(
+                                &native,
+                                CellType::Triangle,
+                                1,
+                                dim,
+                                layout,
+                                1,
+                                num_cells,
+                                num_points,
+                                &e_chunks,
+                                &short_tab,
+                                None,
+                                None,
+                                None,
+                                &mut out_chunks,
+                            )
+                        })
+                    });
+                    ("short_tab", res, counts, ran)
+                },
+                {
+                    let ((res, counts), ran) = hook::recording(|| {
+                        record_backend_launches(|| {
+                            eval_block(
+                                &native,
+                                CellType::Triangle,
+                                1,
+                                dim,
+                                layout,
+                                0,
+                                num_cells,
+                                num_points,
+                                &e_chunks,
+                                &tab,
+                                None,
+                                None,
+                                None,
+                                &mut out_chunks,
+                            )
+                        })
+                    });
+                    ("zero_block_size", res, counts, ran)
+                },
+            ] {
+                assert!(call_res.is_err(), "{label} parts={parts}: {call_res:?}");
+                assert!(call_ran.is_empty(), "{label} parts={parts}: {call_ran:?}");
+                assert_eq!((call_counts.native, call_counts.cubecl), (0, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_and_foreign_point_set_clients_are_rejected_across_entry_points() {
+        use crate::FunctionFields;
+        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+        use tetraloma_testing::cubecl_reference_client;
+
+        let cubecl = cubecl_reference_client();
+        let foreign = foreign_client();
+        let native = Client::cpu().unwrap();
+
+        let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(&cubecl).unwrap();
+        let space = FunctionSpace::geometry(&mesh).unwrap();
+        let gf = GridFunction::<_, f32>::zeros(&space).unwrap();
+        let good_rule = QuadRule::for_grid(&mesh, 2).unwrap();
+        let fields = FunctionFields::<f32>::uninit(&mesh, &good_rule, space.block_size()).unwrap();
+
+        let native_mesh: Mesh<f32, D2, D2> =
+            square_box(Cell2::Triangle, 1, 1).build(&native).unwrap();
+        let native_rule = QuadRule::for_grid(&native_mesh, 2).unwrap();
+        let foreign_rule = with_properties(cubecl.properties().clone(), || {
+            QuadRule::<f32, D2>::gauss(&foreign, &[Cell2::Triangle], 2).unwrap()
+        });
+
+        // FunctionFields::uninit rejects mixed-backend (both directions) and foreign CubeCL rules.
+        assert!(matches!(
+            FunctionFields::<f32>::uninit(&mesh, &native_rule, 1),
+            Err(GridError::BackendMismatch)
+        ));
+        assert!(matches!(
+            FunctionFields::<f32>::uninit(&native_mesh, &good_rule, 1),
+            Err(GridError::BackendMismatch)
+        ));
+        assert!(matches!(
+            FunctionFields::<f32>::uninit(&mesh, &foreign_rule, 1),
+            Err(GridError::SpaceMismatch(_))
+        ));
+
+        // GridFunction::evaluate rejects mixed-backend and foreign CubeCL rules with zero launches.
+        let ((res_mix, counts_mix), ran_mix) =
+            hook::recording(|| record_backend_launches(|| gf.evaluate(&native_rule, Op::Value)));
+        assert!(matches!(res_mix, Err(GridError::BackendMismatch)));
+        assert!(ran_mix.is_empty());
+        assert_eq!((counts_mix.native, counts_mix.cubecl), (0, 0));
+
+        let ((res_for, counts_for), ran_for) =
+            hook::recording(|| record_backend_launches(|| gf.evaluate(&foreign_rule, Op::Value)));
+        assert!(matches!(res_for, Err(GridError::SpaceMismatch(_))));
+        assert!(ran_for.is_empty());
+        assert_eq!((counts_for.native, counts_for.cubecl), (0, 0));
+
+        // FunctionSpace::integrate_basis rejects mixed-backend and foreign CubeCL rules with zero launches.
+        let ((res_imix, counts_imix), ran_imix) = hook::recording(|| {
+            record_backend_launches(|| space.integrate_basis(&native_rule, &fields, Op::Value))
+        });
+        assert!(matches!(res_imix, Err(GridError::BackendMismatch)));
+        assert!(ran_imix.is_empty());
+        assert_eq!((counts_imix.native, counts_imix.cubecl), (0, 0));
+
+        let ((res_ifor, counts_ifor), ran_ifor) = hook::recording(|| {
+            record_backend_launches(|| space.integrate_basis(&foreign_rule, &fields, Op::Value))
+        });
+        assert!(matches!(res_ifor, Err(GridError::SpaceMismatch(_))));
+        assert!(ran_ifor.is_empty());
+        assert_eq!((counts_ifor.native, counts_ifor.cubecl), (0, 0));
     }
 }

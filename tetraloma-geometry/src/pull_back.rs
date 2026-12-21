@@ -596,11 +596,14 @@ where
         });
     }
     let (tile, num_points) = (x.tile(), x.num_points());
-    let xi = QuadField::<F, VecShape<TD>>::uninit(client, num_cells, num_points, tile)?;
-    let step = QuadField::<F, ScalarShape>::uninit(client, num_cells, num_points, tile)?;
     if num_cells == 0 || num_points == 0 {
+        let xi = QuadField::<F, VecShape<TD>>::uninit(client, num_cells, num_points, tile)?;
+        let step = QuadField::<F, ScalarShape>::uninit(client, num_cells, num_points, tile)?;
         return Ok((xi, step));
     }
+    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
+    let xi = QuadField::<F, VecShape<TD>>::uninit(client, num_cells, num_points, tile)?;
+    let step = QuadField::<F, ScalarShape>::uninit(client, num_cells, num_points, tile)?;
     let gb = g.geometry_block(b);
     let cell: CellType = gb.element.cell.into();
     let (degree, family, origin) = (gb.element.degree, gb.element.family, g.origin());
@@ -1156,6 +1159,10 @@ pub fn gather_cell_a_to_points<F: Real>(
     let sub_padded_u32 = fit(sub_padded)?;
     let last_cell = fit(num_cells - 1)?;
     let num_cols_u32 = fit(num_cols)?;
+
+    if a_chunks.iter().any(|(_, ch_num, _, _)| *ch_num > 0) {
+        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
+    }
 
     // Scalar copy kernel: plans under `KernelKind::Scalar` (design §8).
     let gather_plan =
