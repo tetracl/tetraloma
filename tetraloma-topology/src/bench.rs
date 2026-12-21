@@ -80,6 +80,7 @@ pub fn permutation_info<TD: TopoDim>(topology: &Topology<TD>, b: usize) -> Resul
         len: blocks.len(),
     })?;
     let out = crate::permutation::permutation_info(
+        topology.client(),
         block.cell.into(),
         &block.vertices,
         topology.vertex_origin_ids(),

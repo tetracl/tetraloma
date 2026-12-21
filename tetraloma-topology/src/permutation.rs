@@ -14,7 +14,7 @@ use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{
-    DeviceBuffer, DeviceStrided, KernelKind, VECTOR_PAD, debug_assert_bindings, pad_len,
+    Client, DeviceBuffer, DeviceStrided, KernelKind, VECTOR_PAD, debug_assert_bindings, pad_len,
 };
 use tetraloma_dims::CellType;
 use tetraloma_refcell::{sub_entities, sub_entity_types, tdim, vertices};
@@ -245,6 +245,7 @@ fn permutation_info_planes_kernel<N: Size>(
 /// dimension below 2, which have no bits. Above vector size 1 the launch reads a cell-fastest
 /// copy of the id words, made right before it and dropped after it.
 pub(crate) fn permutation_info(
+    client: &Client,
     cell: CellType,
     vertices: &DeviceStrided<u32>,
     ids: &DeviceBuffer<u32>,
@@ -253,7 +254,6 @@ pub(crate) fn permutation_info(
     if tdim(cell) < 2 {
         return Ok(None);
     }
-    let client = vertices.data.client();
     let tables = PermTables::new(cell, fast);
     let num_cells = vertices.data.len() / tables.nv;
     let mut out = DeviceBuffer::<u32>::uninit(client, num_cells)?;
@@ -280,6 +280,7 @@ pub(crate) fn permutation_info(
         Plan::Native(plan) => {
             let planes = if n > 1 {
                 Some(transpose::origin_ids(
+                    client,
                     &copy_plan,
                     vertices,
                     num_cells,
@@ -328,7 +329,15 @@ pub(crate) fn permutation_info(
         Plan::Cube(plan) => plan,
     };
     if n > 1 {
-        let words = transpose::origin_ids(&copy_plan, vertices, num_cells, ids, last_vertex, fast)?;
+        let words = transpose::origin_ids(
+            client,
+            &copy_plan,
+            vertices,
+            num_cells,
+            ids,
+            last_vertex,
+            fast,
+        )?;
         let padded = u32::try_from(pad_len(num_cells)?).map_err(|_| GridError::TooLarge)?;
         debug_assert_bindings(client, 2);
         // SAFETY: `out` holds pad_len(num_cells) = padded words, plan.num_vectors · n of them,

@@ -171,7 +171,12 @@ pub(crate) fn emit_keys(
         let n = launch.vector_size();
         let cell_fastest = n > 1;
         let copy = if cell_fastest {
-            Some(transpose::vertices(&copy_plan, vertices, range.cells)?)
+            Some(transpose::vertices(
+                client,
+                &copy_plan,
+                vertices,
+                range.cells,
+            )?)
         } else {
             None
         };

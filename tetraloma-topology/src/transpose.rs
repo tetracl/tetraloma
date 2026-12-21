@@ -105,11 +105,11 @@ fn sizes(cells: usize, planes: usize) -> Result<(u32, u32, usize)> {
 ///
 /// `TooLarge` if the copy's length overflows u32; allocation and device errors.
 pub(crate) fn vertices(
+    client: &Client,
     plan: &Plan,
     rows: &DeviceStrided<u32>,
     cells: usize,
 ) -> Result<DeviceBuffer<u32>> {
-    let client = rows.data.client();
     let nv = rows.stride as usize;
     let (num_cells, padded, words) = sizes(cells, nv)?;
     let mut out = DeviceBuffer::<u32>::uninit(client, words)?;
@@ -167,6 +167,7 @@ pub(crate) fn vertices(
 ///
 /// `TooLarge` if the copy's length overflows u32; allocation and device errors.
 pub(crate) fn origin_ids(
+    client: &Client,
     plan: &Plan,
     rows: &DeviceStrided<u32>,
     cells: usize,
@@ -174,7 +175,6 @@ pub(crate) fn origin_ids(
     last_vertex: u32,
     fast: bool,
 ) -> Result<DeviceBuffer<u32>> {
-    let client = rows.data.client();
     let nv = rows.stride as usize;
     let planes = if fast { nv } else { 2 * nv };
     let (num_cells, padded, words) = sizes(cells, planes)?;
@@ -294,7 +294,10 @@ mod tests {
             let block = upload(&client, &host, nv);
             let p = plan(&client, cells).unwrap();
             assert_eq!(p.vector_size(), 1);
-            let got = vertices(&p, &block, cells).unwrap().to_host().unwrap();
+            let got = vertices(&client, &p, &block, cells)
+                .unwrap()
+                .to_host()
+                .unwrap();
             check_planes(&got, &host, nv, cells, |v| v);
         }
     }
@@ -316,7 +319,7 @@ mod tests {
                 let words = encode_origin_ids(&ids);
                 let id_buffer = DeviceBuffer::from_host(&client, &words).unwrap();
                 let p = plan(&client, cells).unwrap();
-                let got = origin_ids(&p, &block, cells, &id_buffer, last, fast)
+                let got = origin_ids(&client, &p, &block, cells, &id_buffer, last, fast)
                     .unwrap()
                     .to_host()
                     .unwrap();
@@ -330,5 +333,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn transpose_allocates_on_caller_client_across_native_pools() {
+        let owner = Client::cpu_with_threads(4).unwrap();
+        let caller = Client::cpu_with_threads(1).unwrap();
+        let host = rows(5, 3, 12);
+        let block = upload(&owner, &host, 3);
+        let id_words = encode_origin_ids(&(0..12i64).collect::<Vec<_>>());
+        let ids = DeviceBuffer::from_host(&owner, &id_words).unwrap();
+        let p = plan(&caller, 5).unwrap();
+        let v = vertices(&caller, &p, &block, 5).unwrap();
+        let o = origin_ids(&caller, &p, &block, 5, &ids, 11, true).unwrap();
+        assert_eq!(v.client().properties().hardware.num_cpu_cores, Some(1));
+        assert_eq!(o.client().properties().hardware.num_cpu_cores, Some(1));
+        check_planes(&v.to_host().unwrap(), &host, 3, 5, |x| x);
+        check_planes(&o.to_host().unwrap(), &host, 3, 5, |x| {
+            id_words[2 * x as usize + 1]
+        });
     }
 }
