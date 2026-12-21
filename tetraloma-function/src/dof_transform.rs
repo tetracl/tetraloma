@@ -674,7 +674,6 @@ fn apply_dof_transform_chunks<F: Real>(
             return Err(GridError::TooLarge);
         }
         debug_assert_bindings(client, 4);
-        record_launch(FunctionStrategyFamily::DofTransform, strategy);
 
         match strategy {
             Strategy::Direct => {
@@ -763,6 +762,7 @@ fn apply_dof_transform_chunks<F: Real>(
                 }
             }
         }
+        record_launch(FunctionStrategyFamily::DofTransform, strategy);
     }
     Ok(())
 }
@@ -1769,6 +1769,103 @@ mod tests {
         run::<f32>(&client);
         if supports::<f64>(&client) {
             run::<f64>(&client);
+        }
+    }
+
+    #[test]
+    fn dof_transform_failed_conversion_and_invalid_args_record_no_strategy() {
+        use tetraloma_device::testing::{record_backend_launches, record_plans};
+
+        let native = Client::cpu().unwrap();
+        let el = ef(Family::N1curl, 2, Variant::Legendre)
+            .element(CellType::Tetrahedron)
+            .unwrap();
+        let count = 3usize;
+        let padded = count.next_multiple_of(VECTOR_PAD);
+        let perm_buf = DeviceBuffer::<u32>::zeros(&native, count).unwrap();
+        let cache_cell = std::cell::OnceCell::new();
+        let mut chunks = vec![QuadChunk {
+            first_cell: 0,
+            num_cells: count,
+            data: DeviceBuffer::<f32>::zeros(&native, el.dim() * padded).unwrap(),
+        }];
+
+        for strat in [Strategy::Direct, Strategy::Loops, Strategy::Shared] {
+            let (((res, plans), counts), ran) = hook::recording(|| {
+                record_backend_launches(|| {
+                    record_plans(|| {
+                        hook::with(
+                            FunctionStrategyFamily::DofTransform,
+                            StrategyOverride::Fixed(strat),
+                            || {
+                                apply_dof_transform_chunks(
+                                    &native,
+                                    &el,
+                                    &cache_cell,
+                                    &perm_buf,
+                                    &mut chunks,
+                                    count,
+                                    1,
+                                    TransformDirection::Forward,
+                                )
+                            },
+                        )
+                    })
+                })
+            });
+            assert!(
+                matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
+                "{strat:?}: {res:?}"
+            );
+            assert!(
+                !plans.is_empty(),
+                "{strat:?}: expected LaunchPlan before conversion failure"
+            );
+            assert!(ran.is_empty(), "{strat:?}: failed launch recorded {ran:?}");
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+        }
+
+        // Invalid launch arguments leave strategy records and backend counts empty.
+        let short_perm = DeviceBuffer::<u32>::zeros(&native, count - 1).unwrap();
+        for (res, counts, ran) in [
+            {
+                let ((res, counts), ran) = hook::recording(|| {
+                    record_backend_launches(|| {
+                        apply_dof_transform_chunks(
+                            &native,
+                            &el,
+                            &cache_cell,
+                            &perm_buf,
+                            &mut chunks,
+                            count,
+                            0,
+                            TransformDirection::Forward,
+                        )
+                    })
+                });
+                (res, counts, ran)
+            },
+            {
+                let ((res, counts), ran) = hook::recording(|| {
+                    record_backend_launches(|| {
+                        apply_dof_transform_chunks(
+                            &native,
+                            &el,
+                            &cache_cell,
+                            &short_perm,
+                            &mut chunks,
+                            count,
+                            1,
+                            TransformDirection::Forward,
+                        )
+                    })
+                });
+                (res, counts, ran)
+            },
+        ] {
+            assert!(res.is_err());
+            assert!(ran.is_empty());
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
         }
     }
 }

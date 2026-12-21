@@ -286,10 +286,11 @@ impl<F: Real> Interpolant<F> {
         }
         let client = self.coefficients.client();
         client.check_buffer(points)?;
-        let out = DeviceBuffer::<F>::uninit(client, (1 + td) * stride)?;
         if stride == 0 {
-            return Ok(out);
+            return Ok(DeviceBuffer::<F>::uninit(client, 0)?);
         }
+        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
+        let out = DeviceBuffer::<F>::uninit(client, (1 + td) * stride)?;
         // The tensor pull-back (`sumfact`) has no evaluator of C': `tensor` = false makes it
         // fall back to `loops`, which `record_strategies` shows; nor has `shared` a table to
         // stage here. `cooperative` splits the evaluator's sum as in the pull-back.
@@ -518,5 +519,33 @@ mod tests {
         assert!(
             Interpolant::<f32>::new(&client, cell, 1, NodeFamily::Equispaced, &[1.0; 4]).is_err()
         );
+    }
+
+    #[test]
+    fn native_cpu_evaluate_rejects_before_allocating_planning_or_recording() {
+        use tetraloma_device::testing::{record_backend_launches, record_plans};
+
+        let native = Client::cpu().unwrap();
+        let f = Interpolant::<f32>::new(
+            &native,
+            CellType::Triangle,
+            1,
+            NodeFamily::Equispaced,
+            &[1.0; 3],
+        )
+        .unwrap();
+        let rows = DeviceBuffer::<f32>::zeros(&native, 2 * VECTOR_PAD).unwrap();
+        let before_bytes = native.memory_usage_bytes().0;
+        let (((res, plans), counts), ran) = crate::strategy::hook::recording(|| {
+            record_backend_launches(|| record_plans(|| f.evaluate(&rows, VECTOR_PAD)))
+        });
+        assert!(matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))));
+        assert!(plans.is_empty(), "planned before rejecting: {plans:?}");
+        assert!(
+            ran.is_empty(),
+            "recorded strategies before rejecting: {ran:?}"
+        );
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+        assert_eq!(native.memory_usage_bytes().0, before_bytes);
     }
 }

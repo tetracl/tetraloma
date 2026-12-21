@@ -513,10 +513,11 @@ where
     let layout = GeomLayout::new::<TD, GD>(&gb.element, pts.len(), tile);
     assert_eq!(S::LEN, f.len(&layout), "field shape and factor disagree");
     let num_cells = g.cell_blocks()[b].index_map.num_local();
-    let out = QuadField::<F, S>::uninit(client, num_cells, pts.len(), tile)?;
     if num_cells == 0 || pts.is_empty() {
-        return Ok(out);
+        return QuadField::<F, S>::uninit(client, num_cells, pts.len(), tile);
     }
+    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
+    let out = QuadField::<F, S>::uninit(client, num_cells, pts.len(), tile)?;
     let cell: CellType = gb.element.cell.into();
     let tensor = pts.tensor().is_some();
     // The table of the sum-factorised kernels, or the full tabulation of the others.

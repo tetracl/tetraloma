@@ -1741,7 +1741,6 @@ pub(crate) fn eval_block<F: Real>(
         }
 
         debug_assert_bindings(client, 6);
-        record_launch(family, strategy);
         match strategy {
             Strategy::Direct => {
                 debug_assert!(degree <= DIRECT_MAX_DEGREE);
@@ -1889,6 +1888,7 @@ pub(crate) fn eval_block<F: Real>(
                 }
             }
         }
+        record_launch(family, strategy);
     }
     Ok(())
 }
@@ -4023,5 +4023,166 @@ mod tests {
                 found: usize::MAX
             })
         ));
+    }
+
+    #[test]
+    fn eval_block_failed_conversion_and_invalid_args_record_no_strategy() {
+        use tetraloma_device::testing::{record_backend_launches, record_plans};
+
+        let native = Client::cpu().unwrap();
+        let tile = 4usize;
+        let num_cells = 4usize;
+        let num_points = 2usize;
+        let dim = 3usize;
+        for parts in [1usize, 2] {
+            let layout = EvalLayout {
+                tdim: 2,
+                gdim: 2,
+                tile,
+                parts,
+                mode: EvalMode::IdentityValue,
+            };
+            let family = if parts == 1 {
+                FunctionStrategyFamily::FunctionEval
+            } else {
+                FunctionStrategyFamily::FunctionEvalComplex
+            };
+            let e_chunks = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&native, VECTOR_PAD * dim * parts).unwrap(),
+            }];
+            let tab = DeviceBuffer::<f32>::zeros(&native, num_points * dim).unwrap();
+            let mut out_chunks = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&native, tile * num_points * parts).unwrap(),
+            }];
+
+            // Failed CubeCL conversion after planning: a plan alone is not a launch.
+            for strat in [
+                Strategy::Direct,
+                Strategy::Loops,
+                Strategy::Shared,
+                Strategy::Cooperative,
+            ] {
+                let (((res, plans), counts), ran) = hook::recording(|| {
+                    record_backend_launches(|| {
+                        record_plans(|| {
+                            hook::with(family, StrategyOverride::Fixed(strat), || {
+                                eval_block(
+                                    &native,
+                                    CellType::Triangle,
+                                    1,
+                                    dim,
+                                    layout,
+                                    1,
+                                    num_cells,
+                                    num_points,
+                                    &e_chunks,
+                                    &tab,
+                                    None,
+                                    None,
+                                    None,
+                                    &mut out_chunks,
+                                )
+                            })
+                        })
+                    })
+                });
+                assert!(
+                    matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
+                    "parts={parts} {strat:?}: {res:?}"
+                );
+                assert!(
+                    !plans.is_empty(),
+                    "parts={parts} {strat:?}: expected LaunchPlan before conversion failure"
+                );
+                assert!(
+                    ran.is_empty(),
+                    "parts={parts} {strat:?}: failed launch recorded {ran:?}"
+                );
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
+            }
+
+            // Invalid launch arguments leave strategy records and backend counts empty.
+            let bad_tile = EvalLayout { tile: 3, ..layout };
+            let short_tab = DeviceBuffer::<f32>::zeros(&native, 1).unwrap();
+            for (label, call_res, call_counts, call_ran) in [
+                {
+                    let ((res, counts), ran) = hook::recording(|| {
+                        record_backend_launches(|| {
+                            eval_block(
+                                &native,
+                                CellType::Triangle,
+                                1,
+                                dim,
+                                bad_tile,
+                                1,
+                                num_cells,
+                                num_points,
+                                &e_chunks,
+                                &tab,
+                                None,
+                                None,
+                                None,
+                                &mut out_chunks,
+                            )
+                        })
+                    });
+                    ("bad_tile", res, counts, ran)
+                },
+                {
+                    let ((res, counts), ran) = hook::recording(|| {
+                        record_backend_launches(|| {
+                            eval_block(
+                                &native,
+                                CellType::Triangle,
+                                1,
+                                dim,
+                                layout,
+                                1,
+                                num_cells,
+                                num_points,
+                                &e_chunks,
+                                &short_tab,
+                                None,
+                                None,
+                                None,
+                                &mut out_chunks,
+                            )
+                        })
+                    });
+                    ("short_tab", res, counts, ran)
+                },
+                {
+                    let ((res, counts), ran) = hook::recording(|| {
+                        record_backend_launches(|| {
+                            eval_block(
+                                &native,
+                                CellType::Triangle,
+                                1,
+                                dim,
+                                layout,
+                                0,
+                                num_cells,
+                                num_points,
+                                &e_chunks,
+                                &tab,
+                                None,
+                                None,
+                                None,
+                                &mut out_chunks,
+                            )
+                        })
+                    });
+                    ("zero_block_size", res, counts, ran)
+                },
+            ] {
+                assert!(call_res.is_err(), "{label} parts={parts}: {call_res:?}");
+                assert!(call_ran.is_empty(), "{label} parts={parts}: {call_ran:?}");
+                assert_eq!((call_counts.native, call_counts.cubecl), (0, 0));
+            }
+        }
     }
 }

@@ -517,8 +517,10 @@ fn eval_at_block<F: Real>(
                 ref_vs + 2,
             )?;
             let n = plan.vector_size;
+            let e_offset = fit_u32(off / n)?;
+            let e_stride = fit_u32(e_stride_cells / n)?;
+            let a_stride = fit_u32(sub_padded / n)?;
             debug_assert_bindings(client, 3);
-            record_launch(family, Strategy::Loops);
             // SAFETY: `n` divides `tile`, which divides `off`, `sub_padded`, `VECTOR_PAD`, and
             // `e_stride_cells`. `e_ch.data` holds `dim * width * (e_stride_cells / n)` vectors
             // with `off / n + v < e_stride_cells / n`; `elem_c` holds `poly_dim * ref_vs * dim`
@@ -533,18 +535,19 @@ fn eval_at_block<F: Real>(
                     e_ch.data.as_cubecl()?.vector_arg(n),
                     elem_c.as_cubecl()?.arg(),
                     func_a_ch.as_cubecl()?.vector_arg(n),
-                    fit_u32(off / n)?,
-                    fit_u32(e_stride_cells / n)?,
-                    fit_u32(sub_padded / n)?,
+                    e_offset,
+                    e_stride,
+                    a_stride,
                     dim_u32,
                     poly_u32,
                     width_u32,
-                    fit_u32(sub_padded / n)?,
+                    a_stride,
                     plan.items_per_unit,
                     ref_vs,
                 );
                 tetraloma_device::native_exec::record_cubecl_launch();
             }
+            record_launch(family, Strategy::Loops);
             func_a_chunks.push((e_ch.first_cell + off, sub_num, sub_padded, func_a_ch));
             off += sub_num;
         }
@@ -637,7 +640,6 @@ fn eval_at_block<F: Real>(
             let num_vectors = fit_u32(sub_padded / n)?;
 
             debug_assert_bindings(client, 5);
-            record_launch(family, Strategy::Loops);
             // SAFETY: `n` divides `tile`, which divides `sub_padded` and every chunk boundary.
             // `a_pts` holds `width * poly_dim * ref_vs * a_stride` vectors (`v < a_stride`);
             // `points` holds `num_points * td` scalars (`pi <= sub_last < num_points`); `mat_buf`
@@ -677,6 +679,7 @@ fn eval_at_block<F: Real>(
                 );
                 tetraloma_device::native_exec::record_cubecl_launch();
             }
+            record_launch(family, Strategy::Loops);
 
             off += sub_num;
         }
@@ -1993,6 +1996,174 @@ mod tests {
         run::<f32>(&client);
         if supports::<f64>(&client) {
             run::<f64>(&client);
+        }
+    }
+
+    #[test]
+    fn eval_at_failed_conversions_and_invalid_args_record_no_strategy() {
+        use crate::policy::{FunctionStrategyFamily, hook};
+        use tetraloma_device::testing::{record_backend_launches, record_plans};
+        use tetraloma_geometry::testing::Strategy;
+        use tetraloma_testing::cubecl_cpu_client;
+
+        let native = Client::cpu().unwrap();
+        let cubecl = cubecl_cpu_client();
+        let cell = CellType::Triangle;
+        let superdeg = 1u32;
+        let dim = 3usize;
+        let poly_dim = tetraloma_refcell::polyset::dim(cell, superdeg);
+        let tile = 4usize;
+        let num_cells = 2usize;
+        let num_points = 2usize;
+
+        for parts in [1usize, 2] {
+            let layout = EvalLayout {
+                tdim: 2,
+                gdim: 2,
+                tile,
+                parts,
+                mode: EvalMode::IdentityValue,
+            };
+            let family = if parts == 1 {
+                FunctionStrategyFamily::FunctionEval
+            } else {
+                FunctionStrategyFamily::FunctionEvalComplex
+            };
+
+            // Step 2a failed conversion (`element_polyset_coeffs_kernel`): native client fails
+            // after building LaunchPlan, leaving strategy records and backend counts empty.
+            let native_e = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&native, VECTOR_PAD * dim * parts).unwrap(),
+            }];
+            let native_c = DeviceBuffer::<f32>::zeros(&native, poly_dim * dim).unwrap();
+            let native_cells = DeviceBuffer::<u32>::zeros(&native, num_points).unwrap();
+            let native_pts = DeviceBuffer::<f32>::zeros(&native, num_points * 2).unwrap();
+            let mut native_out = vec![QuadChunk {
+                first_cell: 0,
+                num_cells: num_points,
+                data: DeviceBuffer::<f32>::zeros(&native, tile * parts).unwrap(),
+            }];
+            let (((res_2a, plans_2a), counts_2a), ran_2a) = hook::recording(|| {
+                record_backend_launches(|| {
+                    record_plans(|| {
+                        eval_at_block(
+                            &native,
+                            cell,
+                            superdeg,
+                            dim,
+                            layout,
+                            1,
+                            num_cells,
+                            num_points,
+                            &native_e,
+                            &native_c,
+                            &native_cells,
+                            &native_pts,
+                            None,
+                            None,
+                            &mut native_out,
+                        )
+                    })
+                })
+            });
+            assert!(
+                matches!(res_2a, Err(GridError::UnsupportedBackend("CubeCL"))),
+                "step 2a parts={parts}: {res_2a:?}"
+            );
+            assert!(
+                !plans_2a.is_empty(),
+                "step 2a parts={parts}: expected LaunchPlan before conversion failure"
+            );
+            assert!(
+                ran_2a.is_empty(),
+                "step 2a parts={parts}: failed launch recorded {ran_2a:?}"
+            );
+            assert_eq!((counts_2a.native, counts_2a.cubecl), (0, 0));
+
+            // Step 2b failed conversion (`eval_at_kernel`): Step 2a launches once and records one
+            // strategy; Step 2b builds its plan and then fails `out_ch.data.as_cubecl()?` without
+            // adding a second strategy or a third CubeCL launch.
+            let cubecl_e = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&cubecl, VECTOR_PAD * dim * parts).unwrap(),
+            }];
+            let cubecl_c = DeviceBuffer::<f32>::zeros(&cubecl, poly_dim * dim).unwrap();
+            let cubecl_cells = DeviceBuffer::<u32>::zeros(&cubecl, num_points).unwrap();
+            let cubecl_pts = DeviceBuffer::<f32>::zeros(&cubecl, num_points * 2).unwrap();
+            let (((res_2b, plans_2b), counts_2b), ran_2b) = hook::recording(|| {
+                record_backend_launches(|| {
+                    record_plans(|| {
+                        eval_at_block(
+                            &cubecl,
+                            cell,
+                            superdeg,
+                            dim,
+                            layout,
+                            1,
+                            num_cells,
+                            num_points,
+                            &cubecl_e,
+                            &cubecl_c,
+                            &cubecl_cells,
+                            &cubecl_pts,
+                            None,
+                            None,
+                            &mut native_out,
+                        )
+                    })
+                })
+            });
+            assert!(
+                matches!(res_2b, Err(GridError::UnsupportedBackend("CubeCL"))),
+                "step 2b parts={parts}: {res_2b:?}"
+            );
+            let eval_kind = if parts == 1 {
+                KernelKind::FunctionEval
+            } else {
+                KernelKind::FunctionEvalComplex
+            };
+            let eval_plans = plans_2b.iter().filter(|(k, _)| *k == eval_kind).count();
+            assert_eq!(
+                eval_plans, 2,
+                "step 2b parts={parts}: expected plans for both Step 2a and Step 2b"
+            );
+            assert_eq!(
+                ran_2b,
+                vec![(family, Strategy::Loops)],
+                "step 2b parts={parts}: failed Step 2b must not record a second strategy"
+            );
+            // Step 2a coefficient kernel + gather_cell_a_to_points scalar kernel = 2 CubeCL launches.
+            assert_eq!((counts_2b.native, counts_2b.cubecl), (0, 2));
+
+            // Invalid launch arguments record neither strategies nor backend launches.
+            let bad_tile = EvalLayout { tile: 3, ..layout };
+            let ((res_bad, counts_bad), ran_bad) = hook::recording(|| {
+                record_backend_launches(|| {
+                    eval_at_block(
+                        &native,
+                        cell,
+                        superdeg,
+                        dim,
+                        bad_tile,
+                        1,
+                        num_cells,
+                        num_points,
+                        &native_e,
+                        &native_c,
+                        &native_cells,
+                        &native_pts,
+                        None,
+                        None,
+                        &mut native_out,
+                    )
+                })
+            });
+            assert!(matches!(res_bad, Err(GridError::SpaceMismatch(_))));
+            assert!(ran_bad.is_empty());
+            assert_eq!((counts_bad.native, counts_bad.cubecl), (0, 0));
         }
     }
 }

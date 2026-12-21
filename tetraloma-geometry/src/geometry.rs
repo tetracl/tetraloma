@@ -3,12 +3,13 @@
 
 use core::cell::OnceCell;
 
+use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{DeviceBuffer, Real};
 use tetraloma_dims::{Dim, EmbeddedIn, TopoDim};
 use tetraloma_parallel::{CommDyn, IndexMap};
 use tetraloma_topology::{GridError, Result};
 
-use crate::strategy::StrategyFamily;
+use crate::strategy::{Strategy, StrategyFamily};
 use crate::{EVector, GeometryBlock};
 
 // Design: "Geometry", "Precision policy"; ADR-0012.
@@ -333,16 +334,24 @@ where
             return Ok(xe);
         }
         let block = &self.blocks[b];
-        let s = crate::strategy::choose(
-            self.nodes.client(),
-            StrategyFamily::EVector,
-            block.element.cell.into(),
-            block.element.degree,
-            size_of::<F>(),
-            false,
-            // A gather: no table for `shared` to stage.
-            || Ok(None),
-        )?;
+        let s = if block.num_cells() == 0 {
+            Strategy::Loops
+        } else {
+            self.nodes
+                .client()
+                .as_cubecl()
+                .ok_or(UnsupportedBackend("CubeCL"))?;
+            crate::strategy::choose(
+                self.nodes.client(),
+                StrategyFamily::EVector,
+                block.element.cell.into(),
+                block.element.degree,
+                size_of::<F>(),
+                false,
+                // A gather: no table for `shared` to stage.
+                || Ok(None),
+            )?
+        };
         let xe = crate::evector::build(
             &self.nodes,
             &block.dofmap.data,
