@@ -3,7 +3,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, NativePlan, borrow, par_chunks_mut};
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{
     Client, DeviceBuffer, KernelKind, LaunchPlan, ReduceOp as DeviceReduceOp,
     debug_assert_bindings, device_properties, reduce,
@@ -237,16 +237,14 @@ fn row_jobs<T: Send>(
         return Ok(Vec::new());
     }
     let plan = NativePlan::elementwise(client, KernelKind::Scalar, num_owned, 4, 1, 1)?;
-    let grain = plan.chunk_size();
-    let size = num_owned
-        .div_ceil(grain)
-        .div_ceil(plan.threads())
-        .saturating_mul(grain);
+    let size = plan.job_size(num_owned);
     let mut partials: Vec<_> = (0..num_owned).step_by(size).map(|_| init()).collect();
-    let mut jobs: Vec<_> = (0..num_owned).step_by(size).zip(&mut partials).collect();
-    par_chunks_mut(client, &mut jobs, 1, |job| {
-        let (start, partial) = &mut job[0];
-        accumulate(*start..start.saturating_add(size).min(num_owned), partial);
+    plan.for_each_grain_mut(&mut partials, 1, |i, job| {
+        let start = i * size;
+        accumulate(
+            start..start.saturating_add(size).min(num_owned),
+            &mut job[0],
+        );
     });
     Ok(partials)
 }

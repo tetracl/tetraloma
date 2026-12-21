@@ -10,7 +10,7 @@ pub(crate) mod contract;
 pub(crate) mod matching;
 pub(crate) mod two_hop;
 
-use tetraloma_device::native_exec::{NativePlan, par_chunks_mut};
+use tetraloma_device::native_exec::NativePlan;
 use tetraloma_device::{Client, DeviceBuffer, KernelKind, LaunchPlan};
 
 use crate::validate::{validate_nparts, validate_single_device};
@@ -46,39 +46,9 @@ impl Plan {
     }
 }
 
-// Split every output stream at the same logical boundaries. Only the small
-// list of jobs (at most one per worker) is allocated, never a copy of a stream.
-fn for_each_output<const N: usize>(
-    client: &Client,
-    plan: &NativePlan,
-    outputs: [&mut [u32]; N],
-    f: impl Fn(usize, &mut [&mut [u32]; N]) + Sync,
-) {
-    let len = outputs[0].len();
-    debug_assert!(outputs.iter().all(|o| o.len() == len));
-    if len == 0 {
-        return;
-    }
-    let grain = plan.chunk_size();
-    let size = len
-        .div_ceil(grain)
-        .div_ceil(plan.threads())
-        .saturating_mul(grain);
-    let mut chunks = outputs.map(|out| out.chunks_mut(size));
-    let mut jobs: Vec<_> = (0..len)
-        .step_by(size)
-        .map(|start| (start, chunks.each_mut().map(|c| c.next().unwrap())))
-        .collect();
-    par_chunks_mut(client, &mut jobs, 1, |job| {
-        let (start, streams) = &mut job[0];
-        f(*start, streams);
-    });
-}
-
 // Both two-hop matching and contraction emit two planar keys and one
 // payload. Invert the exclusive scan once per job, then walk just its inputs.
 fn compact(
-    client: &Client,
     plan: &NativePlan,
     scan: &[u32],
     words: &mut [u32],
@@ -90,23 +60,18 @@ fn compact(
     // allocation has no extra tail beyond the second plane.
     debug_assert_eq!(words.len(), 2 * tetraloma_device::pad_len(n).unwrap());
     let (hi, lo) = words.split_at_mut(words.len() / 2);
-    for_each_output(
-        client,
-        plan,
-        [&mut hi[..n], &mut lo[..n], payload],
-        |start, [a, b, p]| {
-            // Each job has its own cursor when emitting CSR edges.
-            let mut emit = emit;
-            let mut i = scan.partition_point(|&x| (x as usize) < start);
-            for j in 0..p.len() {
-                while scan[i] == scan[i + 1] {
-                    i += 1;
-                }
-                [a[j], b[j], p[j]] = emit(i);
+    plan.for_each_slices_mut([&mut hi[..n], &mut lo[..n], payload], |start, [a, b, p]| {
+        // Each job has its own cursor when emitting CSR edges.
+        let mut emit = emit;
+        let mut i = scan.partition_point(|&x| (x as usize) < start);
+        for j in 0..p.len() {
+            while scan[i] == scan[i + 1] {
                 i += 1;
             }
-        },
-    );
+            [a[j], b[j], p[j]] = emit(i);
+            i += 1;
+        }
+    });
 }
 
 /// Sentinel value in `partner` and `proposal` buffers indicating an unmatched vertex.
@@ -244,9 +209,7 @@ pub(crate) mod tests {
             unreachable!()
         };
         let (_, counts) = tetraloma_device::testing::record_backend_launches(|| {
-            for_each_output(&client, &plan, [&mut [], &mut []], |_, _| {
-                panic!("empty job")
-            });
+            plan.for_each_slices_mut::<u32, 2>([&mut [], &mut []], |_, _| panic!("empty job"));
         });
         assert_eq!((counts.native, counts.cubecl), (0, 0));
     }

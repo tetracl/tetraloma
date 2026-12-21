@@ -7,7 +7,7 @@ use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow, par_chunks_mut};
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{
     DeviceBuffer, DeviceCsr, DeviceStrided, KernelKind, LaunchPlan, debug_assert_bindings,
     exclusive_scan, histogram, radix_sort,
@@ -77,21 +77,21 @@ pub(crate) fn upward(
                     Access::write(&mut cells)?,
                 ])?;
                 let rows = rows.slice::<u32>();
-                let size = native::stride(&plan, len);
-                let mut jobs: Vec<_> = entities.slice_mut::<u32>()[base..base + len]
-                    .chunks_mut(size)
-                    .zip(cells.slice_mut::<u32>()[base..base + len].chunks_mut(size))
-                    .enumerate()
-                    .collect();
-                par_chunks_mut(client, &mut jobs, 1, |job| {
-                    let (j, (entities, cells)) = &mut job[0];
-                    for (i, (entity, cell)) in entities.iter_mut().zip(cells.iter_mut()).enumerate()
-                    {
-                        let entry = *j * size + i;
-                        *entity = rows[entry].min(last_entity);
-                        *cell = (cell_offset + entry / k) as u32;
-                    }
-                });
+                plan.for_each_slices_mut(
+                    [
+                        &mut entities.slice_mut::<u32>()[base..base + len],
+                        &mut cells.slice_mut::<u32>()[base..base + len],
+                    ],
+                    |start, [entities, cells]| {
+                        for (i, (entity, cell)) in
+                            entities.iter_mut().zip(cells.iter_mut()).enumerate()
+                        {
+                            let entry = start + i;
+                            *entity = rows[entry].min(last_entity);
+                            *cell = (cell_offset + entry / k) as u32;
+                        }
+                    },
+                );
             } else {
                 let launch = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
                 debug_assert_bindings(client, 3);

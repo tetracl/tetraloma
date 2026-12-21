@@ -6,7 +6,7 @@ use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow, par_chunks_mut};
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{
     DeviceBuffer, DeviceCsr, DeviceStrided, KernelKind, LaunchPlan, Unique, debug_assert_bindings,
     gather, radix_sort_owned, scatter, unique_by_key_runs,
@@ -597,7 +597,7 @@ fn finish_type(cx: &DimContext<'_>, plan: &EmissionPlan, s: Option<Staged>) -> R
             let last = cx.last_vertex;
             // Bucket this block's heads by final row. Each worker owns
             // complete rows, even for three-word triangle faces.
-            let size = native::stride(&launch, count);
+            let size = launch.job_size(count);
             let mut jobs: Vec<_> = dst.slice_mut::<u32>()[..vertices_len]
                 .chunks_mut(size * words)
                 .map(|chunk| (chunk, Vec::new()))
@@ -610,7 +610,7 @@ fn finish_type(cx: &DimContext<'_>, plan: &EmissionPlan, s: Option<Staged>) -> R
                     jobs[new as usize / size].1.push((new, e));
                 }
             }
-            par_chunks_mut(client, &mut jobs, 1, |job| {
+            launch.for_each_grain_mut(&mut jobs, 1, |_, job| {
                 let (chunk, heads) = &mut job[0];
                 for &(new, e) in heads.iter() {
                     let local = e as usize - range.start;

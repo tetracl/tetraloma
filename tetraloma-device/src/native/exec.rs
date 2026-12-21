@@ -96,20 +96,69 @@ impl NativePlan {
         self.launch.items_per_unit as usize * self.vector_size()
     }
 
+    /// Padded logical item count covered by the resolved launch plan.
+    pub fn padded_len(&self) -> usize {
+        self.launch.num_vectors as usize * self.vector_size()
+    }
+
+    /// Logical items per worker job when partitioning `len` items on whole
+    /// `grain`-item boundaries, giving at most `self.threads()` jobs.
+    pub fn job_size_for(&self, len: usize, grain: usize) -> usize {
+        assert!(grain > 0, "grain must be positive");
+        job_size(len.max(1), grain, self.threads())
+    }
+
+    /// Logical items per worker job when partitioning `len` items on
+    /// `self.chunk_size()` boundaries, giving at most `self.threads()` jobs.
+    pub fn job_size(&self, len: usize) -> usize {
+        self.job_size_for(len, self.chunk_size())
+    }
+
     /// Dispatch disjoint output blocks, passing their element offsets.
     pub fn for_each_mut<T: Send>(&self, data: &mut [T], f: impl Fn(usize, &mut [T]) + Sync) {
         self.for_each_grain_mut(data, self.chunk_size(), f)
     }
 
-    // When the output is one record per input block (e.g. a radix
-    // histogram), express the plan's work partition in output records.
-    pub(crate) fn for_each_grain_mut<T: Send>(
+    /// Dispatch disjoint output blocks of `grain` elements, passing each
+    /// block's starting element offset.
+    pub fn for_each_grain_mut<T: Send>(
         &self,
         data: &mut [T],
         grain: usize,
         f: impl Fn(usize, &mut [T]) + Sync,
     ) {
+        assert!(grain > 0, "grain must be positive");
         dispatch_mut(&self.pool, self.threads(), data, grain, f)
+    }
+
+    /// Dispatch `N` equal-length output slices split at the same
+    /// [`job_size`](Self::job_size) boundaries, passing each job's starting
+    /// element offset and matched slice chunks.
+    pub fn for_each_slices_mut<T: Send, const N: usize>(
+        &self,
+        outputs: [&mut [T]; N],
+        f: impl Fn(usize, &mut [&mut [T]; N]) + Sync,
+    ) {
+        let Some(len) = outputs.first().map(|s| s.len()) else {
+            return;
+        };
+        assert!(
+            outputs.iter().all(|s| s.len() == len),
+            "output slices must have equal length"
+        );
+        if len == 0 {
+            return;
+        }
+        let size = self.job_size(len);
+        let mut chunks = outputs.map(|out| out.chunks_mut(size));
+        let mut jobs: Vec<_> = (0..len)
+            .step_by(size)
+            .map(|start| (start, chunks.each_mut().map(|c| c.next().unwrap())))
+            .collect();
+        self.for_each_grain_mut(&mut jobs, 1, |_, job| {
+            let (start, streams) = &mut job[0];
+            f(*start, streams);
+        });
     }
 }
 
@@ -389,5 +438,62 @@ mod tests {
             panic.unwrap_err().downcast_ref::<&str>(),
             Some(&"worker panic")
         );
+    }
+
+    #[test]
+    fn job_sizing_and_multi_slice_dispatch_match_plan_limits() {
+        let c = Client::cpu_with_threads(3).unwrap();
+        let plan = with_cpu_units(crate::CpuUnits::All, || {
+            with_cpu_block_bytes(4096, || {
+                NativePlan::elementwise(&c, KernelKind::Scalar, 5000, 4, 1, 1).unwrap()
+            })
+        });
+        assert_eq!(plan.threads(), 3);
+        assert_eq!(plan.padded_len(), crate::pad_len(5000).unwrap());
+        assert_eq!(plan.job_size(0), plan.chunk_size());
+        assert!(5000usize.div_ceil(plan.job_size(5000)) <= plan.threads());
+        assert!(100usize.div_ceil(plan.job_size_for(100, 7)) <= plan.threads());
+        assert_eq!(plan.job_size_for(100, 7) % 7, 0);
+
+        // Empty slices must not dispatch.
+        let (_, counts) = record_backend_launches(|| {
+            plan.for_each_slices_mut::<u32, 2>([&mut [], &mut []], |_, _| panic!("empty dispatch"));
+            plan.for_each_slices_mut::<u32, 0>([], |_, _| panic!("zero slices"));
+        });
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+
+        // Matched multi-slice dispatch writes every element with exact offsets.
+        let mut a = vec![0u32; 5000];
+        let mut b = vec![0u32; 5000];
+        let (_, counts) = record_backend_launches(|| {
+            plan.for_each_slices_mut([&mut a[..], &mut b[..]], |start, [x, y]| {
+                for (i, (u, v)) in x.iter_mut().zip(y.iter_mut()).enumerate() {
+                    let idx = (start + i) as u32;
+                    *u = idx;
+                    *v = idx * 3 + 1;
+                }
+            });
+        });
+        assert_eq!((counts.native, counts.cubecl), (1, 0));
+        assert!(a.iter().enumerate().all(|(i, &v)| v == i as u32));
+        assert!(b.iter().enumerate().all(|(i, &v)| v == i as u32 * 3 + 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "grain must be positive")]
+    fn job_size_for_rejects_zero_grain() {
+        let c = Client::cpu_with_threads(1).unwrap();
+        let plan = NativePlan::elementwise(&c, KernelKind::Scalar, 1, 4, 1, 1).unwrap();
+        let _ = plan.job_size_for(1, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "output slices must have equal length")]
+    fn for_each_slices_mut_rejects_unequal_lengths() {
+        let c = Client::cpu_with_threads(1).unwrap();
+        let plan = NativePlan::elementwise(&c, KernelKind::Scalar, 4, 4, 1, 1).unwrap();
+        let mut a = [0u32; 3];
+        let mut b = [0u32; 4];
+        plan.for_each_slices_mut([&mut a[..], &mut b[..]], |_, _| {});
     }
 }

@@ -197,7 +197,6 @@ pub(crate) fn emit_keys(
                 ])?;
                 let input = input.slice::<u32>();
                 crate::native::emit(
-                    client,
                     &plan,
                     dst.slice_mut(),
                     indices.slice_mut(),

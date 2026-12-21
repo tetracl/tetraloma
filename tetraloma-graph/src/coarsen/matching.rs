@@ -5,7 +5,7 @@ use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{DeviceBuffer, ReduceOp, debug_assert_bindings, fill, reduce};
 
-use super::{Plan, UNMATCHED, for_each_output};
+use super::{Plan, UNMATCHED};
 use crate::validate::{check_len, validate_single_device};
 use crate::{DeviceGraph, GraphError, Result};
 use tetraloma_device::native_exec::{Access, borrow};
@@ -354,9 +354,7 @@ fn heavy_edge_match_with_gids(
                     Access::write(&mut matched_flag)?,
                 ])?;
                 let props = props.slice::<u32>();
-                for_each_output(
-                    client,
-                    plan,
+                plan.for_each_slices_mut(
                     [
                         &mut partners.slice_mut::<u32>()[..num_owned],
                         &mut flags.slice_mut::<u32>()[..num_owned],

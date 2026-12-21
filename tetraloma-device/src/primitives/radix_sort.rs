@@ -688,13 +688,6 @@ fn scheme(plan: &LaunchPlan, shared: usize) -> Result<Scheme> {
     }
 }
 
-// Group adjacent blocks in input order, with at most one histogram
-// per worker even when injected properties give one key per block.
-fn native_grain(plan: &crate::native_exec::NativePlan, len: usize) -> usize {
-    let chunk = plan.chunk_size();
-    chunk * len.div_ceil(chunk).div_ceil(plan.threads())
-}
-
 // Stable LSD digit pass. Each block owns a consecutive subrange of
 // every digit bucket in original block order. Relaxed stores let us
 // scatter a permutation without raw pointers or shared mutable slices.
@@ -711,7 +704,7 @@ fn native_pass(
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     let len = keys.len();
     let width = plan.vector_size();
-    let grain = native_grain(plan, len);
+    let grain = plan.job_size(len);
     let blocks = len.div_ceil(grain);
     u32::try_from(blocks.checked_mul(RADIX).ok_or(DeviceError::TooLarge)?)
         .map_err(|_| DeviceError::TooLarge)?;
@@ -779,5 +772,5 @@ fn native_radix_histograms_are_bounded_by_workers() {
         })
     });
     assert_eq!(plan.chunk_size(), 1);
-    assert!(len.div_ceil(native_grain(&plan, len)) <= plan.threads());
+    assert!(len.div_ceil(plan.job_size(len)) <= plan.threads());
 }

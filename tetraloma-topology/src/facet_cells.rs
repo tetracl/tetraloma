@@ -14,7 +14,7 @@ use crate::{ConnKey, GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow, par_chunks_mut};
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, debug_assert_bindings, histogram,
 };
@@ -357,7 +357,7 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
                     Access::write(&mut cell)?,
                     Access::write(&mut local_facet)?,
                 ])?;
-                let size = native::stride(&plan, num_facets);
+                let size = plan.job_size(num_facets);
                 let counts = counts.slice::<u32>();
                 let rows = rows.slice::<u32>();
                 let k = r.stride.max(1);
@@ -375,7 +375,7 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
                         jobs[f / size].2.push(i as u32);
                     }
                 }
-                par_chunks_mut(&client, &mut jobs, 1, |job| {
+                plan.for_each_grain_mut(&mut jobs, 1, |_, job| {
                     let (cells, facets, entries) = &mut job[0];
                     for &i in entries.iter() {
                         let f = rows[i as usize].min(last) as usize % size;
