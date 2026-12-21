@@ -1236,6 +1236,11 @@ mod tests {
                     "from_device_ids owner={owner_threads}, caller={caller_threads}, width={width:?}"
                 );
                 assert_eq!(perm_dev.to_host().unwrap(), [0b000, 0b111]);
+                assert!(
+                    plans_dev
+                        .iter()
+                        .any(|(kind, _)| *kind == KernelKind::PermutationInfo)
+                );
                 for (kind, plan) in &plans_dev {
                     assert_eq!(
                         plan.cube_dim.num_elems(),

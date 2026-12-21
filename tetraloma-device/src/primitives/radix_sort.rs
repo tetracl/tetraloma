@@ -835,12 +835,10 @@ fn native_radix_reuses_scratch_and_overwrites_full_order_stably() {
     let mut scratch = NativeScratch::new(&plan, len).unwrap();
     let buckets_ptr = scratch.buckets.as_ptr();
     let order_ptr = scratch.order.as_ptr();
-    // Poison both scratch allocations before pass 0 to verify reset and full order overwrite.
+    // Poison bucket counts before pass 0; subsequent passes also test resetting dirty
+    // post-scatter counters from the previous pass.
     for row in &mut scratch.buckets {
         row.fill(777);
-    }
-    for slot in &scratch.order {
-        slot.store(u32::MAX, Relaxed);
     }
 
     let keys_in = SortKeys::from_host(&client, &host_keys, num_words).unwrap();
@@ -855,6 +853,10 @@ fn native_radix_reuses_scratch_and_overwrites_full_order_stably() {
     );
     let mut initial = Some((&keys_in, &payload_in));
     for pass in 0..4 * num_words {
+        // Poison `order` before every pass to prove each pass overwrites every slot.
+        for slot in &scratch.order {
+            slot.store(u32::MAX, Relaxed);
+        }
         let (k, p) = initial.take().unwrap_or((&result.0, &result.1));
         native_pass(&plan, &mut scratch, k, p, &mut temp, pad, pass).unwrap();
         assert_eq!(scratch.buckets.as_ptr(), buckets_ptr);

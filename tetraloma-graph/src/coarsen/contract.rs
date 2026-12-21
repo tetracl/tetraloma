@@ -1095,17 +1095,32 @@ mod tests {
 
     #[test]
     fn native_row_bounds_uses_vertex_plan_when_edges_outnumber_vertices() {
-        // K_16 plus 4 isolated vertices paired into 8 clique vertices + 4 isolated vertices:
-        // n_coarse = 12 (pad_len = 16) while m_coarse = 8 * 7 = 56 (pad_len = 64).
-        let mut edges = Vec::new();
-        for u in 0..16_u32 {
-            for v in (u + 1)..16_u32 {
-                edges.push((u, v, 1 + ((u + v) % 5)));
+        // 512 disjoint K_8 cliques + 64 isolated vertices (32 in the middle, 32 at the end):
+        // pairing each clique into 4 vertices gives n_coarse = 2112 (pad_len = 2112 > 2 * 1024,
+        // so threads = 2, 4 split row_bounds across multiple jobs with non-zero start offsets)
+        // while m_coarse = 512 * 12 = 6144 (pad_len = 6144 != pad_len(n_coarse)).
+        const CLIQUES: usize = 512;
+        const HALF_ISO: usize = 32;
+        let num_vertices = CLIQUES * 8 + 2 * HALF_ISO;
+        let mut edges = Vec::with_capacity(CLIQUES * 28);
+        let mut partner = Vec::with_capacity(num_vertices);
+        let mut base = 0_u32;
+        for c in 0..CLIQUES {
+            if c == CLIQUES / 2 {
+                partner.extend(std::iter::repeat_n(UNMATCHED, HALF_ISO));
+                base += HALF_ISO as u32;
             }
+            for u in 0..8_u32 {
+                for v in (u + 1)..8_u32 {
+                    edges.push((base + u, base + v, 1 + ((u + v) % 5)));
+                }
+                partner.push(base + (u ^ 1));
+            }
+            base += 8;
         }
-        let host = undirected(20, &edges, Some(vec![1; 20]), true);
-        let mut partner: Vec<u32> = (0..16_u32).map(|u| u ^ 1).collect();
-        partner.extend([UNMATCHED; 4]);
+        partner.extend(std::iter::repeat_n(UNMATCHED, HALF_ISO));
+
+        let host = undirected(num_vertices, &edges, Some(vec![1; num_vertices]), true);
         let (want_g, want_gids, want_f2c) = host_contract(&host, &partner).unwrap();
 
         for threads in [1usize, 2, 4] {
@@ -1113,12 +1128,16 @@ mod tests {
             let dg = DeviceGraph::from_graph(&client, &host).unwrap();
             let p = DeviceBuffer::from_host(&client, &partner).unwrap();
             let (out, counts) = tetraloma_device::testing::record_backend_launches(|| {
-                tetraloma_device::testing::with_cpu_block_bytes(4096, || contract(&dg, &p).unwrap())
+                tetraloma_device::testing::with_cpu_units(tetraloma_device::CpuUnits::All, || {
+                    tetraloma_device::testing::with_cpu_block_bytes(4096, || {
+                        contract(&dg, &p).unwrap()
+                    })
+                })
             });
             assert!(counts.native > 0 && counts.cubecl == 0);
             let got = to_host_graph(&out.graph).unwrap();
-            assert_eq!(got.graph.num_vertices(), 12);
-            assert_eq!(got.graph.adjncy.len(), 56);
+            assert_eq!(got.graph.num_vertices(), CLIQUES * 4 + 2 * HALF_ISO);
+            assert_eq!(got.graph.adjncy.len(), CLIQUES * 12);
             assert_eq!(
                 (
                     got.graph,
