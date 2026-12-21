@@ -97,8 +97,9 @@ rex_dev_run() {
     # shellcheck disable=SC2034 # consumed by build_exec_script
     RUN_ID="rex-$$-$(date +%s)"
     REX_DIR=$(rex_stage "$@" | rex_ssh bash -s) || dev_die 125 "cannot stage Rex job"
-    [[ $REX_DIR == "$DEV_BASE/.locks/"* && ${REX_DIR##*/} =~ ^rex\.[[:alnum:]]{10}$ ]] &&
-        [[ $REX_DIR == "$DEV_BASE/.locks/${REX_DIR##*/}" ]] || dev_die 125 "invalid staging path"
+    if ! [[ $REX_DIR == "$DEV_BASE/.locks/"* && ${REX_DIR##*/} =~ ^rex\.[[:alnum:]]{10}$ && $REX_DIR == "$DEV_BASE/.locks/${REX_DIR##*/}" ]]; then
+        dev_die 125 "invalid staging path"
+    fi
     REX_DONE=$(mktemp) || exit 125
     REX_DETACHED=0
     REX_READER=""

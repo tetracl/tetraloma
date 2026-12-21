@@ -50,11 +50,11 @@ jobs:
           cache-directories: ~/.local/share/tracel
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
-      # The CI shard scripts (E3), local/CI CPU runner (ADR-0073), remote dev helper (ADR-0093)
-      # and Vulkan CI suite (ADR-0094).
+      # The CI shard scripts (E3), local/CI CPU runner (ADR-0073), remote dev and Rex helpers
+      # (ADR-0093, #383, #389) and Vulkan CI suite (ADR-0094).
       - run: |
           shellcheck --version
-          shellcheck scripts/ci-tetraloma-shard.sh scripts/ci-function-shard.sh scripts/check-ci-shards.sh scripts/test-cpu.sh scripts/ci-vulkan.sh scripts/remote-dev.sh scripts/tests/remote-dev.sh
+          shellcheck scripts/ci-tetraloma-shard.sh scripts/ci-function-shard.sh scripts/check-ci-shards.sh scripts/test-cpu.sh scripts/ci-vulkan.sh scripts/remote-dev.sh scripts/remote-dev-rex.sh scripts/hpc/lib/rex.sh scripts/hpc/tests/fake-bin/rex scripts/tests/remote-dev.sh
           scripts/tests/remote-dev.sh
       # The project's name (ADR-0066, rule 5).
       - run: scripts/check-name.sh
