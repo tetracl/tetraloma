@@ -2092,7 +2092,12 @@ mod tests {
     #[test]
     fn accumulation_rejects_foreign_buffers_before_shape_checks() {
         use tetraloma_device::{ServerError, testing::foreign_client};
-        let mesh: Mesh<f32, D1, D1> = interval_box(1, 1).build(&test_client()).unwrap();
+        use tetraloma_testing::cubecl_reference_client;
+
+        // Keep an explicit CubeCL mesh so foreign-server assertions remain valid even when
+        // `TETRALOMA_TEST_DEVICE=native-cpu`.
+        let cubecl = cubecl_reference_client();
+        let mesh: Mesh<f32, D1, D1> = interval_box(1, 1).build(&cubecl).unwrap();
         let space = FunctionSpace::geometry(&mesh).unwrap();
         let other = foreign_client();
         let mut output = DeviceBuffer::uninit(&other, 0).unwrap();
@@ -2110,6 +2115,25 @@ mod tests {
         assert!(matches!(
             accumulate_from_evector(&space, &inputs, 1),
             Err(GridError::Server(ServerError::ForeignHandle { .. }))
+        ));
+
+        // Mixed native CPU / CubeCL buffers are rejected with `BackendMismatch` before shape checks.
+        let native = Client::cpu().unwrap();
+        let mut native_out = DeviceBuffer::uninit(&native, 0).unwrap();
+        assert!(matches!(
+            super::accumulate_owned_block_into(&space, 0, &[], 1, &mut native_out),
+            Err(GridError::BackendMismatch)
+        ));
+        let native_inputs = FunctionEVector {
+            blocks: vec![vec![QuadChunk {
+                first_cell: 0,
+                num_cells: 1,
+                data: native_out,
+            }]],
+        };
+        assert!(matches!(
+            accumulate_from_evector(&space, &native_inputs, 1),
+            Err(GridError::BackendMismatch)
         ));
     }
 

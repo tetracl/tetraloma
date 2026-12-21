@@ -926,4 +926,182 @@ mod tests {
             run_all_families::<f64>(&client);
         }
     }
+
+    #[test]
+    fn bench_guards_reject_mixed_backend_and_foreign_server_buffers() {
+        use tetraloma_device::{
+            ServerError,
+            testing::{foreign_client, record_backend_launches, with_properties},
+        };
+        use tetraloma_testing::cubecl_reference_client;
+
+        let cubecl = cubecl_reference_client();
+        let foreign = foreign_client();
+        let native = Client::cpu().unwrap();
+
+        let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(&cubecl).unwrap();
+        let space = FunctionSpace::geometry(&mesh).unwrap();
+        let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+        let n_scalars = space.index_map().num_local() * space.block_size();
+        let coeffs = DeviceBuffer::<f32>::zeros(&cubecl, n_scalars).unwrap();
+        let mut l_vec = DeviceBuffer::<f32>::zeros(&cubecl, n_scalars).unwrap();
+        let mut ev_ok = BenchEVector::uninit(&space, 1).unwrap();
+        let num_cells = mesh.cell_blocks()[0].index_map.num_local();
+        let ev_chunk_len = ev_ok.block(0)[0].data.len();
+
+        // Native-client buffers (for mixed-backend checks) and foreign-CubeCL buffers/E-vectors.
+        let native_mesh: Mesh<f32, D2, D2> =
+            square_box(Cell2::Triangle, 1, 1).build(&native).unwrap();
+        let native_rule = QuadRule::for_grid(&native_mesh, 2).unwrap();
+        let native_coeffs = DeviceBuffer::<f32>::zeros(&native, n_scalars).unwrap();
+        let mut native_lvec = DeviceBuffer::<f32>::zeros(&native, n_scalars).unwrap();
+        let mut native_ev = BenchEVector {
+            inner: FunctionEVector {
+                blocks: vec![vec![QuadChunk {
+                    first_cell: 0,
+                    num_cells,
+                    data: DeviceBuffer::<f32>::zeros(&native, ev_chunk_len).unwrap(),
+                }]],
+            },
+            parts: 1,
+        };
+
+        let foreign_rule = with_properties(cubecl.properties().clone(), || {
+            QuadRule::<f32, D2>::gauss(&foreign, &[Cell2::Triangle], 2).unwrap()
+        });
+        let foreign_coeffs = DeviceBuffer::<f32>::zeros(&foreign, n_scalars).unwrap();
+        let mut foreign_lvec = DeviceBuffer::<f32>::zeros(&foreign, n_scalars).unwrap();
+        let mut foreign_ev = BenchEVector {
+            inner: FunctionEVector {
+                blocks: vec![vec![QuadChunk {
+                    first_cell: 0,
+                    num_cells,
+                    data: DeviceBuffer::<f32>::zeros(&foreign, ev_chunk_len).unwrap(),
+                }]],
+            },
+            parts: 1,
+        };
+
+        let assert_clean_err =
+            |f: &mut dyn FnMut() -> Result<()>, check: fn(&GridError) -> bool, label: &str| {
+                let ((res, counts), ran) =
+                    crate::policy::hook::recording(|| record_backend_launches(f));
+                let err = res.expect_err(label);
+                assert!(check(&err), "{label}: unexpected error {err:?}");
+                assert!(ran.is_empty(), "{label}: recorded strategies {ran:?}");
+                assert_eq!((counts.native, counts.cubecl), (0, 0), "{label}");
+            };
+
+        // gather & gather_into input/output guards.
+        assert_clean_err(
+            &mut || gather(&space, &native_coeffs, 1).map(|_| ()),
+            |e| matches!(e, GridError::BackendMismatch),
+            "gather native coeffs",
+        );
+        assert_clean_err(
+            &mut || gather(&space, &foreign_coeffs, 1).map(|_| ()),
+            |e| matches!(e, GridError::SpaceMismatch(_)),
+            "gather foreign coeffs",
+        );
+        assert_clean_err(
+            &mut || gather_into(&space, &native_coeffs, &mut ev_ok),
+            |e| matches!(e, GridError::BackendMismatch),
+            "gather_into native coeffs",
+        );
+        assert_clean_err(
+            &mut || gather_into(&space, &foreign_coeffs, &mut ev_ok),
+            |e| matches!(e, GridError::SpaceMismatch(_)),
+            "gather_into foreign coeffs",
+        );
+        assert_clean_err(
+            &mut || gather_into(&space, &coeffs, &mut native_ev),
+            |e| matches!(e, GridError::BackendMismatch),
+            "gather_into native output",
+        );
+        assert_clean_err(
+            &mut || gather_into(&space, &coeffs, &mut foreign_ev),
+            |e| matches!(e, GridError::SpaceMismatch(_)),
+            "gather_into foreign output",
+        );
+
+        // dof_transform input guards.
+        assert_clean_err(
+            &mut || dof_transform(&space, &mut native_ev),
+            |e| matches!(e, GridError::BackendMismatch),
+            "dof_transform native e_vec",
+        );
+        assert_clean_err(
+            &mut || dof_transform(&space, &mut foreign_ev),
+            |e| matches!(e, GridError::Server(ServerError::ForeignHandle { .. })),
+            "dof_transform foreign e_vec",
+        );
+
+        // accumulate_into input & output guards.
+        assert_clean_err(
+            &mut || accumulate_into(&space, &ev_ok, &mut native_lvec),
+            |e| matches!(e, GridError::BackendMismatch),
+            "accumulate_into native l_vec",
+        );
+        assert_clean_err(
+            &mut || accumulate_into(&space, &ev_ok, &mut foreign_lvec),
+            |e| matches!(e, GridError::Server(ServerError::ForeignHandle { .. })),
+            "accumulate_into foreign l_vec",
+        );
+        assert_clean_err(
+            &mut || accumulate_into(&space, &native_ev, &mut l_vec),
+            |e| matches!(e, GridError::BackendMismatch),
+            "accumulate_into native e_vec",
+        );
+        assert_clean_err(
+            &mut || accumulate_into(&space, &foreign_ev, &mut l_vec),
+            |e| matches!(e, GridError::Server(ServerError::ForeignHandle { .. })),
+            "accumulate_into foreign e_vec",
+        );
+
+        // EvalBench::new coefficient & point-set guards.
+        assert_clean_err(
+            &mut || EvalBench::new(&space, &native_coeffs, 1, &rule, Op::Value).map(|_| ()),
+            |e| matches!(e, GridError::BackendMismatch),
+            "EvalBench::new native coeffs",
+        );
+        assert_clean_err(
+            &mut || EvalBench::new(&space, &foreign_coeffs, 1, &rule, Op::Value).map(|_| ()),
+            |e| matches!(e, GridError::Server(ServerError::ForeignHandle { .. })),
+            "EvalBench::new foreign coeffs",
+        );
+        assert_clean_err(
+            &mut || EvalBench::new(&space, &coeffs, 1, &native_rule, Op::Value).map(|_| ()),
+            |e| matches!(e, GridError::BackendMismatch),
+            "EvalBench::new native rule",
+        );
+        assert_clean_err(
+            &mut || EvalBench::new(&space, &coeffs, 1, &foreign_rule, Op::Value).map(|_| ()),
+            |e| matches!(e, GridError::SpaceMismatch(_)),
+            "EvalBench::new foreign rule",
+        );
+
+        // EvalBench::run_into shape & output buffer guards.
+        let bench = EvalBench::new(&space, &coeffs, 1, &rule, Op::Value).unwrap();
+        let mut wrong_comps = FunctionFields::<f32>::uninit(&mesh, &rule, 1).unwrap();
+        assert_clean_err(
+            &mut || bench.run_into(&mut wrong_comps),
+            |e| matches!(e, GridError::SpaceMismatch(_)),
+            "EvalBench::run_into wrong components",
+        );
+        let mut native_out = bench.alloc_output().unwrap();
+        let chunk_len = native_out.block(0)[0].data.len();
+        native_out.block_mut(0)[0].data = DeviceBuffer::<f32>::zeros(&native, chunk_len).unwrap();
+        assert_clean_err(
+            &mut || bench.run_into(&mut native_out),
+            |e| matches!(e, GridError::BackendMismatch),
+            "EvalBench::run_into native output chunk",
+        );
+        let mut foreign_out = bench.alloc_output().unwrap();
+        foreign_out.block_mut(0)[0].data = DeviceBuffer::<f32>::zeros(&foreign, chunk_len).unwrap();
+        assert_clean_err(
+            &mut || bench.run_into(&mut foreign_out),
+            |e| matches!(e, GridError::Server(ServerError::ForeignHandle { .. })),
+            "EvalBench::run_into foreign output chunk",
+        );
+    }
 }

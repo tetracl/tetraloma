@@ -1,5 +1,10 @@
 //! Scalar L-vector reference kernels of the geometric factors (M3 acceptance, last bullet).
 //!
+//! This reference kernel is CubeCL-only: on CubeCL/GPU grids it launches directly on the grid's
+//! client, and on native CPU grids it stages the grid buffers and point-set tabulations onto
+//! [`tetraloma_testing::cubecl_reference_client`] until a host oracle replaces it at CubeCL CPU
+//! removal.
+//!
 //! One unit per cell reads the node L-vector through the dofmap, with no E-vector and no tiles,
 //! and writes plain [cell][point][component] output. Each factor performs the operation
 //! sequence the library's factor kernels perform in every lane, so results agree bitwise on the
@@ -299,9 +304,12 @@ fn reference_kernel<F: Float>(
     }
 }
 
-/// Runs the reference kernel for `factor` on block `b` of `g` with the point set `pts`;
-/// `extra` holds the origin (Points) or the reference normals [q][tdim] (FacetNormals).
+/// Runs the CubeCL-only reference kernel for `factor` on block `b` of `g` with the point set
+/// `pts`; `extra` holds the origin (Points) or the reference normals [q][tdim] (FacetNormals).
 /// Returns [cell][q][len].
+///
+/// When `g` lives on the native CPU backend, inputs are staged explicitly onto
+/// [`tetraloma_testing::cubecl_reference_client`].
 fn run<G: DeviceGrid>(
     g: &G,
     b: usize,
@@ -309,7 +317,7 @@ fn run<G: DeviceGrid>(
     factor: RefFactor,
     extra: &[f64],
 ) -> Vec<G::F> {
-    let client = g.client();
+    let grid_client = g.client();
     let gb = g.geometry_block(b);
     let cell: CellType = gb.element.cell.into();
     let l = RefLayout {
@@ -328,17 +336,52 @@ fn run<G: DeviceGrid>(
         _ => pts.tabulate_derivatives(&gb.element),
     }
     .expect("tabulate");
-    let extra: Vec<G::F> = if extra.is_empty() {
+    let extra_host: Vec<G::F> = if extra.is_empty() {
         vec![<G::F as Real>::narrow(0.0)]
     } else {
         extra.iter().map(|&x| <G::F as Real>::narrow(x)).collect()
     };
-    let extra = DeviceBuffer::from_host(client, &extra).expect("upload");
     let flags = &g.cell_blocks()[b].flags;
-    let out =
-        DeviceBuffer::<G::F>::uninit(client, num_cells * l.num_points * l.len()).expect("uninit");
+
+    // Explicit CubeCL-only reference execution: launch directly on a CubeCL grid, or stage
+    // native CPU inputs onto `cubecl_reference_client()`.
+    let staged_client;
+    let staged_nodes;
+    let staged_dofmap;
+    let staged_tab;
+    let staged_flags;
+    let (ref_client, nodes_buf, dofmap_buf, tab_buf, flags_buf) =
+        if grid_client.as_cubecl().is_some() {
+            (grid_client, g.nodes(), &gb.dofmap.data, &tab, flags)
+        } else {
+            staged_client = tetraloma_testing::cubecl_reference_client();
+            staged_nodes =
+                DeviceBuffer::from_host(&staged_client, &g.nodes().to_host().expect("nodes"))
+                    .expect("stage nodes");
+            staged_dofmap =
+                DeviceBuffer::from_host(&staged_client, &gb.dofmap.data.to_host().expect("dofmap"))
+                    .expect("stage dofmap");
+            staged_tab = DeviceBuffer::from_host(&staged_client, &tab.to_host().expect("tab"))
+                .expect("stage tab");
+            staged_flags =
+                DeviceBuffer::from_host(&staged_client, &flags.to_host().expect("flags"))
+                    .expect("stage flags");
+            (
+                &staged_client,
+                &staged_nodes,
+                &staged_dofmap,
+                &staged_tab,
+                &staged_flags,
+            )
+        };
+    let raw = ref_client
+        .as_cubecl()
+        .expect("common::reference requires a CubeCL reference client");
+    let extra = DeviceBuffer::from_host(ref_client, &extra_host).expect("upload");
+    let out = DeviceBuffer::<G::F>::uninit(ref_client, num_cells * l.num_points * l.len())
+        .expect("uninit");
     let plan = LaunchPlan::elementwise(
-        client,
+        ref_client,
         KernelKind::GeomFactors,
         num_cells,
         size_of::<G::F>(),
@@ -346,27 +389,28 @@ fn run<G: DeviceGrid>(
         1,
     )
     .expect("plan");
-    tetraloma_device::debug_assert_bindings(client, 6);
-    // SAFETY: every buffer is bound with its logical length; the kernel reads cells below
-    // num_cells only: dofmap rows c · K + k < num_cells · K, nodes at dofmap entries times gdim
-    // (the dofmap indexes the L-vector), tab entries below num_points · K · tdim, extra below
-    // gdim or num_points · tdim, flags below num_cells; it writes out below
+    tetraloma_device::debug_assert_bindings(ref_client, 6);
+    // SAFETY: every buffer is bound with its logical length on `ref_client`; the kernel reads
+    // cells below num_cells only: dofmap rows c · K + k < num_cells · K, nodes at dofmap entries
+    // times gdim (the dofmap indexes the L-vector), tab entries below num_points · K · tdim, extra
+    // below gdim or num_points · tdim, flags below num_cells; it writes out below
     // num_cells · num_points · len, the length of `out`.
     unsafe {
         reference_kernel::launch_unchecked::<G::F>(
-            client.as_cubecl().unwrap(),
+            raw,
             plan.cube_count,
             plan.cube_dim,
-            g.nodes().as_cubecl().unwrap().arg(),
-            gb.dofmap.data.as_cubecl().unwrap().arg(),
-            tab.as_cubecl().unwrap().arg(),
-            extra.as_cubecl().unwrap().arg(),
-            flags.as_cubecl().unwrap().arg(),
-            out.as_cubecl().unwrap().arg(),
+            nodes_buf.as_cubecl().expect("CubeCL nodes buffer").arg(),
+            dofmap_buf.as_cubecl().expect("CubeCL dofmap buffer").arg(),
+            tab_buf.as_cubecl().expect("CubeCL tab buffer").arg(),
+            extra.as_cubecl().expect("CubeCL extra buffer").arg(),
+            flags_buf.as_cubecl().expect("CubeCL flags buffer").arg(),
+            out.as_cubecl().expect("CubeCL out buffer").arg(),
             num_cells as u32,
             plan.items_per_unit,
             l,
         );
+        tetraloma_device::native_exec::record_cubecl_launch();
     }
     out.to_host().expect("read")
 }

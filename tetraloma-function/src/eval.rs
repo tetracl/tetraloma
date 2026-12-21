@@ -4185,4 +4185,70 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn mixed_and_foreign_point_set_clients_are_rejected_across_entry_points() {
+        use crate::FunctionFields;
+        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+        use tetraloma_testing::cubecl_reference_client;
+
+        let cubecl = cubecl_reference_client();
+        let foreign = foreign_client();
+        let native = Client::cpu().unwrap();
+
+        let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(&cubecl).unwrap();
+        let space = FunctionSpace::geometry(&mesh).unwrap();
+        let gf = GridFunction::<_, f32>::zeros(&space).unwrap();
+        let good_rule = QuadRule::for_grid(&mesh, 2).unwrap();
+        let fields = FunctionFields::<f32>::uninit(&mesh, &good_rule, space.block_size()).unwrap();
+
+        let native_mesh: Mesh<f32, D2, D2> =
+            square_box(Cell2::Triangle, 1, 1).build(&native).unwrap();
+        let native_rule = QuadRule::for_grid(&native_mesh, 2).unwrap();
+        let foreign_rule = with_properties(cubecl.properties().clone(), || {
+            QuadRule::<f32, D2>::gauss(&foreign, &[Cell2::Triangle], 2).unwrap()
+        });
+
+        // FunctionFields::uninit rejects mixed-backend (both directions) and foreign CubeCL rules.
+        assert!(matches!(
+            FunctionFields::<f32>::uninit(&mesh, &native_rule, 1),
+            Err(GridError::BackendMismatch)
+        ));
+        assert!(matches!(
+            FunctionFields::<f32>::uninit(&native_mesh, &good_rule, 1),
+            Err(GridError::BackendMismatch)
+        ));
+        assert!(matches!(
+            FunctionFields::<f32>::uninit(&mesh, &foreign_rule, 1),
+            Err(GridError::SpaceMismatch(_))
+        ));
+
+        // GridFunction::evaluate rejects mixed-backend and foreign CubeCL rules with zero launches.
+        let ((res_mix, counts_mix), ran_mix) =
+            hook::recording(|| record_backend_launches(|| gf.evaluate(&native_rule, Op::Value)));
+        assert!(matches!(res_mix, Err(GridError::BackendMismatch)));
+        assert!(ran_mix.is_empty());
+        assert_eq!((counts_mix.native, counts_mix.cubecl), (0, 0));
+
+        let ((res_for, counts_for), ran_for) =
+            hook::recording(|| record_backend_launches(|| gf.evaluate(&foreign_rule, Op::Value)));
+        assert!(matches!(res_for, Err(GridError::SpaceMismatch(_))));
+        assert!(ran_for.is_empty());
+        assert_eq!((counts_for.native, counts_for.cubecl), (0, 0));
+
+        // FunctionSpace::integrate_basis rejects mixed-backend and foreign CubeCL rules with zero launches.
+        let ((res_imix, counts_imix), ran_imix) = hook::recording(|| {
+            record_backend_launches(|| space.integrate_basis(&native_rule, &fields, Op::Value))
+        });
+        assert!(matches!(res_imix, Err(GridError::BackendMismatch)));
+        assert!(ran_imix.is_empty());
+        assert_eq!((counts_imix.native, counts_imix.cubecl), (0, 0));
+
+        let ((res_ifor, counts_ifor), ran_ifor) = hook::recording(|| {
+            record_backend_launches(|| space.integrate_basis(&foreign_rule, &fields, Op::Value))
+        });
+        assert!(matches!(res_ifor, Err(GridError::SpaceMismatch(_))));
+        assert!(ran_ifor.is_empty());
+        assert_eq!((counts_ifor.native, counts_ifor.cubecl), (0, 0));
+    }
 }

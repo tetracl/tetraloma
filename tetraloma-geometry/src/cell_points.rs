@@ -329,4 +329,62 @@ mod tests {
             ));
         }
     }
+
+    #[test]
+    fn cell_points_rejects_mixed_backend_and_foreign_server_buffers() {
+        use tetraloma_device::{ServerError, testing::foreign_client};
+        use tetraloma_testing::cubecl_reference_client;
+
+        let cubecl = cubecl_reference_client();
+        let foreign = foreign_client();
+        let native = Client::cpu().unwrap();
+        let native_other = Client::cpu_with_threads(2).unwrap();
+
+        // Separately constructed native clients share the host memory domain.
+        let ok_native = CellPoints::<f32, D2>::new(
+            &native,
+            0,
+            DeviceBuffer::from_host(&native_other, &[0u32]).unwrap(),
+            DeviceBuffer::from_host(&native_other, &[0.25f32, 0.25]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ok_native.len(), 1);
+
+        // Both empty and non-empty buffers must reject mixed backends in either direction.
+        for len in [0usize, 2] {
+            let c_cells = DeviceBuffer::<u32>::zeros(&cubecl, len).unwrap();
+            let c_pts = DeviceBuffer::<f32>::zeros(&cubecl, len * 2).unwrap();
+            let n_cells = DeviceBuffer::<u32>::zeros(&native, len).unwrap();
+            let n_pts = DeviceBuffer::<f32>::zeros(&native, len * 2).unwrap();
+            let f_cells = DeviceBuffer::<u32>::zeros(&foreign, len).unwrap();
+            let f_pts = DeviceBuffer::<f32>::zeros(&foreign, len * 2).unwrap();
+
+            assert!(matches!(
+                CellPoints::<f32, D2>::new(&cubecl, 0, n_cells.share(), c_pts.share()),
+                Err(GridError::BackendMismatch)
+            ));
+            assert!(matches!(
+                CellPoints::<f32, D2>::new(&cubecl, 0, c_cells.share(), n_pts.share()),
+                Err(GridError::BackendMismatch)
+            ));
+            assert!(matches!(
+                CellPoints::<f32, D2>::new(&native, 0, c_cells.share(), n_pts.share()),
+                Err(GridError::BackendMismatch)
+            ));
+            assert!(matches!(
+                CellPoints::<f32, D2>::new(&native, 0, n_cells.share(), c_pts.share()),
+                Err(GridError::BackendMismatch)
+            ));
+
+            // Foreign CubeCL server buffers fail with ForeignHandle even when empty.
+            assert!(matches!(
+                CellPoints::<f32, D2>::new(&cubecl, 0, f_cells.share(), c_pts.share()),
+                Err(GridError::Server(ServerError::ForeignHandle { .. }))
+            ));
+            assert!(matches!(
+                CellPoints::<f32, D2>::new(&cubecl, 0, c_cells.share(), f_pts.share()),
+                Err(GridError::Server(ServerError::ForeignHandle { .. }))
+            ));
+        }
+    }
 }

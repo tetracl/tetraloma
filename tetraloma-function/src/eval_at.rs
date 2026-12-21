@@ -2166,4 +2166,56 @@ mod tests {
             assert_eq!((counts_bad.native, counts_bad.cubecl), (0, 0));
         }
     }
+
+    #[test]
+    fn evaluate_at_rejects_mixed_backend_and_foreign_cell_points() {
+        use crate::policy::hook;
+        use tetraloma_device::{
+            ServerError,
+            testing::{foreign_client, record_backend_launches, with_properties},
+        };
+        use tetraloma_testing::cubecl_reference_client;
+
+        let cubecl = cubecl_reference_client();
+        let foreign = foreign_client();
+        let native = Client::cpu().unwrap();
+        let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(&cubecl).unwrap();
+        let space = FunctionSpace::geometry(&mesh).unwrap();
+        let gf = GridFunction::<_, f32>::zeros(&space).unwrap();
+
+        for len in [0usize, 1] {
+            let native_cp = CellPoints::<f32, D2>::new(
+                &native,
+                0,
+                DeviceBuffer::<u32>::zeros(&native, len).unwrap(),
+                DeviceBuffer::<f32>::zeros(&native, len * 2).unwrap(),
+            )
+            .unwrap();
+            let ((res_mix, counts_mix), ran_mix) = hook::recording(|| {
+                record_backend_launches(|| gf.evaluate_at(&native_cp, Op::Value))
+            });
+            assert!(matches!(res_mix, Err(GridError::BackendMismatch)));
+            assert!(ran_mix.is_empty());
+            assert_eq!((counts_mix.native, counts_mix.cubecl), (0, 0));
+
+            let foreign_cp = with_properties(cubecl.properties().clone(), || {
+                CellPoints::<f32, D2>::new(
+                    &foreign,
+                    0,
+                    DeviceBuffer::<u32>::zeros(&foreign, len).unwrap(),
+                    DeviceBuffer::<f32>::zeros(&foreign, len * 2).unwrap(),
+                )
+                .unwrap()
+            });
+            let ((res_for, counts_for), ran_for) = hook::recording(|| {
+                record_backend_launches(|| gf.evaluate_at(&foreign_cp, Op::Value))
+            });
+            assert!(matches!(
+                res_for,
+                Err(GridError::Server(ServerError::ForeignHandle { .. }))
+            ));
+            assert!(ran_for.is_empty());
+            assert_eq!((counts_for.native, counts_for.cubecl), (0, 0));
+        }
+    }
 }
