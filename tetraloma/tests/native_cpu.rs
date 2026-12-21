@@ -100,9 +100,9 @@ fn empty_inputs_still_require_the_mesh_server() {
 #[test]
 fn submesh_tag_errors_are_agreed_before_collectives() {
     use tetraloma::CommDyn;
-    use tetraloma_testing::ThreadComm;
+    use tetraloma_testing::run_thread_ranks;
 
-    ThreadComm::run(2, |comm| {
+    run_thread_ranks(2, |comm| {
         let rank = comm.rank();
         let client = test_client();
         let mesh: Mesh<f32, D3, D3, _> = MeshBuilder::new(&client).build_on(comm).unwrap();
@@ -387,43 +387,12 @@ fn native_m24_mpi_check_suite() {
 
 // Isolate the rank pool so a hung exchange cannot strand later ThreadComm tests.
 fn orientation_ranks(name: &str, empty: bool, mixed: bool) {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    use std::{env, io, thread};
-    use tetraloma_testing::{native_m24_mpi::check_orientation_rejection, run_thread_ranks};
+    use std::time::Duration;
+    use tetraloma_testing::{
+        native_m24_mpi::check_orientation_rejection, run_isolated_thread_ranks,
+    };
 
-    const CHILD: &str = "TETRALOMA_ORIENTATION_TEST_CHILD";
-    if env::var(CHILD).as_deref() != Ok(name) {
-        let mut child = Command::new(env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env(CHILD, name)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // Drain while polling so even verbose diagnostics cannot fill the pipe.
-        let stdout = child.stdout.take().unwrap();
-        let reader = thread::spawn(move || io::read_to_string(stdout).unwrap());
-        let start = Instant::now();
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                // A stale --exact filter also exits successfully.
-                let output = reader.join().unwrap();
-                assert!(
-                    status.success() && output.contains(&format!("completed {name}")),
-                    "{name} did not complete ({status}): {output}"
-                );
-                return;
-            }
-            if start.elapsed() >= Duration::from_secs(60) {
-                let _ = child.kill();
-                child.wait().unwrap();
-                panic!("{name} timed out: {}", reader.join().unwrap());
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    run_thread_ranks(2, |comm| {
+    run_isolated_thread_ranks(name, 2, Duration::from_secs(60), |comm| {
         let client = if mixed && comm.rank() == 0 {
             tetraloma_testing::cubecl_cpu_client()
         } else {
@@ -432,7 +401,6 @@ fn orientation_ranks(name: &str, empty: bool, mixed: bool) {
         check_orientation_rejection::<f32>(&comm, &client, empty);
         check_orientation_rejection::<f64>(&comm, &client, empty);
     });
-    println!("completed {name}");
 }
 
 #[test]

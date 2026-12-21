@@ -1,11 +1,9 @@
 //! Collective rejection of submeshes until the native kernels are available.
 
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tetraloma_device::{ServerError, testing::foreign_client};
-use tetraloma_testing::{ThreadComm, cubecl_cpu_client, run_thread_ranks};
+use tetraloma_testing::{ThreadComm, cubecl_cpu_client, run_isolated_thread_ranks};
 
 use super::topology::gather_pairs;
 use crate::prelude::*;
@@ -13,39 +11,8 @@ use crate::prelude::*;
 // A stuck ThreadComm rank would keep the process-wide rank budget, blocking
 // unrelated tests even if the waiting test thread timed out. Isolate the pool.
 fn two_ranks(case: &str, check: impl Fn(ThreadComm) + Sync) {
-    const CHILD: &str = "TETRALOMA_SUBMESH_TEST_CHILD";
     let name = format!("submesh::native_tests::{case}");
-    if std::env::var(CHILD).as_deref() == Ok(name.as_str()) {
-        run_thread_ranks(2, check);
-        println!("completed {name}");
-        return;
-    }
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &name, "--nocapture"])
-        .env(CHILD, &name)
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let reader = thread::spawn(move || std::io::read_to_string(stdout).unwrap());
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            // An unmatched --exact filter exits successfully without running the check.
-            let output = reader.join().unwrap();
-            assert!(
-                status.success() && output.contains(&format!("completed {name}")),
-                "{name} did not complete ({status}): {output}"
-            );
-            return;
-        }
-        if start.elapsed() >= Duration::from_secs(30) {
-            let _ = child.kill();
-            child.wait().unwrap();
-            panic!("{name} timed out: {}", reader.join().unwrap());
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
+    run_isolated_thread_ranks(&name, 2, Duration::from_secs(30), check);
 }
 
 fn check_native<F: Real>(comm: ThreadComm, empty: bool) {

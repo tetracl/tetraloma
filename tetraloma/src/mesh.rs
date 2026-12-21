@@ -1514,7 +1514,7 @@ mod tests {
             degree: 1,
             family: NodeFamily::Equispaced,
         };
-        tetraloma_testing::ThreadComm::run(2, |comm| {
+        tetraloma_testing::run_thread_ranks(2, |comm| {
             let client = tetraloma_testing::test_client();
             let mut b = MeshBuilder::<F, D3, D3>::new(&client);
             b = if comm.rank() == 0 {

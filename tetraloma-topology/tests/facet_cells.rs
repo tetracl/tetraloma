@@ -216,7 +216,7 @@ fn needs_facet_entities() {
 #[test]
 fn counts_match_one_rank_in_every_ghost_mode() {
     for n in 1..=4 {
-        ThreadComm::run(n, |comm| {
+        tetraloma_testing::run_thread_ranks(n, |comm| {
             let client = tetraloma_testing::test_client();
             for (i, family) in FAMILIES.into_iter().enumerate() {
                 for (g, ghosts) in GHOST_MODES.into_iter().enumerate() {
