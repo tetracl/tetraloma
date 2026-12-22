@@ -1,6 +1,6 @@
 # ADR-0099: Expose checked Tetrabridge GPU views from tetraloma-device after M26
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-22
 Decision issue: #398
 Raised by: Tetrabridge interoperability design
@@ -54,4 +54,6 @@ Choose option 2. Keep native CPU storage and existing allocation policies. Adapt
 
 ## Decision
 
-Awaiting the maintainer's decision.
+> I accept option 2 of the Tetrabridge ADR.
+
+2026-12-22, said to the agent in a session. Option 2 applies as written.

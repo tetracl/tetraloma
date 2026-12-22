@@ -653,3 +653,17 @@ Acceptance:
 
 Out of scope: M16 interpolation; M17 sum-factorised evaluation; M21–M22 device refinement and distributed levels; SVE beyond 128-bit NEON; any change to GPU kernel bodies.
 Runs: local Mac CPU, one Kathleen socket and Locust Grace CPU for 3-platform benchmarks, plus two Kathleen nodes and Locust CUDA at the gate.
+
+## M27: Checked Tetrabridge GPU interoperability
+
+Depends on: M26
+Design: 7, 16, 18
+Acceptance:
+- After reconciling the CubeCL pin with Tetrabridge, the workspace passes the standing matrix with the §8 native CPU and GPU policies unchanged, `scripts/check-workspace-deps.sh` verifies no `cubecl-cpu`, `cubecl-llvm`, `llvm-sys`, `pliron-llvm` or `tracel-llvm-bundler` dependency under `--all-features` (including the optional Tetrabridge feature), and Tetraleaf is absent from normal workspace dependencies (ADR-0099).
+- Under the optional Tetrabridge feature on `tetraloma-device`, `Client::from_bridge(&Context)` attaches compatible CubeCL GPU contexts and rejects incompatible contexts (ADR-0099).
+- `DeviceBuffer<T>::bridge_view(&self)` rejects native CPU buffers with `UnsupportedBackend`, preserves `AllocationId` across `share()`, yields a distinct `AllocationId` after `deep_clone()`, supports empty views backed by one `VECTOR_PAD` block, and reports logical length 101 with padded capacity 112 (ADR-0099).
+- `DeviceBuffer<T>::bridge_view_mut(&mut self)` succeeds only with exclusive access across all aliases and outstanding work and refuses writes whenever an alias or outstanding work conflicts (ADR-0099).
+- The Tetrabridge M3 interoperability fixture passes on Metal (local Mac) and CUDA (Locust) with zero intermediate host transfers (ADR-0099).
+
+Out of scope: changes to M24–M26 tasks, §8 policies, or internal buffer allocation and padding policies; adding Tetraleaf to normal dependencies; tiled `QuadField` packing (deferred to the consumer); replacing tetraloma's buffer allocator.
+Runs: local Mac Metal and Locust CUDA for the Tetrabridge M3 fixture and gate.
