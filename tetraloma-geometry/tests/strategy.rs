@@ -1277,13 +1277,25 @@ fn native_strategies<F: Real>(client: &tetraloma_device::Client) {
     use StrategyFamily::*;
     use tetraloma_device::testing::record_backend_launches;
 
-    fn check(s: StrategyOverride, tensor: bool, what: &str, f: &dyn Fn()) {
+    fn check(
+        s: StrategyOverride,
+        tensor: bool,
+        families: &[StrategyFamily],
+        what: &str,
+        f: &dyn Fn(),
+    ) {
         let (((), counts), ran) =
             record_strategies(|| record_backend_launches(|| with_every(s, f)));
         assert!(
             counts.native > 0 && counts.cubecl == 0,
             "{what}: {counts:?}"
         );
+        for family in families {
+            assert!(
+                ran.iter().any(|(ran, _)| ran == family),
+                "{what}, {s:?}: {family:?} was not recorded: {ran:?}"
+            );
+        }
         let sumfact = match s {
             StrategyOverride::Fixed(s) => Some(tensor && s == Strategy::SumFactorised),
             StrategyOverride::Policy => None, // `loops` or `sumfact`, as the table says.
@@ -1318,7 +1330,8 @@ fn native_strategies<F: Real>(client: &tetraloma_device::Client) {
                 .unwrap();
             let rule = QuadRule::for_grid(&mesh, 2).unwrap();
             let facets = FacetQuadRule::for_grid(&mesh, 2).unwrap();
-            check(s, tensor, &format!("{cell:?}"), &|| {
+            let families = [EVector, Points, Jacobian, FacetNormals];
+            check(s, tensor, &families, &format!("{cell:?}"), &|| {
                 mesh.physical_points(&rule).unwrap();
                 mesh.jacobians(&rule).unwrap();
                 mesh.detj(&rule).unwrap();
@@ -1331,7 +1344,7 @@ fn native_strategies<F: Real>(client: &tetraloma_device::Client) {
                 .build::<F, D2, D2>(client)
                 .unwrap();
             let rule = QuadRule::for_grid(&mesh, 2).unwrap();
-            check(s, tensor, &format!("{cell:?}"), &|| {
+            check(s, tensor, &[EVector, Points], &format!("{cell:?}"), &|| {
                 mesh.physical_points(&rule).unwrap();
             });
         }
@@ -1345,11 +1358,61 @@ fn native_strategies<F: Real>(client: &tetraloma_device::Client) {
     check(
         StrategyOverride::Fixed(Strategy::Direct),
         false,
+        &[EVector, Normals],
         "sphere",
         &|| {
             sphere.normals(&rule).unwrap();
         },
     );
+}
+
+/// Under the vector policy the native factor kernels use the registers: every GeomFactors plan of
+/// X and J has more than one lane where the client has SIMD registers, under `loops` and
+/// `sumfact` at low and high degree.
+#[test]
+fn native_factors_plan_simd_under_the_policy() {
+    let native = Client::cpu().unwrap();
+    each_precision_on(&native, native_plans::<f32>, native_plans::<f64>);
+}
+
+fn native_plans<F: Real>(client: &tetraloma_device::Client) {
+    use tetraloma_device::testing::{record_plans, with_vector_size};
+    use tetraloma_device::{KernelKind, VectorSizeOverride};
+    let simd = tetraloma_device::device_properties(client)
+        .hardware
+        .vector_register_count
+        .is_some();
+    for (cell, p) in [
+        (Cell3::Tetrahedron, 1),
+        (Cell3::Hexahedron, 1),
+        (Cell3::Hexahedron, 4),
+        (Cell3::Prism, 4),
+    ] {
+        let mesh = tetraloma_testing::cube_box(cell, 1, p)
+            .build::<F, D3, D3>(client)
+            .unwrap();
+        let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+        for s in [Strategy::Loops, Strategy::SumFactorised] {
+            let ((), plans) = record_plans(|| {
+                with_vector_size(VectorSizeOverride::Policy, || {
+                    with_every(StrategyOverride::Fixed(s), || {
+                        mesh.physical_points(&rule).unwrap();
+                        mesh.jacobians(&rule).unwrap();
+                    })
+                })
+            });
+            let lanes: Vec<usize> = plans
+                .iter()
+                .filter(|(kind, _)| *kind == KernelKind::GeomFactors)
+                .map(|(_, plan)| plan.vector_size)
+                .collect();
+            assert_eq!(lanes.len(), 2, "{cell:?}, degree {p}, {s:?}");
+            assert!(
+                lanes.iter().all(|&n| (n > 1) == simd),
+                "{cell:?}, degree {p}, {s:?}: {lanes:?} lanes, SIMD {simd}"
+            );
+        }
+    }
 }
 
 #[test]
