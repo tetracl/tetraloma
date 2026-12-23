@@ -305,7 +305,7 @@ where
     (outside_cell, beyond_box)
 }
 
-fn outside_all<F: Real>(client: &Client) {
+pub(crate) fn outside_all<F: Real>(client: &Client) {
     let (mut outside_cell, mut beyond_box) = (0, 0);
     for stretch in [1.8, 3.0] {
         let mut add = |(a, b): (usize, usize)| {
@@ -349,7 +349,7 @@ fn outside_points_of_affine_cells_converge_outside_the_reference_cell() {
 /// On curved cells, one iteration leaves the points that are not reached in one step with a
 /// last step above the tolerance; no iteration leaves the centroid with a last step of
 /// `F::MAX`.
-fn few_iterations<F: Real>(client: &Client) {
+pub(crate) fn few_iterations<F: Real>(client: &Client) {
     let mesh = build::<F, D3, D3>(&tetraloma_testing::ball(0, 2), client);
     let rule = QuadRule::for_grid(&mesh, 4).expect("rule");
     let x = mesh.physical_points(&rule).expect("X");
