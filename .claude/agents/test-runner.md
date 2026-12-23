@@ -15,7 +15,7 @@ Run exactly the commands the delegating prompt asks for. When it only names a sc
 | Scope | Commands |
 | --- | --- |
 | crate X | `scripts/remote-dev.sh -- scripts/test-cpu.sh -p X` when hosted CI runs and `a4000` dev offload is available (except for macOS-specific checks; ADR-0093), else `scripts/test-cpu.sh -p X` on the local Mac (`cargo test -p X` on Linux; ADR-0073) |
-| workspace | `scripts/remote-dev.sh -- scripts/test-cpu.sh` for routine `full` offload when hosted CI runs (ADR-0093); `scripts/test-cpu.sh` on the local Mac at gates and for macOS-specific checks (`cargo test --workspace` on Linux; ADR-0073) |
+| workspace | none for a task pull request when hosted CI runs: hosted CI is the workspace CubeCL CPU run (ADR-0100); otherwise `scripts/remote-dev.sh -- scripts/test-cpu.sh` (ADR-0093) or `scripts/test-cpu.sh` on the local Mac at gates and for macOS-specific checks (`cargo test --workspace` on Linux; ADR-0073) |
 | backend metal (local) | `TETRALOMA_TEST_DEVICE=metal cargo test --workspace --features tetraloma-testing/metal` |
 | backend vulkan | `TETRALOMA_TEST_DEVICE=vulkan cargo test --workspace --features tetraloma-testing/vulkan` (hosted CI; usually unavailable on the local Mac) |
 | CUDA on target T | `scripts/hpc/remote-test.sh T -- cargo test --release --workspace --features tetraloma-testing/cuda` |

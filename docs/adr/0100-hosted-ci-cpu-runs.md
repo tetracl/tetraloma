@@ -1,6 +1,6 @@
 # ADR-0100: Hosted CI is the workspace CubeCL CPU run of a task pull request
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-23
 Decision issue: #411
 Raised by: Maintainer question on the duration of M25.T0 (#402)
@@ -34,3 +34,9 @@ Option 2.
 - New tasks: none.
 
 ## Decision
+
+> Please relax the rules. Propose an update for AGENTS.md and show it to me before executing it., 2026-12-23, said to the agent in a session.
+
+> Please do. You can admin merge this after the T0 CI has finished and merged., 2026-12-23, said to the agent in a session, in answer to the proposed `AGENTS.md` text and the question whether to create this pull request with ADR-0100 marked as accepted.
+
+Option 2 applies as written.

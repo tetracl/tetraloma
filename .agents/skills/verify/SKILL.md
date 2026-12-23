@@ -19,6 +19,10 @@ allowed-tools: Bash(cargo fmt *) Bash(cargo clippy *) Bash(cargo test *) Bash(sc
        unreachable, or when testing macOS-specific paths):
        - `scripts/remote-dev.sh -- cargo clippy -p <crate> --all-targets -- -D warnings`
          (local fallback: `cargo clippy -p <crate> --all-targets -- -D warnings`).
+       - For a CubeCL crate, when hosted CI runs, run only the tests the change adds or edits and
+         the test modules of the code it changes, by name:
+         `scripts/remote-dev.sh -- scripts/test-cpu.sh -p <crate> -- <filter>...`; hosted CI runs the
+         rest (ADR-0100). For a host-only crate, or without hosted CI, run the whole crate:
        - `scripts/remote-dev.sh -- scripts/test-cpu.sh -p <crate>` (or `--device native-cpu -- cargo test -p <crate>`
          when verifying M24–M26 native CPU paths; local fallback: `scripts/test-cpu.sh -p <crate>`
          on the Mac or `cargo test -p <crate>` on Linux, ADR-0073).
@@ -32,5 +36,5 @@ allowed-tools: Bash(cargo fmt *) Bash(cargo clippy *) Bash(cargo test *) Bash(sc
    Do not commit when a check fails; fix it first, or explain why it cannot be fixed in this task.
 
 GPU backends, MPI, remote HPC targets and the full workspace run are not part of this check; they
-belong to the `full` tier before a pull request (CUDA when the task changed kernels) and to the
-`milestone` tier at the gate (`AGENTS.md`, Checks).
+belong to the `full` tier before a pull request is marked ready (CUDA when the task changed
+kernels) and to the `milestone` tier at the gate (`AGENTS.md`, Checks).
