@@ -30,7 +30,7 @@ use tetraloma_device::{
     segmented_reduce, unique_by_key_runs,
 };
 use tetraloma_dims::{Codim1, Dim, TopoDim};
-use tetraloma_parallel::{CommDyn, CommExt, owner_hash};
+use tetraloma_parallel::{CommDyn, CommExt, agree, owner_hash};
 use tetraloma_topology::{CellBlock, GridError, Result, decode_origin_ids};
 
 use super::OrientationRule;
@@ -260,6 +260,7 @@ struct Sorted {
 ///
 /// # Errors
 ///
+/// The errors of the element vectors of `g` and of the sums (`RemoteFailure` on the other ranks);
 /// `NeedsReferencePoint` (agreed); allocation, device and communication errors.
 pub(crate) fn flags<F, TD, GD, G>(
     g: &G,
@@ -297,26 +298,31 @@ where
         .unwrap_or(1);
     let degree = orient_gauss_degree(comm.max(max_p))?;
 
-    let (records, sorted) = if owned > 0 {
-        let parts = parts::<F, TD, GD, G>(g, state, num_cells, degree)?;
-        let (mut records, sorted) = per_label(client, blocks, state, neighbours, &parts, owned)?;
-        // A + (origin − p)·B, in f64.
-        records.sums = records
-            .sums
-            .chunks_exact(GD::N + 1)
-            .map(|s| s[0] + shift.iter().zip(&s[1..]).map(|(d, b)| d * b).sum::<f64>())
-            .collect();
-        (records, Some(sorted))
+    let local = if owned > 0 {
+        parts::<F, TD, GD, G>(g, state, num_cells, degree)
+            .and_then(|parts| per_label(client, blocks, state, neighbours, &parts, owned))
+            .map(|(mut records, sorted)| {
+                // A + (origin − p)·B, in f64.
+                records.sums = records
+                    .sums
+                    .chunks_exact(GD::N + 1)
+                    .map(|s| s[0] + shift.iter().zip(&s[1..]).map(|(d, b)| d * b).sum::<f64>())
+                    .collect();
+                (records, Some(sorted))
+            })
     } else {
-        (
+        Ok((
             Records {
                 labels: Vec::new(),
                 sums: Vec::new(),
                 open: Vec::new(),
             },
             None,
-        )
+        ))
     };
+    // Only ranks with owned cells read the element vectors of `g`, so a failure there must not
+    // leave the others waiting in the rendezvous.
+    let (records, sorted) = agree(comm, local)?;
 
     let flips = rendezvous(comm, rule, &records)?;
 

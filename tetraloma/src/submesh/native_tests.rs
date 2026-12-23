@@ -19,8 +19,9 @@ fn two_ranks(case: &str, check: impl Fn(ThreadComm) + Sync) {
     run_isolated_thread_ranks(&name, 2, Duration::from_secs(30), check);
 }
 
-/// All four submeshes of one tetrahedron on rank 0 (`empty`: of no cell anywhere).
-fn check_submeshes<F: Real>(comm: &ThreadComm, client: &Client, empty: bool) {
+/// All four submeshes of one tetrahedron on rank 0 (`empty`: of no cell anywhere), selected by
+/// tags on `tag_client`.
+fn check_submeshes<F: Real>(comm: &ThreadComm, client: &Client, tag_client: &Client, empty: bool) {
     let n = usize::from(!empty && comm.rank() == 0);
     // Keep a tetrahedron block even when the global cell count is zero.
     let element = CoordinateElement {
@@ -48,8 +49,8 @@ fn check_submeshes<F: Real>(comm: &ThreadComm, client: &Client, empty: bool) {
     );
     let tags = |dim| MeshTags {
         dim,
-        indices: DeviceBuffer::from_host(client, &[0][..n]).unwrap(),
-        values: DeviceBuffer::from_host(client, &[1][..n]).unwrap(),
+        indices: DeviceBuffer::from_host(tag_client, &[0][..n]).unwrap(),
+        values: DeviceBuffer::from_host(tag_client, &[1][..n]).unwrap(),
     };
     let ((boundary, facet, edge, cell), counts) = record_backend_launches(|| {
         (
@@ -87,14 +88,19 @@ fn check_submeshes<F: Real>(comm: &ThreadComm, client: &Client, empty: bool) {
 #[test]
 fn uneven_ownership() {
     two_ranks("uneven_ownership", |comm| {
-        check_submeshes::<f32>(&comm, &Client::cpu().unwrap(), false);
+        let client = Client::cpu().unwrap();
+        check_submeshes::<f32>(&comm, &client, &client, false);
+        // Every native client can read the tags of another one.
+        let other = Client::cpu_with_threads(2).unwrap();
+        check_submeshes::<f32>(&comm, &client, &other, false);
     });
 }
 
 #[test]
 fn all_empty() {
     two_ranks("all_empty", |comm| {
-        check_submeshes::<f64>(&comm, &Client::cpu().unwrap(), true);
+        let client = Client::cpu().unwrap();
+        check_submeshes::<f64>(&comm, &client, &client, true);
     });
 }
 
@@ -144,7 +150,7 @@ fn native_rank_works_with_cubecl_peer() {
             cubecl_cpu_client()
         };
         for empty in [false, true] {
-            check_submeshes::<f32>(&comm, &client, empty);
+            check_submeshes::<f32>(&comm, &client, &client, empty);
         }
     });
 }

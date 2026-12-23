@@ -185,14 +185,17 @@ pub fn check_orientation<F: Real>(comm: &impl Comm, client: &Client, empty: bool
     });
     launched(counts);
 
-    let other = if client.is_native_cpu() {
-        crate::cubecl_cpu_client()
-    } else {
-        Client::cpu().unwrap()
-    };
-    let grid = ForeignWords {
+    let grid = FaultyGrid {
         mesh: &mesh,
-        words: (comm.rank() == 0).then(|| DeviceBuffer::from_host(&other, &vec![0; n]).unwrap()),
+        words: (comm.rank() == 0).then(|| {
+            let other = if client.is_native_cpu() {
+                tetraloma_device::testing::foreign_client()
+            } else {
+                Client::cpu().unwrap()
+            };
+            DeviceBuffer::from_host(&other, &vec![0; n]).unwrap()
+        }),
+        evector_fails: false,
     };
     let rejected = |operation: &str, error: Option<GridError>| {
         let expected = if comm.rank() == 0 {
@@ -218,16 +221,28 @@ pub fn check_orientation<F: Real>(comm: &impl Comm, client: &Client, empty: bool
         rejected("orientation_flags", orientation_flags(&grid, below).err());
     });
     assert_eq!((counts.native, counts.cubecl), (0, 0));
+
+    // Only a rank with owned cells reads the element vectors, late in the direction step.
+    if !empty {
+        let grid = FaultyGrid {
+            mesh: &mesh,
+            words: None,
+            evector_fails: populated,
+        };
+        rejected("orientation_flags", orientation_flags(&grid, below).err());
+    }
     assert_eq!(comm.sum(1_u64), comm.size() as u64);
 }
 
-/// A surface mesh whose permutation words come from elsewhere where `words` is given.
-struct ForeignWords<'a, F: Real, C: Comm> {
+/// A surface mesh whose permutation words come from elsewhere where `words` is given, and whose
+/// element vectors cannot be used where `evector_fails`.
+struct FaultyGrid<'a, F: Real, C: Comm> {
     mesh: &'a Mesh<F, D2, D3, C>,
     words: Option<DeviceBuffer<u32>>,
+    evector_fails: bool,
 }
 
-impl<F: Real, C: Comm> DeviceGrid for ForeignWords<'_, F, C> {
+impl<F: Real, C: Comm> DeviceGrid for FaultyGrid<'_, F, C> {
     type F = F;
     type TD = D2;
     type GD = D3;
@@ -251,6 +266,9 @@ impl<F: Real, C: Comm> DeviceGrid for ForeignWords<'_, F, C> {
         DeviceGrid::origin(self.mesh)
     }
     fn evector(&self, b: usize) -> Result<&EVector<F>, GridError> {
+        if self.evector_fails {
+            return Err(GridError::BackendMismatch);
+        }
         DeviceGrid::evector(self.mesh, b)
     }
     fn node_index_map(&self) -> &IndexMap {
