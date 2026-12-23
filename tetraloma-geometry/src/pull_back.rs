@@ -1214,7 +1214,8 @@ pub fn gather_cell_a_to_points<F: Real>(
         if *ch_num == 0 {
             continue;
         }
-        ch_first.checked_add(*ch_num).ok_or(GridError::TooLarge)?;
+        fit(ch_first.checked_add(*ch_num).ok_or(GridError::TooLarge)?)?;
+        fit(*ch_padded)?;
         let min_a_ch = num_cols
             .checked_mul(*ch_padded)
             .ok_or(GridError::TooLarge)?;
@@ -1939,11 +1940,13 @@ mod tests {
             assert!(res.is_ok(), "{res:?}");
             assert_eq!(counts.native + counts.cubecl, 1);
             assert_eq!(out.to_host().unwrap(), [4.0, 3.0]);
-            let (res, counts) = record_backend_launches(|| {
-                gather(&[(0, 2, 2, a.share()), (usize::MAX, 2, 2, a.share())])
-            });
-            assert!(matches!(res, Err(GridError::TooLarge)), "{res:?}");
-            assert_eq!((counts.native, counts.cubecl), (0, 0));
+            for first in [usize::MAX, u32::MAX as usize] {
+                let (res, counts) = record_backend_launches(|| {
+                    gather(&[(0, 2, 2, a.share()), (first, 2, 2, a.share())])
+                });
+                assert!(matches!(res, Err(GridError::TooLarge)), "{res:?}");
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
+            }
         }
     }
 
