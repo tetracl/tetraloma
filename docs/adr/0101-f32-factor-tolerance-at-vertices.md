@@ -1,6 +1,6 @@
 # ADR-0101: f32 tolerance of geometric factors through coefficients at cell vertices
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-23
 Decision issue: #413
 Raised by: M25.T0 (#402), review findings F-F6 and F2-F1 of pull request #410
@@ -57,12 +57,14 @@ Option 2. It is the tightest option measured under which every compared block pa
 
 ## Decision
 
-Open. The maintainer said so far, to the agent in a session:
+Accepted, option 2. The maintainer's words, all said to the agent in a session on 2026-12-23:
 
 > Yes. Larger tolerances should be allowed.
 
-2026-12-23, on whether section 16 should allow a larger f32 tolerance for derivatives at cell vertices; and
+on whether section 16 should allow a larger f32 tolerance for derivatives at cell vertices;
 
 > Show me the proposed factor and ADR-0101 before merging
 
-2026-12-23.
+and, after seeing the factor, the measurements and the alternatives:
+
+> Yes, accept ADR-0101 and merge it once CI is green
