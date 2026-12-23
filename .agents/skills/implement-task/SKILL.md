@@ -46,15 +46,18 @@ for a decision when the code cannot do what the design states.
 
 ## 5. Pull request
 
-1. Run the `full` check. Fix until it passes.
-2. Push, and open a draft pull request, `gh pr create --draft`, titled
-   `<task id>: <what changed>`, with these sections in its description:
-   `Closes #<issue>`; acceptance rows covered; checks run; deviations from
-   the plan; anything the maintainer must look at.
-3. Unless the plan marks the task trivial, run the review skill in task
-   mode. Strictly at most two rounds; if a blocking finding remains
-   after round 2, stop and ask the maintainer before each further round.
-4. When checks and review are complete: `gh pr ready <n>`, and tell the
+1. With `quick` passed, push, and open a draft pull request,
+   `gh pr create --draft`, titled `<task id>: <what changed>`, with these
+   sections in its description: `Closes #<issue>`; acceptance rows covered;
+   checks run; deviations from the plan; anything the maintainer must look at.
+2. Start the `full` check. Hosted CI runs on the push.
+3. At the same time, unless the plan marks the task trivial, run the review
+   skill in task mode. Fix its findings and any failed check together, then
+   repeat only the runs the fixes reach (`AGENTS.md`, Checks). Strictly at
+   most two rounds; if a blocking finding remains after round 2, stop and ask
+   the maintainer before each further round.
+4. When `full`, hosted CI on the head commit and the review are complete,
+   update the checks in the description, run `gh pr ready <n>`, and tell the
    maintainer it is ready, with what to look at first.
 
 The maintainer merges, or tells you to (see Merging in `AGENTS.md`). The
