@@ -52,7 +52,8 @@ fn native_isa_matches_scalar_on_adversarial_and_masked_inputs() {
                 for valid in 0..=lanes.min(tile) {
                     for op in [
                         Splat, LoadStore, Add, Sub, Mul, Div, Fma, MulThenAdd, Sqrt, Min, Max, Abs,
-                        Lt, Le, Eq, Select, MaskAnd, MaskOr, ReduceAdd, ReduceMin, ReduceMax,
+                        Neg, Lt, Le, Eq, Select, MaskAnd, MaskOr, MaskNot, ReduceAdd, ReduceMin,
+                        ReduceMax,
                     ] {
                         let data = std::array::from_fn(|i| {
                             let [a, b, c] = inputs[i % inputs.len()];
@@ -238,7 +239,7 @@ fn native_isa_matches_scalar_on_infinities_and_ordered_nans() {
                 let step = tile.min(lanes);
                 for valid in 0..=step {
                     let n = tile - step + valid;
-                    for op in [Lt, Le, Eq, Select, MaskAnd, MaskOr, Min, Max, Abs] {
+                    for op in [Lt, Le, Eq, Select, MaskAnd, MaskOr, MaskNot, Min, Max, Abs, Neg] {
                         let scalar = simd_test::$eval("scalar", op, &cmp_data, tile, valid);
                         let active = simd_test::$eval(tier, op, &cmp_data, tile, valid);
                         let ctx = format!(
@@ -277,6 +278,8 @@ fn native_isa_matches_scalar_on_infinities_and_ordered_nans() {
                                 Min => oracle_min(a, b),
                                 Max => oracle_max(a, b),
                                 Abs => a.abs(),
+                                Neg => -a,
+                                MaskNot => 1.0 - flag(a < b),
                                 _ => unreachable!(),
                             }
                         });

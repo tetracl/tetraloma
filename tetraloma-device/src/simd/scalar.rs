@@ -1,15 +1,16 @@
 use super::{SimdArch, SimdVec};
 
 #[derive(Clone, Copy)]
-pub(crate) struct Scalar;
+pub struct Scalar;
 
 impl SimdArch for Scalar {
     type F32 = Single<f32>;
     type F64 = Single<f64>;
 }
 
+/// One value as a vector of one lane.
 #[derive(Clone, Copy)]
-pub(crate) struct Single<F>(pub(super) F);
+pub struct Single<F>(pub(super) F);
 
 macro_rules! scalar {
     ($f:ty, $bits:ty) => {
@@ -48,6 +49,11 @@ macro_rules! scalar {
             fn abs(self) -> Self {
                 Self(self.0.abs())
             }
+            fn neg(self) -> Self {
+                // Rust 1.99 folds the negation of a `mul_add` into AArch64's FNMADD, −a·b − c,
+                // which gives +0 where −(a·b + c) and the vector tiers give −0.
+                Self(-std::hint::black_box(self.0))
+            }
             fn bit_and(self, b: Self) -> Self {
                 Self(<$f>::from_bits(self.0.to_bits() & b.0.to_bits()))
             }
@@ -68,6 +74,9 @@ macro_rules! scalar {
             }
             fn mask_or(_: Self::Arch, a: bool, b: bool) -> bool {
                 a | b
+            }
+            fn mask_not(_: Self::Arch, a: bool) -> bool {
+                !a
             }
             fn select(mask: bool, yes: Self, no: Self) -> Self {
                 let bits = (mask as $bits).wrapping_neg();

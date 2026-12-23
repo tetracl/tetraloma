@@ -3,7 +3,7 @@
 use std::{
     any::Any,
     rc::Rc,
-    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
+    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard, atomic::AtomicU32},
 };
 
 use rayon::{ThreadPool, prelude::*};
@@ -12,7 +12,7 @@ use crate::{
     AllocationId, Client, CubeElement, DeviceBuffer, DeviceClass, DeviceError, KernelKind,
     LaunchPlan, Result, VectorPolicy,
     native::buffer::NativeAllocation,
-    simd::{SimdTier, active_tier},
+    simd::{Chunk, SimdTier, active_tier},
     testing,
 };
 
@@ -25,7 +25,7 @@ pub fn record_cubecl_launch() {
 /// Snapshot taken on the caller, before any worker can run.
 pub struct NativePlan {
     pool: Arc<ThreadPool>,
-    pub(crate) tier: SimdTier,
+    tier: SimdTier,
     launch: LaunchPlan,
     tile: usize,
     block_bytes: usize,
@@ -117,6 +117,36 @@ impl NativePlan {
         self.job_size_for(len, self.chunk_size())
     }
 
+    /// Run `chunk` on the calling thread with the host's widest registers, or one lane at a time
+    /// if the plan resolved to vector size 1. A chunk should step by at most `vector_size()`.
+    pub fn dispatch_simd<C: Chunk>(&self, chunk: C) -> C::Output {
+        let tier = if self.vector_size() == 1 {
+            SimdTier::Scalar
+        } else {
+            self.tier
+        };
+        tier.dispatch(chunk)
+    }
+
+    /// Dispatch the index ranges `(start, end)` of `grain` items (the last may be shorter) that
+    /// cover `0..len`. For outputs that no split into slices can express.
+    pub fn for_each_range(&self, len: usize, grain: usize, f: impl Fn(usize, usize) + Sync) {
+        assert!(grain > 0, "grain must be positive");
+        if len == 0 {
+            return;
+        }
+        let job = self.job_size_for(len, grain);
+        testing::dispatched(true);
+        self.pool.install(|| {
+            (0..len.div_ceil(job)).into_par_iter().for_each(|j| {
+                let end = len.min((j * job).saturating_add(job));
+                for start in (j * job..end).step_by(grain) {
+                    f(start, end.min(start.saturating_add(grain)));
+                }
+            })
+        });
+    }
+
     /// Dispatch disjoint output blocks, passing their element offsets.
     pub fn for_each_mut<T: Send>(&self, data: &mut [T], f: impl Fn(usize, &mut [T]) + Sync) {
         self.for_each_grain_mut(data, self.chunk_size(), f)
@@ -163,6 +193,12 @@ impl NativePlan {
             f(*start, streams);
         });
     }
+}
+
+/// The words of `slice` as atomics, for flags and bit masks that several workers may set. The
+/// result must not depend on the order of the updates.
+pub fn atomic_u32_slice(slice: &mut [u32]) -> &[AtomicU32] {
+    AtomicU32::from_mut_slice(slice)
 }
 
 // Group adjacent chunks into at most 'threads' jobs. This caps actual
@@ -480,6 +516,75 @@ mod tests {
         assert_eq!((counts.native, counts.cubecl), (1, 0));
         assert!(a.iter().enumerate().all(|(i, &v)| v == i as u32));
         assert!(b.iter().enumerate().all(|(i, &v)| v == i as u32 * 3 + 1));
+    }
+
+    #[test]
+    fn dispatch_simd_honours_scalar_override_and_active_tier() {
+        use crate::{
+            VectorSizeOverride,
+            native_simd::{SimdArch, SimdVec},
+        };
+        struct Lanes;
+        impl Chunk for Lanes {
+            type Output = [usize; 2];
+            #[inline(always)]
+            fn run<A: SimdArch>(self, _: A) -> [usize; 2] {
+                [A::F32::LANES, A::F64::LANES]
+            }
+        }
+        let c = Client::cpu_with_threads(1).unwrap();
+        let lanes = |v| {
+            let plan = with_vector_size(v, || {
+                NativePlan::elementwise(&c, KernelKind::GeomFactors, 64, 4, 16, 1).unwrap()
+            });
+            plan.dispatch_simd(Lanes)
+        };
+        let active = active_tier();
+        assert_eq!(lanes(VectorSizeOverride::Scalar), [1, 1]);
+        assert_eq!(
+            lanes(VectorSizeOverride::Widest),
+            [active.lanes::<f32>(), active.lanes::<f64>()]
+        );
+    }
+
+    #[test]
+    fn for_each_range_and_atomic_u32_slice_run_deterministically() {
+        use std::sync::atomic::Ordering::Relaxed;
+        for threads in [1, 3] {
+            let c = Client::cpu_with_threads(threads).unwrap();
+            let plan = NativePlan::elementwise(&c, KernelKind::Scalar, 1000, 4, 1, 1).unwrap();
+            let (_, counts) = record_backend_launches(|| {
+                plan.for_each_range(0, 7, |_, _| panic!("empty dispatch"));
+            });
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+
+            // Item i sets bit i mod 32 of word i mod 10 and counts itself.
+            let (mut bits, mut seen) = (vec![0u32; 10], vec![0u32; 1000]);
+            let (_, counts) = record_backend_launches(|| {
+                let (bits, seen) = (atomic_u32_slice(&mut bits), atomic_u32_slice(&mut seen));
+                plan.for_each_range(1000, 7, |start, end| {
+                    assert!(start % 7 == 0 && (end - start == 7 || end == 1000));
+                    for i in start..end {
+                        bits[i % 10].fetch_or(1 << (i % 32), Relaxed);
+                        seen[i].fetch_add(1, Relaxed);
+                    }
+                });
+            });
+            assert_eq!((counts.native, counts.cubecl), (1, 0));
+            assert_eq!(seen, [1; 1000]);
+            let want: Vec<u32> = (0..10)
+                .map(|w| (w..1000).step_by(10).fold(0, |b, i| b | 1 << (i % 32)))
+                .collect();
+            assert_eq!(bits, want);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "grain must be positive")]
+    fn for_each_range_rejects_zero_grain() {
+        let c = Client::cpu_with_threads(1).unwrap();
+        let plan = NativePlan::elementwise(&c, KernelKind::Scalar, 1, 4, 1, 1).unwrap();
+        plan.for_each_range(0, 0, |_, _| {});
     }
 
     #[test]

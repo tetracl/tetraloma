@@ -28,9 +28,6 @@ mod plan;
 mod policy;
 mod precision;
 pub mod primitives;
-// Some SIMD operations are exercised only by tests until the native
-// geometry and function kernels use them.
-#[cfg_attr(not(feature = "testing"), allow(dead_code))]
 mod simd;
 
 #[cfg(feature = "testing")]
@@ -61,6 +58,14 @@ pub use testing::device_properties;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use simd::simd_test;
+
+// Dependency rule 7; docs/plans/M25.md, T1.
+/// Internal SIMD vectors for host kernels, run by `native_exec::NativePlan::dispatch_simd`. Not
+/// part of the stable API.
+#[doc(hidden)]
+pub mod native_simd {
+    pub use crate::simd::{Chunk, SimdArch, SimdTier, SimdVec, Single, tile_steps};
+}
 
 /// Internal host dispatch and borrowing. Not part of the stable API.
 #[doc(hidden)]
