@@ -6,6 +6,7 @@
 //! GPU the run selects) lie outside that scope. Degrees 5–8, and every degree of the high-order
 //! `sumfact` sweep, run in release builds only.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -722,14 +723,21 @@ impl MeshVisitor for PullBackParity {
         GD: Dim,
     {
         let degree = rule_degree(h);
+        // The bound on the last step of each block, set by `want`: the pull-back's own tolerance,
+        // and above degree 4 that of ξ, because rounding keeps the steps of distorted cells above
+        // the former.
+        let bounds = RefCell::new(Vec::new());
         let want = |mesh: &Mesh<F, TD, GD>| {
             let rule = QuadRule::for_grid(mesh, degree).expect("rule");
             let block = |(b, block): (usize, &CellBlock<TD>)| {
                 let p = rule.get(block.cell).expect("point set").points();
-                (
-                    p.repeat(block.index_map.num_local()),
-                    reference::pull_back_scale(mesh, b, p).expect("ξ scale"),
-                )
+                let scale = reference::pull_back_scale(mesh, b, p).expect("ξ scale");
+                bounds.borrow_mut().push(if h.blocks[b].degree <= 4 {
+                    step_tolerance::<F>()
+                } else {
+                    reference::tolerance::<F>(scale)
+                });
+                (p.repeat(block.index_map.num_local()), scale)
             };
             mesh.cell_blocks().iter().enumerate().map(block).collect()
         };
@@ -737,7 +745,15 @@ impl MeshVisitor for PullBackParity {
             let rule = QuadRule::for_grid(mesh, degree).expect("rule");
             let x = mesh.physical_points(&rule).expect("X");
             let pb = mesh.pull_back(&x, &PullBackOptions::default());
-            let xi = flat_f64(&pb.expect("pull-back").reference);
+            let pb = pb.expect("pull-back");
+            for (steps, bound) in flat_f64(&pb.last_step).iter().zip(bounds.borrow().iter()) {
+                let largest = steps.iter().copied().fold(0.0, f64::max);
+                assert!(
+                    steps.iter().all(|step| step <= bound),
+                    "{what}: last step {largest:e} > {bound:e}"
+                );
+            }
+            let xi = flat_f64(&pb.reference);
             let named = |(b, xi)| (format!("ξ, block {b}"), xi);
             xi.into_iter().enumerate().map(named).collect()
         };
@@ -954,10 +970,7 @@ where
         })
     });
     let lanes = lanes::<F>();
-    assert!(
-        sizes.iter().all(|&n| n >= lanes),
-        "{at}: {lanes} lanes: {sizes:?}"
-    );
+    assert_sizes(&sizes, |n| n >= lanes, &format!("{at}, {lanes} lanes"));
     let converged = |step: F| step.widen() <= step_tolerance::<F>();
     let mut mixed = false;
     for w in runs.windows(2) {
@@ -1185,6 +1198,7 @@ where
                 });
                 push(&format!("ξ, {name},"), run.field(&xi));
                 let step = flat(&step);
+                assert!(step.iter().all(|s| s.widen().is_finite()), "{what}: {name}");
                 let diverged = step.iter().any(|s| s.widen() > step_tolerance::<F>());
                 assert_eq!(diverged, name == "outside", "{what}: divergence {name}");
                 push(&format!("last step, {name},"), bits(&step));
@@ -1335,12 +1349,26 @@ impl BitMeshes {
     }
 }
 
-/// The vector sizes of the factor and pull-back plans that `f` makes.
-fn planned_sizes<R>(f: impl FnOnce() -> R) -> (R, Vec<usize>) {
+/// The vector sizes of the factor plans and of the pull-back plans that `f` makes.
+fn planned_sizes<R>(f: impl FnOnce() -> R) -> (R, [Vec<usize>; 2]) {
     let (result, plans) = record_plans(f);
-    let kinds = [KernelKind::GeomFactors, KernelKind::PullBack];
-    let planned = plans.into_iter().filter(|(k, _)| kinds.contains(k));
-    (result, planned.map(|(_, plan)| plan.vector_size).collect())
+    let sizes = |kind: KernelKind| {
+        let of_kind = plans.iter().filter(|(k, _)| *k == kind);
+        of_kind.map(|(_, plan)| plan.vector_size).collect()
+    };
+    let sizes = [KernelKind::GeomFactors, KernelKind::PullBack].map(sizes);
+    (result, sizes)
+}
+
+/// Both kernel kinds made plans, and every vector size satisfies `ok`.
+#[track_caller]
+fn assert_sizes(sizes: &[Vec<usize>; 2], ok: impl Fn(usize) -> bool, what: &str) {
+    for (kind, sizes) in ["factor", "pull-back"].iter().zip(sizes) {
+        assert!(
+            !sizes.is_empty() && sizes.iter().all(|&n| ok(n)),
+            "{what}: vector sizes of the {kind} plans: {sizes:?}"
+        );
+    }
 }
 
 fn native_bits<F: Real>(meshes: &BitMeshes) {
@@ -1353,7 +1381,7 @@ fn native_bits<F: Real>(meshes: &BitMeshes) {
         ..WIDEST
     };
     let (want, sizes) = planned_sizes(|| bits_of(&client, scalar));
-    assert!(!sizes.is_empty() && sizes.iter().all(|&n| n == 1), "scalar");
+    assert_sizes(&sizes, |n| n == 1, "scalar");
     let check = |got: Bits, what: &str| {
         assert_eq!(got.len(), want.len(), "{what}: quantities");
         for ((name, got), (_, want)) in got.iter().zip(&want) {
@@ -1370,10 +1398,7 @@ fn native_bits<F: Real>(meshes: &BitMeshes) {
     let (got, sizes) = planned_sizes(|| bits_of(&client, WIDEST));
     check(got, "native SIMD against scalar");
     let lanes = lanes::<F>();
-    assert!(
-        sizes.iter().all(|&n| n >= lanes),
-        "{lanes} lanes: {sizes:?}"
-    );
+    assert_sizes(&sizes, |n| n >= lanes, &format!("widest, {lanes} lanes"));
     check(bits_of(&client, WIDEST), "a second run");
     let runs = [
         ("tile 1", Run { tile: 1, ..WIDEST }),
