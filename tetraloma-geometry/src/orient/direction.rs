@@ -19,10 +19,12 @@
 //! matter, and the origin keeps the integrand small.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
 use tetraloma_device::Client;
+use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
 use tetraloma_device::{
     DeviceBuffer, Real, ReduceOp, SortKeys, debug_assert_bindings, gather, pad_len, radix_sort,
     segmented_reduce, unique_by_key_runs,
@@ -32,10 +34,10 @@ use tetraloma_parallel::{CommDyn, CommExt, owner_hash};
 use tetraloma_topology::{CellBlock, GridError, Result, decode_origin_ids};
 
 use super::OrientationRule;
-use super::parity::{NONE, Neighbours, fit, plan};
+use super::parity::{NONE, Neighbours, fit, for_each_row, native_plan, plan};
 use super::propagate::{OrientationComponents, STATE};
 use crate::layout::{Factor, launch_factor};
-use crate::{DeviceGrid, FieldShape, JacShape, QuadField, QuadRule, VecShape};
+use crate::{DeviceGrid, FieldShape, JacShape, PointSet, QuadField, QuadRule, VecShape};
 
 /// The parts A and B of each owned cell c < num_cells of one range: F values
 /// `[A, B_0, .., B_{gdim−1}]` at `out[(gdim + 1) · (slot_offset + first + c)]`, signed by the
@@ -318,30 +320,52 @@ where
 
     let flips = rendezvous(comm, rule, &records)?;
 
-    let flat = DeviceBuffer::<u32>::zeros(client, num_cells)?;
+    let mut flat = DeviceBuffer::<u32>::zeros(client, num_cells)?;
     if let Some(sorted) = sorted {
         // The flip decisions back (design "Conventions", copy list).
         let flips = DeviceBuffer::from_host(client, &flips)?;
-        let launch = plan(client, owned)?;
-        debug_assert_bindings(client, 5);
-        // SAFETY: for i < owned, the sorted positions, the kernel reads slots[i] and
-        // group[i] (owned entries each), flips[group[i]] (group < labels, flips' length), and
-        // the state of slot slots[i] < num_cells, within 4 (num_cells + facets) words; it
-        // writes flags[slot] < num_cells, flat's length.
-        unsafe {
-            flags_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                sorted.slots.as_cubecl()?.arg(),
-                sorted.group.as_cubecl()?.arg(),
-                flips.as_cubecl()?.arg(),
-                state.as_cubecl()?.arg(),
-                flat.as_cubecl()?.arg(),
-                fit(owned)?,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = native_plan(client, owned)?;
+            let [slots, group, flips, state, mut out] = borrow([
+                Access::read(&sorted.slots)?,
+                Access::read(&sorted.group)?,
+                Access::read(&flips)?,
+                Access::read(state)?,
+                Access::write(&mut flat)?,
+            ])?;
+            let (slots, group) = (slots.slice::<u32>(), group.slice::<u32>());
+            let (flips, state) = (flips.slice::<u32>(), state.slice::<u32>());
+            // Every owned cell has one sorted position.
+            let out = atomic_u32_slice(out.slice_mut());
+            plan.for_each_range(owned, plan.chunk_size(), |start, end| {
+                for (&slot, &label) in slots[start..end].iter().zip(&group[start..end]) {
+                    let slot = slot as usize;
+                    let flag = (state[STATE * slot + 2] & 1) ^ flips[label as usize];
+                    out[slot].store(flag, Ordering::Relaxed);
+                }
+            });
+        } else {
+            let launch = plan(client, owned)?;
+            debug_assert_bindings(client, 5);
+            // SAFETY: for i < owned, the sorted positions, the kernel reads slots[i] and
+            // group[i] (owned entries each), flips[group[i]] (group < labels, flips' length), and
+            // the state of slot slots[i] < num_cells, within 4 (num_cells + facets) words; it
+            // writes flags[slot] < num_cells, flat's length.
+            unsafe {
+                flags_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    sorted.slots.as_cubecl()?.arg(),
+                    sorted.group.as_cubecl()?.arg(),
+                    flips.as_cubecl()?.arg(),
+                    state.as_cubecl()?.arg(),
+                    flat.as_cubecl()?.arg(),
+                    fit(owned)?,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
 
@@ -352,22 +376,31 @@ where
         let num_owned = block.index_map.num_owned();
         let mut flags = DeviceBuffer::<u32>::zeros(client, n)?;
         if num_owned > 0 {
-            let launch = plan(client, num_owned)?;
-            debug_assert_bindings(client, 2);
-            // SAFETY: for c < num_owned ≤ n the kernel reads flat[offset + c] < num_cells and
-            // writes flags[c] < n.
-            unsafe {
-                split_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    flat.as_cubecl()?.arg(),
-                    flags.as_cubecl()?.arg(),
-                    fit(num_owned)?,
-                    fit(offset)?,
-                    launch.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            if client.is_native_cpu() {
+                let plan = native_plan(client, num_owned)?;
+                let [flat, mut out] = borrow([Access::read(&flat)?, Access::write(&mut flags)?])?;
+                let flat = &flat.slice::<u32>()[offset..];
+                plan.for_each_mut(&mut out.slice_mut::<u32>()[..num_owned], |start, chunk| {
+                    chunk.copy_from_slice(&flat[start..][..chunk.len()]);
+                });
+            } else {
+                let launch = plan(client, num_owned)?;
+                debug_assert_bindings(client, 2);
+                // SAFETY: for c < num_owned ≤ n the kernel reads flat[offset + c] < num_cells and
+                // writes flags[c] < n.
+                unsafe {
+                    split_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        flat.as_cubecl()?.arg(),
+                        flags.as_cubecl()?.arg(),
+                        fit(num_owned)?,
+                        fit(offset)?,
+                        launch.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
         if comm.size() > 1 {
@@ -399,7 +432,7 @@ where
     let width = GD::N + 1;
     let rule = QuadRule::<F, TD>::for_grid_gauss_unbounded(g, degree)?;
     let len = num_cells.checked_mul(width).ok_or(GridError::TooLarge)?;
-    let out = DeviceBuffer::<F>::uninit(client, len)?;
+    let mut out = DeviceBuffer::<F>::uninit(client, len)?;
     // Points relative to the origin: exact in F.
     let zero = DeviceBuffer::<F>::zeros(client, GD::N)?;
     let mut offset = 0usize;
@@ -414,35 +447,39 @@ where
                 launch_factor(g, b, pts, Factor::Jacobian, None)?;
             let tile = x.tile();
             for r in ranges(&x, &j, owned) {
-                let launch = plan(client, r.cells)?;
-                debug_assert_bindings(client, 5);
-                // SAFETY: the range's cells c < r.cells lie in one chunk of x and one of j
-                // (`ranges`), at cells x_first + c and j_first + c below each chunk's
-                // num_cells, whose tiled values (num_points · LEN per cell) lie within the
-                // chunk; weights are read below num_points, the state of slots below
-                // num_cells, and out is written at (gdim + 1) (offset + first + c) + gdim <
-                // (gdim + 1) num_cells, its length.
-                unsafe {
-                    parts_kernel::launch_unchecked::<F>(
-                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                        launch.cube_count,
-                        launch.cube_dim,
-                        r.x.as_cubecl()?.arg(),
-                        r.j.as_cubecl()?.arg(),
-                        pts.weights_device().as_cubecl()?.arg(),
-                        state.as_cubecl()?.arg(),
-                        out.as_cubecl()?.arg(),
-                        fit(r.x_first)?,
-                        fit(r.j_first)?,
-                        fit(r.first)?,
-                        fit(r.cells)?,
-                        fit(offset)?,
-                        launch.items_per_unit,
-                        pts.len(),
-                        tile,
-                        GD::N,
-                    );
-                    tetraloma_device::native_exec::record_cubecl_launch();
+                if client.is_native_cpu() {
+                    native_parts(client, &r, pts, state, &mut out, offset, tile, GD::N)?;
+                } else {
+                    let launch = plan(client, r.cells)?;
+                    debug_assert_bindings(client, 5);
+                    // SAFETY: the range's cells c < r.cells lie in one chunk of x and one of j
+                    // (`ranges`), at cells x_first + c and j_first + c below each chunk's
+                    // num_cells, whose tiled values (num_points · LEN per cell) lie within the
+                    // chunk; weights are read below num_points, the state of slots below
+                    // num_cells, and out is written at (gdim + 1) (offset + first + c) + gdim <
+                    // (gdim + 1) num_cells, its length.
+                    unsafe {
+                        parts_kernel::launch_unchecked::<F>(
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                            launch.cube_count,
+                            launch.cube_dim,
+                            r.x.as_cubecl()?.arg(),
+                            r.j.as_cubecl()?.arg(),
+                            pts.weights_device().as_cubecl()?.arg(),
+                            state.as_cubecl()?.arg(),
+                            out.as_cubecl()?.arg(),
+                            fit(r.x_first)?,
+                            fit(r.j_first)?,
+                            fit(r.first)?,
+                            fit(r.cells)?,
+                            fit(offset)?,
+                            launch.items_per_unit,
+                            pts.len(),
+                            tile,
+                            GD::N,
+                        );
+                        tetraloma_device::native_exec::record_cubecl_launch();
+                    }
                 }
             }
         }
@@ -497,6 +534,70 @@ fn ranges<'a, F: Real, S: FieldShape, T: FieldShape>(
     out
 }
 
+/// [`parts_kernel`] on the native CPU backend, for the cells of `r` in the block whose first slot
+/// is `offset`.
+#[allow(clippy::too_many_arguments)]
+fn native_parts<F: Real, TD: TopoDim>(
+    client: &Client,
+    r: &Range<'_, F>,
+    points: &PointSet<F, TD>,
+    state: &DeviceBuffer<u32>,
+    out: &mut DeviceBuffer<F>,
+    offset: usize,
+    tile: usize,
+    gdim: usize,
+) -> Result<()> {
+    let (num_points, width, j_len) = (points.len(), gdim + 1, (gdim - 1) * gdim);
+    let plan = native_plan(client, r.cells)?;
+    let [x, j, weights, state, mut out] = borrow([
+        Access::read(r.x)?,
+        Access::read(r.j)?,
+        Access::read(points.weights_device())?,
+        Access::read(state)?,
+        Access::write(out)?,
+    ])?;
+    let (x, j) = (x.slice::<F>(), j.slice::<F>());
+    let weights = &weights.slice::<F>()[..num_points];
+    let first = offset + r.first;
+    let state = &state.slice::<u32>()[STATE * first..];
+    let out = &mut out.slice_mut::<F>()[width * first..][..width * r.cells];
+    let zero = F::from_int(0);
+    for_each_row(&plan, out, width, |c, row| {
+        // The first entry of the cell in a tiled field with `len` entries per point.
+        let base = |c: usize, len: usize| c / tile * num_points * len * tile + c % tile;
+        let x = &x[base(r.x_first + c, gdim)..];
+        let j = &j[base(r.j_first + c, j_len)..];
+        row.fill(zero);
+        for (q, &w) in weights.iter().enumerate() {
+            let j = |i: usize| j[(q * j_len + i) * tile];
+            let n = if gdim == 2 {
+                [j(1), -j(0), zero]
+            } else {
+                [
+                    j(1) * j(5) - j(2) * j(4),
+                    j(2) * j(3) - j(0) * j(5),
+                    j(0) * j(4) - j(1) * j(3),
+                ]
+            };
+            let x = |g: usize| x[(q * gdim + g) * tile];
+            let mut xn = x(0) * n[0];
+            for (g, &n) in n.iter().enumerate().take(gdim).skip(1) {
+                xn += x(g) * n;
+            }
+            row[0] += xn * w;
+            for (b, &n) in row[1..].iter_mut().zip(&n) {
+                *b += n * w;
+            }
+        }
+        if state[STATE * c + 2] & 1 == 1 {
+            for v in row {
+                *v = -*v;
+            }
+        }
+    });
+    Ok(())
+}
+
 /// The owned cells sorted by label, the parts summed per label and the open flag of each
 /// label, read back (the per-component records of the copy list).
 fn per_label<F: Real, TD: TopoDim>(
@@ -509,38 +610,68 @@ fn per_label<F: Real, TD: TopoDim>(
 ) -> Result<(Records, Sorted)> {
     let width = parts.len() / neighbours.num_cells.max(1);
     let mut keys = SortKeys::uninit(client, owned, 2)?;
-    let slots = DeviceBuffer::<u32>::uninit(client, owned)?;
-    let open = DeviceBuffer::<u32>::uninit(client, neighbours.num_cells)?;
+    let mut slots = DeviceBuffer::<u32>::uninit(client, owned)?;
+    let mut open = DeviceBuffer::<u32>::uninit(client, neighbours.num_cells)?;
     let pad = pad_len(owned)?;
     let (mut slot_offset, mut key_offset) = (0usize, 0usize);
     for (block, table) in blocks.iter().zip(&neighbours.table) {
         let n = block.index_map.num_owned();
         if n > 0 {
             let k = table.stride.max(1);
-            let launch = plan(client, n)?;
-            debug_assert_bindings(client, 5);
-            // SAFETY: for c < n, the block's owned cells, the kernel reads the state of slot
-            // slot_offset + c < num_cells and table[c k + e] < n k (the block's table has
-            // k words per local cell); it writes key key_offset + c < owned in both planes
-            // (pad ≥ owned), slots at the same key, and open at the slot < num_cells.
-            unsafe {
-                keys_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    state.as_cubecl()?.arg(),
-                    table.data.as_cubecl()?.arg(),
-                    keys.words_mut().as_cubecl()?.arg(),
-                    slots.as_cubecl()?.arg(),
-                    open.as_cubecl()?.arg(),
-                    fit(n)?,
-                    k,
-                    fit(slot_offset)?,
-                    fit(key_offset)?,
-                    fit(pad)?,
-                    launch.items_per_unit,
+            if client.is_native_cpu() {
+                let plan = native_plan(client, n)?;
+                let [state, table, mut words, mut slots, mut open] = borrow([
+                    Access::read(state)?,
+                    Access::read(&table.data)?,
+                    Access::write(keys.words_mut())?,
+                    Access::write(&mut slots)?,
+                    Access::write(&mut open)?,
+                ])?;
+                let state = &state.slice::<u32>()[STATE * slot_offset..];
+                let (table, k) = (table.slice::<u32>(), k as usize);
+                let (hi, lo) = words.slice_mut::<u32>().split_at_mut(pad);
+                plan.for_each_slices_mut(
+                    [
+                        &mut hi[key_offset..][..n],
+                        &mut lo[key_offset..][..n],
+                        &mut slots.slice_mut::<u32>()[key_offset..][..n],
+                        &mut open.slice_mut::<u32>()[slot_offset..][..n],
+                    ],
+                    |start, [hi, lo, slots, open]| {
+                        for i in 0..hi.len() {
+                            let c = start + i;
+                            (hi[i], lo[i]) = (state[STATE * c], state[STATE * c + 1]);
+                            slots[i] = (slot_offset + c) as u32;
+                            open[i] = u32::from(table[c * k..][..k].contains(&NONE));
+                        }
+                    },
                 );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            } else {
+                let launch = plan(client, n)?;
+                debug_assert_bindings(client, 5);
+                // SAFETY: for c < n, the block's owned cells, the kernel reads the state of slot
+                // slot_offset + c < num_cells and table[c k + e] < n k (the block's table has
+                // k words per local cell); it writes key key_offset + c < owned in both planes
+                // (pad ≥ owned), slots at the same key, and open at the slot < num_cells.
+                unsafe {
+                    keys_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        state.as_cubecl()?.arg(),
+                        table.data.as_cubecl()?.arg(),
+                        keys.words_mut().as_cubecl()?.arg(),
+                        slots.as_cubecl()?.arg(),
+                        open.as_cubecl()?.arg(),
+                        fit(n)?,
+                        k,
+                        fit(slot_offset)?,
+                        fit(key_offset)?,
+                        fit(pad)?,
+                        launch.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
         slot_offset += block.index_map.num_local();
@@ -551,26 +682,50 @@ fn per_label<F: Real, TD: TopoDim>(
     // The count read of unique-by-key (design "Conventions").
     let (unique, offsets) = unique_by_key_runs(&sorted, &slots)?;
     let num_labels = unique.first.len();
-    let sums = DeviceBuffer::<F>::uninit(client, num_labels * width)?;
-    let launch = plan(client, num_labels)?;
-    debug_assert_bindings(client, 4);
-    // SAFETY: for r < num_labels the kernel reads offsets[r] and offsets[r + 1] (num_labels + 1
-    // entries), slots at sorted positions below offsets[num_labels] = owned, the parts of their
-    // slots < num_cells (width per slot), and writes sums below width · num_labels.
-    unsafe {
-        label_sums_kernel::launch_unchecked::<F>(
-            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-            launch.cube_count,
-            launch.cube_dim,
-            parts.as_cubecl()?.arg(),
-            slots.as_cubecl()?.arg(),
-            offsets.as_cubecl()?.arg(),
-            sums.as_cubecl()?.arg(),
-            fit(num_labels)?,
-            launch.items_per_unit,
-            width,
-        );
-        tetraloma_device::native_exec::record_cubecl_launch();
+    let mut sums = DeviceBuffer::<F>::uninit(client, num_labels * width)?;
+    if client.is_native_cpu() {
+        let plan = native_plan(client, num_labels)?;
+        let [parts, slots, offsets, mut out] = borrow([
+            Access::read(parts)?,
+            Access::read(&slots)?,
+            Access::read(&offsets)?,
+            Access::write(&mut sums)?,
+        ])?;
+        let (parts, slots) = (parts.slice::<F>(), slots.slice::<u32>());
+        let offsets = offsets.slice::<u32>();
+        let part = |slot: u32| &parts[width * slot as usize..][..width];
+        let out = &mut out.slice_mut::<F>()[..num_labels * width];
+        for_each_row(&plan, out, width, |r, row| {
+            // In sorted order, whatever the workers.
+            let cells = &slots[offsets[r] as usize..offsets[r + 1] as usize];
+            row.copy_from_slice(part(cells[0]));
+            for &slot in &cells[1..] {
+                for (sum, &x) in row.iter_mut().zip(part(slot)) {
+                    *sum += x;
+                }
+            }
+        });
+    } else {
+        let launch = plan(client, num_labels)?;
+        debug_assert_bindings(client, 4);
+        // SAFETY: for r < num_labels the kernel reads offsets[r] and offsets[r + 1] (num_labels + 1
+        // entries), slots at sorted positions below offsets[num_labels] = owned, the parts of their
+        // slots < num_cells (width per slot), and writes sums below width · num_labels.
+        unsafe {
+            label_sums_kernel::launch_unchecked::<F>(
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                launch.cube_count,
+                launch.cube_dim,
+                parts.as_cubecl()?.arg(),
+                slots.as_cubecl()?.arg(),
+                offsets.as_cubecl()?.arg(),
+                sums.as_cubecl()?.arg(),
+                fit(num_labels)?,
+                launch.items_per_unit,
+                width,
+            );
+            tetraloma_device::native_exec::record_cubecl_launch();
+        }
     }
     let open = segmented_reduce(&gather(&open, &slots)?, &offsets, ReduceOp::Max)?;
     // The per-component (label, sum, open) records (design "Conventions", copy list).

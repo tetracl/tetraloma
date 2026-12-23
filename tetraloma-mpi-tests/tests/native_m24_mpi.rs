@@ -36,8 +36,8 @@ fn main() -> ExitCode {
         native_m24_mpi::check_all(comm);
         let client = tetraloma::Client::cpu().unwrap();
         for empty in [false, true] {
-            native_m24_mpi::check_orientation_rejection::<f32>(comm, &client, empty);
-            native_m24_mpi::check_orientation_rejection::<f64>(comm, &client, empty);
+            native_m24_mpi::check_orientation::<f32>(comm, &client, empty);
+            native_m24_mpi::check_orientation::<f64>(comm, &client, empty);
         }
         assert_eq!(thread::current().id(), initial);
     })

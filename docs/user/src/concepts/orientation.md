@@ -22,11 +22,6 @@ triangles that share an edge, each induces a direction on the edge from its own 
 the directions must be opposite. For two intervals that share a point, one must end where the
 other starts.
 
-Orientation requires a CubeCL client on every rank, including ranks without cells.
-If any rank uses the native CPU backend, `orient` returns `GridError::UnsupportedBackend`
-on those ranks and `GridError::RemoteFailure` on their CubeCL peers. Existing cell flags
-and topology stay unchanged.
-
 `orient(rule)` on a codimension-1 [`Mesh`](../api/tetraloma/struct.Mesh.html) computes the
 flags in four steps:
 

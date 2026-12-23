@@ -388,9 +388,7 @@ fn native_m24_mpi_check_suite() {
 // Isolate the rank pool so a hung exchange cannot strand later ThreadComm tests.
 fn orientation_ranks(name: &str, empty: bool, mixed: bool) {
     use std::time::Duration;
-    use tetraloma_testing::{
-        native_m24_mpi::check_orientation_rejection, run_isolated_thread_ranks,
-    };
+    use tetraloma_testing::{native_m24_mpi::check_orientation, run_isolated_thread_ranks};
 
     run_isolated_thread_ranks(name, 2, Duration::from_secs(60), |comm| {
         let client = if mixed && comm.rank() == 0 {
@@ -398,8 +396,8 @@ fn orientation_ranks(name: &str, empty: bool, mixed: bool) {
         } else {
             Client::cpu().unwrap()
         };
-        check_orientation_rejection::<f32>(&comm, &client, empty);
-        check_orientation_rejection::<f64>(&comm, &client, empty);
+        check_orientation::<f32>(&comm, &client, empty);
+        check_orientation::<f64>(&comm, &client, empty);
     });
 }
 
@@ -414,12 +412,150 @@ fn native_orientation_all_empty() {
 }
 
 #[test]
-fn native_orientation_agrees_with_cubecl_peer() {
+fn native_orientation_works_with_cubecl_peer() {
     orientation_ranks(
-        "native_cpu::native_orientation_agrees_with_cubecl_peer",
+        "native_cpu::native_orientation_works_with_cubecl_peer",
         false,
         true,
     );
+}
+
+/// The words of a mesh as one list per array: rows, origin ids and flags of its cells, their
+/// global numbers, dofmaps, the bits of the nodes, and the cell tags.
+fn mesh_words<F, TD, GD, C>(mesh: &Mesh<F, TD, GD, C>) -> Vec<Vec<u64>>
+where
+    F: Real,
+    TD: TopoDim + EmbeddedIn<GD>,
+    GD: Dim,
+    C: Comm,
+{
+    let wide = |b: &DeviceBuffer<u32>| b.to_host().unwrap().into_iter().map(u64::from).collect();
+    let numbers = |map: &IndexMap| {
+        let own = [map.num_owned() as u64, map.owned_range().0 as u64];
+        let ghosts = map.ghosts().iter().map(|&g| g as u64);
+        let owners = map.ghost_owners().iter().map(|&r| r as u64);
+        own.into_iter().chain(ghosts).chain(owners).collect()
+    };
+    let mut out = vec![
+        numbers(mesh.topology().vertex_index_map()),
+        numbers(mesh.node_index_map()),
+        wide(mesh.topology().vertex_origin_ids()),
+    ];
+    let nodes = mesh.nodes().to_host().unwrap();
+    out.push(nodes.iter().map(|x| x.widen().to_bits()).collect());
+    for (b, cells) in mesh.cell_blocks().iter().enumerate() {
+        out.push(numbers(&cells.index_map));
+        for b in [
+            &cells.vertices.data,
+            &cells.origin_ids,
+            &cells.flags,
+            &mesh.geometry_block(b).dofmap.data,
+        ] {
+            out.push(wide(b));
+        }
+    }
+    if let Some(tags) = mesh.tags().physical(TD::N) {
+        out.push(wide(&tags.indices));
+        let values = tags.values.to_host().unwrap();
+        out.push(values.into_iter().map(|v| v as u64).collect());
+    }
+    out
+}
+
+/// The words of a child and of its `EntityMap`.
+fn child_words<F, TD, GD, C>((mesh, map): &(Mesh<F, TD, GD, C>, EntityMap)) -> Vec<Vec<u64>>
+where
+    F: Real,
+    TD: TopoDim + EmbeddedIn<GD>,
+    GD: Dim,
+    C: Comm,
+{
+    let mut out = mesh_words(mesh);
+    let (parents, children) = map.parent_to_child();
+    for b in [
+        map.child_to_parent(),
+        parents,
+        children,
+        map.vertex_to_parent(),
+        map.node_to_parent(),
+    ] {
+        out.push(b.to_host().unwrap().into_iter().map(u64::from).collect());
+    }
+    out
+}
+
+/// `orient` on a flipped sphere and all four submeshes of a mixed box, on `client`.
+fn orient_and_submesh_words<F: Real, C: Comm>(comm: &C, client: &Client) -> Vec<Vec<u64>> {
+    use tetraloma_testing::{mixed_box, sphere};
+
+    let sphere = sphere(4, 1).with_flipped_cells(7, 0.5);
+    let mut surface = sphere
+        .chunk(comm.rank(), comm.size())
+        .builder::<F, D2, D3>(client)
+        .unwrap()
+        .build_on(comm.clone())
+        .unwrap();
+    surface.orient(OrientationRule::Outward).unwrap();
+    let mut out = mesh_words(&surface);
+
+    let mut volume = mixed_box(8, 1)
+        .chunk(comm.rank(), comm.size())
+        .builder::<F, D3, D3>(client)
+        .unwrap()
+        .build_on(comm.clone())
+        .unwrap();
+    volume.create_entities(2).unwrap();
+    volume.create_connectivity(1, 3).unwrap();
+    let tags = |dim, indices: Vec<u32>| MeshTags {
+        dim,
+        values: DeviceBuffer::from_host(client, &vec![3; indices.len()]).unwrap(),
+        indices: DeviceBuffer::from_host(client, &indices).unwrap(),
+    };
+    let every = |step, len: usize| (0..len as u32).step_by(step).collect();
+    let cells = volume.cell_blocks().iter();
+    let cells = cells.map(|b| b.index_map.num_local()).sum();
+    let edges = volume.entity_blocks(1).unwrap()[0].index_map.num_local();
+    let boundary = volume.boundary().unwrap();
+    let facets = boundary.1.child_to_parent().to_host().unwrap();
+    let mut facets: Vec<u32> = facets.into_iter().step_by(2).collect();
+    facets.sort_unstable();
+    out.extend(child_words(&boundary));
+    out.extend(child_words(
+        &volume.facet_submesh(&tags(2, facets)).unwrap(),
+    ));
+    out.extend(child_words(
+        &volume.edge_submesh(&tags(1, every(3, edges))).unwrap(),
+    ));
+    out.extend(child_words(
+        &volume.cell_submesh(&tags(3, every(2, cells))).unwrap(),
+    ));
+    out
+}
+
+/// Every array of an oriented surface and of the four submeshes is the CubeCL one, word by word,
+/// for every number of workers and with launches split into many blocks, on one rank and three.
+#[test]
+fn native_orient_and_submeshes_equal_cubecl_at_every_thread_count() {
+    use tetraloma_device::testing::{record_backend_launches, with_cpu_block_bytes};
+
+    fn check<F: Real, C: Comm>(comm: &C) {
+        let want = orient_and_submesh_words::<F, C>(comm, &tetraloma_testing::cubecl_cpu_client());
+        let all = std::thread::available_parallelism().unwrap().get();
+        for threads in [1, 2, 4, all] {
+            let client = Client::cpu_with_threads(threads).unwrap();
+            let (got, counts) = record_backend_launches(|| {
+                with_cpu_block_bytes(4096, || orient_and_submesh_words::<F, C>(comm, &client))
+            });
+            assert!(counts.native > 0 && counts.cubecl == 0);
+            assert_eq!(got.len(), want.len());
+            for (i, (got, want)) in got.iter().zip(&want).enumerate() {
+                assert!(got == want, "array {i}, {threads} threads");
+            }
+        }
+    }
+    check::<f32, _>(&Serial);
+    check::<f64, _>(&Serial);
+    tetraloma_testing::run_thread_ranks(3, |comm| check::<f64, _>(&comm));
 }
 
 #[test]

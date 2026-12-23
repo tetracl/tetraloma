@@ -275,7 +275,7 @@ jobs:
           TETRALOMA_TEST_DEVICE: native-cpu
           # Exercise multiple Rayon workers even with one hardware thread per rank.
           TETRALOMA_CPU_THREADS: 2
-          TETRALOMA_MPI_TESTS: allreduce_smoke,comm,scatter,foundation_scatter,multilevel_ranks,native_m24_mpi
+          TETRALOMA_MPI_TESTS: allreduce_smoke,comm,scatter,foundation_scatter,multilevel_ranks,native_m24_mpi,orient_parallel,submesh_parallel,gmsh_parallel,vtk_parallel,read_memory,native_m25_mpi
       # A singleton launch must fail the rank-count guard, and so must every rank of an -n 2
       # launch with TETRALOMA_EXPECT_RANKS=3 (ADR-0068).
       - if: matrix.part == 'tests'
@@ -326,6 +326,14 @@ jobs:
       - if: matrix.part == 'hdf5'
         run: scripts/mpi-test.sh 1 2 3 4
         env:
+          TETRALOMA_MPI_FEATURES: hdf5
+          TETRALOMA_MPI_TESTS: vtkhdf_parallel
+      - name: Native CPU VTKHDF on 1–4 ranks
+        if: matrix.part == 'hdf5'
+        run: scripts/mpi-test.sh 1 2 3 4
+        env:
+          TETRALOMA_TEST_DEVICE: native-cpu
+          TETRALOMA_CPU_THREADS: 2
           TETRALOMA_MPI_FEATURES: hdf5
           TETRALOMA_MPI_TESTS: vtkhdf_parallel
       # The MPI examples of the book (halo_exchange, distributed_mesh, parallel_io) on 1-4 ranks

@@ -797,7 +797,6 @@ where
     ///
     /// The ranks first check both tag buffers. Mixing native and CubeCL buffers gives
     /// `BackendMismatch` and a different CubeCL server gives `Server(ForeignHandle)`.
-    /// Native CPU meshes then return `UnsupportedBackend` even for an empty selection.
     ///
     /// `DimensionMismatch` if `cells.dim` is not tdim; `TooLarge` if a size or index does not fit
     /// its type; allocation, device and communication errors; `RemoteFailure` if another rank
@@ -1058,10 +1057,6 @@ where
     ///
     /// # Errors
     ///
-    /// Orientation requires CubeCL on every rank. A native CPU rank returns `UnsupportedBackend`,
-    /// even on an empty mesh, and its CubeCL peers return `RemoteFailure`. In this case no rank
-    /// creates facet topology or changes cell flags.
-    ///
     /// Agreed across ranks: `NonManifold` if a facet has more than two cells, `NonOrientable` if a
     /// component cannot be oriented consistently, `NeedsReferencePoint` for `Outward` on a
     /// component with boundary facets. Allocation, device and communication errors; `RemoteFailure`
@@ -1117,9 +1112,6 @@ where
     ///
     /// # Errors
     ///
-    /// Native CPU meshes return `UnsupportedBackend` before checking for facet entities,
-    /// even on ranks with no cells.
-    ///
     /// `EntitiesNotCreated(tdim − 1)` before `create_entities(tdim − 1)`. Agreed across ranks:
     /// `NonManifold` if a facet has more than two cells; `TooLarge` if a child cell's origin id, 8
     /// · c + f for facet f of the parent cell with origin id c, does not fit i64;
@@ -1166,7 +1158,7 @@ where
     ///
     /// # Errors
     ///
-    /// The same tag buffer and backend checks as [`cell_submesh`](Mesh::cell_submesh)
+    /// The same tag buffer checks as [`cell_submesh`](Mesh::cell_submesh)
     /// run before checking for facet entities.
     ///
     /// `DimensionMismatch` if `facets.dim` is not tdim − 1; agreed across ranks: `InteriorFacet` if
@@ -1232,7 +1224,7 @@ impl<F: Real, C: Comm> Mesh<F, D3, D3, C> {
     ///
     /// # Errors
     ///
-    /// The same tag buffer and backend checks as [`cell_submesh`](Mesh::cell_submesh)
+    /// The same tag buffer checks as [`cell_submesh`](Mesh::cell_submesh)
     /// run before checking for edges and connectivity.
     ///
     /// `DimensionMismatch` if `edges.dim` is not 1; `EntitiesNotCreated(1)`,

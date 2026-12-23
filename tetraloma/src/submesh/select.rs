@@ -7,8 +7,12 @@
 //! with its parent's on every owner, so the restriction of that order is the child order of
 //! ADR-0039 item 6 for cells.
 
+use std::sync::atomic::Ordering;
+
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, ReduceOp, debug_assert_bindings, exclusive_scan, gather,
     histogram, reduce,
@@ -17,7 +21,7 @@ use tetraloma_dims::{CellType, TopoDim};
 use tetraloma_parallel::{CommDyn, CommExt, IndexMap};
 use tetraloma_topology::{FacetCells, GridError, Result, Topology};
 
-use super::{fit, plan};
+use super::{fit, for_each_kept, for_each_row, id_words, native_plan, origin_id, plan};
 use crate::MeshTags;
 
 /// The child cells of one child block, before the vertex compaction.
@@ -87,14 +91,58 @@ fn indicator_kernel(counts: &[u32], mask: &mut [u32], len: u32, items_per_unit: 
     }
 }
 
+/// Per flat entity i < `num_entities`, a word that is non-zero where `tags` has an entry for i:
+/// the number of entries, or 1 on the native CPU backend, where the result lives on `client`
+/// whichever native client holds the tags.
+///
+/// # Errors
+///
+/// `TooLarge`; allocation and device errors.
+pub(crate) fn tag_counts(
+    client: &Client,
+    tags: &MeshTags,
+    num_entities: usize,
+) -> Result<DeviceBuffer<u32>> {
+    let bins = fit(num_entities)?;
+    if !client.is_native_cpu() {
+        return Ok(histogram(&tags.indices, bins)?);
+    }
+    let mut marks = DeviceBuffer::<u32>::zeros(client, num_entities)?;
+    let len = tags.indices.len();
+    if len > 0 && num_entities > 0 {
+        let plan = native_plan(client, len)?;
+        let [indices, mut out] =
+            borrow([Access::read(&tags.indices)?, Access::write(&mut marks)?])?;
+        let indices = indices.slice::<u32>();
+        let marks = atomic_u32_slice(&mut out.slice_mut()[..num_entities]);
+        plan.for_each_range(len, plan.chunk_size(), |start, end| {
+            // As the histogram, which drops indices past its bins.
+            for mark in indices[start..end]
+                .iter()
+                .filter_map(|&i| marks.get(i as usize))
+            {
+                mark.store(1, Ordering::Relaxed);
+            }
+        });
+    }
+    Ok(marks)
+}
+
 /// The mask over `num_entities` flat entities of `tags`: 1 for an entity with any entry. Tags
 /// of `edge_submesh` and `cell_submesh` (ADR-0039, items 3 and 4).
 ///
 /// # Errors
 ///
 /// `TooLarge`; allocation and device errors.
-pub(crate) fn tag_mask(tags: &MeshTags, num_entities: usize) -> Result<DeviceBuffer<u32>> {
-    let counts = histogram(&tags.indices, fit(num_entities)?)?;
+pub(crate) fn tag_mask(
+    client: &Client,
+    tags: &MeshTags,
+    num_entities: usize,
+) -> Result<DeviceBuffer<u32>> {
+    let counts = tag_counts(client, tags, num_entities)?;
+    if client.is_native_cpu() {
+        return Ok(counts);
+    }
     let client = counts.client();
     let mask = DeviceBuffer::<u32>::uninit(client, num_entities)?;
     if num_entities > 0 {
@@ -294,27 +342,57 @@ pub(crate) fn facet_mask(
     let counts = &facet_cells.counts;
     let client = counts.client();
     let n = counts.len();
-    let mask = DeviceBuffer::<u32>::zeros(client, n)?;
-    let status = DeviceBuffer::<u32>::zeros(client, n)?;
+    let mut mask = DeviceBuffer::<u32>::zeros(client, n)?;
+    let mut status = DeviceBuffer::<u32>::zeros(client, n)?;
     if n > 0 {
-        let launch = plan(client, n)?;
-        debug_assert_bindings(client, 4);
-        // SAFETY: the kernel reads counts[i] and tags[i] (tagged[i] when given, else counts
-        // again; both hold n words) and writes mask[i] and status[i] for i < n, their length.
-        unsafe {
-            facet_mask_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                counts.as_cubecl()?.arg(),
-                tagged.unwrap_or(counts).as_cubecl()?.arg(),
-                mask.as_cubecl()?.arg(),
-                status.as_cubecl()?.arg(),
-                fit(n)?,
-                launch.items_per_unit,
-                tagged.is_some(),
+        if client.is_native_cpu() {
+            let plan = native_plan(client, n)?;
+            let [counts, tags, mut mask, mut status] = borrow([
+                Access::read(counts)?,
+                Access::read(tagged.unwrap_or(counts))?,
+                Access::write(&mut mask)?,
+                Access::write(&mut status)?,
+            ])?;
+            let counts = counts.slice::<u32>();
+            let tags = tagged.map(|_| tags.slice::<u32>());
+            plan.for_each_slices_mut(
+                [
+                    &mut mask.slice_mut::<u32>()[..n],
+                    &mut status.slice_mut::<u32>()[..n],
+                ],
+                |start, [mask, status]| {
+                    for (i, (mask, status)) in mask.iter_mut().zip(status.iter_mut()).enumerate() {
+                        let count = counts[start + i];
+                        let tag = tags.map(|t| t[start + i] > 0);
+                        *mask = u32::from(count == 1 && tag.unwrap_or(true));
+                        *status = match count {
+                            0 | 1 => 0,
+                            2 => u32::from(tag.unwrap_or(false)),
+                            _ => 2,
+                        };
+                    }
+                },
             );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        } else {
+            let launch = plan(client, n)?;
+            debug_assert_bindings(client, 4);
+            // SAFETY: the kernel reads counts[i] and tags[i] (tagged[i] when given, else counts
+            // again; both hold n words) and writes mask[i] and status[i] for i < n, their length.
+            unsafe {
+                facet_mask_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    counts.as_cubecl()?.arg(),
+                    tagged.unwrap_or(counts).as_cubecl()?.arg(),
+                    mask.as_cubecl()?.arg(),
+                    status.as_cubecl()?.arg(),
+                    fit(n)?,
+                    launch.items_per_unit,
+                    tagged.is_some(),
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
     // The agreed NonManifold and InteriorFacet flags (design "Conventions", ADR-0039 item 18).
@@ -375,65 +453,93 @@ pub(crate) fn select(
             (0, 0, DeviceBuffer::<u32>::uninit(client, 0)?)
         } else {
             let mut flags = DeviceBuffer::<u32>::uninit(client, n)?;
-            let launch = plan(client, n)?;
-            debug_assert_bindings(client, 2);
-            // SAFETY: the kernel reads mask[offset + i] < offset + n ≤ mask.len() (the blocks
-            // tile the flat entities) and writes flags[i] for i < n, its length.
-            unsafe {
-                block_flags_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count.clone(),
-                    launch.cube_dim,
-                    mask.as_cubecl()?.arg(),
-                    flags.as_cubecl()?.arg(),
-                    fit(n)?,
-                    fit(block.offset)?,
-                    launch.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
-            }
-            if comm.size() > 1 {
-                block.index_map.scatterer(client, 1)?.forward(&mut flags)?;
-            }
-            let pos = exclusive_scan(&flags)?;
-            let counts = DeviceBuffer::<u32>::uninit(client, 2)?;
-            let one = plan(client, 1)?;
-            debug_assert_bindings(client, 2);
-            // SAFETY: one unit reads pos[num_owned] and pos[n], within its n + 1 words, and
-            // writes the two words of `counts`.
-            unsafe {
-                counts_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    one.cube_count,
-                    one.cube_dim,
-                    pos.as_cubecl()?.arg(),
-                    counts.as_cubecl()?.arg(),
-                    fit(num_owned)?,
-                    fit(n)?,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
-            }
-            // The per-block count read of compaction (design "Conventions", ADR-0039 item 18).
-            let c = counts.to_host()?;
-            let (owned, total) = (c[0] as usize, c[1] as usize);
-            let parents = DeviceBuffer::<u32>::uninit(client, total)?;
-            if total > 0 {
-                debug_assert_bindings(client, 3);
-                // SAFETY: the kernel reads flags[i] and pos[i] for i < n and writes
-                // parents[pos[i]] for flagged i, where pos[i] < pos[n] = total, its length.
+            if client.is_native_cpu() {
+                let plan = native_plan(client, n)?;
+                let [mask, mut out] = borrow([Access::read(mask)?, Access::write(&mut flags)?])?;
+                let mask = &mask.slice::<u32>()[block.offset..];
+                plan.for_each_mut(&mut out.slice_mut::<u32>()[..n], |start, chunk| {
+                    chunk.copy_from_slice(&mask[start..][..chunk.len()]);
+                });
+            } else {
+                let launch = plan(client, n)?;
+                debug_assert_bindings(client, 2);
+                // SAFETY: the kernel reads mask[offset + i] < offset + n ≤ mask.len() (the blocks
+                // tile the flat entities) and writes flags[i] for i < n, its length.
                 unsafe {
-                    compact_kernel::launch_unchecked(
+                    block_flags_kernel::launch_unchecked(
                         client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
                         launch.cube_count,
                         launch.cube_dim,
+                        mask.as_cubecl()?.arg(),
                         flags.as_cubecl()?.arg(),
-                        pos.as_cubecl()?.arg(),
-                        parents.as_cubecl()?.arg(),
                         fit(n)?,
                         fit(block.offset)?,
                         launch.items_per_unit,
                     );
                     tetraloma_device::native_exec::record_cubecl_launch();
+                }
+            }
+            if comm.size() > 1 {
+                block.index_map.scatterer(client, 1)?.forward(&mut flags)?;
+            }
+            let pos = exclusive_scan(&flags)?;
+            let (owned, total) = if client.is_native_cpu() {
+                fit(block.offset + n)?;
+                let [pos] = borrow([Access::read(&pos)?])?;
+                let pos = pos.slice::<u32>();
+                (pos[num_owned] as usize, pos[n] as usize)
+            } else {
+                let counts = DeviceBuffer::<u32>::uninit(client, 2)?;
+                let one = plan(client, 1)?;
+                debug_assert_bindings(client, 2);
+                // SAFETY: one unit reads pos[num_owned] and pos[n], within its n + 1 words, and
+                // writes the two words of `counts`.
+                unsafe {
+                    counts_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        one.cube_count,
+                        one.cube_dim,
+                        pos.as_cubecl()?.arg(),
+                        counts.as_cubecl()?.arg(),
+                        fit(num_owned)?,
+                        fit(n)?,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
+                // The per-block count read of compaction (design "Conventions", ADR-0039 item 18).
+                let c = counts.to_host()?;
+                (c[0] as usize, c[1] as usize)
+            };
+            let mut parents = DeviceBuffer::<u32>::uninit(client, total)?;
+            if total > 0 {
+                if client.is_native_cpu() {
+                    let plan = native_plan(client, n)?;
+                    let [pos, mut out] =
+                        borrow([Access::read(&pos)?, Access::write(&mut parents)?])?;
+                    let offset = block.offset;
+                    let out = &mut out.slice_mut::<u32>()[..total];
+                    for_each_kept(&plan, &pos.slice::<u32>()[..n + 1], out, 1, |i, parent| {
+                        parent[0] = (offset + i) as u32;
+                    });
+                } else {
+                    let launch = plan(client, n)?;
+                    debug_assert_bindings(client, 3);
+                    // SAFETY: the kernel reads flags[i] and pos[i] for i < n and writes
+                    // parents[pos[i]] for flagged i, where pos[i] < pos[n] = total, its length.
+                    unsafe {
+                        compact_kernel::launch_unchecked(
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                            launch.cube_count,
+                            launch.cube_dim,
+                            flags.as_cubecl()?.arg(),
+                            pos.as_cubecl()?.arg(),
+                            parents.as_cubecl()?.arg(),
+                            fit(n)?,
+                            fit(block.offset)?,
+                            launch.items_per_unit,
+                        );
+                        tetraloma_device::native_exec::record_cubecl_launch();
+                    }
                 }
             }
             (owned, total, parents)
@@ -485,7 +591,8 @@ pub(super) fn restrict_rows(
 ) -> Result<DeviceBuffer<u32>> {
     let client = cells.client();
     let n = cells.len();
-    let out = DeviceBuffer::<u32>::uninit(client, n.checked_mul(k).ok_or(GridError::TooLarge)?)?;
+    let mut out =
+        DeviceBuffer::<u32>::uninit(client, n.checked_mul(k).ok_or(GridError::TooLarge)?)?;
     fit(out.len())?;
     let mut cell_begin = 0usize;
     for b in blocks {
@@ -495,6 +602,30 @@ pub(super) fn restrict_rows(
             && n > 0
             && num_local > 0
         {
+            if client.is_native_cpu() {
+                fit(cell_end)?;
+                let plan = native_plan(client, n)?;
+                let [cells, facets, src, mut dst] = borrow([
+                    Access::read(cells)?,
+                    Access::read(facets)?,
+                    Access::read(&rows.data)?,
+                    Access::write(&mut out)?,
+                ])?;
+                let (cells, facets) = (cells.slice::<u32>(), facets.slice::<u32>());
+                let (src, stride) = (src.slice::<u32>(), rows.stride as usize);
+                for_each_row(&plan, &mut dst.slice_mut::<u32>()[..n * k], k, |i, row| {
+                    let c = cells[i] as usize;
+                    if (cell_begin..cell_end).contains(&c) {
+                        let cell = &src[(c - cell_begin) * stride..][..stride];
+                        let entries = &table[facets[i] as usize * k..][..k];
+                        for (x, &e) in row.iter_mut().zip(entries) {
+                            *x = cell[e as usize];
+                        }
+                    }
+                });
+                cell_begin = cell_end;
+                continue;
+            }
             let launch = plan(client, n)?;
             match tables {
                 Tables::Upload => {
@@ -604,39 +735,66 @@ pub(crate) fn facet_children<TD: TopoDim>(
         })
         .collect();
     let rows = restrict_rows(&cells, &facets, &blocks, k, Tables::Comptime)?;
-    let origin_ids =
+    let mut origin_ids =
         DeviceBuffer::<u32>::uninit(client, n.checked_mul(2).ok_or(GridError::TooLarge)?)?;
     fit(origin_ids.len())?;
     let num_blocks = topology.cell_blocks().len();
     // Word 0: overflow; word 1 + b: a child has its parent cell in block b.
-    let status = DeviceBuffer::<u32>::zeros(client, 1 + num_blocks)?;
+    let mut status = DeviceBuffer::<u32>::zeros(client, 1 + num_blocks)?;
     let mut cell_begin = 0usize;
     for (b, block) in topology.cell_blocks().iter().enumerate() {
         let cell_end = cell_begin + block.index_map.num_local();
         if n > 0 && cell_end > cell_begin {
-            let launch = plan(client, n)?;
-            debug_assert_bindings(client, 5);
-            // SAFETY: children i < n read cells[i] and facets[i] (n words each); those with a
-            // cell c in [cell_begin, cell_end) read words 2(c − cell_begin) and
-            // 2(c − cell_begin) + 1 of the block's two words per cell, write out[2i] and
-            // out[2i + 1] < 2n, its length, and status words 0 and 1 + b < 1 + num_blocks.
-            unsafe {
-                facet_ids_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    cells.as_cubecl()?.arg(),
-                    facets.as_cubecl()?.arg(),
-                    block.origin_ids.as_cubecl()?.arg(),
-                    origin_ids.as_cubecl()?.arg(),
-                    status.as_cubecl()?.arg(),
-                    fit(n)?,
-                    fit(cell_begin)?,
-                    fit(cell_end)?,
-                    fit(1 + b)?,
-                    launch.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            if client.is_native_cpu() {
+                fit(cell_end)?;
+                let plan = native_plan(client, n)?;
+                let [cells, facets, ids, mut out, mut status] = borrow([
+                    Access::read(&cells)?,
+                    Access::read(&facets)?,
+                    Access::read(&block.origin_ids)?,
+                    Access::write(&mut origin_ids)?,
+                    Access::write(&mut status)?,
+                ])?;
+                let (cells, facets) = (cells.slice::<u32>(), facets.slice::<u32>());
+                let ids = ids.slice::<u32>();
+                let status = atomic_u32_slice(&mut status.slice_mut()[..1 + num_blocks]);
+                for_each_row(&plan, &mut out.slice_mut::<u32>()[..2 * n], 2, |i, row| {
+                    let c = cells[i] as usize;
+                    if (cell_begin..cell_end).contains(&c) {
+                        let id = origin_id(&ids[2 * (c - cell_begin)..][..2]);
+                        // 8 · id + f fits i64 exactly if 8 · id does.
+                        if id.checked_mul(8).is_none() {
+                            status[0].store(1, Ordering::Relaxed);
+                        }
+                        status[1 + b].store(1, Ordering::Relaxed);
+                        row.copy_from_slice(&id_words((id << 3) | i64::from(facets[i])));
+                    }
+                });
+            } else {
+                let launch = plan(client, n)?;
+                debug_assert_bindings(client, 5);
+                // SAFETY: children i < n read cells[i] and facets[i] (n words each); those with a
+                // cell c in [cell_begin, cell_end) read words 2(c − cell_begin) and
+                // 2(c − cell_begin) + 1 of the block's two words per cell, write out[2i] and
+                // out[2i + 1] < 2n, its length, and status words 0 and 1 + b < 1 + num_blocks.
+                unsafe {
+                    facet_ids_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        cells.as_cubecl()?.arg(),
+                        facets.as_cubecl()?.arg(),
+                        block.origin_ids.as_cubecl()?.arg(),
+                        origin_ids.as_cubecl()?.arg(),
+                        status.as_cubecl()?.arg(),
+                        fit(n)?,
+                        fit(cell_begin)?,
+                        fit(cell_end)?,
+                        fit(1 + b)?,
+                        launch.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
         cell_begin = cell_end;

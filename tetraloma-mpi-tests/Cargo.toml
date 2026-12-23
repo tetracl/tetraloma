@@ -171,3 +171,8 @@ required-features = ["mpi"]
 name = "native_m24_mpi"
 harness = false
 required-features = ["mpi"]
+
+[[test]]
+name = "native_m25_mpi"
+harness = false
+required-features = ["mpi"]

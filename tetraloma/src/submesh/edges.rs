@@ -11,17 +11,26 @@
 //! - Interior nodes come from the first local cell of the edge's (1, 3) row, through the edge's
 //!   closure map in the direction of the canonical rows (`closure::edge_table`).
 
+use std::sync::atomic::Ordering;
+
 use cubecl::prelude::*;
+use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
 use tetraloma_device::{DeviceBuffer, DeviceCsr, DeviceStrided, Real, debug_assert_bindings, fill};
 use tetraloma_dims::{CellType, D3};
 use tetraloma_geometry::NodeFamily;
 use tetraloma_parallel::{Comm, CommDyn, CommExt, IndexMap, ReverseOp};
-use tetraloma_topology::{ConnKey, Connectivity, EntityBlock, GridError, Result, Topology};
+use tetraloma_topology::{
+    CellBlock, ConnKey, Connectivity, EntityBlock, GridError, Result, Topology,
+};
 
 use super::select::{self, ParentBlock, RowSource, Selected};
 use super::topology::{self, ChildTopology};
-use super::{ChildBlock, closure, fit, gather_rows, geometry, plan};
+use super::{
+    ChildBlock, closure, fit, for_each_row, gather_rows, geometry, id_words, native_plan,
+    origin_id, plan,
+};
 use crate::{Mesh, MeshTags};
 
 /// The running minimum of v = 12 · id(c) + e over the cells c of each edge's row that lie in
@@ -262,38 +271,42 @@ fn edge_ids(
     let mut ids =
         DeviceBuffer::<u32>::uninit(client, n.checked_mul(2).ok_or(GridError::TooLarge)?)?;
     fill(&mut ids, u32::MAX)?;
-    let bad = DeviceBuffer::<u32>::zeros(client, n)?;
+    let mut bad = DeviceBuffer::<u32>::zeros(client, n)?;
     if n > 0 {
         fit(ids.len())?;
-        let launch = plan(client, n)?;
         let mut cell_begin = 0usize;
         for (block, rows) in parent.cell_blocks().iter().zip(down) {
             let cell_end = cell_begin + block.index_map.num_local();
             if cell_end > cell_begin {
-                debug_assert_bindings(client, 6);
-                // SAFETY: edges i < n read offsets[i] and offsets[i + 1] (n + 1 words) and the
-                // row's flat cells indices[r] < indices.len(); cells c in [cell_begin,
-                // cell_end) read their ne (3, 1) entries below (c − cell_begin + 1) · ne ≤
-                // down.len() and their two id words below 2 · num_local = ids.len(); edges write
-                // out[2i], out[2i + 1] < 2n and bad[i] < n, the lengths.
-                unsafe {
-                    edge_ids_kernel::launch_unchecked(
-                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                        launch.cube_count.clone(),
-                        launch.cube_dim,
-                        up.offsets.as_cubecl()?.arg(),
-                        up.indices.as_cubecl()?.arg(),
-                        rows.data.as_cubecl()?.arg(),
-                        block.origin_ids.as_cubecl()?.arg(),
-                        ids.as_cubecl()?.arg(),
-                        bad.as_cubecl()?.arg(),
-                        fit(n)?,
-                        rows.stride,
-                        fit(cell_begin)?,
-                        fit(cell_end)?,
-                        launch.items_per_unit,
-                    );
-                    tetraloma_device::native_exec::record_cubecl_launch();
+                if client.is_native_cpu() {
+                    native_edge_ids(client, (rows, up), block, &mut ids, &mut bad, n, cell_begin)?;
+                } else {
+                    let launch = plan(client, n)?;
+                    debug_assert_bindings(client, 6);
+                    // SAFETY: edges i < n read offsets[i] and offsets[i + 1] (n + 1 words) and the
+                    // row's flat cells indices[r] < indices.len(); cells c in [cell_begin,
+                    // cell_end) read their ne (3, 1) entries below (c − cell_begin + 1) · ne ≤
+                    // down.len() and their two id words below 2 · num_local = ids.len(); edges write
+                    // out[2i], out[2i + 1] < 2n and bad[i] < n, the lengths.
+                    unsafe {
+                        edge_ids_kernel::launch_unchecked(
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                            launch.cube_count,
+                            launch.cube_dim,
+                            up.offsets.as_cubecl()?.arg(),
+                            up.indices.as_cubecl()?.arg(),
+                            rows.data.as_cubecl()?.arg(),
+                            block.origin_ids.as_cubecl()?.arg(),
+                            ids.as_cubecl()?.arg(),
+                            bad.as_cubecl()?.arg(),
+                            fit(n)?,
+                            rows.stride,
+                            fit(cell_begin)?,
+                            fit(cell_end)?,
+                            launch.items_per_unit,
+                        );
+                        tetraloma_device::native_exec::record_cubecl_launch();
+                    }
                 }
             }
             cell_begin = cell_end;
@@ -303,39 +316,137 @@ fn edge_ids(
         let scatterer = map.scatterer(client, 1)?;
         let mut hi = DeviceBuffer::<u32>::uninit(client, n)?;
         let mut lo = DeviceBuffer::<u32>::uninit(client, n)?;
-        let stage = |stage: u32, hi: &DeviceBuffer<u32>, lo: &DeviceBuffer<u32>| -> Result<()> {
-            if n == 0 {
-                return Ok(());
-            }
-            let launch = plan(client, n)?;
-            debug_assert_bindings(client, 3);
-            // SAFETY: edges i < n access pairs[2i], pairs[2i + 1] < 2n, hi[i] and lo[i] < n,
-            // within the lengths.
-            unsafe {
-                pair_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    ids.as_cubecl()?.arg(),
-                    hi.as_cubecl()?.arg(),
-                    lo.as_cubecl()?.arg(),
-                    fit(n)?,
-                    launch.items_per_unit,
-                    stage,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
-            }
-            Ok(())
-        };
-        stage(0, &hi, &lo)?;
+        let mut stage =
+            |stage: u32, hi: &mut DeviceBuffer<u32>, lo: &mut DeviceBuffer<u32>| -> Result<()> {
+                if n == 0 {
+                    return Ok(());
+                }
+                if client.is_native_cpu() {
+                    return native_pair_stage(client, &mut ids, hi, lo, n, stage);
+                }
+                let launch = plan(client, n)?;
+                debug_assert_bindings(client, 3);
+                // SAFETY: edges i < n access pairs[2i], pairs[2i + 1] < 2n, hi[i] and lo[i] < n,
+                // within the lengths.
+                unsafe {
+                    pair_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        ids.as_cubecl()?.arg(),
+                        hi.as_cubecl()?.arg(),
+                        lo.as_cubecl()?.arg(),
+                        fit(n)?,
+                        launch.items_per_unit,
+                        stage,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
+                Ok(())
+            };
+        stage(0, &mut hi, &mut lo)?;
         scatterer.reverse(&mut hi, ReverseOp::Min)?;
         scatterer.forward(&mut hi)?;
-        stage(1, &hi, &lo)?;
+        stage(1, &mut hi, &mut lo)?;
         scatterer.reverse(&mut lo, ReverseOp::Min)?;
         scatterer.forward(&mut lo)?;
-        stage(2, &hi, &lo)?;
+        stage(2, &mut hi, &mut lo)?;
     }
     Ok((ids, bad))
+}
+
+/// The local index of edge `edge` in a cell with the (3, 1) row `row`.
+fn local_edge(row: &[u32], edge: u32) -> u32 {
+    row.iter().position(|&e| e == edge).unwrap_or(0) as u32
+}
+
+/// [`edge_ids_kernel`] on the native CPU backend, for the n edges and the cells of `block`, whose
+/// first flat cell is `cell_begin`; `down` holds its (3, 1) rows.
+fn native_edge_ids(
+    client: &Client,
+    (down, up): (&DeviceStrided<u32>, &DeviceCsr),
+    block: &CellBlock<D3>,
+    out: &mut DeviceBuffer<u32>,
+    bad: &mut DeviceBuffer<u32>,
+    n: usize,
+    cell_begin: usize,
+) -> Result<()> {
+    let cells = cell_begin..cell_begin + block.index_map.num_local();
+    fit(cells.end)?;
+    let plan = native_plan(client, n)?;
+    let [offsets, indices, rows, ids, mut out, mut bad] = borrow([
+        Access::read(&up.offsets)?,
+        Access::read(&up.indices)?,
+        Access::read(&down.data)?,
+        Access::read(&block.origin_ids)?,
+        Access::write(out)?,
+        Access::write(bad)?,
+    ])?;
+    let (offsets, indices) = (offsets.slice::<u32>(), indices.slice::<u32>());
+    let (rows, ne) = (rows.slice::<u32>(), down.stride as usize);
+    let ids = ids.slice::<u32>();
+    let bad = atomic_u32_slice(&mut bad.slice_mut()[..n]);
+    for_each_row(&plan, &mut out.slice_mut::<u32>()[..2 * n], 2, |i, best| {
+        for &c in &indices[offsets[i] as usize..offsets[i + 1] as usize] {
+            let c = c as usize;
+            if !cells.contains(&c) {
+                continue;
+            }
+            let c = c - cell_begin;
+            let e = local_edge(&rows[c * ne..][..ne], i as u32);
+            let id = i128::from(origin_id(&ids[2 * c..][..2]));
+            let candidate = 12 * id + i128::from(e);
+            if i64::try_from(candidate).is_err() {
+                bad[i].store(1, Ordering::Relaxed);
+            }
+            // The wrapped value on overflow, as the kernel.
+            let words = id_words(candidate as i64);
+            if words[..] < best[..] {
+                best.copy_from_slice(&words);
+            }
+        }
+    });
+    Ok(())
+}
+
+/// One stage of [`pair_kernel`] on the native CPU backend.
+fn native_pair_stage(
+    client: &Client,
+    pairs: &mut DeviceBuffer<u32>,
+    hi: &mut DeviceBuffer<u32>,
+    lo: &mut DeviceBuffer<u32>,
+    n: usize,
+    stage: u32,
+) -> Result<()> {
+    let plan = native_plan(client, n)?;
+    let [mut pairs, mut hi, mut lo] = borrow([
+        Access::write(pairs)?,
+        Access::write(hi)?,
+        Access::write(lo)?,
+    ])?;
+    let pairs = &mut pairs.slice_mut::<u32>()[..2 * n];
+    let hi = &mut hi.slice_mut::<u32>()[..n];
+    let lo = &mut lo.slice_mut::<u32>()[..n];
+    match stage {
+        0 => plan.for_each_mut(hi, |start, chunk| {
+            for (i, x) in (start..).zip(chunk) {
+                *x = pairs[2 * i];
+            }
+        }),
+        1 => plan.for_each_mut(lo, |start, chunk| {
+            for (i, x) in (start..).zip(chunk) {
+                *x = if pairs[2 * i] == hi[i] {
+                    pairs[2 * i + 1]
+                } else {
+                    u32::MAX
+                };
+            }
+        }),
+        _ => for_each_row(&plan, pairs, 2, |i, pair| {
+            pair.copy_from_slice(&[hi[i], lo[i]]);
+        }),
+    }
+    Ok(())
 }
 
 /// The edge children of one child block before the vertex compaction, with the first cell and
@@ -364,41 +475,75 @@ fn children(
     let n = parents.len();
     let rows = gather_rows(&edges.vertices.data, &parents, 2, edges.offset as usize)?;
     let origin_ids = gather_rows(ids, &parents, 2, 0)?;
-    let first = DeviceBuffer::<u32>::uninit(client, n)?;
-    let code = DeviceBuffer::<u32>::uninit(client, n)?;
+    let mut first = DeviceBuffer::<u32>::uninit(client, n)?;
+    let mut code = DeviceBuffer::<u32>::uninit(client, n)?;
     let num_blocks = parent.cell_blocks().len();
     // Word 0: overflow; word 1 + b: a child has its first cell in block b.
-    let status = DeviceBuffer::<u32>::zeros(client, 1 + num_blocks)?;
+    let mut status = DeviceBuffer::<u32>::zeros(client, 1 + num_blocks)?;
     if n > 0 {
-        let launch = plan(client, n)?;
         // Every child's first cell and local edge, before any direction is read.
         let mut cell_begin = 0usize;
         for (block, down) in parent.cell_blocks().iter().zip(down) {
             let cell_end = cell_begin + block.index_map.num_local();
             if cell_end > cell_begin {
-                debug_assert_bindings(client, 6);
-                // SAFETY: children i < n read parents[i], a local edge p, offsets[p] < n_edges
-                // + 1 and indices[offsets[p]] (every local edge has a local cell); cells c in
-                // [cell_begin, cell_end) read their ne (3, 1) entries below down.len(); children
-                // write first[i] and code[i] < n, the lengths.
-                unsafe {
-                    first_cell_kernel::launch_unchecked(
-                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                        launch.cube_count.clone(),
-                        launch.cube_dim,
-                        parents.as_cubecl()?.arg(),
-                        up.offsets.as_cubecl()?.arg(),
-                        up.indices.as_cubecl()?.arg(),
-                        down.data.as_cubecl()?.arg(),
-                        first.as_cubecl()?.arg(),
-                        code.as_cubecl()?.arg(),
-                        fit(n)?,
-                        down.stride,
-                        fit(cell_begin)?,
-                        fit(cell_end)?,
-                        launch.items_per_unit,
+                if client.is_native_cpu() {
+                    fit(cell_end)?;
+                    let plan = native_plan(client, n)?;
+                    let [parents, offsets, indices, rows, mut first, mut code] = borrow([
+                        Access::read(&parents)?,
+                        Access::read(&up.offsets)?,
+                        Access::read(&up.indices)?,
+                        Access::read(&down.data)?,
+                        Access::write(&mut first)?,
+                        Access::write(&mut code)?,
+                    ])?;
+                    let (parents, offsets) = (parents.slice::<u32>(), offsets.slice::<u32>());
+                    let (indices, rows) = (indices.slice::<u32>(), rows.slice::<u32>());
+                    let ne = down.stride as usize;
+                    plan.for_each_slices_mut(
+                        [
+                            &mut first.slice_mut::<u32>()[..n],
+                            &mut code.slice_mut::<u32>()[..n],
+                        ],
+                        |start, [first, code]| {
+                            for (i, (first, code)) in
+                                first.iter_mut().zip(code.iter_mut()).enumerate()
+                            {
+                                let p = parents[start + i];
+                                let c = indices[offsets[p as usize] as usize];
+                                if (cell_begin..cell_end).contains(&(c as usize)) {
+                                    let row = &rows[(c as usize - cell_begin) * ne..][..ne];
+                                    (*first, *code) = (c, local_edge(row, p));
+                                }
+                            }
+                        },
                     );
-                    tetraloma_device::native_exec::record_cubecl_launch();
+                } else {
+                    let launch = plan(client, n)?;
+                    debug_assert_bindings(client, 6);
+                    // SAFETY: children i < n read parents[i], a local edge p, offsets[p] < n_edges
+                    // + 1 and indices[offsets[p]] (every local edge has a local cell); cells c in
+                    // [cell_begin, cell_end) read their ne (3, 1) entries below down.len(); children
+                    // write first[i] and code[i] < n, the lengths.
+                    unsafe {
+                        first_cell_kernel::launch_unchecked(
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                            launch.cube_count,
+                            launch.cube_dim,
+                            parents.as_cubecl()?.arg(),
+                            up.offsets.as_cubecl()?.arg(),
+                            up.indices.as_cubecl()?.arg(),
+                            down.data.as_cubecl()?.arg(),
+                            first.as_cubecl()?.arg(),
+                            code.as_cubecl()?.arg(),
+                            fit(n)?,
+                            down.stride,
+                            fit(cell_begin)?,
+                            fit(cell_end)?,
+                            launch.items_per_unit,
+                        );
+                        tetraloma_device::native_exec::record_cubecl_launch();
+                    }
                 }
             }
             cell_begin = cell_end;
@@ -408,54 +553,98 @@ fn children(
             let cell_end = cell_begin + block.index_map.num_local();
             if cell_end > cell_begin {
                 let cell: CellType = block.cell.into();
-                let starts = tetraloma_refcell::sub_entities(cell, 1)
+                let starts: Vec<usize> = tetraloma_refcell::sub_entities(cell, 1)
                     .iter()
                     .map(|e| e[0])
                     .collect();
-                debug_assert_bindings(client, 5);
-                // SAFETY: children i < n read first[i] and code[i] (n words, all written
-                // above); those with c in [cell_begin, cell_end) have e = code[i] < ne, read
-                // the vertex (c − cell_begin) · nvc + start(e) < vertices.len() (edge starts
-                // are local vertices, < nvc) and rows[2i] < 2n, and write code[i] and
-                // status[1 + b] < 1 + num_blocks.
-                unsafe {
-                    direction_kernel::launch_unchecked(
-                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                        launch.cube_count.clone(),
-                        launch.cube_dim,
-                        first.as_cubecl()?.arg(),
-                        code.as_cubecl()?.arg(),
-                        block.vertices.data.as_cubecl()?.arg(),
-                        rows.as_cubecl()?.arg(),
-                        status.as_cubecl()?.arg(),
-                        fit(n)?,
-                        block.vertices.stride,
-                        fit(cell_begin)?,
-                        fit(cell_end)?,
-                        fit(1 + b)?,
-                        launch.items_per_unit,
-                        EdgeStarts { starts },
-                    );
-                    tetraloma_device::native_exec::record_cubecl_launch();
+                if client.is_native_cpu() {
+                    fit(cell_end)?;
+                    let plan = native_plan(client, n)?;
+                    let [first, vertices, rows, mut code, mut status] = borrow([
+                        Access::read(&first)?,
+                        Access::read(&block.vertices.data)?,
+                        Access::read(&rows)?,
+                        Access::write(&mut code)?,
+                        Access::write(&mut status)?,
+                    ])?;
+                    let (first, rows) = (first.slice::<u32>(), rows.slice::<u32>());
+                    let (vertices, nvc) = (vertices.slice::<u32>(), block.vertices.stride as usize);
+                    let status = atomic_u32_slice(&mut status.slice_mut()[..1 + num_blocks]);
+                    plan.for_each_mut(&mut code.slice_mut::<u32>()[..n], |start, chunk| {
+                        for (i, code) in (start..).zip(chunk) {
+                            let c = first[i] as usize;
+                            if (cell_begin..cell_end).contains(&c) {
+                                let from =
+                                    vertices[(c - cell_begin) * nvc + starts[*code as usize]];
+                                *code += u32::from(from != rows[2 * i]) * starts.len() as u32;
+                                status[1 + b].store(1, Ordering::Relaxed);
+                            }
+                        }
+                    });
+                } else {
+                    let launch = plan(client, n)?;
+                    debug_assert_bindings(client, 5);
+                    // SAFETY: children i < n read first[i] and code[i] (n words, all written
+                    // above); those with c in [cell_begin, cell_end) have e = code[i] < ne, read
+                    // the vertex (c − cell_begin) · nvc + start(e) < vertices.len() (edge starts
+                    // are local vertices, < nvc) and rows[2i] < 2n, and write code[i] and
+                    // status[1 + b] < 1 + num_blocks.
+                    unsafe {
+                        direction_kernel::launch_unchecked(
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                            launch.cube_count,
+                            launch.cube_dim,
+                            first.as_cubecl()?.arg(),
+                            code.as_cubecl()?.arg(),
+                            block.vertices.data.as_cubecl()?.arg(),
+                            rows.as_cubecl()?.arg(),
+                            status.as_cubecl()?.arg(),
+                            fit(n)?,
+                            block.vertices.stride,
+                            fit(cell_begin)?,
+                            fit(cell_end)?,
+                            fit(1 + b)?,
+                            launch.items_per_unit,
+                            EdgeStarts { starts },
+                        );
+                        tetraloma_device::native_exec::record_cubecl_launch();
+                    }
                 }
             }
             cell_begin = cell_end;
         }
-        debug_assert_bindings(client, 3);
-        // SAFETY: children i < n read parents[i], a local edge below bad.len(), and write only
-        // status[0].
-        unsafe {
-            overflow_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                parents.as_cubecl()?.arg(),
-                bad.as_cubecl()?.arg(),
-                status.as_cubecl()?.arg(),
-                fit(n)?,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = native_plan(client, n)?;
+            let [parents, bad, mut status] = borrow([
+                Access::read(&parents)?,
+                Access::read(bad)?,
+                Access::write(&mut status)?,
+            ])?;
+            let (parents, bad) = (parents.slice::<u32>(), bad.slice::<u32>());
+            let status = atomic_u32_slice(&mut status.slice_mut()[..1]);
+            plan.for_each_range(n, plan.chunk_size(), |start, end| {
+                if parents[start..end].iter().any(|&p| bad[p as usize] != 0) {
+                    status[0].store(1, Ordering::Relaxed);
+                }
+            });
+        } else {
+            let launch = plan(client, n)?;
+            debug_assert_bindings(client, 3);
+            // SAFETY: children i < n read parents[i], a local edge below bad.len(), and write only
+            // status[0].
+            unsafe {
+                overflow_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    parents.as_cubecl()?.arg(),
+                    bad.as_cubecl()?.arg(),
+                    status.as_cubecl()?.arg(),
+                    fit(n)?,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
     // The agreed TooLarge flag, with the parent blocks present for the agreed element check
@@ -501,7 +690,7 @@ pub(crate) fn edge_children<F: Real, C: Comm>(
     tags: &MeshTags,
 ) -> Result<(ChildTopology<tetraloma_dims::D1>, Vec<ChildBlock>)> {
     let comm: &dyn CommDyn = &mesh.comm;
-    super::check_inputs(comm, mesh.client(), Some(tags))?;
+    super::check_tags(comm, mesh.client(), tags)?;
     if tags.dim != 1 {
         return Err(GridError::DimensionMismatch {
             expected: (1, 3),
@@ -514,7 +703,7 @@ pub(crate) fn edge_children<F: Real, C: Comm>(
     };
     let rows = rows_of(parent)?;
     let ids = edge_ids(comm, parent, &edges.index_map, rows.0, rows.1)?;
-    let mask = select::tag_mask(tags, edges.index_map.num_local())?;
+    let mask = select::tag_mask(mesh.client(), tags, edges.index_map.num_local())?;
     let blocks = [ParentBlock {
         cell: edges.cell,
         offset: edges.offset as usize,

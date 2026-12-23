@@ -6,13 +6,11 @@ A tag selects entities, and a submesh turns the selected entities into a mesh of
 boundary of a volume mesh becomes a surface mesh in this way, with its normals pointing out of
 the volume, ready for a boundary element method.
 
-You can select tags on the native CPU. To build a submesh, use a
-[CubeCL client](../devices.md#the-cpu-runtime) on every rank. With valid inputs,
-`boundary`, `facet_submesh`, `edge_submesh` and `cell_submesh` return
-`GridError::UnsupportedBackend` on native CPU ranks even when the mesh is empty.
-For tagged selections, all ranks check the tag buffers first. A rank with an
-incompatible buffer reports the local error and its peers with valid buffers
-report `GridError::RemoteFailure` with the lowest failing rank.
+Everything in this tutorial works on the native CPU and on every CubeCL backend
+([Compute devices](../devices.md)). When you select entities with tags, the tag buffers must
+belong to the client of the mesh. All ranks check this first: a rank with an incompatible buffer
+reports the local error, and its peers with valid buffers report `GridError::RemoteFailure` with
+the lowest failing rank.
 
 This tutorial reads the example file `tetraloma-examples/data/two_regions.msh`. It holds the box
 $[0, 2] \times [0, 1]^2$ as 52 cells in two regions: 8 hexahedra fill $[0, 1]^3$, and 40

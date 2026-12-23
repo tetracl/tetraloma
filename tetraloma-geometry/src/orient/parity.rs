@@ -21,8 +21,10 @@
 //! every `GhostMode`.
 
 use cubecl::prelude::*;
+use std::sync::atomic::Ordering;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, NativePlan, atomic_u32_slice, borrow};
 use tetraloma_device::{
     DeviceBuffer, DeviceCsr, DeviceStrided, KernelKind, LaunchPlan, ReduceOp,
     debug_assert_bindings, fill, reduce,
@@ -50,6 +52,32 @@ pub(crate) fn plan(client: &Client, len: usize) -> Result<LaunchPlan> {
         1,
         1,
     )?)
+}
+
+/// [`plan`] on the native CPU backend.
+pub(crate) fn native_plan(client: &Client, len: usize) -> Result<NativePlan> {
+    Ok(NativePlan::elementwise(
+        client,
+        KernelKind::Scalar,
+        len,
+        4,
+        1,
+        1,
+    )?)
+}
+
+/// Runs `f(i, row)` on the workers of `plan` for every row i of `width` entries of `out`.
+pub(crate) fn for_each_row<T: Send>(
+    plan: &NativePlan,
+    out: &mut [T],
+    width: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
+    plan.for_each_grain_mut(out, plan.chunk_size() * width, |start, block| {
+        for (i, row) in block.chunks_exact_mut(width).enumerate() {
+            f(start / width + i, row);
+        }
+    });
 }
 
 /// `NonManifold` if any facet has more than two owned cells globally (step 1); one read of
@@ -328,7 +356,7 @@ impl<'a> SideExchange<'a> {
     ) -> Result<DeviceBuffer<u32>> {
         let w = self.w;
         let len = self.num_facets.checked_mul(w).ok_or(GridError::TooLarge)?;
-        let remote = DeviceBuffer::<u32>::zeros(&self.client, len)?;
+        let mut remote = DeviceBuffer::<u32>::zeros(&self.client, len)?;
         let Some(scatterers) = &self.scatterers else {
             return Ok(remote);
         };
@@ -338,53 +366,92 @@ impl<'a> SideExchange<'a> {
             let words = n.checked_mul(2 * w).ok_or(GridError::TooLarge)?;
             let mut exchanged = DeviceBuffer::<u32>::uninit(client, words)?;
             if n > 0 {
-                let launch = plan(client, n)?;
-                debug_assert_bindings(client, 4);
-                // SAFETY: for j < n the kernel reads counts and sides at f = offset + j and
-                // 2 f + 1, and values at (2 f + 1) w + w − 1, all within their num_facets,
-                // 2 num_facets and 2 num_facets w words (the blocks tile the flat facets);
-                // it writes out[2 w j + k] < 2 w n = words, exchanged's length.
-                unsafe {
-                    contribute_kernel::launch_unchecked(
-                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                        launch.cube_count,
-                        launch.cube_dim,
-                        counts.as_cubecl()?.arg(),
-                        sides.as_cubecl()?.arg(),
-                        values.as_cubecl()?.arg(),
-                        exchanged.as_cubecl()?.arg(),
-                        fit(n)?,
-                        block.offset,
-                        fit(block.index_map.num_owned())?,
-                        launch.items_per_unit,
-                        w,
-                    );
-                    tetraloma_device::native_exec::record_cubecl_launch();
+                if client.is_native_cpu() {
+                    let plan = native_plan(client, n)?;
+                    let [counts, sides, values, mut out] = borrow([
+                        Access::read(counts)?,
+                        Access::read(sides)?,
+                        Access::read(values)?,
+                        Access::write(&mut exchanged)?,
+                    ])?;
+                    let (counts, sides) = (counts.slice::<u32>(), sides.slice::<u32>());
+                    let values = values.slice::<u32>();
+                    let (offset, owned) = (block.offset as usize, block.index_map.num_owned());
+                    let out = &mut out.slice_mut::<u32>()[..words];
+                    for_each_row(&plan, out, 2 * w, |j, row| {
+                        let f = offset + j;
+                        row.fill(0);
+                        if counts[f] == 2 {
+                            let half = usize::from(j >= owned) * w;
+                            for side in 2 * f..2 * f + 2 {
+                                if sides[side] != NONE && sides[side] & 2 != 0 {
+                                    row[half..half + w].copy_from_slice(&values[side * w..][..w]);
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    let launch = plan(client, n)?;
+                    debug_assert_bindings(client, 4);
+                    // SAFETY: for j < n the kernel reads counts and sides at f = offset + j and
+                    // 2 f + 1, and values at (2 f + 1) w + w − 1, all within their num_facets,
+                    // 2 num_facets and 2 num_facets w words (the blocks tile the flat facets);
+                    // it writes out[2 w j + k] < 2 w n = words, exchanged's length.
+                    unsafe {
+                        contribute_kernel::launch_unchecked(
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                            launch.cube_count,
+                            launch.cube_dim,
+                            counts.as_cubecl()?.arg(),
+                            sides.as_cubecl()?.arg(),
+                            values.as_cubecl()?.arg(),
+                            exchanged.as_cubecl()?.arg(),
+                            fit(n)?,
+                            block.offset,
+                            fit(block.index_map.num_owned())?,
+                            launch.items_per_unit,
+                            w,
+                        );
+                        tetraloma_device::native_exec::record_cubecl_launch();
+                    }
                 }
             }
             // Collective over the block's map: every rank takes part, even with no facets.
             scatterer.reverse(&mut exchanged, ReverseOp::Max)?;
             scatterer.forward(&mut exchanged)?;
             if n > 0 {
-                let launch = plan(client, n)?;
-                debug_assert_bindings(client, 2);
-                // SAFETY: for j < n the kernel reads exchanged[2 w j + k], k < 2 w, within
-                // its 2 w n words, and writes remote[(offset + j) w + k] < num_facets · w,
-                // remote's length.
-                unsafe {
-                    remote_kernel::launch_unchecked(
-                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                        launch.cube_count,
-                        launch.cube_dim,
-                        exchanged.as_cubecl()?.arg(),
-                        remote.as_cubecl()?.arg(),
-                        fit(n)?,
-                        block.offset,
-                        fit(block.index_map.num_owned())?,
-                        launch.items_per_unit,
-                        w,
-                    );
-                    tetraloma_device::native_exec::record_cubecl_launch();
+                if client.is_native_cpu() {
+                    let plan = native_plan(client, n)?;
+                    let [exchanged, mut out] =
+                        borrow([Access::read(&exchanged)?, Access::write(&mut remote)?])?;
+                    let exchanged = exchanged.slice::<u32>();
+                    let owned = block.index_map.num_owned();
+                    let out = &mut out.slice_mut::<u32>()[block.offset as usize * w..][..n * w];
+                    for_each_row(&plan, out, w, |j, row| {
+                        let half = usize::from(j < owned) * w;
+                        row.copy_from_slice(&exchanged[2 * w * j + half..][..w]);
+                    });
+                } else {
+                    let launch = plan(client, n)?;
+                    debug_assert_bindings(client, 2);
+                    // SAFETY: for j < n the kernel reads exchanged[2 w j + k], k < 2 w, within
+                    // its 2 w n words, and writes remote[(offset + j) w + k] < num_facets · w,
+                    // remote's length.
+                    unsafe {
+                        remote_kernel::launch_unchecked(
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                            launch.cube_count,
+                            launch.cube_dim,
+                            exchanged.as_cubecl()?.arg(),
+                            remote.as_cubecl()?.arg(),
+                            fit(n)?,
+                            block.offset,
+                            fit(block.index_map.num_owned())?,
+                            launch.items_per_unit,
+                            w,
+                        );
+                        tetraloma_device::native_exec::record_cubecl_launch();
+                    }
                 }
             }
         }
@@ -450,56 +517,100 @@ pub(crate) fn neighbours<TD: TopoDim>(
         let len = r.data.len();
         if len > 0 && num_facets > 0 {
             let cell: CellType = block.cell.into();
-            let launch = plan(client, len)?;
-            debug_assert_bindings(client, 5);
-            // SAFETY: for i < len = rows.len() the kernel reads rows[i], perm[i / k] (a word
-            // per cell, only with a permutation word), and offsets[f] and up_cells at that
-            // offset for f = min(rows[i], last_facet) < num_facets: the facet's row holds the
-            // entry's own cell, so it is not empty. It writes sides[2 f + slot] < 2 num_facets,
-            // sides' length.
-            unsafe {
-                sides_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    r.data.as_cubecl()?.arg(),
-                    perm.unwrap_or(&r.data).as_cubecl()?.arg(),
-                    up.offsets.as_cubecl()?.arg(),
-                    up.indices.as_cubecl()?.arg(),
-                    sides.as_cubecl()?.arg(),
-                    fit(len)?,
-                    r.stride.max(1),
-                    fit(cell_offset)?,
-                    fit(block.index_map.num_owned())?,
-                    last_facet,
-                    launch.items_per_unit,
-                    cycle_bits(cell),
-                    perm.is_some(),
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            if client.is_native_cpu() {
+                let plan = native_plan(client, len)?;
+                let [rows, words, offsets, cells, mut out] = borrow([
+                    Access::read(&r.data)?,
+                    Access::read(perm.unwrap_or(&r.data))?,
+                    Access::read(&up.offsets)?,
+                    Access::read(&up.indices)?,
+                    Access::write(&mut sides)?,
+                ])?;
+                let rows = rows.slice::<u32>();
+                let words = perm.map(|_| words.slice::<u32>());
+                let (offsets, cells) = (offsets.slice::<u32>(), cells.slice::<u32>());
+                let (k, cycle) = (r.stride.max(1), cycle_bits(cell));
+                let (first_cell, owned) = (fit(cell_offset)?, fit(block.index_map.num_owned())?);
+                // The two cells of a facet write different slots.
+                let out = atomic_u32_slice(out.slice_mut());
+                plan.for_each_range(len, plan.chunk_size(), |start, end| {
+                    for (i, &facet) in (start..end).zip(&rows[start..end]) {
+                        let (c, e) = (i as u32 / k, i as u32 % k);
+                        let f = facet.min(last_facet) as usize;
+                        let word = words.map_or(0, |w| w[c as usize]);
+                        let d = ((word ^ cycle) >> e) & 1;
+                        let flat = first_cell + c;
+                        let slot = usize::from(cells[offsets[f] as usize] != flat);
+                        let record = (flat << 2) | (u32::from(c < owned) << 1) | d;
+                        out[2 * f + slot].store(record, Ordering::Relaxed);
+                    }
+                });
+            } else {
+                let launch = plan(client, len)?;
+                debug_assert_bindings(client, 5);
+                // SAFETY: for i < len = rows.len() the kernel reads rows[i], perm[i / k] (a word
+                // per cell, only with a permutation word), and offsets[f] and up_cells at that
+                // offset for f = min(rows[i], last_facet) < num_facets: the facet's row holds the
+                // entry's own cell, so it is not empty. It writes sides[2 f + slot] < 2 num_facets,
+                // sides' length.
+                unsafe {
+                    sides_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        r.data.as_cubecl()?.arg(),
+                        perm.unwrap_or(&r.data).as_cubecl()?.arg(),
+                        up.offsets.as_cubecl()?.arg(),
+                        up.indices.as_cubecl()?.arg(),
+                        sides.as_cubecl()?.arg(),
+                        fit(len)?,
+                        r.stride.max(1),
+                        fit(cell_offset)?,
+                        fit(block.index_map.num_owned())?,
+                        last_facet,
+                        launch.items_per_unit,
+                        cycle_bits(cell),
+                        perm.is_some(),
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
         cell_offset += block.index_map.num_local();
     }
 
     // The direction bit of each side, with bit 1 set where the side exists.
-    let values = DeviceBuffer::<u32>::uninit(client, 2 * num_facets)?;
+    let mut values = DeviceBuffer::<u32>::uninit(client, 2 * num_facets)?;
     if num_facets > 0 {
-        let launch = plan(client, 2 * num_facets)?;
-        debug_assert_bindings(client, 2);
-        // SAFETY: the kernel reads sides[i] and writes values[i] for i < 2 num_facets, both
-        // buffers' length.
-        unsafe {
-            direction_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                sides.as_cubecl()?.arg(),
-                values.as_cubecl()?.arg(),
-                fit(2 * num_facets)?,
-                launch.items_per_unit,
+        if client.is_native_cpu() {
+            let plan = native_plan(client, 2 * num_facets)?;
+            let [sides, mut out] = borrow([Access::read(&sides)?, Access::write(&mut values)?])?;
+            let sides = sides.slice::<u32>();
+            plan.for_each_mut(
+                &mut out.slice_mut::<u32>()[..2 * num_facets],
+                |start, chunk| {
+                    for (v, &s) in chunk.iter_mut().zip(&sides[start..]) {
+                        *v = if s == NONE { 0 } else { 2 | (s & 1) };
+                    }
+                },
             );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        } else {
+            let launch = plan(client, 2 * num_facets)?;
+            debug_assert_bindings(client, 2);
+            // SAFETY: the kernel reads sides[i] and writes values[i] for i < 2 num_facets, both
+            // buffers' length.
+            unsafe {
+                direction_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    sides.as_cubecl()?.arg(),
+                    values.as_cubecl()?.arg(),
+                    fit(2 * num_facets)?,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
     let remote = exchange.remote(counts, &sides, &values)?;
@@ -508,33 +619,70 @@ pub(crate) fn neighbours<TD: TopoDim>(
     let mut cell_offset = 0usize;
     for (block, r) in cell_blocks.iter().zip(rows) {
         let len = r.data.len();
-        let data = DeviceBuffer::<u32>::uninit(client, len)?;
+        let mut data = DeviceBuffer::<u32>::uninit(client, len)?;
         if len > 0 && num_facets > 0 {
-            let launch = plan(client, len)?;
-            debug_assert_bindings(client, 5);
-            // SAFETY: for i < len = rows.len() = table.len() the kernel reads rows[i], and
-            // counts[f], sides[2 f + 1] and remote[f] for f = min(rows[i], last_facet) <
-            // num_facets, within their num_facets, 2 num_facets and num_facets words; it
-            // writes table[i].
-            unsafe {
-                table_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    r.data.as_cubecl()?.arg(),
-                    counts.as_cubecl()?.arg(),
-                    sides.as_cubecl()?.arg(),
-                    remote.as_cubecl()?.arg(),
-                    data.as_cubecl()?.arg(),
-                    fit(len)?,
-                    r.stride.max(1),
-                    fit(cell_offset)?,
-                    fit(block.index_map.num_owned())?,
-                    fit(num_cells)?,
-                    last_facet,
-                    launch.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            if client.is_native_cpu() {
+                let plan = native_plan(client, len)?;
+                let [rows, counts, sides, remote, mut out] = borrow([
+                    Access::read(&r.data)?,
+                    Access::read(counts)?,
+                    Access::read(&sides)?,
+                    Access::read(&remote)?,
+                    Access::write(&mut data)?,
+                ])?;
+                let (rows, counts) = (rows.slice::<u32>(), counts.slice::<u32>());
+                let (sides, remote) = (sides.slice::<u32>(), remote.slice::<u32>());
+                let (k, cells) = (r.stride.max(1), fit(num_cells)?);
+                let (first_cell, owned) = (fit(cell_offset)?, fit(block.index_map.num_owned())?);
+                plan.for_each_mut(&mut out.slice_mut::<u32>()[..len], |start, chunk| {
+                    for (i, record) in chunk.iter_mut().enumerate() {
+                        let c = (start + i) as u32 / k;
+                        let f = rows[start + i].min(last_facet) as usize;
+                        let (s0, s1, r) = (sides[2 * f], sides[2 * f + 1], remote[f]);
+                        let (mine, other) = if s0 >> 2 == first_cell + c {
+                            (s0, s1)
+                        } else {
+                            (s1, s0)
+                        };
+                        let parity = |bits: u32| u32::from(mine & 1 == bits & 1);
+                        *record = if counts[f] != 2 {
+                            NONE
+                        } else if other != NONE {
+                            ((other >> 2) << 1) | parity(other)
+                        } else if c < owned && r & 2 != 0 {
+                            ((cells + f as u32) << 1) | parity(r)
+                        } else {
+                            NONE
+                        };
+                    }
+                });
+            } else {
+                let launch = plan(client, len)?;
+                debug_assert_bindings(client, 5);
+                // SAFETY: for i < len = rows.len() = table.len() the kernel reads rows[i], and
+                // counts[f], sides[2 f + 1] and remote[f] for f = min(rows[i], last_facet) <
+                // num_facets, within their num_facets, 2 num_facets and num_facets words; it
+                // writes table[i].
+                unsafe {
+                    table_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        r.data.as_cubecl()?.arg(),
+                        counts.as_cubecl()?.arg(),
+                        sides.as_cubecl()?.arg(),
+                        remote.as_cubecl()?.arg(),
+                        data.as_cubecl()?.arg(),
+                        fit(len)?,
+                        r.stride.max(1),
+                        fit(cell_offset)?,
+                        fit(block.index_map.num_owned())?,
+                        fit(num_cells)?,
+                        last_facet,
+                        launch.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
         table.push(DeviceStrided {

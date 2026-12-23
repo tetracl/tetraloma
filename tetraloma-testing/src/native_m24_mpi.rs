@@ -2,6 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use tetraloma::prelude::*;
+use tetraloma::{CellBlock, EVector, EntityBlock, GeometryBlock};
 use tetraloma_device::{native_exec, testing::record_backend_launches};
 use tetraloma_graph::testing::{coarsen_level, path_fixture, to_host_graph};
 
@@ -129,9 +130,11 @@ pub fn check_graph(comm: &dyn CommDyn, client: &Client) {
     assert_eq!(host.graph.vwgt.unwrap(), vec![2; 512]);
 }
 
-/// One triangle on rank 0 or no cells anywhere. All ranks use native CPU,
-/// except that rank 0 may use CubeCL to exercise peer error agreement.
-pub fn check_orientation_rejection<F: Real>(comm: &impl Comm, client: &Client, empty: bool) {
+/// `orient` and the three geometry hooks behind it, with one triangle on rank 0 or no cells
+/// anywhere. All ranks use native CPU, except that rank 0 may use CubeCL: the exchanges are staged
+/// on the host, so the ranks need not agree on a backend. A grid that mixes backends on rank 0
+/// alone fails there with `BackendMismatch`, and with `RemoteFailure` everywhere else.
+pub fn check_orientation<F: Real>(comm: &impl Comm, client: &Client, empty: bool) {
     use tetraloma_geometry::{orientation_components, orientation_flags, orientation_neighbours};
 
     let tri = CoordinateElement::<D2> {
@@ -150,17 +153,52 @@ pub fn check_orientation_rejection<F: Real>(comm: &impl Comm, client: &Client, e
     }
     .build_on(comm.clone())
     .unwrap();
-    let block = &mesh.cell_blocks()[0];
-    assert_eq!(block.index_map.num_local(), usize::from(populated));
-    let flags = block.flags.allocation_id();
-    let original = vec![1; block.index_map.num_local()];
-    block.flags.share().write_host(&original).unwrap();
-
-    let rejected = |operation: &str, error: Option<GridError>| {
-        let expected = if client.is_native_cpu() {
-            matches!(error, Some(GridError::UnsupportedBackend("CubeCL")))
+    let n = usize::from(populated);
+    assert_eq!(mesh.cell_blocks()[0].index_map.num_local(), n);
+    let launched = |counts: tetraloma_device::testing::BackendLaunchCounts| {
+        if client.is_native_cpu() {
+            assert_eq!(counts.cubecl, 0);
+            assert!(counts.native > 0 || !populated);
         } else {
-            matches!(error, Some(GridError::RemoteFailure { rank: 1 }))
+            assert_eq!(counts.native, 0);
+        }
+    };
+
+    // The normal is +z, which points away from the point below and towards the one above.
+    let below = OrientationRule::AwayFrom([0., 0., -1.]);
+    let above = OrientationRule::AwayFrom([0., 0., 1.]);
+    for (rule, flag) in [(above, 1), (below, 0)] {
+        let (result, counts) = record_backend_launches(|| mesh.orient(rule));
+        result.unwrap();
+        launched(counts);
+        let flags = mesh.cell_blocks()[0].flags.to_host().unwrap();
+        assert_eq!(flags, vec![flag; n]);
+    }
+
+    // The geometry hooks are callable independently on a prepared grid.
+    let (_, counts) = record_backend_launches(|| {
+        let table = orientation_neighbours(&mesh).unwrap();
+        assert_eq!(table[0].data.to_host().unwrap(), vec![u32::MAX; 3 * n]);
+        assert_eq!(orientation_components(&mesh).unwrap().rounds, 1);
+        let flags = orientation_flags(&mesh, above).unwrap();
+        assert_eq!(flags[0].to_host().unwrap(), vec![1; n]);
+    });
+    launched(counts);
+
+    let other = if client.is_native_cpu() {
+        crate::cubecl_cpu_client()
+    } else {
+        Client::cpu().unwrap()
+    };
+    let grid = ForeignWords {
+        mesh: &mesh,
+        words: (comm.rank() == 0).then(|| DeviceBuffer::from_host(&other, &vec![0; n]).unwrap()),
+    };
+    let rejected = |operation: &str, error: Option<GridError>| {
+        let expected = if comm.rank() == 0 {
+            matches!(error, Some(GridError::BackendMismatch))
+        } else {
+            matches!(error, Some(GridError::RemoteFailure { rank: 0 }))
         };
         assert!(
             expected,
@@ -168,33 +206,73 @@ pub fn check_orientation_rejection<F: Real>(comm: &impl Comm, client: &Client, e
             comm.rank()
         );
     };
-    let rule = OrientationRule::AwayFrom([0., 0., -1.]);
-    let (result, launches) = record_backend_launches(|| mesh.orient(rule));
-    rejected("orient", result.err());
-    assert_eq!((launches.native, launches.cubecl), (0, 0));
-    assert!(matches!(
-        mesh.entity_blocks(1),
-        Err(GridError::EntitiesNotCreated(1))
-    ));
-    assert_eq!(mesh.cell_blocks()[0].flags.allocation_id(), flags);
-    assert_eq!(mesh.cell_blocks()[0].flags.to_host().unwrap(), original);
-
-    // The geometry hooks are callable independently on a prepared grid.
-    mesh.create_entities(1).unwrap();
-    mesh.create_connectivity(1, 2).unwrap();
-    let (_, launches) = record_backend_launches(|| {
+    let (_, counts) = record_backend_launches(|| {
         rejected(
             "orientation_neighbours",
-            orientation_neighbours(&mesh).err(),
+            orientation_neighbours(&grid).err(),
         );
         rejected(
             "orientation_components",
-            orientation_components(&mesh).err(),
+            orientation_components(&grid).err(),
         );
-        rejected("orientation_flags", orientation_flags(&mesh, rule).err());
+        rejected("orientation_flags", orientation_flags(&grid, below).err());
     });
-    assert_eq!((launches.native, launches.cubecl), (0, 0));
+    assert_eq!((counts.native, counts.cubecl), (0, 0));
     assert_eq!(comm.sum(1_u64), comm.size() as u64);
+}
+
+/// A surface mesh whose permutation words come from elsewhere where `words` is given.
+struct ForeignWords<'a, F: Real, C: Comm> {
+    mesh: &'a Mesh<F, D2, D3, C>,
+    words: Option<DeviceBuffer<u32>>,
+}
+
+impl<F: Real, C: Comm> DeviceGrid for ForeignWords<'_, F, C> {
+    type F = F;
+    type TD = D2;
+    type GD = D3;
+
+    fn client(&self) -> &Client {
+        DeviceGrid::client(self.mesh)
+    }
+    fn comm(&self) -> &dyn CommDyn {
+        DeviceGrid::comm(self.mesh)
+    }
+    fn cell_blocks(&self) -> &[CellBlock<D2>] {
+        DeviceGrid::cell_blocks(self.mesh)
+    }
+    fn geometry_block(&self, b: usize) -> &GeometryBlock<D2> {
+        DeviceGrid::geometry_block(self.mesh, b)
+    }
+    fn nodes(&self) -> &DeviceBuffer<F> {
+        DeviceGrid::nodes(self.mesh)
+    }
+    fn origin(&self) -> [f64; 3] {
+        DeviceGrid::origin(self.mesh)
+    }
+    fn evector(&self, b: usize) -> Result<&EVector<F>, GridError> {
+        DeviceGrid::evector(self.mesh, b)
+    }
+    fn node_index_map(&self) -> &IndexMap {
+        DeviceGrid::node_index_map(self.mesh)
+    }
+    fn vertex_index_map(&self) -> &IndexMap {
+        DeviceGrid::vertex_index_map(self.mesh)
+    }
+    fn vertex_origin_ids(&self) -> &DeviceBuffer<u32> {
+        DeviceGrid::vertex_origin_ids(self.mesh)
+    }
+    fn entity_blocks(&self, dim: usize) -> Result<&[EntityBlock], GridError> {
+        DeviceGrid::entity_blocks(self.mesh, dim)
+    }
+    fn connectivity(&self, key: ConnKey) -> Result<&Connectivity, GridError> {
+        DeviceGrid::connectivity(self.mesh, key)
+    }
+    fn permutation_info(&self, b: usize) -> Option<&DeviceBuffer<u32>> {
+        self.words
+            .as_ref()
+            .or_else(|| DeviceGrid::permutation_info(self.mesh, b))
+    }
 }
 
 /// Run on every rank. A caught worker panic must return to this thread and
