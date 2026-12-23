@@ -11,10 +11,13 @@
 //! 3. A Scalar kernel per field chunk copies the value of each node's first occurrence into a
 //!    copy of the L-vector. Each node is written once: no atomics, bitwise deterministic.
 
+use std::ops::Range;
+
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{
-    DeviceBuffer, KernelKind, LaunchPlan, SortKeys, debug_assert_bindings, radix_sort,
+    DeviceBuffer, KernelKind, LaunchPlan, Real, SortKeys, debug_assert_bindings, radix_sort,
     unique_by_key,
 };
 use tetraloma_dims::{CellType, Dim};
@@ -23,7 +26,7 @@ use tetraloma_topology::{GridError, Result};
 
 use crate::layout::{Factor, launch_factor};
 use crate::names::element_error;
-use crate::{DeviceGrid, PointSet, QuadField, VecShape};
+use crate::{DeviceGrid, PointSet, QuadChunk, QuadField, VecShape};
 
 /// The occurrences of one GLL block: its local cells' dofmap rows, flat indices
 /// `start..start + len`, `len = cells · k`.
@@ -101,6 +104,78 @@ fn select_kernel<F: Float>(
             }
         }
     }
+}
+
+/// [`occurrences_kernel`] on the native CPU backend.
+fn native_occurrences(
+    occ: &Occurrences<'_>,
+    keys: &mut DeviceBuffer<u32>,
+    payload: &mut DeviceBuffer<u32>,
+) -> Result<()> {
+    let (client, range) = (payload.client(), occ.start..occ.start + occ.len);
+    let plan = NativePlan::elementwise(client, KernelKind::Scalar, occ.len, 4, 1, 1)?;
+    let [dofmap, mut keys, mut payload] = borrow([
+        Access::read(occ.dofmap)?,
+        Access::write(keys)?,
+        Access::write(payload)?,
+    ])?;
+    let dofmap = dofmap.slice::<u32>();
+    let keys = &mut keys.slice_mut::<u32>()[range.clone()];
+    let payload = &mut payload.slice_mut::<u32>()[range];
+    plan.for_each_slices_mut([keys, payload], |first, [keys, payload]| {
+        keys.copy_from_slice(&dofmap[first..first + keys.len()]);
+        for (i, p) in payload.iter_mut().enumerate() {
+            *p = (occ.start + first + i) as u32;
+        }
+    });
+    Ok(())
+}
+
+/// [`select_kernel`] on the native CPU backend. The groups ascend by node, so a worker that takes
+/// a range of the output finds its groups by bisection.
+#[allow(clippy::too_many_arguments)]
+fn native_select<F: Real>(
+    first: &DeviceBuffer<u32>,
+    nodes: &DeviceBuffer<u32>,
+    chunk: &QuadChunk<F>,
+    out: &mut DeviceBuffer<F>,
+    occurrences: Range<usize>,
+    k: usize,
+    tile: usize,
+    gdim: usize,
+) -> Result<()> {
+    let (count, len) = (first.len(), out.len());
+    let size = size_of::<F>();
+    let plan = NativePlan::elementwise(out.client(), KernelKind::Scalar, count, size, 1, 1)?;
+    let [first, nodes, field, mut out] = borrow([
+        Access::read(first)?,
+        Access::read(nodes)?,
+        Access::read(&chunk.data)?,
+        Access::write(out)?,
+    ])?;
+    let first = &first.slice::<u32>()[..count];
+    let nodes = &nodes.slice::<u32>()[..count];
+    let field = field.slice::<F>();
+    let out = &mut out.slice_mut::<F>()[..len];
+    plan.for_each_grain_mut(out, plan.chunk_size() * gdim, |start, block| {
+        let node0 = start / gdim;
+        let from = nodes.partition_point(|&n| (n as usize) < node0);
+        for (&node, &f) in nodes[from..].iter().zip(&first[from..]) {
+            let at = (node as usize - node0) * gdim;
+            // Past the block, or past the nodes.
+            let Some(x) = block.get_mut(at..at + gdim) else {
+                break;
+            };
+            if occurrences.contains(&(f as usize)) {
+                let r = f as usize - occurrences.start;
+                let (c, q) = (r / k, r % k);
+                for (g, x) in x.iter_mut().enumerate() {
+                    *x = field[((c / tile * k + q) * gdim + g) * tile + c % tile];
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
 /// u32 of `x`, or `TooLarge`.
@@ -199,17 +274,20 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
     if total == 0 {
         return Ok(nodes.deep_clone()?);
     }
-    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
-    let out = nodes.deep_clone()?;
+    let mut out = nodes.deep_clone()?;
     fit(total)?;
     let num_nodes = fit(nodes.len() / gdim)?;
     fit(out.len())?;
 
     // 1. Each node's first occurrence.
     let mut keys = SortKeys::uninit(client, total, 1)?;
-    let payload = DeviceBuffer::<u32>::uninit(client, total)?;
+    let mut payload = DeviceBuffer::<u32>::uninit(client, total)?;
     for occ in &blocks {
         let len = occ.len;
+        if client.is_native_cpu() {
+            native_occurrences(occ, keys.words_mut(), &mut payload)?;
+            continue;
+        }
         let plan = LaunchPlan::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)?;
         debug_assert_bindings(client, 3);
         // SAFETY: the kernel touches i < len only: it reads dofmap[i] with len ≤ dofmap.len()
@@ -273,6 +351,20 @@ pub fn equispaced_nodes<G: DeviceGrid>(grid: &G) -> Result<DeviceBuffer<G::F>> {
                 .and_then(|r| start.checked_add(r))
                 .ok_or(GridError::TooLarge)?;
             fit(chunk.data.len())?;
+            if client.is_native_cpu() {
+                let nodes = unique.keys.words();
+                native_select(
+                    &unique.first,
+                    nodes,
+                    chunk,
+                    &mut out,
+                    start..end,
+                    occ.k,
+                    tile,
+                    gdim,
+                )?;
+                continue;
+            }
             let plan = LaunchPlan::elementwise(
                 client,
                 KernelKind::Scalar,

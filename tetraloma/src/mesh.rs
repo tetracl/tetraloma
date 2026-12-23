@@ -64,8 +64,8 @@ use crate::{EntityMap, MeshTags, TagRegistry};
 ///
 /// let (universe, _provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
 ///     .expect("MPI is not initialised yet");
-/// // Native CPU work needs a one-worker limit if MPI supplies only Threading::Single.
-/// // Here measure needs CubeCL, so use the CubeCL CPU runtime.
+/// // The CubeCL CPU runtime. The native CPU backend, `Client::cpu()`, would need a one-worker
+/// // limit if MPI supplies only Threading::Single.
 /// let client = Device::from(cubecl::Device::cpu().unwrap()).client()?;
 /// let comm = Mpi::world(&universe);
 /// // builder: a `MeshBuilder` with this rank's share of the unit cube in 6 · 8³ tetrahedra.

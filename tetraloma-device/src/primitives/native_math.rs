@@ -60,7 +60,7 @@ macro_rules! float {
                         .copied()
                         .fold(host_identity::<Self>(op), |a, b| a.native_combine(b, op));
                 }
-                plan.tier.dispatch(Leaf(input, op, plan.vector_size()))
+                plan.dispatch_simd(Leaf(input, op, plan.vector_size()))
             }
         }
 

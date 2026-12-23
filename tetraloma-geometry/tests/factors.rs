@@ -267,3 +267,162 @@ fn measure_plans_its_sums_as_scalar() {
         ]
     );
 }
+
+/// The raw buffers of a quantity, as bits.
+type Bits = Vec<(String, Vec<u64>)>;
+
+/// Every native result of T1 on `client`: the E-vector, the factors under `loops` and `sumfact`,
+/// the equispaced nodes and the measure of `boxes[i]`³ boxes of each cell type. The unperturbed boxes have exact zeros in
+/// J, so the signs of zero count too.
+fn native_bits<F: Real>(client: &Client, boxes: [usize; 3]) -> Bits {
+    use tetraloma_geometry::testing::{Strategy, StrategyFamily, StrategyOverride, with_strategy};
+
+    fn bits<F: Real>(values: &[F]) -> Vec<u64> {
+        values.iter().map(|v| v.widen().to_bits()).collect()
+    }
+    fn field<F: Real, S: FieldShape>(f: &BlockFields<F, S>) -> Vec<u64> {
+        f.blocks
+            .iter()
+            .flat_map(|b| flat(b))
+            .map(f64::to_bits)
+            .collect()
+    }
+    fn factors<R>(s: Strategy, f: impl FnOnce() -> R) -> R {
+        use StrategyFamily::*;
+        let s = StrategyOverride::Fixed(s);
+        with_strategy(Points, s, || {
+            with_strategy(Jacobian, s, || {
+                with_strategy(FacetNormals, s, || with_strategy(Normals, s, f))
+            })
+        })
+    }
+
+    let mut out = Bits::new();
+    let cells = [Cell3::Tetrahedron, Cell3::Hexahedron, Cell3::Prism];
+    for (cell, n) in cells.into_iter().zip(boxes) {
+        for shift in [0.0, 0.05] {
+            let mesh = tetraloma_testing::cube_box(cell, n, 2)
+                .perturbed(shift)
+                .with_node_family(NodeFamily::Gll)
+                .build::<F, D3, D3>(client)
+                .unwrap();
+            let rule = QuadRule::for_grid(&mesh, 3).unwrap();
+            let facets = tetraloma::FacetQuadRule::for_grid(&mesh, 3).unwrap();
+            let what = format!("{cell:?} {shift}");
+            for chunk in mesh.evector(0).unwrap().chunks() {
+                let cells = chunk.data.to_host().unwrap();
+                let stride = chunk
+                    .num_cells
+                    .next_multiple_of(tetraloma_device::VECTOR_PAD);
+                for c in 0..chunk.num_cells {
+                    let row: Vec<F> = cells[c..].iter().step_by(stride).copied().collect();
+                    out.push((
+                        format!("E-vector of {what}, {}", chunk.first_cell + c),
+                        bits(&row),
+                    ));
+                }
+            }
+            for s in [Strategy::Loops, Strategy::SumFactorised] {
+                factors(s, || {
+                    let mut put = |name: &str, v| out.push((format!("{name} of {what}, {s:?}"), v));
+                    put("X", field(&mesh.physical_points(&rule).unwrap()));
+                    put("J", field(&mesh.jacobians(&rule).unwrap()));
+                    put("det J", field(&mesh.detj(&rule).unwrap()));
+                    put("K", field(&mesh.pseudo_inverse_jacobians(&rule).unwrap()));
+                    put(
+                        "facet normals",
+                        field(&mesh.facet_normals(&facets).unwrap()),
+                    );
+                    put("measure", vec![mesh.measure(3).unwrap().to_bits()]);
+                });
+            }
+            let nodes = tetraloma_geometry::equispaced_nodes(&mesh).unwrap();
+            out.push((
+                format!("equispaced nodes of {what}"),
+                bits(&nodes.to_host().unwrap()),
+            ));
+        }
+    }
+    let mesh = tetraloma_testing::mixed_surface(1, 2)
+        .build::<F, D2, D3>(client)
+        .unwrap();
+    for block in mesh.cell_blocks() {
+        let flags: Vec<u32> = (0..block.index_map.num_local() as u32).collect();
+        block.flags.share().write_host(&flags).unwrap();
+    }
+    let rule = QuadRule::for_grid(&mesh, 3).unwrap();
+    for s in [Strategy::Loops, Strategy::SumFactorised] {
+        let n = factors(s, || mesh.normals(&rule).unwrap());
+        out.push((format!("normals of a surface, {s:?}"), field(&n)));
+    }
+    let curve = tetraloma_testing::interval_box(20, 2);
+    let mesh = lift(&curve, 2).build::<F, D1, D2>(client).unwrap();
+    let rule = QuadRule::for_grid(&mesh, 3).unwrap();
+    out.push((
+        "normals of a curve".into(),
+        field(&mesh.normals(&rule).unwrap()),
+    ));
+    out
+}
+
+/// Native results are bitwise equal at one lane and the widest registers, in tiles of 1 and 16, on
+/// 1, 2, 4 and all threads, and with fields and E-vectors in several chunks.
+#[test]
+fn native_results_do_not_depend_on_width_threads_or_chunks() {
+    native_results_are_invariant::<f32>();
+    native_results_are_invariant::<f64>();
+}
+
+fn native_results_are_invariant<F: Real>() {
+    use tetraloma_device::VectorSizeOverride::{Scalar, Widest};
+    use tetraloma_device::testing::{
+        record_backend_launches, with_cpu_block_bytes, with_properties, with_quad_tile,
+        with_vector_size,
+    };
+
+    let run = |client: &Client, boxes, vector, tile| {
+        let (bits, counts) = record_backend_launches(|| {
+            with_cpu_block_bytes(4096, || {
+                with_vector_size(vector, || {
+                    with_quad_tile(tile, || native_bits::<F>(client, boxes))
+                })
+            })
+        });
+        assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
+        bits
+    };
+    let compare = |got: &Bits, want: &Bits, what: &str| {
+        assert_eq!(got.len(), want.len(), "{what}");
+        for ((name, got), (_, want)) in got.iter().zip(want) {
+            let scalar = std::any::type_name::<F>();
+            assert!(got == want, "{name} differs: {what}, {scalar}");
+        }
+    };
+    // Tiles, registers and their tails: 48, 27 and 54 cells.
+    let few = [2, 3, 3];
+    let one = Client::cpu_with_threads(1).unwrap();
+    let want = run(&one, few, Scalar, 1);
+    for (vector, tile) in [(Scalar, 16), (Widest, 1), (Widest, 4), (Widest, 16)] {
+        let what = format!("{vector:?}, tile {tile}");
+        compare(&run(&one, few, vector, tile), &want, &what);
+    }
+    // Just too small for the E-vector of 27 hexahedra, padded to 32.
+    let mut props = (*tetraloma_device::device_properties(&one)).clone();
+    props.memory.max_page_size = (27 * 3 * 32 * size_of::<F>() - 1) as u64;
+    let chunked = with_properties(props, || {
+        let mesh = tetraloma_testing::cube_box(Cell3::Hexahedron, 3, 2)
+            .build::<F, D3, D3>(&one)
+            .unwrap();
+        assert!(mesh.evector(0).unwrap().chunks().len() > 1);
+        run(&one, few, Widest, 16)
+    });
+    compare(&chunked, &want, "several chunks");
+    // More cells than the 1024 (f32) or 512 (f64) of one worker block.
+    let many = [6, 11, 9];
+    let want = run(&one, many, Widest, 16);
+    let all = Client::cpu().unwrap();
+    let some = [2, 4].map(|t| Client::cpu_with_threads(t).unwrap());
+    for client in some.iter().chain([&all]) {
+        compare(&run(client, many, Widest, 16), &want, "threads");
+    }
+}

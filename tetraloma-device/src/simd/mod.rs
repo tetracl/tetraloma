@@ -3,18 +3,25 @@
 //! token, so arithmetic on existing vectors needs no further checks.
 
 mod scalar;
-use scalar::{Scalar, Single};
+use scalar::Scalar;
+pub use scalar::Single;
 
+/// An instruction set the host kernels are compiled for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SimdTier {
+pub enum SimdTier {
+    /// One lane.
     Scalar,
+    /// AArch64, 128 bits.
     Neon,
+    /// x86-64, 256 bits.
     Avx2Fma,
+    /// x86-64 with F, BW, DQ and VL, 512 bits.
     Avx512,
 }
 
 impl SimdTier {
-    pub(crate) fn register_bits(self) -> usize {
+    /// Bits of one register; 64 for `Scalar`.
+    pub fn register_bits(self) -> usize {
         match self {
             Self::Scalar => 64,
             Self::Neon => 128,
@@ -23,7 +30,8 @@ impl SimdTier {
         }
     }
 
-    pub(crate) fn lanes<F>(self) -> usize {
+    /// Values of type `F` in one register.
+    pub fn lanes<F>(self) -> usize {
         match self {
             Self::Scalar => 1,
             _ => self.register_bits() / 8 / size_of::<F>(),
@@ -48,7 +56,12 @@ impl SimdTier {
         }
     }
 
-    pub(crate) fn dispatch<C: Chunk>(self, chunk: C) -> C::Output {
+    /// Runs `chunk` compiled for this instruction set.
+    ///
+    /// # Panics
+    ///
+    /// If the host does not support it.
+    pub fn dispatch<C: Chunk>(self, chunk: C) -> C::Output {
         assert!(self.supported(), "unsupported SIMD tier {self:?}");
         match self {
             Self::Scalar => chunk.run(Scalar),
@@ -74,20 +87,27 @@ pub(crate) fn active_tier() -> SimdTier {
         .unwrap_or(Scalar)
 }
 
+/// Work that [`SimdTier::dispatch`] compiles once per instruction set.
+///
 /// Use `#[inline(always)]` on `run` implementations and their SIMD helpers
 /// to keep the loop and its registers inside the target-feature function.
-pub(crate) trait Chunk {
+pub trait Chunk {
+    /// The result.
     type Output;
+    /// Does the work with the vectors of `arch`.
     fn run<A: SimdArch>(self, arch: A) -> Self::Output;
 }
 
-pub(crate) trait SimdArch: Copy {
+/// Proof that the host supports an instruction set, and its vectors.
+pub trait SimdArch: Copy {
+    /// Vectors of `f32`.
     type F32: SimdVec<f32, Arch = Self>;
+    /// Vectors of `f64`.
     type F64: SimdVec<f64, Arch = Self>;
 }
 
 /// Ranges within one QuadField tile, including a possibly short last step.
-pub(crate) fn tile_steps(
+pub fn tile_steps(
     tile: usize,
     lanes: usize,
     len: usize,
@@ -97,13 +117,22 @@ pub(crate) fn tile_steps(
     (0..len).step_by(step).map(move |i| i..len.min(i + step))
 }
 
-pub(crate) trait SimdVec<F: Copy + Default>: Copy {
+/// A register of `LANES` values. Every operation is lane-wise, with the bits of the same
+/// operation on `Single` (NaN payloads aside), except the fixed-order folds. `fma` rounds once;
+/// `mul` and `add` are never fused.
+pub trait SimdVec<F: Copy + Default>: Copy {
+    /// The instruction set.
     type Arch: SimdArch;
+    /// One truth value per lane.
     type Mask: Copy;
+    /// Values in a register.
     const LANES: usize;
 
+    /// `value` in every lane.
     fn splat(arch: Self::Arch, value: F) -> Self;
+    /// The first `LANES` values of `src`.
     fn load(arch: Self::Arch, src: &[F]) -> Self;
+    /// Writes every lane to the start of `dst`.
     fn store(self, dst: &mut [F]);
 
     /// A short slice supplies just the active prefix. Pad with positive zero.
@@ -118,6 +147,7 @@ pub(crate) trait SimdVec<F: Copy + Default>: Copy {
         Self::load(arch, &tmp)
     }
 
+    /// Writes the first `dst.len()` lanes.
     #[inline(always)]
     fn store_masked(self, dst: &mut [F]) {
         assert!(dst.len() <= Self::LANES);
@@ -129,24 +159,43 @@ pub(crate) trait SimdVec<F: Copy + Default>: Copy {
         dst.copy_from_slice(&tmp[..dst.len()]);
     }
 
+    /// self + b.
     fn add(self, b: Self) -> Self;
+    /// self − b.
     fn sub(self, b: Self) -> Self;
+    /// self · b.
     fn mul(self, b: Self) -> Self;
+    /// self / b.
     fn div(self, b: Self) -> Self;
+    /// self · b + c, rounded once.
     fn fma(self, b: Self, c: Self) -> Self;
+    /// The square root.
     fn sqrt(self) -> Self;
+    /// Clears the sign bit.
     fn abs(self) -> Self;
+    /// Flips the sign bit, also of zeros and NaNs.
+    fn neg(self) -> Self;
+    /// The bitwise and of the representations.
     fn bit_and(self, b: Self) -> Self;
+    /// The bitwise or of the representations.
     fn bit_or(self, b: Self) -> Self;
+    /// self < b, false for a NaN.
     fn cmp_lt(self, b: Self) -> Self::Mask;
+    /// self ≤ b, false for a NaN.
     fn cmp_le(self, b: Self) -> Self::Mask;
+    /// self = b, false for a NaN.
     fn cmp_eq(self, b: Self) -> Self::Mask;
+    /// a and b.
     fn mask_and(_: Self::Arch, a: Self::Mask, b: Self::Mask) -> Self::Mask;
+    /// a or b.
     fn mask_or(_: Self::Arch, a: Self::Mask, b: Self::Mask) -> Self::Mask;
+    /// not a.
+    fn mask_not(_: Self::Arch, a: Self::Mask) -> Self::Mask;
+    /// `yes` where the mask holds, `no` elsewhere, without a branch.
     fn select(mask: Self::Mask, yes: Self, no: Self) -> Self;
 
-    // Prefer the number if just one operand is NaN. Equal numbers have
-    // identical bits except ±0, where OR picks -0 and AND picks +0.
+    /// The smaller value, the number if just one operand is a NaN, and −0 of two zeros.
+    // Equal numbers have identical bits except ±0, where OR picks -0 and AND picks +0.
     #[inline(always)]
     fn min(self, b: Self) -> Self {
         let ordered = Self::select(self.cmp_lt(b), self, b);
@@ -154,6 +203,7 @@ pub(crate) trait SimdVec<F: Copy + Default>: Copy {
         Self::select(self.cmp_eq(b), self.bit_or(b), unequal)
     }
 
+    /// The larger value, the number if just one operand is a NaN, and +0 of two zeros.
     #[inline(always)]
     fn max(self, b: Self) -> Self {
         let ordered = Self::select(b.cmp_lt(self), self, b);
@@ -161,8 +211,8 @@ pub(crate) trait SimdVec<F: Copy + Default>: Copy {
         Self::select(self.cmp_eq(b), self.bit_and(b), unequal)
     }
 
-    // Continue a left fold from the preceding register. No padding or
-    // synthetic identity participates, even for a single negative zero.
+    /// Continues a left fold over the first `valid` lanes from the preceding register.
+    // No padding or synthetic identity participates, even for a single negative zero.
     #[inline(always)]
     fn fold(self, valid: usize, seed: Option<F>, f: impl Fn(F, F) -> F) -> Option<F> {
         assert!(valid <= Self::LANES);
@@ -173,6 +223,7 @@ pub(crate) trait SimdVec<F: Copy + Default>: Copy {
             .reduce(f)
     }
 
+    /// [`fold`](SimdVec::fold) with the sum.
     #[inline(always)]
     fn reduce_add(self, valid: usize, seed: Option<F>) -> Option<F>
     where
@@ -181,6 +232,7 @@ pub(crate) trait SimdVec<F: Copy + Default>: Copy {
         self.fold(valid, seed, |x, y| x + y)
     }
 
+    /// [`fold`](SimdVec::fold) with the minimum.
     #[inline(always)]
     fn reduce_min(self, valid: usize, seed: Option<F>) -> Option<F>
     where
@@ -189,6 +241,7 @@ pub(crate) trait SimdVec<F: Copy + Default>: Copy {
         self.fold(valid, seed, |x, y| Single(x).min(Single(y)).0)
     }
 
+    /// [`fold`](SimdVec::fold) with the maximum.
     #[inline(always)]
     fn reduce_max(self, valid: usize, seed: Option<F>) -> Option<F>
     where
@@ -339,12 +392,14 @@ pub mod simd_test {
         Min,
         Max,
         Abs,
+        Neg,
         Lt,
         Le,
         Eq,
         Select,
         MaskAnd,
         MaskOr,
+        MaskNot,
         ReduceAdd,
         ReduceMin,
         ReduceMax,
@@ -432,12 +487,14 @@ pub mod simd_test {
                                 Min => a.min(b),
                                 Max => a.max(b),
                                 Abs => a.abs(),
+                                Neg => a.neg(),
                                 Lt => flag(a.cmp_lt(b)),
                                 Le => flag(a.cmp_le(b)),
                                 Eq => flag(a.cmp_eq(b)),
                                 Select => A::$v::select(a.cmp_lt(b), c, b),
                                 MaskAnd => flag(A::$v::mask_and(arch, a.cmp_lt(b), b.cmp_le(c))),
                                 MaskOr => flag(A::$v::mask_or(arch, a.cmp_lt(b), b.cmp_le(c))),
+                                MaskNot => flag(A::$v::mask_not(arch, a.cmp_lt(b))),
                                 ReduceAdd => {
                                     acc = a.reduce_add(n, acc);
                                     continue;
@@ -524,6 +581,17 @@ mod tests {
                     check_all(nan.min(ninf), <$f>::NEG_INFINITY);
                     check_all(inf.max(nan), <$f>::INFINITY);
                     check_all(ninf.abs(), <$f>::INFINITY);
+                    check_all(zero.neg(), -0.);
+                    check_all(splat(-0.).neg(), 0.);
+                    check_all(inf.neg(), <$f>::NEG_INFINITY);
+                    check_all(
+                        nan.neg(),
+                        <$f>::from_bits(<$f>::NAN.to_bits() ^ (-0. as $f).to_bits()),
+                    );
+                    let not = |m| A::$v::select(A::$v::mask_not(arch, m), one, zero);
+                    check_all(not(ninf.cmp_lt(inf)), 0.);
+                    check_all(not(inf.cmp_lt(ninf)), 1.);
+                    check_all(not(nan.cmp_eq(nan)), 1.);
                     assert!(nan.reduce_min(lanes, None).unwrap().is_nan());
                     assert!(nan.reduce_max(lanes, None).unwrap().is_nan());
                     assert!(nan.reduce_add(lanes, None).unwrap().is_nan());
@@ -573,6 +641,65 @@ mod tests {
                 assert!(std::panic::catch_unwind(|| tier.dispatch(Probe(tier))).is_err());
             }
         }
+    }
+
+    /// Through the public path: a masked, negated axpy over tiles of every width, bitwise equal on
+    /// every tier to scalar arithmetic.
+    #[test]
+    fn native_simd_ops_and_tile_steps_match_scalar() {
+        use crate::native_simd::{Chunk, SimdArch, SimdTier, SimdVec, tile_steps};
+        struct Work<'a, F>(&'a [[F; 2]], usize);
+        macro_rules! work {
+            ($f:ty, $v:ident) => {
+                impl Chunk for Work<'_, $f> {
+                    type Output = Vec<$f>;
+                    #[inline(always)]
+                    fn run<A: SimdArch>(self, arch: A) -> Vec<$f> {
+                        let Self(data, tile) = self;
+                        let [x, y] = [0, 1].map(|j| data.iter().map(|r| r[j]).collect::<Vec<_>>());
+                        let mut out = vec![0.; data.len()];
+                        for (t, dst) in out.chunks_mut(tile).enumerate() {
+                            for r in tile_steps(tile, A::$v::LANES, dst.len()) {
+                                let at = t * tile + r.start..t * tile + r.end;
+                                let a = A::$v::load_masked(arch, &x[at.clone()]);
+                                let b = A::$v::load_masked(arch, &y[at]);
+                                let keep = A::$v::mask_not(arch, a.cmp_lt(b));
+                                A::$v::select(keep, a.fma(b, a).neg(), b).store_masked(&mut dst[r]);
+                            }
+                        }
+                        out
+                    }
+                }
+            };
+        }
+        work!(f32, F32);
+        work!(f64, F64);
+        macro_rules! check {
+            ($f:ty) => {{
+                let special = [0., -0., 1. / 3., -7.5, <$f>::INFINITY, <$f>::NAN];
+                let data: Vec<[$f; 2]> = (0..special.len() * special.len())
+                    .map(|i| [special[i % 6], special[i / 6]])
+                    .collect();
+                // The payload of a computed NaN is unspecified.
+                let bits = |x: &$f| if x.is_nan() { None } else { Some(x.to_bits()) };
+                // `black_box`: see `Single::neg`.
+                let fma = |a: $f, b: $f| std::hint::black_box(a.mul_add(b, a));
+                let want: Vec<$f> = data
+                    .iter()
+                    .map(|&[a, b]| if a < b { b } else { -fma(a, b) })
+                    .collect();
+                for tier in [SimdTier::Scalar, active_tier()] {
+                    for tile in [1, 2, 4, 8, 16] {
+                        let got = tier.dispatch(Work(&data, tile));
+                        for ((got, want), row) in got.iter().zip(&want).zip(&data) {
+                            assert_eq!(bits(got), bits(want), "{tier:?} {tile} {row:?}");
+                        }
+                    }
+                }
+            }};
+        }
+        check!(f32);
+        check!(f64);
     }
 
     #[test]

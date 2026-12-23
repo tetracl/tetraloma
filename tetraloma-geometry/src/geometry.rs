@@ -3,7 +3,6 @@
 
 use core::cell::OnceCell;
 
-use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::{DeviceBuffer, Real};
 use tetraloma_dims::{Dim, EmbeddedIn, TopoDim};
 use tetraloma_parallel::{CommDyn, IndexMap};
@@ -337,10 +336,6 @@ where
         let s = if block.num_cells() == 0 {
             Strategy::Loops
         } else {
-            self.nodes
-                .client()
-                .as_cubecl()
-                .ok_or(UnsupportedBackend("CubeCL"))?;
             crate::strategy::choose(
                 self.nodes.client(),
                 StrategyFamily::EVector,

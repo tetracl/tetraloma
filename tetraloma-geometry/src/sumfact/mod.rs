@@ -20,6 +20,7 @@
 //! interval's coefficients one direction at a time, and each Newton step evaluates the 1D
 //! Legendre polynomials at its changing point ([`pull_back`]; ADR-0049).
 
+pub(crate) mod native;
 pub(crate) mod prism;
 pub(crate) mod pull_back;
 pub(crate) mod tensor;

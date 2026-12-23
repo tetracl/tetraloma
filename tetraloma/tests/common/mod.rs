@@ -313,11 +313,17 @@ fn assert_matches_if<F: Real>(got: &[F], want: &[F], what: &str, bitwise: bool) 
             );
         }
     } else {
-        let g: Vec<f64> = got.iter().map(|x| x.widen()).collect();
-        let w: Vec<f64> = want.iter().map(|x| x.widen()).collect();
-        let err = rel_max_err(&g, &w);
-        assert!(err <= tol::<F>(), "{what}: relative error {err:e}");
+        assert_close(got, want, what);
     }
+}
+
+/// Asserts agreement within the tolerance of `F` on every device.
+pub fn assert_close<F: Real>(got: &[F], want: &[F], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: lengths");
+    let g: Vec<f64> = got.iter().map(|x| x.widen()).collect();
+    let w: Vec<f64> = want.iter().map(|x| x.widen()).collect();
+    let err = rel_max_err(&g, &w);
+    assert!(err <= tol::<F>(), "{what}: relative error {err:e}");
 }
 
 /// Asserts bitwise equality on every device.
@@ -511,17 +517,25 @@ impl std::fmt::Display for StrategyRun {
     }
 }
 
+/// The strategies the test client runs, or with `native` the native CPU backend: there `loops`
+/// and `sumfact` only, and every other one would repeat `loops` (ADR-0092, contract 8).
+pub fn strategies_of(native: bool) -> Vec<Strategy> {
+    let runs = |s: &Strategy| !native || matches!(s, Strategy::Loops | Strategy::SumFactorised);
+    Strategy::ALL.into_iter().filter(runs).collect()
+}
+
 /// The candidate settings of [`for_each_strategy!`]: the environment's alone if
-/// `TETRALOMA_GEOM_STRATEGY` is set, else the policy followed by every strategy forced.
+/// `TETRALOMA_GEOM_STRATEGY` is set, else the policy followed by every strategy of
+/// [`strategies_of`] forced.
 /// [`run_strategies`] skips `Fixed(s)` when `Policy` ran `s` uniformly across every launch, and
 /// skips `Fixed(Strategy::SumFactorised)` when `sumfact_applies` is `false`.
-pub fn strategy_runs() -> Vec<StrategyRun> {
+pub fn strategy_runs(native: bool) -> Vec<StrategyRun> {
     if std::env::var_os(GEOM_STRATEGY_VAR).is_some() {
         return vec![StrategyRun::Environment];
     }
     let mut runs = vec![StrategyRun::Hook(StrategyOverride::Policy)];
     runs.extend(
-        Strategy::ALL
+        strategies_of(native)
             .into_iter()
             .map(|s| StrategyRun::Hook(StrategyOverride::Fixed(s))),
     );
@@ -600,9 +614,9 @@ pub fn uniform_strategy(ran: &[(StrategyFamily, Strategy)]) -> Option<Strategy> 
 ///   mesh/block, so `SumFactorised` unconditionally falls back to `Loops`, which `Fixed(Loops)`
 ///   or a uniform-`Loops` `Policy` run already executes; fallback dispatch itself is tested in
 ///   `tetraloma-geometry`).
-pub fn run_strategies(sumfact_applies: bool, mut f: impl FnMut(StrategyRun)) {
+pub fn run_strategies(native: bool, sumfact_applies: bool, mut f: impl FnMut(StrategyRun)) {
     let mut policy_uniform: Option<Strategy> = None;
-    for run in strategy_runs() {
+    for run in strategy_runs(native) {
         if let StrategyRun::Hook(StrategyOverride::Fixed(s)) = run {
             if policy_uniform == Some(s) {
                 continue;
@@ -618,17 +632,19 @@ pub fn run_strategies(sumfact_applies: bool, mut f: impl FnMut(StrategyRun)) {
     }
 }
 
-/// Runs `$f(run)` under every distinct [`StrategyRun`] of [`strategy_runs`], `$f` taking the run.
+/// Runs `$f(run)` under every distinct [`StrategyRun`] of [`strategy_runs`] for the test client,
+/// `$f` taking the run.
 ///
 /// The two-argument form `for_each_strategy!(sumfact_applies, |run| ...)` also skips
 /// `Fixed(Strategy::SumFactorised)` when `sumfact_applies` is `false`.
 #[macro_export]
 macro_rules! for_each_strategy {
     ($f:expr) => {{
-        $crate::common::run_strategies(true, $f);
+        $crate::for_each_strategy!(true, $f);
     }};
     ($sumfact_applies:expr, $f:expr) => {{
-        $crate::common::run_strategies($sumfact_applies, $f);
+        let native = $crate::common::client().is_native_cpu();
+        $crate::common::run_strategies(native, $sumfact_applies, $f);
     }};
 }
 
