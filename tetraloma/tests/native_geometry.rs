@@ -190,6 +190,12 @@ where
     }
 }
 
+/// The tolerance scale of X at `points` of a cell of `block`.
+fn value_scale(block: &HostBlock, points: &[f64]) -> f64 {
+    let values = Amplification::Values;
+    reference::tolerance_scale(block.cell, block.degree, block.family, points, values)
+}
+
 /// `equispaced_nodes` of `mesh`: on GLL blocks X at the equispaced lattice (f64 reference), and
 /// the unchanged nodes where every block is equispaced.
 fn check_equispaced<F, TD, GD>(what: &str, h: &HostMesh)
@@ -200,7 +206,8 @@ where
 {
     let mesh = on_native(what, || build::<F, TD, GD>(h, &native()));
     if h.blocks.iter().all(|b| b.family == NodeFamily::Equispaced) {
-        let got = equispaced_nodes(&mesh).expect("equispaced nodes").to_host();
+        let got = on_native(what, || equispaced_nodes(&mesh).expect("equispaced nodes"));
+        let got = got.to_host();
         let nodes = mesh.nodes().to_host().expect("nodes");
         return assert_bits(
             &got.unwrap(),
@@ -227,7 +234,7 @@ where
     for (b, block) in h.blocks.iter().enumerate() {
         let lattice = lagrange_points(block.cell, block.degree, NodeFamily::Equispaced).unwrap();
         let want = reference::points(&mesh, b, &lattice).expect("X");
-        let scale = block_scale(h, |_| lattice.clone(), Amplification::Values);
+        let scale = value_scale(block, &lattice);
         let at = format!("equispaced nodes of {what}, block {b}");
         assert_scaled::<F>(&got[b], &want, scale, &at);
         assert_scaled::<F>(&got[b], &cubecl[b], scale, &format!("{at}, against CubeCL"));
@@ -320,28 +327,44 @@ impl MeshVisitor for FactorParity {
 
     fn facets<F: Real, TD: TopoDim + Codim0<TD>>(&mut self, what: &str, h: &HostMesh) {
         let degree = rule_degree(h);
-        let want = |mesh: &Mesh<F, TD, TD>| {
-            let rule = FacetQuadRule::for_grid(mesh, degree).expect("facet rule");
-            let block = |(b, block): (usize, &CellBlock<TD>)| {
-                let fps = rule.get(block.cell).expect("facet points");
-                (
-                    reference::facet_normals(mesh, b, fps).expect("facet normals"),
-                    reference::jacobian_scale(mesh, b, fps.points().points()).expect("scale"),
-                )
+        // The default facet rule of a prism has symmetric points on its triangles.
+        let prisms = h.blocks.iter().any(|b| b.cell == CellType::Prism);
+        let kinds = [QuadratureType::Gauss, QuadratureType::Default];
+        for kind in &kinds[..if prisms { 2 } else { 1 }] {
+            let rule = |mesh: &Mesh<F, TD, TD>| {
+                let cells: Vec<_> = mesh.cell_blocks().iter().map(|b| b.cell).collect();
+                FacetQuadRule::<F, TD>::new(mesh.client(), &cells, degree, *kind)
+                    .expect("facet rule")
             };
-            mesh.cell_blocks().iter().enumerate().map(block).collect()
-        };
-        let compute = |mesh: &Mesh<F, TD, TD>| {
-            let rule = FacetQuadRule::for_grid(mesh, degree).expect("facet rule");
-            let block = |(b, block): (usize, &CellBlock<TD>)| {
-                let n = facet_normals_block(mesh, b, rule.get(block.cell).unwrap());
-                let values = field_f64(&n.expect("facet normals")).unwrap();
-                (format!("facet normals, block {b}"), values)
+            let want = |mesh: &Mesh<F, TD, TD>| {
+                let rule = rule(mesh);
+                let block = |(b, block): (usize, &CellBlock<TD>)| {
+                    let fps = rule.get(block.cell).expect("facet points");
+                    (
+                        reference::facet_normals(mesh, b, fps).expect("facet normals"),
+                        reference::jacobian_scale(mesh, b, fps.points().points()).expect("scale"),
+                    )
+                };
+                mesh.cell_blocks().iter().enumerate().map(block).collect()
             };
-            mesh.cell_blocks().iter().enumerate().map(block).collect()
-        };
-        let families = [StrategyFamily::FacetNormals];
-        check_parity::<F, TD, TD>(what, h, &families, want, compute);
+            let compute = |mesh: &Mesh<F, TD, TD>| {
+                let rule = rule(mesh);
+                let block = |(b, block): (usize, &CellBlock<TD>)| {
+                    let n = facet_normals_block(mesh, b, rule.get(block.cell).unwrap());
+                    let values = field_f64(&n.expect("facet normals")).unwrap();
+                    (format!("facet normals, block {b}"), values)
+                };
+                mesh.cell_blocks().iter().enumerate().map(block).collect()
+            };
+            let families = [StrategyFamily::FacetNormals];
+            check_parity::<F, TD, TD>(
+                &format!("{what}, {kind:?} facets"),
+                h,
+                &families,
+                want,
+                compute,
+            );
+        }
     }
 
     fn normals<F, TD, GD>(&mut self, what: &str, h: &HostMesh)
@@ -430,10 +453,11 @@ fn warped(cell: CellType, p: u32) -> HostMesh {
     }
 }
 
-/// X, J, det J and K of [`warped`] at `points`, with their tolerance scales: those of
+/// X, J, det J and K of the [`warped`] mesh `h` at `points`, with their tolerance scales: those of
 /// `tetraloma_testing::reference`, with the amplification of a tensor element taken as the product
-/// of its interval factors.
-fn warped_reference(cell: CellType, p: u32, points: &[f64]) -> Wanted {
+/// of its interval factors. `origin` is the origin of the built mesh.
+fn warped_reference(h: &HostMesh, origin: &[f64], points: &[f64]) -> Wanted {
+    let (cell, p) = (h.blocks[0].cell, h.blocks[0].degree);
     let td = tetraloma_refcell::tdim(cell);
     let factor = |p: u32, family: NodeFamily, kind: Amplification| {
         reference::amplification(CellType::Interval, p, family, points, kind)
@@ -468,78 +492,100 @@ fn warped_reference(cell: CellType, p: u32, points: &[f64]) -> Wanted {
         .chunks_exact(td * td)
         .map(|j| reference::condition_of(j, td, td) / td as f64)
         .fold(1.0, f64::max);
-    let extent = x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    let largest = j.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    // The mesh origin lies inside the bounding box, so `extent` bounds |x − o|.
-    let sj = scale(true) * reference::node_ratio(cell, p) * (extent / largest).max(1.0);
+    let origin_ratio = reference::origin_ratio(&h.nodes, td, origin, &j);
+    let sj = scale(true) * reference::node_ratio(cell, p) * origin_ratio;
     vec![(x, scale(false)), (j, sj), (detj, sj), (pinv, sj * kappa)]
 }
 
-/// `sumfact` at degree `p` on one tensor cell type, for every tensor volume and facet rule.
+/// The name of a quantity, its strategy family and its values.
+type Quantity<'a> = (&'a str, StrategyFamily, &'a dyn Fn() -> Vec<f64>);
+
+/// X, J, det J, K and the facet normals of `mesh` with one volume and one facet rule, each
+/// computed through `run`.
+fn sumfact_values<F: Real, TD: TopoDim + Codim0<TD>>(
+    mesh: &Mesh<F, TD, TD>,
+    (pts, fps): (&PointSet<F, TD>, &FacetPointSet<F, TD>),
+    run: impl Fn(&str, StrategyFamily, &dyn Fn() -> Vec<f64>) -> Vec<f64>,
+) -> Values {
+    use StrategyFamily::{FacetNormals, Jacobian, Points};
+    let quantities: [Quantity; 5] = [
+        ("X", Points, &|| {
+            field_f64(&physical_points_block(mesh, 0, pts).unwrap()).unwrap()
+        }),
+        ("J", Jacobian, &|| {
+            field_f64(&jacobians_block(mesh, 0, pts).unwrap()).unwrap()
+        }),
+        ("det J", Jacobian, &|| {
+            field_f64(&detj_block(mesh, 0, pts).unwrap()).unwrap()
+        }),
+        ("K", Jacobian, &|| {
+            field_f64(&pseudo_inverse_block(mesh, 0, pts).unwrap()).unwrap()
+        }),
+        ("facet normals", FacetNormals, &|| {
+            field_f64(&facet_normals_block(mesh, 0, fps).unwrap()).unwrap()
+        }),
+    ];
+    let named = |(name, family, f): Quantity| (name.to_owned(), run(name, family, f));
+    quantities.into_iter().map(named).collect()
+}
+
+/// `sumfact` at degree `p` on one tensor cell type, for every tensor volume and facet rule,
+/// against the analytic reference and `sumfact` on CubeCL.
 fn sumfact_at<F: Real, TD: TopoDim + Codim0<TD>>(cell: TD::Cell, p: u32) {
     let host = warped(cell.into(), p);
-    let client = native();
     let what = format!("{cell:?} p={p}");
-    let mesh = on_native(&what, || build::<F, TD, TD>(&host, &client));
-    let sumfact = |at: &str, family: StrategyFamily, f: &dyn Fn() -> Vec<f64>| {
-        let families = [family];
-        let (got, ran) =
-            record_strategies(|| strategies(SUMFACT, &families, true, at, || on_native(at, f)));
-        assert!(
-            ran.iter()
-                .all(|r| r.0 == StrategyFamily::EVector || r.1 == Strategy::SumFactorised),
-            "{at}: ran {ran:?}"
-        );
-        got
-    };
-    for kind in [QuadratureType::Gauss, QuadratureType::GaussLobatto] {
-        let rule = QuadRule::<F, TD>::new(&client, &[cell], 3, kind).expect("rule");
+    let mesh = on_native(&what, || build::<F, TD, TD>(&host, &native()));
+    let cubecl = build::<F, TD, TD>(&host, &cubecl_reference::<F>());
+    // The Gauss–Lobatto points of degree 3 would be nodes at every even p.
+    for (kind, degree) in [
+        (QuadratureType::Gauss, 3),
+        (QuadratureType::GaussLobatto, 5),
+    ] {
+        let what = format!("{what}, {kind:?}, sumfact");
+        let rules = |client: &Client| {
+            (
+                QuadRule::<F, TD>::new(client, &[cell], degree, kind).expect("rule"),
+                FacetQuadRule::<F, TD>::new(client, &[cell], degree, kind).expect("facet rule"),
+            )
+        };
+        let (rule, facet_rule) = rules(mesh.client());
         let pts = rule.get(cell).expect("point set");
-        let want = warped_reference(cell.into(), p, pts.points());
-        let at = |name: &str| format!("{name} of {what}, {kind:?}, native sumfact");
-        let points = StrategyFamily::Points;
-        let jacobian = StrategyFamily::Jacobian;
-        let got = [
-            sumfact(&at("X"), points, &|| {
-                field_f64(&physical_points_block(&mesh, 0, pts).unwrap()).unwrap()
-            }),
-            sumfact(&at("J"), jacobian, &|| {
-                field_f64(&jacobians_block(&mesh, 0, pts).unwrap()).unwrap()
-            }),
-            sumfact(&at("det J"), jacobian, &|| {
-                field_f64(&detj_block(&mesh, 0, pts).unwrap()).unwrap()
-            }),
-            sumfact(&at("K"), jacobian, &|| {
-                field_f64(&pseudo_inverse_block(&mesh, 0, pts).unwrap()).unwrap()
-            }),
-        ];
-        for ((got, (want, scale)), name) in got.iter().zip(&want).zip(["X", "J", "det J", "K"]) {
-            assert_scaled::<F>(got, want, *scale, &at(name));
-        }
-
-        let rule = FacetQuadRule::<F, TD>::new(&client, &[cell], 3, kind).expect("facet rule");
-        let fps = rule.get(cell).expect("facet points");
-        let at = at("facet normals");
-        let got = sumfact(&at, StrategyFamily::FacetNormals, &|| {
-            field_f64(&facet_normals_block(&mesh, 0, fps).unwrap()).unwrap()
+        let fps = facet_rule.get(cell).expect("facet points");
+        let got = sumfact_values(&mesh, (pts, fps), |name, family, f| {
+            let at = format!("{name} of {what}");
+            let (got, ran) = record_strategies(|| {
+                strategies(SUMFACT, &[family], true, &at, || on_native(&at, f))
+            });
+            assert!(
+                ran.iter()
+                    .all(|r| r.0 == StrategyFamily::EVector || r.1 == Strategy::SumFactorised),
+                "{at}: ran {ran:?}"
+            );
+            got
         });
-        let pinv = warped_reference(cell.into(), p, fps.points().points()).remove(3);
-        let nq = fps.points().len();
+
+        let origin = mesh.origin();
+        let mut want = warped_reference(&host, origin.as_ref(), pts.points());
+        let mut at_facets = warped_reference(&host, origin.as_ref(), fps.points().points());
+        let ((pinv, _), (_, scale)) = (at_facets.remove(3), at_facets.remove(1));
         let td = TD::N;
-        let want: Vec<f64> = pinv
-            .0
-            .chunks_exact(td * td)
-            .enumerate()
-            .flat_map(|(i, k)| {
-                let n = fps.reference_normal(i % nq);
-                let m: Vec<f64> = (0..td)
-                    .map(|g| (0..td).map(|t| k[g * td + t] * n[t]).sum())
-                    .collect();
-                let norm = m.iter().map(|x| x * x).sum::<f64>().sqrt();
-                m.into_iter().map(move |x| x / norm)
-            })
-            .collect();
-        assert_scaled::<F>(&got, &want, pinv.1, &at);
+        let normals = pinv.chunks_exact(td * td).enumerate().flat_map(|(i, k)| {
+            let n = fps.reference_normal(i % fps.points().len());
+            let m: Vec<f64> = (0..td)
+                .map(|g| (0..td).map(|t| k[g * td + t] * n[t]).sum())
+                .collect();
+            let norm = m.iter().map(|x| x * x).sum::<f64>().sqrt();
+            m.into_iter().map(move |x| x / norm)
+        });
+        want.push((normals.collect(), scale));
+        assert_values::<F>(&got, &want, &what);
+
+        let (rule, facet_rule) = rules(cubecl.client());
+        let sets = (rule.get(cell).unwrap(), facet_rule.get(cell).unwrap());
+        let other = sumfact_values(&cubecl, sets, |_, _, f| with_every_family(SUMFACT, f));
+        for (((name, got), (_, other)), (_, scale)) in got.iter().zip(&other).zip(&want) {
+            assert_scaled::<F>(got, other, *scale, &format!("{name} of {what}, CubeCL"));
+        }
     }
 }
 
@@ -619,8 +665,7 @@ where
 /// Reference points inside `cell`, `[q][tdim]`, none of them a quadrature point. A pyramid also has
 /// a point at the height 1 − 2⁻¹⁰, where the basis is clamped.
 ///
-/// No vertices: there the derivatives through coefficients lose more digits than the tolerance
-/// scale of J and K accounts for (K at p = 4 in f32, on CubeCL too). [`mesh_bits`] adds one.
+/// No vertices: the callers add one where they can check it ([`first_vertex`]).
 fn scattered_points(cell: CellType) -> Vec<f64> {
     let td = tetraloma_refcell::tdim(cell);
     let mut rng = SplitMix::new(41);
@@ -642,6 +687,13 @@ fn scattered_points(cell: CellType) -> Vec<f64> {
         out.extend([2f64.powi(-12), 2f64.powi(-12), PYRAMID_CLAMP]);
     }
     out
+}
+
+/// The first vertex of `cell`. In f32 the derivatives through coefficients lose more digits there
+/// than the tolerance scale of J and K accounts for (up to 2.5 times the tolerance of K for
+/// p = 4–7, on CubeCL), so the comparison with the host takes it in f64 only.
+fn first_vertex(cell: CellType) -> &'static [f64] {
+    &tetraloma_refcell::vertices(cell)[0][..tetraloma_refcell::tdim(cell)]
 }
 
 /// The largest height at which the pyramid's basis is evaluated.
@@ -719,7 +771,10 @@ where
     let cubecl = build::<F, TD, GD>(h, &cubecl_reference::<F>());
     for b in 0..h.blocks.len() {
         let cell = h.blocks[b].cell;
-        let set = scattered_points(cell);
+        let mut set = scattered_points(cell);
+        if size_of::<F>() == 8 {
+            set.extend_from_slice(first_vertex(cell));
+        }
         let (nc, nq) = (h.blocks[b].num_cells(), set.len() / td);
         // The host evaluates at the points as `F` holds them.
         let set: Vec<f64> = set.iter().map(|&x| F::narrow(x).widen()).collect();
@@ -827,15 +882,41 @@ fn check_gather<F: Real>() {
     }
 }
 
-/// A box whose cells left of x = 1/2 are affine and whose others are curved, so that a tile holds
-/// points that converge in one step beside points that need several.
-fn half_curved(h: &HostMesh) -> HostMesh {
-    h.mapped(h.gdim, |x| {
-        let bend = 0.6 * (x[0] - 0.5).max(0.0).powi(2);
-        let mut y = x.to_vec();
-        y[1] += bend * (1.0 + x[1]);
-        y
-    })
+/// The SIMD lanes of `F` on this machine.
+fn lanes<F: Real>() -> usize {
+    simd_test::lanes(size_of::<F>())
+}
+
+/// 32 disjoint cells of degree 2, affine and curved in turn, so that every SIMD register holds
+/// points that converge at once beside points that need more iterations.
+fn alternating(cell: CellType) -> HostMesh {
+    const NUM_CELLS: usize = 32;
+    let td = tetraloma_refcell::tdim(cell);
+    let lattice = lagrange_points(cell, 2, NodeFamily::Equispaced).expect("lattice");
+    let node = |c: usize, xi: &[f64]| -> Vec<f64> {
+        let mut x = xi.to_vec();
+        if c % 2 == 1 {
+            x[1] += 0.3 * xi[0] * xi[0];
+            x[0] += 0.2 * xi[1] * xi[1];
+        }
+        x[0] += 1.5 * (c % 8) as f64;
+        x[1] += 1.5 * (c / 8) as f64;
+        x
+    };
+    HostMesh {
+        gdim: td,
+        nodes: (0..NUM_CELLS)
+            .flat_map(|c| lattice.chunks_exact(td).flat_map(move |xi| node(c, xi)))
+            .collect(),
+        node_ids: None,
+        blocks: vec![HostBlock {
+            cell,
+            degree: 2,
+            family: NodeFamily::Equispaced,
+            cells: (0..(NUM_CELLS * lattice.len() / td) as u32).collect(),
+            cell_ids: None,
+        }],
+    }
 }
 
 /// A converged point keeps its ξ and last step in every bit, however many iterations its slower
@@ -854,22 +935,29 @@ where
     let nq = pts.len();
     let at = format!("{what} ({}), {s:?}", name::<F>());
     // (ξ, last step) after 1, 2, ... iterations.
-    let runs: Vec<(Vec<F>, Vec<F>)> = with_quad_tile(16, || {
-        let x = on_native(&at, || physical_points_block(&mesh, 0, pts).expect("X"));
-        (1..=ITERATIONS)
-            .map(|max_iterations| {
-                let options = PullBackOptions {
-                    max_iterations,
-                    ..PullBackOptions::default()
-                };
-                let families = [StrategyFamily::PullBack];
-                let (xi, step) = strategies(s, &families, tensor, &at, || {
-                    on_native(&at, || pull_back_block(&mesh, 0, &x, &options).unwrap())
-                });
-                (flat(&xi), flat(&step))
-            })
-            .collect()
+    let (runs, sizes) = planned_sizes(|| {
+        WIDEST.scoped(|| -> Vec<(Vec<F>, Vec<F>)> {
+            let x = on_native(&at, || physical_points_block(&mesh, 0, pts).expect("X"));
+            (1..=ITERATIONS)
+                .map(|max_iterations| {
+                    let options = PullBackOptions {
+                        max_iterations,
+                        ..PullBackOptions::default()
+                    };
+                    let families = [StrategyFamily::PullBack];
+                    let (xi, step) = strategies(s, &families, tensor, &at, || {
+                        on_native(&at, || pull_back_block(&mesh, 0, &x, &options).unwrap())
+                    });
+                    (flat(&xi), flat(&step))
+                })
+                .collect()
+        })
     });
+    let lanes = lanes::<F>();
+    assert!(
+        sizes.iter().all(|&n| n >= lanes),
+        "{at}: {lanes} lanes: {sizes:?}"
+    );
     let converged = |step: F| step.widen() <= step_tolerance::<F>();
     let mut mixed = false;
     for w in runs.windows(2) {
@@ -879,15 +967,19 @@ where
             assert_bits(&next_xi[range.clone()], &xi[range], &format!("ξ of {at}"));
             assert_bits(&next_step[i..=i], &step[i..=i], &format!("step of {at}"));
         }
-        // The lanes of a tile are its 16 cells at one point.
-        mixed |= (0..step.len() / nq / 16).any(|tile| {
+        // A register holds one point of `lanes` consecutive cells.
+        let register = lanes.max(2);
+        mixed |= (0..step.len() / nq / register).any(|r| {
             (0..nq).any(|q| {
-                let frozen = (0..16).filter(|l| converged(step[(tile * 16 + l) * nq + q]));
-                (1..16).contains(&frozen.count())
+                let frozen = (0..register).filter(|l| converged(step[(r * register + l) * nq + q]));
+                (1..register).contains(&frozen.count())
             })
         });
     }
-    assert!(mixed, "{at}: no tile had frozen and moving lanes together");
+    assert!(
+        mixed,
+        "{at}: no register had frozen and moving lanes together"
+    );
     let (xi, step) = runs.last().unwrap();
     assert!(step.iter().all(|&s| converged(s)), "{at}: not converged");
     let xi: Vec<f64> = xi.iter().map(|x| x.widen()).collect();
@@ -904,12 +996,10 @@ fn native_pull_backs<F: Real>() {
     let client = native();
     for s in [LOOPS, SUMFACT] {
         for cell in [Cell2::Triangle, Cell2::Quadrilateral] {
-            let h = half_curved(&square_box(cell, 6, 2));
-            check_frozen::<F, D2>(&format!("half-curved {cell:?}"), &h, s);
+            check_frozen::<F, D2>(&format!("{cell:?}"), &alternating(cell.into()), s);
         }
         for cell in [Cell3::Tetrahedron, Cell3::Hexahedron, Cell3::Prism] {
-            let h = half_curved(&cube_box(cell, 4, 2));
-            check_frozen::<F, D3>(&format!("half-curved {cell:?}"), &h, s);
+            check_frozen::<F, D3>(&format!("{cell:?}"), &alternating(cell.into()), s);
         }
         // Points outside the reference cell converge inside the box [−0.1, 1.1]^TD; those beyond it
         // stop on its boundary with a last step above the tolerance. Too few iterations and none
@@ -1008,12 +1098,13 @@ fn bits<F: Real>(values: &[F]) -> Vec<u64> {
 type Bits = Vec<(String, Vec<u64>)>;
 
 /// The bits of every lane-independent kernel of a mesh, under `Loops` and, on tensor cells,
-/// `SumFactorised`.
+/// `SumFactorised`. `extra` computes one more quantity, of the strategy family `factor`.
 fn mesh_bits<F, TD, GD>(
     client: &Client,
     run: Run,
     what: &str,
     h: &HostMesh,
+    factor: Option<StrategyFamily>,
     extra: impl Fn(&Mesh<F, TD, GD>) -> (&'static str, Vec<u64>),
 ) -> Bits
 where
@@ -1028,6 +1119,10 @@ where
     let nodes = h.blocks[0].nodes_per_cell();
     let mut out = Bits::new();
     let base = build::<F, TD, GD>(h, client);
+    // Normals and det J on surfaces take their sign from bit 0: both signs in every register.
+    let flags: Vec<u32> = (0..CELLS as u32).map(|c| c & 1).collect();
+    let written = base.cell_blocks()[0].flags.share().write_host(&flags);
+    written.expect("flags");
     // Enough points that the pull-back's scratch rows, one per node, fit the limit of ξ.
     let degree = if td < gd && td == 1 { 17 } else { 7 };
     let rule = QuadRule::for_grid(&base, degree).expect("rule");
@@ -1038,6 +1133,9 @@ where
     let stretched = h.mapped(gd, |x| x.iter().map(|x| 1.4 * x).collect());
     let outside = build::<F, TD, GD>(&stretched, client);
 
+    use StrategyFamily::{Jacobian, Points, PullBack};
+    let mut families = vec![Points, Jacobian, PullBack];
+    families.extend(factor);
     for s in [LOOPS, SUMFACT] {
         if s == SUMFACT && !tensor {
             continue;
@@ -1045,7 +1143,7 @@ where
         let mut push = |name: &str, values: Vec<u64>| {
             out.push((format!("{name} of {what} under {s:?}"), values));
         };
-        strategies(s, &[StrategyFamily::PullBack], tensor, what, || {
+        strategies(s, &families, tensor, what, || {
             let mesh = base.try_clone().expect("try_clone");
             let gather = |mesh: &Mesh<F, TD, GD>| {
                 run.limited::<F, _>(client, nodes * gd, || {
@@ -1097,7 +1195,7 @@ where
     // Factors at per-cell points: J in seven chunks of points where chunked.
     let mesh = base.try_clone().expect("try_clone");
     let mut set = scattered_points(cell);
-    set.extend_from_slice(&tetraloma_refcell::vertices(cell)[0][..td]);
+    set.extend_from_slice(first_vertex(cell));
     let per_chunk = CHUNK_CELLS * nodes / td / 16 * 16;
     let pairs = (0..7 * per_chunk - 5).map(|i| (CELLS - 1 - i % CELLS, i % (set.len() / td)));
     let (cells, points): (Vec<u32>, Vec<Vec<f64>>) = pairs
@@ -1128,15 +1226,22 @@ fn all_bits<F: Real>(client: &Client, run: Run, meshes: &BitMeshes) -> Bits {
             what: &str,
             h: &HostMesh,
         ) -> Bits {
-            mesh_bits::<F, TD, TD>(client, run, what, h, |mesh| {
-                let rule = FacetQuadRule::for_grid(mesh, 7).expect("facet rule");
-                let fps = rule.get(mesh.cell_blocks()[0].cell).expect("facet points");
-                let per_cell = fps.points().len() * TD::N;
-                let values = run.limited::<F, _>(client, per_cell, || {
-                    run.field(&facet_normals_block(mesh, 0, fps).expect("facet normals"))
-                });
-                ("facet normals", values)
-            })
+            mesh_bits::<F, TD, TD>(
+                client,
+                run,
+                what,
+                h,
+                Some(StrategyFamily::FacetNormals),
+                |mesh| {
+                    let rule = FacetQuadRule::for_grid(mesh, 7).expect("facet rule");
+                    let fps = rule.get(mesh.cell_blocks()[0].cell).expect("facet points");
+                    let per_cell = fps.points().len() * TD::N;
+                    let values = run.limited::<F, _>(client, per_cell, || {
+                        run.field(&facet_normals_block(mesh, 0, fps).expect("facet normals"))
+                    });
+                    ("facet normals", values)
+                },
+            )
         }
         fn normals<F: Real, TD: TopoDim + Codim1<GD>, GD: Dim>(
             client: &Client,
@@ -1144,21 +1249,28 @@ fn all_bits<F: Real>(client: &Client, run: Run, meshes: &BitMeshes) -> Bits {
             what: &str,
             h: &HostMesh,
         ) -> Bits {
-            mesh_bits::<F, TD, GD>(client, run, what, h, |mesh| {
-                let rule = QuadRule::for_grid(mesh, 7).expect("rule");
-                let pts = rule.get(mesh.cell_blocks()[0].cell).expect("point set");
-                let values = run.limited::<F, _>(client, pts.len() * GD::N, || {
-                    run.field(&normals_block(mesh, 0, pts).expect("normals"))
-                });
-                ("normals", values)
-            })
+            mesh_bits::<F, TD, GD>(
+                client,
+                run,
+                what,
+                h,
+                Some(StrategyFamily::Normals),
+                |mesh| {
+                    let rule = QuadRule::for_grid(mesh, 7).expect("rule");
+                    let pts = rule.get(mesh.cell_blocks()[0].cell).expect("point set");
+                    let values = run.limited::<F, _>(client, pts.len() * GD::N, || {
+                        run.field(&normals_block(mesh, 0, pts).expect("normals"))
+                    });
+                    ("normals", values)
+                },
+            )
         }
         for (what, h) in &meshes.0 {
             let tdim = tetraloma_refcell::tdim(h.blocks[0].cell);
             out.extend(match (tdim, h.gdim) {
                 (1, 1) => facets::<F, D1>(client, run, what, h),
                 (1, 2) => normals::<F, D1, D2>(client, run, what, h),
-                (1, _) => mesh_bits::<F, D1, D3>(client, run, what, h, |mesh| {
+                (1, _) => mesh_bits::<F, D1, D3>(client, run, what, h, None, |mesh| {
                     let flags = mesh.cell_blocks()[0].flags.to_host().expect("flags");
                     ("flags", flags.into_iter().map(u64::from).collect())
                 }),
@@ -1257,7 +1369,7 @@ fn native_bits<F: Real>(meshes: &BitMeshes) {
     };
     let (got, sizes) = planned_sizes(|| bits_of(&client, WIDEST));
     check(got, "native SIMD against scalar");
-    let lanes = simd_test::lanes(size_of::<F>());
+    let lanes = lanes::<F>();
     assert!(
         sizes.iter().all(|&n| n >= lanes),
         "{lanes} lanes: {sizes:?}"
@@ -1370,27 +1482,32 @@ fn vtu_cells(paths: &[std::path::PathBuf]) -> BTreeMap<i64, Vec<f64>> {
 fn assert_same_cells<F: Real>(
     got: &BTreeMap<i64, Vec<f64>>,
     want: &BTreeMap<i64, Vec<f64>>,
+    scale: f64,
     what: &str,
 ) {
     assert!(got.keys().eq(want.keys()), "{what}: cell ids");
     for (id, want) in want {
-        // At degree 3 the amplification factors are below 4.
-        assert_scaled::<F>(&got[id], want, 4.0, &format!("{what}, cell {id}"));
+        assert_scaled::<F>(&got[id], want, scale, &format!("{what}, cell {id}"));
     }
 }
 
 /// The measure of `mesh` and its physical points against `volume` and the host reference.
 fn check_read<F: Real, C: Comm>(mesh: &Mesh<F, D3, D3, C>, volume: f64, what: &str) {
-    let measure = mesh.measure(9).expect("measure");
-    assert_scaled::<F>(&[measure], &[volume], 4.0, &format!("measure of {what}"));
-    let rule = QuadRule::for_grid(mesh, 4).expect("rule");
+    let rule = QuadRule::for_grid(mesh, 9).expect("rule");
     let x = mesh.physical_points(&rule).expect("X");
+    let mut scale = 1.0f64;
     for (b, block) in mesh.cell_blocks().iter().enumerate() {
         let points = rule.get(block.cell).expect("point set").points();
+        scale = scale.max(reference::jacobian_scale(mesh, b, points).expect("scale"));
+        let element = &mesh.geometry_block(b).element;
+        let (cell, values) = (element.cell.into(), Amplification::Values);
+        let sx = reference::tolerance_scale(cell, element.degree, element.family, points, values);
         let want = reference::points(mesh, b, points).expect("X");
         let got = field_f64(&x.blocks[b]).expect("X");
-        assert_scaled::<F>(&got, &want, 4.0, &format!("X of {what}"));
+        assert_scaled::<F>(&got, &want, sx, &format!("X of {what}"));
     }
+    let measure = mesh.measure(9).expect("measure");
+    assert_scaled::<F>(&[measure], &[volume], scale, &format!("measure of {what}"));
 }
 
 /// `host`, equispaced or GLL, written on `comm` as Gmsh and VTK files and read back. The files
@@ -1449,19 +1566,29 @@ fn io_roundtrip<F: Real, C: Comm>(comm: &C, dir: &Path, host: &HostMesh, family:
         let any = gmsh::read::<F, Serial>(&client, Serial, path, GmshOptions::default());
         io_parallel::snapshot_any(&any.expect("one-rank read"), true).expect("snapshot")
     };
+    // Equispaced nodes are written as they are; GLL nodes are interpolated at the lattice.
+    let nodal = &host.with_node_family(family).blocks[0];
+    let lattice = lagrange_points(nodal.cell, nodal.degree, NodeFamily::Equispaced).unwrap();
+    let scale = value_scale(nodal, &lattice);
+    let gll = family == NodeFamily::Gll;
     io_parallel::assert_snapshot_within(
         &snapshot(&gathered),
         &snapshot(&one_rank),
-        Some(4.0 * tol::<F>()),
+        gll.then(|| reference::tolerance::<F>(scale)),
         &format!("{at}: the Gmsh file against the one-rank file"),
     );
     let want = vtu_cells(&[path("-serial.vtu")]);
     assert_eq!(want.len(), host.num_cells(), "{at}: cells");
-    assert_same_cells::<F>(&vtu_cells(&[path(".vtu")]), &want, &format!("{at}: VTU"));
+    assert_same_cells::<F>(
+        &vtu_cells(&[path(".vtu")]),
+        &want,
+        scale,
+        &format!("{at}: VTU"),
+    );
     let parts: Vec<_> = (0..comm.size())
         .map(|r| path(&format!("-parts_{r}.vtu")))
         .collect();
-    assert_same_cells::<F>(&vtu_cells(&parts), &want, &format!("{at}: PVTU"));
+    assert_same_cells::<F>(&vtu_cells(&parts), &want, scale, &format!("{at}: PVTU"));
 }
 
 /// Every round trip on `comm`, with native launches only on every rank.

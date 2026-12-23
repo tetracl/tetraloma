@@ -8,7 +8,8 @@ use tetraloma::{Codim1, DeviceBuffer};
 use tetraloma_device::testing::record_backend_launches;
 
 use crate::parallel::{self, Case, Coverage, Distribution, Family, decode_ids};
-use crate::{HostMesh, TOL_F32, circle, cube_box, sphere};
+use crate::reference::tolerance;
+use crate::{HostMesh, circle, cube_box, sphere};
 
 /// Runs every check on every rank of `comm` with the native CPU client, and asserts that each
 /// rank launched native kernels and no CubeCL kernel.
@@ -30,7 +31,7 @@ use crate::{HostMesh, TOL_F32, circle, cube_box, sphere};
 pub fn check_orient_and_submeshes<C: Comm>(comm: &C) {
     let client = Client::cpu().expect("native CPU client");
     let (_, counts) = record_backend_launches(|| {
-        for case in parallel::orient_cases(Coverage::Quick) {
+        for case in in_both_precisions(parallel::orient_cases(Coverage::Quick)) {
             parallel::orient(comm, &client, &case);
             if case.family == Family::Book {
                 parallel::submesh_non_manifold(comm, &client, &case);
@@ -46,7 +47,7 @@ pub fn check_orient_and_submeshes<C: Comm>(comm: &C) {
             one_triangle::<f32, C>(comm, &client, holder);
             one_triangle::<f64, C>(comm, &client, holder);
         }
-        for case in parallel::submesh_cases(Coverage::Quick) {
+        for case in in_both_precisions(parallel::submesh_cases(Coverage::Quick)) {
             parallel::submesh(comm, &client, &case);
             parallel::submesh_topology(comm, &client, &case);
         }
@@ -60,6 +61,12 @@ pub fn check_orient_and_submeshes<C: Comm>(comm: &C) {
         "rank {rank}: no native launch: {counts:?}"
     );
     assert_eq!(counts.cubecl, 0, "rank {rank}: CubeCL launches: {counts:?}");
+}
+
+/// Every case in f32 and in f64: the quick lists hold f64 cases only.
+fn in_both_precisions(cases: Vec<Case>) -> impl Iterator<Item = Case> {
+    let both = |case: Case| [false, true].map(|double| Case { double, ..case });
+    cases.into_iter().flat_map(both)
 }
 
 /// The `Case` of `family` that puts all input on rank 0 and migrates by the `Block` partitioner,
@@ -225,7 +232,7 @@ fn one_triangle<F: Real, C: Comm>(comm: &C, client: &Client, holder: Option<usiz
     let length = child.measure(1).expect("boundary length");
     let want = cells as f64 * (2.0 + 2f64.sqrt());
     assert!(
-        (length - want).abs() <= TOL_F32 * want.max(1.0),
+        (length - want).abs() <= tolerance::<F>(1.0) * want.max(1.0),
         "{at}: boundary length {length} vs {want}"
     );
     let chosen: &[u32] = if here { &[1] } else { &[] };
@@ -288,7 +295,10 @@ fn one_edge<F: Real, C: Comm>(comm: &C, client: &Client) {
         "{at}: map"
     );
     let length = child.measure(1).expect("length");
-    assert!((length - 1.0).abs() <= TOL_F32, "{at}: length {length}");
+    assert!(
+        (length - 1.0).abs() <= tolerance::<F>(1.0),
+        "{at}: length {length}"
+    );
 }
 
 /// Leaves every cell on the rank that supplied it.
