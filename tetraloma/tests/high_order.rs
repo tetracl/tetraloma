@@ -579,11 +579,6 @@ mod open_ended_ranges_launch {
 
 #[test]
 fn strategy_dedup_covers_every_distinct_strategy() {
-    use tetraloma_geometry::testing::{
-        Strategy, StrategyFamily, StrategyOverride, record_strategies, with_strategy,
-    };
-    use tetraloma_testing::{cube_box, interval_box, square_box};
-
     assert_eq!(uniform_strategy(&[]), None);
     assert_eq!(
         uniform_strategy(&[
@@ -600,7 +595,19 @@ fn strategy_dedup_covers_every_distinct_strategy() {
         None
     );
 
-    let client = client();
+    for client in [
+        tetraloma_testing::cubecl_reference_client(),
+        Client::cpu().expect("native CPU client"),
+    ] {
+        check_deduplication(&client);
+    }
+}
+
+fn check_deduplication(client: &Client) {
+    use tetraloma_geometry::testing::{record_strategies, with_strategy};
+    use tetraloma_testing::{cube_box, interval_box, square_box};
+
+    let native = client.is_native_cpu();
 
     // Tie `has_tensor_cell` directly to `tetraloma-geometry`'s `Strategy::SumFactorised`
     // dispatch across all seven cell types so the helper can never drift from `Strategy::applies`.
@@ -619,7 +626,7 @@ fn strategy_dedup_covers_every_distinct_strategy() {
         }
     };
     {
-        let m = build::<f32, D1, D1>(&interval_box(1, 1), &client);
+        let m = build::<f32, D1, D1>(&interval_box(1, 1), client);
         let r = QuadRule::for_grid(&m, 2).expect("rule");
         let pts = r.get(Cell1::Interval).expect("pts");
         let (_, ran) = record_strategies(|| {
@@ -632,7 +639,7 @@ fn strategy_dedup_covers_every_distinct_strategy() {
         check_sumfact(CellType::Interval, ran);
     }
     for cell in [Cell2::Triangle, Cell2::Quadrilateral] {
-        let m = build::<f32, D2, D2>(&square_box(cell, 1, 1), &client);
+        let m = build::<f32, D2, D2>(&square_box(cell, 1, 1), client);
         let r = QuadRule::for_grid(&m, 2).expect("rule");
         let pts = r.get(cell).expect("pts");
         let (_, ran) = record_strategies(|| {
@@ -650,7 +657,7 @@ fn strategy_dedup_covers_every_distinct_strategy() {
         Cell3::Prism,
         Cell3::Pyramid,
     ] {
-        let m = build::<f32, D3, D3>(&cube_box(cell, 1, 1), &client);
+        let m = build::<f32, D3, D3>(&cube_box(cell, 1, 1), client);
         let r = QuadRule::for_grid(&m, 2).expect("rule");
         let pts = r.get(cell).expect("pts");
         let (_, ran) = record_strategies(|| {
@@ -667,14 +674,14 @@ fn strategy_dedup_covers_every_distinct_strategy() {
         return;
     }
 
-    // On a triangle (non-tensor), `for_each_strategy!` skips exactly `Fixed(SumFactorised)` and
+    // On a triangle (non-tensor), `run_strategies` skips exactly `Fixed(SumFactorised)` and
     // `Fixed(uniform)` (when `Policy` ran one strategy uniformly), while running every other run.
-    let tri = build::<f32, D2, D2>(&square_box(Cell2::Triangle, 1, 1), &client);
+    let tri = build::<f32, D2, D2>(&square_box(Cell2::Triangle, 1, 1), client);
     let rule = QuadRule::for_grid(&tri, 2).expect("rule");
     let pts = rule.get(Cell2::Triangle).expect("pts");
     let mut tri_runs = Vec::new();
     let mut policy_ran = Vec::new();
-    for_each_strategy!(false, |run| {
+    run_strategies(native, false, |run| {
         tri_runs.push(run);
         let mesh = fresh(&tri);
         let (_, ran) = record_strategies(|| physical_points_block(&mesh, 0, pts).expect("X"));
@@ -683,7 +690,7 @@ fn strategy_dedup_covers_every_distinct_strategy() {
         }
     });
     let policy_uniform = uniform_strategy(&policy_ran);
-    let expected_tri: Vec<StrategyRun> = strategy_runs()
+    let expected_tri: Vec<StrategyRun> = strategy_runs(native)
         .into_iter()
         .filter(|run| {
             !matches!(
@@ -695,41 +702,45 @@ fn strategy_dedup_covers_every_distinct_strategy() {
         .collect();
     assert_eq!(tri_runs, expected_tri);
 
-    // On a quadrilateral (tensor), every `Strategy::ALL` executes (either via `Policy` or
+    // On a quadrilateral (tensor), every strategy of the client executes (either via `Policy` or
     // `Fixed`), and when `Policy` is mixed (e.g. a second call under a different strategy inside
     // `Policy`), no `Fixed` run is skipped.
-    let quad = build::<f32, D2, D2>(&square_box(Cell2::Quadrilateral, 1, 1), &client);
+    let quad = build::<f32, D2, D2>(&square_box(Cell2::Quadrilateral, 1, 1), client);
     let rule = QuadRule::for_grid(&quad, 2).expect("rule");
     let pts = rule.get(Cell2::Quadrilateral).expect("pts");
     let mut quad_seen = Vec::new();
-    for_each_strategy!(true, |_run| {
+    run_strategies(native, true, |_run| {
         let mesh = fresh(&quad);
         let (_, ran) = record_strategies(|| physical_points_block(&mesh, 0, pts).expect("X"));
         quad_seen.extend(ran);
     });
     for s in Strategy::ALL {
-        assert!(
+        assert_eq!(
             quad_seen.contains(&(StrategyFamily::Points, s)),
-            "Points never ran {s:?}: {quad_seen:?}"
+            strategies_of(native).contains(&s),
+            "native {native}, {s:?}: {quad_seen:?}"
         );
     }
 
+    let mixed = [
+        if native {
+            Strategy::SumFactorised
+        } else {
+            Strategy::Direct
+        },
+        Strategy::Loops,
+    ];
     let mut mixed_runs = Vec::new();
-    for_each_strategy!(true, |run| {
+    run_strategies(native, true, |run| {
         mixed_runs.push(run);
         let mesh = fresh(&quad);
         if run == StrategyRun::Hook(StrategyOverride::Policy) {
-            with_strategy(
-                StrategyFamily::Points,
-                StrategyOverride::Fixed(Strategy::Direct),
-                || physical_points_block(&mesh, 0, pts).expect("X"),
-            );
-            with_strategy(
-                StrategyFamily::Points,
-                StrategyOverride::Fixed(Strategy::Loops),
-                || physical_points_block(&mesh, 0, pts).expect("X"),
-            );
+            for s in mixed {
+                with_strategy(StrategyFamily::Points, StrategyOverride::Fixed(s), || {
+                    physical_points_block(&mesh, 0, pts).expect("X")
+                });
+            }
         }
     });
-    assert_eq!(mixed_runs, strategy_runs());
+    assert_eq!(mixed_runs, strategy_runs(native));
 }

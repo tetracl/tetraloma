@@ -2,12 +2,13 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{DeviceBuffer, KernelKind, LaunchPlan, Real, debug_assert_bindings};
 use tetraloma_dims::{Dim, EmbeddedIn, TopoDim};
 use tetraloma_topology::{GridError, Result};
 
 use crate::layout::{Factor, launch_factor};
-use crate::{DeviceGrid, PointSet, QuadField, ScalarShape};
+use crate::{DeviceGrid, PointSet, QuadChunk, QuadField, ScalarShape};
 
 /// Per-cell sums Σ_q det J(q) · w_q, starting with q = 0, of the cells `c < num_cells` of one
 /// tiled det J chunk (one component per point); cell c of the chunk is written to
@@ -70,13 +71,83 @@ fn block_sum_kernel<F: Float>(
     }
 }
 
+/// [`cell_sums_kernel`] on `out`'s native CPU client.
+fn native_cell_sums<F: Real>(
+    chunk: &QuadChunk<F>,
+    weights: &DeviceBuffer<F>,
+    out: &mut DeviceBuffer<F>,
+    cells: usize,
+    tile: usize,
+) -> Result<()> {
+    let points = weights.len();
+    let plan = NativePlan::elementwise(
+        out.client(),
+        KernelKind::Scalar,
+        cells,
+        size_of::<F>(),
+        1,
+        1,
+    )?;
+    let [detj, weights, mut out] = borrow([
+        Access::read(&chunk.data)?,
+        Access::read(weights)?,
+        Access::write(out)?,
+    ])?;
+    let (detj, weights) = (detj.slice::<F>(), &weights.slice::<F>()[..points]);
+    let out = &mut out.slice_mut::<F>()[chunk.first_cell..][..cells];
+    plan.for_each_mut(out, |start, sums| {
+        for (i, sum) in sums.iter_mut().enumerate() {
+            let c = start + i;
+            let base = (c / tile * points) * tile + c % tile;
+            let mut acc = detj[base] * weights[0];
+            for (q, &w) in weights.iter().enumerate().skip(1) {
+                acc += detj[base + q * tile] * w;
+            }
+            *sum = acc;
+        }
+    });
+    Ok(())
+}
+
+/// [`block_sum_kernel`] on `out`'s native CPU client. The blocks are fixed, so the sum does not
+/// depend on how the workers share them.
+fn native_block_sums<F: Real>(x: &DeviceBuffer<F>, out: &mut DeviceBuffer<F>) -> Result<()> {
+    let num_out = out.len();
+    let plan = NativePlan::elementwise(
+        out.client(),
+        KernelKind::Scalar,
+        num_out,
+        size_of::<F>(),
+        1,
+        1,
+    )?;
+    let len = x.len();
+    let [x, mut out] = borrow([Access::read(x)?, Access::write(out)?])?;
+    let x = &x.slice::<F>()[..len];
+    plan.for_each_mut(&mut out.slice_mut::<F>()[..num_out], |start, sums| {
+        for (sum, block) in sums.iter_mut().zip(x[start * BLOCK..].chunks(BLOCK)) {
+            let mut acc = block[0];
+            for &v in &block[1..] {
+                acc += v;
+            }
+            *sum = acc;
+        }
+    });
+    Ok(())
+}
+
 /// The sum of the non-empty `x` by passes of fixed-order blocked sums, read back once.
 /// Deterministic: no atomics and no order that depends on the launch shape.
 fn sum<F: Real>(mut x: DeviceBuffer<F>) -> Result<f64> {
     let client = x.client().clone();
     while x.len() > 1 {
         let num_out = x.len().div_ceil(BLOCK);
-        let out = DeviceBuffer::<F>::uninit(&client, num_out)?;
+        let mut out = DeviceBuffer::<F>::uninit(&client, num_out)?;
+        if client.is_native_cpu() {
+            native_block_sums(&x, &mut out)?;
+            x = out;
+            continue;
+        }
         let plan =
             LaunchPlan::elementwise(&client, KernelKind::Scalar, num_out, size_of::<F>(), 1, 1)?;
         debug_assert_bindings(&client, 2);
@@ -164,12 +235,16 @@ where
         return Ok(0.0);
     }
     let detj: QuadField<F, ScalarShape> = launch_factor(g, b, pts, Factor::DetJ, None)?;
-    let sums = DeviceBuffer::<F>::uninit(client, owned)?;
+    let mut sums = DeviceBuffer::<F>::uninit(client, owned)?;
     let tile = detj.tile();
     for chunk in detj.chunks() {
         // Owned cells come first in the block, so a chunk holds owned cells up to `owned`.
         let cells = chunk.num_cells.min(owned.saturating_sub(chunk.first_cell));
         if cells == 0 {
+            continue;
+        }
+        if client.is_native_cpu() {
+            native_cell_sums(chunk, pts.weights_device(), &mut sums, cells, tile)?;
             continue;
         }
         let plan =

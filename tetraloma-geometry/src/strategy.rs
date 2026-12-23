@@ -14,7 +14,7 @@
 //! a strategy that does not apply to the launch (the cell, a quadrilateral or hexahedron degree
 //! above [`crate::sumfact::MAX_TENSOR_ELEMENT_DEGREE`], the point set, a table beyond the
 //! shared-memory limit, a shared memory too small for one component per unit of a cooperative
-//! cube) falls back to `Loops`.
+//! cube) falls back to `Loops`, and so does one the native CPU backend does not implement.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -91,6 +91,16 @@ impl Strategy {
             }
             Strategy::Cooperative => family != StrategyFamily::EVector,
             _ => true,
+        }
+    }
+
+    /// Whether the native CPU backend implements the strategy for `family`. The others run
+    /// CubeCL kernels only.
+    fn runs_natively(self, family: StrategyFamily) -> bool {
+        match self {
+            Strategy::Loops => true,
+            Strategy::SumFactorised => family != StrategyFamily::PullBack,
+            Strategy::Direct | Strategy::Shared | Strategy::Cooperative => false,
         }
     }
 }
@@ -413,7 +423,8 @@ fn env_override(family: StrategyFamily) -> Option<StrategyOverride> {
 /// none, the E-vector and the bench evaluator), and is called only when `shared` is wanted;
 /// a table beyond the device's shared memory per cube makes `shared` fall back to `Loops` too,
 /// as does a shared memory too small for one component per unit of a cube for `cooperative`
-/// (`cooperative::fits`; ADR-0042, item 3). Recorded for `testing::record_strategies`.
+/// (`cooperative::fits`; ADR-0042, item 3), and on the native CPU backend every strategy it does
+/// not implement (`Strategy::runs_natively`; ADR-0092). Recorded for `testing::record_strategies`.
 ///
 /// # Errors
 ///
@@ -451,6 +462,7 @@ pub(crate) fn choose(
         StrategyOverride::Fixed(s) => s,
     };
     let applies = wanted.applies(family, cell, degree, tensor)
+        && (!client.is_native_cpu() || wanted.runs_natively(family))
         && (wanted != Strategy::Shared
             || table()?.is_some_and(|len| crate::shared::fits(client, len, elem_bytes)))
         && (wanted != Strategy::Cooperative || crate::cooperative::fits(client, elem_bytes));

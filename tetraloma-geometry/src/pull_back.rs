@@ -1778,7 +1778,9 @@ mod tests {
 
     #[test]
     fn equispaced_nodes_rejects_foreign_grid_before_copying() {
-        let mesh: Mesh<f32, D1, D1> = interval_box(1, 1).build(&test_client()).unwrap();
+        // Only CubeCL has servers to tell apart.
+        let client = tetraloma_testing::cubecl_reference_client();
+        let mesh: Mesh<f32, D1, D1> = interval_box(1, 1).build(&client).unwrap();
         let mut grid = MeshAdapter::new(&mesh);
         grid.client = tetraloma_device::testing::foreign_client();
         assert!(matches!(
@@ -2600,7 +2602,8 @@ mod tests {
         assert!(matches!(res, Some(GridError::SpaceMismatch(_))), "{res:?}");
         assert_eq!((counts.native, counts.cubecl), (0, 0));
 
-        // Compatible distinct native clients: empty succeeds, populated reaches UnsupportedBackend.
+        // Compatible distinct native clients: empty succeeds, populated `cell_points_factors`
+        // reaches UnsupportedBackend.
         let mesh_native = build_surface(&native, false);
         let compat_flags = DeviceBuffer::<u32>::zeros(&native_other, 1).unwrap();
         let compat_grid = SurfaceFlagGrid::new(&mesh_native, compat_flags);
@@ -2630,18 +2633,19 @@ mod tests {
         assert_eq!((counts.native, counts.cubecl), (0, 0));
 
         let cp_pop = make_cp(&native, 1);
-        for (res_pop, counts) in [
-            record_backend_launches(|| {
-                cell_points_factors(&compat_grid, &cp_pop, false, false, true).err()
-            }),
-            record_backend_launches(|| normals_block(&compat_grid, 0, &pts_one).err()),
-        ] {
-            assert!(
-                matches!(res_pop, Some(GridError::UnsupportedBackend("CubeCL"))),
-                "{res_pop:?}"
-            );
-            assert_eq!((counts.native, counts.cubecl), (0, 0));
-        }
+        let (res_pop, counts) = record_backend_launches(|| {
+            cell_points_factors(&compat_grid, &cp_pop, false, false, true).err()
+        });
+        assert!(
+            matches!(res_pop, Some(GridError::UnsupportedBackend("CubeCL"))),
+            "{res_pop:?}"
+        );
+        assert_eq!((counts.native, counts.cubecl), (0, 0));
+        // `normals_block` runs, on the grid's client, with flags of another native client.
+        let (normals, counts) =
+            record_backend_launches(|| normals_block(&compat_grid, 0, &pts_one).unwrap());
+        assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
+        assert_eq!(normals.to_host_cell_major().unwrap(), [[0.0, 0.0, 1.0]]);
 
         // Mixed-backend and foreign-server Geometry (unbuilt E-vector) and overridden E-vector
         // are rejected before any kernel launch across `launch_factor`, `pull_back_block` and

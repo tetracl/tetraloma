@@ -12,6 +12,10 @@
 //! the CPU runtime; and under the degree policy, bitwise where every strategy that ran sums in
 //! node order and within the tolerances where one reorders the sums (`sumfact`, `shared`,
 //! `cooperative`). Under `TETRALOMA_GEOM_STRATEGY` only the environment's setting runs.
+//!
+//! The native CPU backend fuses products and sums, so there the reference (on CubeCL) holds within
+//! the tolerances, and every tile and vector size equals tile 1 at vector size 1 bitwise, under
+//! each of its two strategies (ADR-0092, contract 7); so does the E-vector at every vector size.
 
 use crate::common;
 
@@ -32,10 +36,15 @@ const P: u32 = 2;
 const RULE_DEGREE: u32 = 3;
 
 /// The settings of each comparison (ADR-0054): `direct` forced and the degree policy, or the
-/// environment's alone when `TETRALOMA_GEOM_STRATEGY` is set.
-fn runs() -> Vec<StrategyRun> {
+/// environment's alone when `TETRALOMA_GEOM_STRATEGY` is set. The native CPU backend has no
+/// `direct`: `loops` and `sumfact` forced.
+fn runs(native: bool) -> Vec<StrategyRun> {
     if std::env::var_os(GEOM_STRATEGY_VAR).is_some() {
         vec![StrategyRun::Environment]
+    } else if native {
+        [Strategy::Loops, Strategy::SumFactorised]
+            .map(|s| StrategyRun::Hook(StrategyOverride::Fixed(s)))
+            .to_vec()
     } else {
         vec![
             StrategyRun::Hook(StrategyOverride::Fixed(Strategy::Direct)),
@@ -46,7 +55,7 @@ fn runs() -> Vec<StrategyRun> {
 
 /// Runs `compute` at every vector size the device offers within `tile`, for tile widths 1 and
 /// 16 and the tile the policy ships, under each of [`runs`], and compares each result with
-/// `want`.
+/// `want`, and on the native CPU backend also with its first configuration, tile 1 at size 1.
 fn sweep<F: Real, S: FieldShape>(
     client: &Client,
     what: &str,
@@ -61,9 +70,11 @@ fn sweep<F: Real, S: FieldShape>(
     ];
     tiles.sort_unstable();
     tiles.dedup();
+    let native = client.is_native_cpu();
+    let mut scalar: Vec<Vec<F>> = Vec::new();
     for tile in tiles {
         for n in vector_sizes(client, size_of::<F>(), tile) {
-            for run in runs() {
+            for (i, run) in runs(native).into_iter().enumerate() {
                 let (field, ran) = record_strategies(|| {
                     under_strategy(run, || {
                         with_quad_tile(tile, || {
@@ -73,13 +84,45 @@ fn sweep<F: Real, S: FieldShape>(
                 });
                 assert_eq!(field.tile(), tile);
                 assert_eq!(field.num_cells(), num_cells);
-                assert_matches_ran(
-                    &flat(&field),
-                    want,
-                    &format!("{what}, tile {tile}, vector size {n}, {run}"),
-                    &ran,
-                );
+                let at = format!("{what}, tile {tile}, vector size {n}, {run}");
+                let got = flat(&field);
+                if !native {
+                    assert_matches_ran(&got, want, &at, &ran);
+                } else if (tile, n) == (1, 1) {
+                    assert_close(&got, want, &at);
+                    scalar.push(got);
+                } else {
+                    assert_bits(&got, &scalar[i], &at);
+                }
             }
+        }
+    }
+}
+
+/// On the native CPU backend, the E-vectors of `mesh`, padding included, at every vector size
+/// equal those at size 1 bitwise.
+fn evector_sizes<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
+    client: &Client,
+    what: &str,
+    mesh: &Mesh<F, TD, GD>,
+) {
+    if !client.is_native_cpu() {
+        return;
+    }
+    for (b, block) in mesh.cell_blocks().iter().enumerate() {
+        let launches = block.index_map.num_local() > 0;
+        let at_size = |n| -> Vec<F> {
+            let fresh = mesh.try_clone().expect("an empty E-vector cache");
+            let xe = at_vector_size(n, KernelKind::EVector, launches, || {
+                fresh.evector(b).expect("E-vector")
+            });
+            let chunks = xe.chunks().iter();
+            chunks.flat_map(|c| c.data.to_host().unwrap()).collect()
+        };
+        let scalar = at_size(1);
+        for n in vector_sizes(client, size_of::<F>(), 16).into_iter().skip(1) {
+            let at = format!("E-vector {b} of {what}, vector size {n}");
+            assert_bits(&at_size(n), &scalar, &at);
         }
     }
 }
@@ -91,6 +134,7 @@ fn common_factors<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
     h: &HostMesh,
 ) {
     let mesh = build::<F, TD, GD>(h, client);
+    evector_sizes(client, what, &mesh);
     let rule = QuadRule::for_grid(&mesh, RULE_DEGREE).expect("rule");
     for (b, block) in mesh.cell_blocks().iter().enumerate() {
         let pts = rule.get(block.cell).expect("point set");
@@ -200,6 +244,7 @@ fn check<F: Real>(client: &Client) {
     // J and det J on 10^6 + 3 P1 triangles.
     let strip = tetraloma_testing::triangle_strip(LARGE_CELLS);
     let mesh = build::<F, D2, D2>(&strip, client);
+    evector_sizes(client, "the triangle strip", &mesh);
     let rule = QuadRule::for_grid(&mesh, 2).expect("rule");
     let pts = rule.get(Cell2::Triangle).expect("point set");
     let want = reference::factor(&mesh, 0, pts, RefFactor::Jacobian);

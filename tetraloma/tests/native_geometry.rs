@@ -615,7 +615,6 @@ fn native_factors<F: Real>() {
 
 /// A1.
 #[test]
-#[ignore = "pending M25.T1"]
 fn native_evector_factors_sumfact_equispaced_and_measure_parity() {
     native_factors::<f32>();
     native_factors::<f64>();

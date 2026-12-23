@@ -77,11 +77,29 @@ fn each_precision(
     f32_run: impl FnOnce(&tetraloma_device::Client),
     f64_run: impl FnOnce(&tetraloma_device::Client),
 ) {
-    let client = tetraloma_testing::test_client();
-    f32_run(&client);
-    if tetraloma_testing::supports::<f64>(&client) {
-        f64_run(&client);
+    each_precision_on(&tetraloma_testing::test_client(), f32_run, f64_run);
+}
+
+/// [`each_precision`] on `client`.
+fn each_precision_on(
+    client: &tetraloma_device::Client,
+    f32_run: impl FnOnce(&tetraloma_device::Client),
+    f64_run: impl FnOnce(&tetraloma_device::Client),
+) {
+    f32_run(client);
+    if tetraloma_testing::supports::<f64>(client) {
+        f64_run(client);
     }
+}
+
+/// [`each_precision`] for `direct`, `shared` and `cooperative`, which only CubeCL runs: on the
+/// selected backend, or the CubeCL CPU runtime where that is the native CPU backend.
+fn each_precision_on_cubecl(
+    f32_run: impl FnOnce(&tetraloma_device::Client),
+    f64_run: impl FnOnce(&tetraloma_device::Client),
+) {
+    let client = tetraloma_testing::cubecl_reference_client();
+    each_precision_on(&client, f32_run, f64_run);
 }
 
 /// Under the policy every family's launches are recorded, the E-vector once per mesh (cached);
@@ -520,12 +538,27 @@ fn sumfact_fallback<F: Real>(client: &tetraloma_device::Client) {
 
 #[test]
 fn overrides_nest_per_family() {
-    each_precision(overrides_nest::<f32>, overrides_nest::<f64>);
+    each_precision_on_cubecl(overrides_nest::<f32>, overrides_nest::<f64>);
+    let native = Client::cpu().unwrap();
+    each_precision_on(&native, overrides_nest::<f32>, overrides_nest::<f64>);
+}
+
+/// Two strategies `client` runs besides `loops` or as well, and a cell both apply to.
+fn two_strategies(client: &tetraloma_device::Client) -> ([Strategy; 2], Cell2) {
+    if client.is_native_cpu() {
+        (
+            [Strategy::SumFactorised, Strategy::Loops],
+            Cell2::Quadrilateral,
+        )
+    } else {
+        ([Strategy::Cooperative, Strategy::Direct], Cell2::Triangle)
+    }
 }
 
 fn overrides_nest<F: Real>(client: &tetraloma_device::Client) {
     use StrategyFamily::*;
-    let mesh = tetraloma_testing::square_box(Cell2::Triangle, 1, 2)
+    let ([outer, inner], cell) = two_strategies(client);
+    let mesh = tetraloma_testing::square_box(cell, 1, 2)
         .build::<F, D2, D2>(client)
         .unwrap();
     let rule = QuadRule::for_grid(&mesh, 2).unwrap();
@@ -540,15 +573,15 @@ fn overrides_nest<F: Real>(client: &tetraloma_device::Client) {
     };
     let fixed = StrategyOverride::Fixed;
     with_strategy(Points, fixed(Strategy::Loops), || {
-        with_strategy(Jacobian, fixed(Strategy::Cooperative), || {
+        with_strategy(Jacobian, fixed(outer), || {
             // Another family's override does not reach the points.
             assert_eq!(ran(&points), [(Points, Strategy::Loops)]);
-            assert_eq!(ran(&jacobians), [(Jacobian, Strategy::Cooperative)]);
+            assert_eq!(ran(&jacobians), [(Jacobian, outer)]);
             // The innermost override wins, and the outer one is back afterwards.
-            with_strategy(Jacobian, fixed(Strategy::Direct), || {
-                assert_eq!(ran(&jacobians), [(Jacobian, Strategy::Direct)]);
+            with_strategy(Jacobian, fixed(inner), || {
+                assert_eq!(ran(&jacobians), [(Jacobian, inner)]);
             });
-            assert_eq!(ran(&jacobians), [(Jacobian, Strategy::Cooperative)]);
+            assert_eq!(ran(&jacobians), [(Jacobian, outer)]);
         });
         assert_eq!(ran(&points), [(Points, Strategy::Loops)]);
     });
@@ -556,11 +589,14 @@ fn overrides_nest<F: Real>(client: &tetraloma_device::Client) {
 
 #[test]
 fn records_nest_and_survive_panics() {
-    each_precision(records_nest::<f32>, records_nest::<f64>);
+    each_precision_on_cubecl(records_nest::<f32>, records_nest::<f64>);
+    let native = Client::cpu().unwrap();
+    each_precision_on(&native, records_nest::<f32>, records_nest::<f64>);
 }
 
 fn records_nest<F: Real>(client: &tetraloma_device::Client) {
-    let mesh = tetraloma_testing::square_box(Cell2::Triangle, 1, 1)
+    let ([forced, _], cell) = two_strategies(client);
+    let mesh = tetraloma_testing::square_box(cell, 1, 1)
         .build::<F, D2, D2>(client)
         .unwrap();
     let rule = QuadRule::for_grid(&mesh, 2).unwrap();
@@ -571,7 +607,7 @@ fn records_nest<F: Real>(client: &tetraloma_device::Client) {
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             with_strategy(
                 StrategyFamily::Jacobian,
-                StrategyOverride::Fixed(Strategy::Cooperative),
+                StrategyOverride::Fixed(forced),
                 || {
                     let _ = record_strategies(|| {
                         mesh.jacobians(&rule).unwrap();
@@ -597,7 +633,7 @@ fn records_nest<F: Real>(client: &tetraloma_device::Client) {
             StrategyFamily::Jacobian
         ]
     );
-    assert!(outer.contains(&(StrategyFamily::Jacobian, Strategy::Cooperative)));
+    assert!(outer.contains(&(StrategyFamily::Jacobian, forced)));
     // The hook of a scope that panicked is gone: the enclosing one is back.
     with_strategy(
         StrategyFamily::Jacobian,
@@ -606,7 +642,7 @@ fn records_nest<F: Real>(client: &tetraloma_device::Client) {
             let panicked = std::panic::catch_unwind(|| {
                 with_strategy(
                     StrategyFamily::Jacobian,
-                    StrategyOverride::Fixed(Strategy::Cooperative),
+                    StrategyOverride::Fixed(forced),
                     || panic!("inside"),
                 )
             });
@@ -621,7 +657,7 @@ fn records_nest<F: Real>(client: &tetraloma_device::Client) {
 
 #[test]
 fn forced_shared_matches_the_kernels_it_stages_for() {
-    let client = tetraloma_testing::test_client();
+    let client = tetraloma_testing::cubecl_reference_client();
     shared_against_kernels::<f32>(&client, 1e-5);
     if tetraloma_testing::supports::<f64>(&client) {
         shared_against_kernels::<f64>(&client, 1e-12);
@@ -705,7 +741,7 @@ fn shared_against_kernels<F: Real>(client: &tetraloma_device::Client, tol: f64) 
 /// 64 bytes of shared memory, against the device's own limit, under which they run `shared`.
 #[test]
 fn shared_falls_back_to_loops_above_the_limit() {
-    each_precision(shared_fallback::<f32>, shared_fallback::<f64>);
+    each_precision_on_cubecl(shared_fallback::<f32>, shared_fallback::<f64>);
 }
 
 fn shared_fallback<F: Real>(client: &tetraloma_device::Client) {
@@ -748,7 +784,7 @@ fn shared_fallback<F: Real>(client: &tetraloma_device::Client) {
 /// `cooperative`.
 #[test]
 fn cooperative_falls_back_to_loops_above_the_limit() {
-    each_precision(cooperative_fallback::<f32>, cooperative_fallback::<f64>);
+    each_precision_on_cubecl(cooperative_fallback::<f32>, cooperative_fallback::<f64>);
 }
 
 fn cooperative_fallback<F: Real>(client: &tetraloma_device::Client) {
@@ -857,7 +893,7 @@ fn with_every<R>(s: StrategyOverride, f: impl FnOnce() -> R) -> R {
 
 #[test]
 fn forced_cooperative_is_independent_of_units_per_group() {
-    let client = tetraloma_testing::test_client();
+    let client = tetraloma_testing::cubecl_reference_client();
     cooperative_units::<f32>(&client, 1e-5);
     if tetraloma_testing::supports::<f64>(&client) {
         cooperative_units::<f64>(&client, 1e-12);
@@ -1101,7 +1137,7 @@ fn degree_policy_has_four_sets() {
 /// register budget (GPUs), so the test runs on the CPU runtime only.
 #[test]
 fn factor_plans_use_each_strategys_live() {
-    each_precision(factor_live::<f32>, factor_live::<f64>);
+    each_precision_on_cubecl(factor_live::<f32>, factor_live::<f64>);
 }
 
 fn factor_live<F: Real>(client: &tetraloma_device::Client) {
@@ -1228,6 +1264,94 @@ where
     narrowed
 }
 
+/// On the native CPU backend `loops` and, for the factors on tensor rules, `sumfact` run and are
+/// recorded as such; every other forced strategy, and whatever the policy names for the CPU
+/// class, runs and records `loops` (ADR-0092, contract 8). No CubeCL kernel is launched.
+#[test]
+fn native_cpu_runs_and_records_only_its_own_strategies() {
+    let native = Client::cpu().unwrap();
+    each_precision_on(&native, native_strategies::<f32>, native_strategies::<f64>);
+}
+
+fn native_strategies<F: Real>(client: &tetraloma_device::Client) {
+    use StrategyFamily::*;
+    use tetraloma_device::testing::record_backend_launches;
+
+    fn check(s: StrategyOverride, tensor: bool, what: &str, f: &dyn Fn()) {
+        let (((), counts), ran) =
+            record_strategies(|| record_backend_launches(|| with_every(s, f)));
+        assert!(
+            counts.native > 0 && counts.cubecl == 0,
+            "{what}: {counts:?}"
+        );
+        let sumfact = match s {
+            StrategyOverride::Fixed(s) => Some(tensor && s == Strategy::SumFactorised),
+            StrategyOverride::Policy => None, // `loops` or `sumfact`, as the table says.
+        };
+        for &(family, got) in &ran {
+            let allowed: &[Strategy] = match sumfact {
+                _ if family == EVector || !tensor => &[Strategy::Loops],
+                Some(true) => &[Strategy::SumFactorised],
+                Some(false) => &[Strategy::Loops],
+                None => &[Strategy::Loops, Strategy::SumFactorised],
+            };
+            assert!(
+                allowed.contains(&got),
+                "{what}, {s:?}: {family:?} ran {got:?}"
+            );
+        }
+    }
+
+    let runs = Strategy::ALL
+        .into_iter()
+        .map(StrategyOverride::Fixed)
+        .chain([StrategyOverride::Policy]);
+    for s in runs {
+        for (cell, tensor) in [
+            (Cell3::Tetrahedron, false),
+            (Cell3::Hexahedron, true),
+            (Cell3::Prism, true),
+            (Cell3::Pyramid, false),
+        ] {
+            let mesh = tetraloma_testing::cube_box(cell, 1, 2)
+                .build::<F, D3, D3>(client)
+                .unwrap();
+            let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+            let facets = FacetQuadRule::for_grid(&mesh, 2).unwrap();
+            check(s, tensor, &format!("{cell:?}"), &|| {
+                mesh.physical_points(&rule).unwrap();
+                mesh.jacobians(&rule).unwrap();
+                mesh.detj(&rule).unwrap();
+                mesh.pseudo_inverse_jacobians(&rule).unwrap();
+                mesh.facet_normals(&facets).unwrap();
+            });
+        }
+        for (cell, tensor) in [(Cell2::Triangle, false), (Cell2::Quadrilateral, true)] {
+            let mesh = tetraloma_testing::square_box(cell, 1, 2)
+                .build::<F, D2, D2>(client)
+                .unwrap();
+            let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+            check(s, tensor, &format!("{cell:?}"), &|| {
+                mesh.physical_points(&rule).unwrap();
+            });
+        }
+    }
+
+    // The normals of a surface.
+    let sphere = tetraloma_testing::sphere(0, 2)
+        .build::<F, D2, D3>(client)
+        .unwrap();
+    let rule = QuadRule::for_grid(&sphere, 2).unwrap();
+    check(
+        StrategyOverride::Fixed(Strategy::Direct),
+        false,
+        "sphere",
+        &|| {
+            sphere.normals(&rule).unwrap();
+        },
+    );
+}
+
 #[test]
 fn native_cpu_geometry_launchers_reject_before_allocating_planning_or_recording() {
     use tetraloma_device::testing::{
@@ -1236,11 +1360,6 @@ fn native_cpu_geometry_launchers_reject_before_allocating_planning_or_recording(
 
     let native = Client::cpu().unwrap();
     let mesh = tetraloma_testing::square_box(Cell2::Quadrilateral, 2, 1)
-        .build::<f32, D2, D2>(&native)
-        .unwrap();
-    // Degree-2 GLL block exercises `equispaced_nodes` (degree 1 is a no-op).
-    let gll_mesh = tetraloma_testing::square_box(Cell2::Quadrilateral, 1, 2)
-        .with_node_family(NodeFamily::Gll)
         .build::<f32, D2, D2>(&native)
         .unwrap();
     let rule = QuadRule::for_grid(&mesh, 2).unwrap();
@@ -1261,45 +1380,10 @@ fn native_cpu_geometry_launchers_reject_before_allocating_planning_or_recording(
     let mut no_alloc_props = (*device_properties(&native)).clone();
     no_alloc_props.memory.max_page_size = 1;
 
-    // Check every unsupported geometry launcher: E-vector, factors, measure, pull-back,
-    // equispaced_nodes (GLL) and gather_cell_a_to_points.
+    // The launchers the native CPU backend does not implement yet.
     let before_bytes = native.memory_usage_bytes().0;
     with_properties(no_alloc_props, || {
         for (label, (res, plans, counts, ran)) in [
-            ("evector", {
-                let (((res, plans), counts), ran) = record_strategies(|| {
-                    record_backend_launches(|| record_plans(|| mesh.evector(0).map(|_| ())))
-                });
-                (res, plans, counts, ran)
-            }),
-            ("physical_points", {
-                let (((res, plans), counts), ran) = record_strategies(|| {
-                    record_backend_launches(|| {
-                        record_plans(|| mesh.physical_points(&rule).map(|_| ()))
-                    })
-                });
-                (res, plans, counts, ran)
-            }),
-            ("jacobians", {
-                let (((res, plans), counts), ran) = record_strategies(|| {
-                    record_backend_launches(|| record_plans(|| mesh.jacobians(&rule).map(|_| ())))
-                });
-                (res, plans, counts, ran)
-            }),
-            ("detj", {
-                let (((res, plans), counts), ran) = record_strategies(|| {
-                    record_backend_launches(|| record_plans(|| mesh.detj(&rule).map(|_| ())))
-                });
-                (res, plans, counts, ran)
-            }),
-            ("measure", {
-                let (((res, plans), counts), ran) = record_strategies(|| {
-                    record_backend_launches(|| {
-                        record_plans(|| tetraloma::measure_block(&mesh, 0, pts).map(|_| ()))
-                    })
-                });
-                (res, plans, counts, ran)
-            }),
             ("pull_back", {
                 let (((res, plans), counts), ran) = record_strategies(|| {
                     record_backend_launches(|| {
@@ -1312,14 +1396,6 @@ fn native_cpu_geometry_launchers_reject_before_allocating_planning_or_recording(
                             )
                             .map(|_| ())
                         })
-                    })
-                });
-                (res, plans, counts, ran)
-            }),
-            ("equispaced_nodes", {
-                let (((res, plans), counts), ran) = record_strategies(|| {
-                    record_backend_launches(|| {
-                        record_plans(|| tetraloma_geometry::equispaced_nodes(&gll_mesh).map(|_| ()))
                     })
                 });
                 (res, plans, counts, ran)

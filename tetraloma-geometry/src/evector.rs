@@ -4,6 +4,7 @@ use core::cell::OnceCell;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, debug_assert_bindings,
 };
@@ -283,6 +284,52 @@ fn evector_loops_kernel<F: Float, N: Size>(
     }
 }
 
+/// [`evector_loops_kernel`] on the native CPU backend: workers take runs of the rows (k, g),
+/// contiguous in the chunk, and gather cell by cell. The same clamps, so an out-of-range node
+/// reads the last one, and without nodes the zeroed padding.
+fn native_gather<F: Real>(
+    nodes: &DeviceBuffer<F>,
+    dofmap: &DeviceBuffer<u32>,
+    chunk: &QuadChunk<F>,
+    num_cells: usize,
+    nodes_per_cell: usize,
+    gdim: usize,
+    last_node: u32,
+) -> Result<()> {
+    let stride = chunk.num_cells.next_multiple_of(VECTOR_PAD);
+    let plan = NativePlan::elementwise(
+        nodes.client(),
+        KernelKind::EVector,
+        stride,
+        size_of::<F>(),
+        VECTOR_PAD,
+        2,
+    )?;
+    let mut target = chunk.data.share();
+    let [x, map, mut out] = borrow([
+        Access::read(nodes)?,
+        Access::read(dofmap)?,
+        Access::write(&mut target)?,
+    ])?;
+    let (x, map) = (x.slice::<F>(), map.slice::<u32>());
+    let out = &mut out.slice_mut::<F>()[..stride * nodes_per_cell * gdim];
+    plan.for_each_grain_mut(out, plan.chunk_size(), |start, block| {
+        let (mut at, end) = (start, start + block.len());
+        while at < end {
+            let (row, c) = (at / stride, at % stride);
+            let (k, g) = (row / gdim, row % gdim);
+            let len = (stride - c).min(end - at);
+            for (i, v) in block[at - start..][..len].iter_mut().enumerate() {
+                let cell = (chunk.first_cell + c + i).min(num_cells - 1);
+                let node = map[cell * nodes_per_cell + k].min(last_node);
+                *v = x[node as usize * gdim + g];
+            }
+            at += len;
+        }
+    });
+    Ok(())
+}
+
 /// u32 of `x`, or `TooLarge`.
 fn fit(x: usize) -> Result<u32> {
     u32::try_from(x).map_err(|_| GridError::TooLarge)
@@ -290,7 +337,8 @@ fn fit(x: usize) -> Result<u32> {
 
 /// The E-vector of `num_cells` cells with `nodes_per_cell` nodes each from the L-vector `nodes`
 /// (`[node][gdim]`) and the block's `dofmap`, chunked by the device's `max_page_size`, with
-/// the kernel of strategy `s` (`direct` or `loops`; both write the same values).
+/// the kernel of strategy `s` (`direct` or `loops`; both write the same values), or
+/// [`native_gather`], whatever `s`, on the native CPU backend.
 ///
 /// # Errors
 ///
@@ -305,9 +353,6 @@ pub(crate) fn build<F: Real>(
     s: Strategy,
 ) -> Result<EVector<F>> {
     let client = nodes.client();
-    if num_cells > 0 {
-        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
-    }
     let per_cell = nodes_per_cell
         .checked_mul(gdim)
         .ok_or(GridError::TooLarge)?;
@@ -318,6 +363,18 @@ pub(crate) fn build<F: Real>(
     let chunks = alloc_chunks::<F>(client, num_cells, per_cell, VECTOR_PAD, per_chunk)?;
     for chunk in &chunks {
         let padded = chunk.num_cells.next_multiple_of(VECTOR_PAD);
+        if client.is_native_cpu() {
+            native_gather(
+                nodes,
+                dofmap,
+                chunk,
+                num_cells,
+                nodes_per_cell,
+                gdim,
+                last_node,
+            )?;
+            continue;
+        }
         let plan = LaunchPlan::elementwise(
             client,
             KernelKind::EVector,

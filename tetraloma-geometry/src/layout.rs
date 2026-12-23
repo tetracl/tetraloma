@@ -12,6 +12,7 @@ use crate::cooperative::factors::{factor_cooperative_kernel, summed_components};
 use crate::cooperative::{self, Group};
 use crate::field::chunk_pairs;
 use crate::layout_loops::{factor_loops_kernel, loops_layout};
+use crate::native_factors;
 use crate::shared::{self, factor_loops_shared_kernel, factor_sumfact_shared_kernel};
 use crate::strategy::{self, Strategy, StrategyFamily};
 use crate::sumfact::tensor::{factor_sumfact_kernel, sumfact_factor_live, sumfact_layout};
@@ -521,7 +522,6 @@ where
     if num_cells == 0 || pts.is_empty() {
         return QuadField::<F, S>::uninit(client, num_cells, pts.len(), tile);
     }
-    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
     let out = QuadField::<F, S>::uninit(client, num_cells, pts.len(), tile)?;
     let cell: CellType = gb.element.cell.into();
     let tensor = pts.tensor().is_some();
@@ -553,6 +553,19 @@ where
     // checks flags.len() = num_cells; the min with flags.len() keeps the reads inside `flags`
     // for any DeviceGrid (0 for empty flags reads the first padding word).
     let last_cell = fit(num_cells.min(flags.len()).saturating_sub(1))?;
+    if client.is_native_cpu() {
+        let inputs = native_factors::Inputs {
+            tab: &tab,
+            extra: extra.unwrap_or(xe.origin()),
+            flags,
+            last_cell: last_cell as usize,
+        };
+        let prism = (s == Strategy::SumFactorised).then_some(cell == CellType::Prism);
+        for r in chunk_pairs(xe, &out) {
+            native_factors::launch(client, &r, &inputs, layout, f, prism, live)?;
+        }
+        return Ok(out);
+    }
     // The shape of a cooperative launch; unused by the others.
     let mut group = Group::NONE;
     for r in chunk_pairs(xe, &out) {
