@@ -1210,11 +1210,15 @@ pub fn gather_cell_a_to_points<F: Real>(
     let last_cell = fit(num_cells - 1)?;
     let num_cols_u32 = fit(num_cols)?;
 
-    for (_, ch_num, ch_padded, a_ch) in a_chunks {
+    for (ch_first, ch_num, ch_padded, a_ch) in a_chunks {
+        if *ch_num == 0 {
+            continue;
+        }
+        ch_first.checked_add(*ch_num).ok_or(GridError::TooLarge)?;
         let min_a_ch = num_cols
             .checked_mul(*ch_padded)
             .ok_or(GridError::TooLarge)?;
-        if *ch_num > 0 && (*ch_num > *ch_padded || a_ch.len() < min_a_ch) {
+        if *ch_num > *ch_padded || a_ch.len() < min_a_ch {
             return Err(GridError::LengthMismatch {
                 expected: min_a_ch,
                 found: a_ch.len(),
@@ -1231,9 +1235,12 @@ pub fn gather_cell_a_to_points<F: Real>(
             num: sub_num,
             padded: sub_padded,
         };
+        let last = num_cells - 1;
         for &(first, num, stride, ref a) in a_chunks {
-            let last = num_cells - 1;
-            let held = first..first.checked_add(num).ok_or(GridError::TooLarge)?;
+            if num == 0 {
+                continue;
+            }
+            let held = first..first + num;
             native_pull_back::gather(&plan, a, held, stride, cells, last, points, num_cols, a_pts)?;
         }
         return Ok(());
@@ -1907,6 +1914,37 @@ mod tests {
     fn assert_close(label: &str, got: &[f64], want: &[f64], tol: f64) {
         let err = reference::rel_err(got, want);
         assert!(err <= tol, "{label}: rel err {err:.3e} > tol {tol:.3e}");
+    }
+
+    /// `gather_cell_a_to_points` skips a chunk without cells, whatever its padding, and rejects a
+    /// chunk whose cells overflow before anything runs, on the native CPU backend and on CubeCL.
+    #[test]
+    fn gather_skips_empty_chunks() {
+        use tetraloma_device::testing::record_backend_launches;
+
+        for client in [Client::cpu().unwrap(), test_client()] {
+            let cells = DeviceBuffer::from_host(&client, &[1u32, 0]).unwrap();
+            let a = DeviceBuffer::from_host(&client, &[3.0f32, 4.0]).unwrap();
+            let out = DeviceBuffer::<f32>::zeros(&client, 2).unwrap();
+            let gather = |chunks: &[(usize, usize, usize, DeviceBuffer<f32>)]| {
+                super::gather_cell_a_to_points(&client, chunks, &cells, &out, 0, 2, 2, 2, 1)
+            };
+            let none = DeviceBuffer::uninit(&client, 0).unwrap();
+            let empty = || (2, 0, usize::MAX, none.share());
+            let (res, counts) = record_backend_launches(|| gather(&[empty()]));
+            assert!(res.is_ok(), "{res:?}");
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+            let (res, counts) =
+                record_backend_launches(|| gather(&[empty(), (0, 2, 2, a.share())]));
+            assert!(res.is_ok(), "{res:?}");
+            assert_eq!(counts.native + counts.cubecl, 1);
+            assert_eq!(out.to_host().unwrap(), [4.0, 3.0]);
+            let (res, counts) = record_backend_launches(|| {
+                gather(&[(0, 2, 2, a.share()), (usize::MAX, 2, 2, a.share())])
+            });
+            assert!(matches!(res, Err(GridError::TooLarge)), "{res:?}");
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+        }
     }
 
     /// Sets the cell flags that give det J its sign: by `Mesh::orient`, or on the native CPU

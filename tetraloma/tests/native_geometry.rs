@@ -799,11 +799,11 @@ where
             .map(|set| -> Vec<f64> { set.iter().map(|&x| F::narrow(x).widen()).collect() });
         let sj = reference::jacobian_scale(&mesh, b, &inside).expect("J scale");
         let sk = reference::pinv_scale(&mesh, b, &inside).expect("K scale");
-        check_factors_at(&mesh, &cubecl, b, &inside, [sj, sk], &at);
+        check_factors_at(&mesh, &cubecl, b, &inside, [sj, sk], false, &at);
         let sj = reference::vertex_jacobian_scale(&mesh, b, &vertices).expect("J scale");
         let sk = reference::vertex_pinv_scale(&mesh, b, &vertices).expect("K scale");
         let at_vertices = format!("{at}, vertices");
-        check_factors_at(&mesh, &cubecl, b, &vertices, [sj, sk], &at_vertices);
+        check_factors_at(&mesh, &cubecl, b, &vertices, [sj, sk], true, &at_vertices);
 
         // Above the clamp the basis is that at the clamp, so J does not change by a bit.
         if cell == CellType::Pyramid {
@@ -822,13 +822,15 @@ where
 }
 
 /// J, K and signed det J of block `b` at the reference points `set` (`[q][tdim]`), each in many
-/// cells, with the tolerance scales `sj` of J and det J and `sk` of K.
+/// cells, with the tolerance scales `sj` of J and det J and `sk` of K. Only at `vertices` in f32 may the
+/// tolerance of K reach 1, which leaves K out (ADR-0101).
 fn check_factors_at<F, TD, GD>(
     mesh: &Mesh<F, TD, GD>,
     cubecl: &Mesh<F, TD, GD>,
     b: usize,
     set: &[f64],
     [sj, sk]: [f64; 2],
+    vertices: bool,
     at: &str,
 ) where
     F: Real,
@@ -872,7 +874,9 @@ fn check_factors_at<F, TD, GD>(
         got.iter().zip(&other).zip(&wants).zip(["J", "K", "det J"])
     {
         // A tolerance of 1 or more would accept K = 0 (ADR-0101: the ball at high degree).
-        if name == "K" && reference::tolerance::<F>(*scale) >= 1.0 {
+        if reference::tolerance::<F>(*scale) >= 1.0 {
+            let left_out = name == "K" && vertices && size_of::<F>() == 4;
+            assert!(left_out, "{name} of {at}: the tolerance reaches 1");
             continue;
         }
         let wide = |v: &[F]| -> Vec<f64> { v.iter().map(|x| x.widen()).collect() };

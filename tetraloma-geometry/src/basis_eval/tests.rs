@@ -386,13 +386,15 @@ fn values_and_derivatives_match_the_host() {
     }
 }
 
-/// `loops` agrees with `direct` at p ≤ 4 to the tolerance. Not bitwise: `direct`'s recurrence
+/// `loops` agrees with `direct` at p ≤ 4 to the tolerance. The native CPU backend has one
+/// evaluator, so there `direct` runs on the CubeCL reference client. Not bitwise: `direct`'s recurrence
 /// constants are comptime literals and `loops`' are runtime values, and the backends fuse
 /// multiply-adds around them differently (one f32 ulp on a triangle at p = 3).
 fn loops_like_direct<F: Real>(client: &Client, tol: f64) {
+    let reference = tetraloma_testing::cubecl_reference_client();
     for (cell, p, family) in elements(Strategy::Direct) {
         let points: Vec<F> = sample(cell, 37, 9).into_iter().map(F::narrow).collect();
-        let direct = evaluate::<F>(client, cell, p, family, &points, Strategy::Direct).unwrap();
+        let direct = evaluate::<F>(&reference, cell, p, family, &points, Strategy::Direct).unwrap();
         let loops = evaluate::<F>(client, cell, p, family, &points, Strategy::Loops).unwrap();
         for (i, (a, b)) in direct.iter().zip(&loops).enumerate() {
             let (a, b) = (a.widen(), b.widen());
