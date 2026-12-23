@@ -10,7 +10,7 @@ The table summarises the backends. The cubecl feature is the one you turn on in 
 
 | Backend | cubecl feature | Device | f64 | Tested |
 | --- | --- | --- | --- | --- |
-| Native CPU (device primitives, halo exchange, topology, graphs and tags) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
+| Native CPU (device primitives, halo exchange, topology, graphs, tags and geometry) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
 | CubeCL CPU runtime | `cpu` | `cubecl::Device::cpu()` | yes | on every change (macOS, Linux) |
 | CUDA | `cuda` | `cubecl::Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
 | HIP | `hip` | `cubecl::Device::rocm(index)` | yes | by hand |
@@ -39,8 +39,13 @@ vertex origin IDs as on CubeCL.
 On the native CPU, use `DeviceGraph::from_graph` to build a graph and
 `DeviceGraph::quality` to measure a partition's edge cut and part weights. On a
 tagged mesh, select a physical group by value with `mesh.tags().group(dim, value)` or
-by name with `mesh.tags().named(codim, name)`. Use a CubeCL client for submeshes,
-manifold orientation (`Mesh::orient`), geometry kernels and function spaces.
+by name with `mesh.tags().named(codim, name)`.
+
+The geometry kernels run on the native CPU too: physical points, Jacobians and their
+determinants and inverses, normals, the [measure](concepts/geometric-factors.md) of a mesh, and the
+[pull-back](concepts/pull-back.md) of physical points. They use the CPU's SIMD registers, and
+the results do not depend on the register width or the number of threads. Use a CubeCL client
+for submeshes, manifold orientation (`Mesh::orient`) and function spaces.
 
 ```rust
 use tetraloma::{Client, DeviceBuffer};

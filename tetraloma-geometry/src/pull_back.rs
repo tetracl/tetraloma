@@ -3,6 +3,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::NativePlan;
 use tetraloma_device::{
     Client, DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, VectorPolicy,
     debug_assert_bindings,
@@ -16,6 +17,7 @@ use crate::cooperative::{self, MAX_LEAVES};
 use crate::field::{alloc_chunks, chunk_cells, chunk_pairs_raw};
 use crate::layout::{detj_of, pinv_of};
 use crate::layout_loops::loops_layout;
+use crate::native_pull_back::{self, PointRange};
 use crate::shared::{self, pull_back_setup_shared_kernel, pull_back_sumfact_setup_shared_kernel};
 use crate::strategy::Strategy;
 use crate::strategy::{self, StrategyFamily};
@@ -111,7 +113,7 @@ pub(crate) fn centroid(cell: CellType, d: usize) -> f32 {
 
 /// The lower and upper bound of the box [−0.1, 1.1]^TD that confines the iterates: every
 /// reference cell lies in [0, 1]^TD (ADR-0046). The margins are 0.1 rounded to f32.
-const BOX: [f32; 2] = [-0.1, 1.1];
+pub(crate) const BOX: [f32; 2] = [-0.1, 1.1];
 
 /// One Newton iteration of the lanes at `p`, from the coordinate map's expansion `e` at `p`
 /// (X_g at entry g (1 + TD), ∂X_g/∂ξ_d at g (1 + TD) + 1 + d) and the target `y` (relative to
@@ -459,6 +461,12 @@ fn pull_back_loops_kernel<F: Float, N: Size>(
     }
 }
 
+/// The vectors the `loops` step keeps live with arrays of capacity `cap`: the evaluator's sums,
+/// 1D values and recurrences, then the Newton step's values.
+fn loops_live(cap: usize, td: usize, gd: usize) -> usize {
+    gd * (td + 1) + 3 * cap + 18 + 3 * td * gd + 2 * gd + 3 * td + 6
+}
+
 /// u32 of `x`, or `TooLarge`.
 fn fit(x: usize) -> Result<u32> {
     u32::try_from(x).map_err(|_| GridError::TooLarge)
@@ -535,7 +543,6 @@ fn ranges<F: Real>(parts: [&[QuadChunk<F>]; 4], tile: usize) -> Vec<Range> {
 ///
 /// An input chunk mixing native CPU and CubeCL with the grid gives `BackendMismatch`.
 /// A chunk on another CubeCL server gives `GridError::Server` with `ServerError::ForeignHandle`.
-/// Launching the pull-back kernel on native CPU gives `UnsupportedBackend`.
 ///
 /// `LengthMismatch` if `x` does not have one cell per local cell of block `b`; the errors of
 /// the block's coordinate element; allocation and device errors.
@@ -604,7 +611,6 @@ where
         let step = QuadField::<F, ScalarShape>::uninit(client, num_cells, num_points, tile)?;
         return Ok((xi, step));
     }
-    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
     let xi = QuadField::<F, VecShape<TD>>::uninit(client, num_cells, num_points, tile)?;
     let step = QuadField::<F, ScalarShape>::uninit(client, num_cells, num_points, tile)?;
     let cell: CellType = gb.element.cell.into();
@@ -651,6 +657,39 @@ where
     let tolerance_lo = (tolerance - f64::from(tolerance_hi)) as f32;
     let (td, gd, nb) = (layout.tdim, layout.gdim, layout.nodes_per_cell);
     let ranges = ranges([xe.chunks(), x.chunks(), xi.chunks(), step.chunks()], tile);
+    if client.is_native_cpu() {
+        let tensor = s == Strategy::SumFactorised;
+        let cap = loops_capacity(degree);
+        let (data, live) = if tensor {
+            let data = xe.tensor_coefficients(cell, degree, family, origin.as_ref())?;
+            (data, sumfact_pull_back_live(cell, cap, td, gd))
+        } else {
+            let data = xe.coefficients(cell, degree, family, origin.as_ref())?;
+            (data, loops_live(cap, td, gd))
+        };
+        let options = native_pull_back::Options {
+            cell,
+            degree,
+            l: layout,
+            data,
+            tensor,
+            max_iterations: opts.max_iterations,
+            tolerance,
+            live,
+        };
+        for r in &ranges {
+            let [ce, cx, cxi, cs] = r.chunks;
+            let chunks = [
+                &x.chunks()[cx],
+                &xe.chunks()[ce],
+                &xi.chunks()[cxi],
+                &step.chunks()[cs],
+            ];
+            let parts = chunks.map(|c| native_pull_back::Part::new(c, r.first_cell));
+            native_pull_back::pull_back(client, r.padded_cells, parts, &options)?;
+        }
+        return Ok((xi, step));
+    }
     // The scratch of the strategies with a set-up: the coordinate map's coefficients of the
     // largest range, nodes × gdim per cell (the size of one E-vector chunk range).
     let scratch = || -> Result<DeviceBuffer<F>> {
@@ -801,8 +840,7 @@ where
     let cooperate = s == Strategy::Cooperative;
     if s == Strategy::Loops || staged || cooperate {
         let cap = loops_capacity(degree);
-        // The evaluator's sums, 1D values and recurrences, then the Newton step's values.
-        let live = gd * (td + 1) + 3 * cap + 18 + 3 * td * gd + 2 * gd + 3 * td + 6;
+        let live = loops_live(cap, td, gd);
         // `cooperative` adds the deepest tree of one unit per group, the step's sum and the
         // tree's control words.
         let comps = step_components(&layout);
@@ -1071,7 +1109,7 @@ pub struct CellPointsFactors<F: Real> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum CellPointFactor {
+pub(crate) enum CellPointFactor {
     Jacobian,
     Pinv,
     DetS,
@@ -1172,25 +1210,38 @@ pub fn gather_cell_a_to_points<F: Real>(
     let last_cell = fit(num_cells - 1)?;
     let num_cols_u32 = fit(num_cols)?;
 
-    if a_chunks.iter().any(|(_, ch_num, _, _)| *ch_num > 0) {
-        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
-    }
-
-    // Scalar copy kernel: plans under `KernelKind::Scalar` (design §8).
-    let gather_plan =
-        LaunchPlan::elementwise(client, KernelKind::Scalar, sub_padded, size_of::<F>(), 1, 2)?;
-    for (ch_first, ch_num, ch_padded, a_ch) in a_chunks {
-        if *ch_num == 0 {
-            continue;
-        }
+    for (_, ch_num, ch_padded, a_ch) in a_chunks {
         let min_a_ch = num_cols
             .checked_mul(*ch_padded)
             .ok_or(GridError::TooLarge)?;
-        if *ch_num > *ch_padded || a_ch.len() < min_a_ch {
+        if *ch_num > 0 && (*ch_num > *ch_padded || a_ch.len() < min_a_ch) {
             return Err(GridError::LengthMismatch {
                 expected: min_a_ch,
                 found: a_ch.len(),
             });
+        }
+    }
+
+    // Scalar copy kernel: plans under `KernelKind::Scalar` (design §8).
+    let (kind, size) = (KernelKind::Scalar, size_of::<F>());
+    if client.is_native_cpu() {
+        let plan = NativePlan::elementwise(client, kind, sub_padded, size, 1, 2)?;
+        let points = PointRange {
+            first: sub_first,
+            num: sub_num,
+            padded: sub_padded,
+        };
+        for &(first, num, stride, ref a) in a_chunks {
+            let last = num_cells - 1;
+            let held = first..first.checked_add(num).ok_or(GridError::TooLarge)?;
+            native_pull_back::gather(&plan, a, held, stride, cells, last, points, num_cols, a_pts)?;
+        }
+        return Ok(());
+    }
+    let gather_plan = LaunchPlan::elementwise(client, kind, sub_padded, size, 1, 2)?;
+    for (ch_first, ch_num, ch_padded, a_ch) in a_chunks {
+        if *ch_num == 0 {
+            continue;
         }
         let ch_end = ch_first.checked_add(*ch_num).ok_or(GridError::TooLarge)?;
         debug_assert_bindings(client, 3);
@@ -1426,7 +1477,6 @@ where
     let nb_u32 = fit(nb)?;
     let per_cell_a = nb.checked_mul(gd).ok_or(GridError::TooLarge)?;
 
-    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
     let xe = g.evector(b)?;
     client.check_buffer(xe.origin())?;
     let coefficients = xe.coefficients(cell, degree, family, origin.as_ref())?;
@@ -1447,6 +1497,12 @@ where
             .ok_or(GridError::TooLarge)?;
         fit(ch_len)?;
         let geom_a_ch = DeviceBuffer::<F>::uninit(client, ch_len)?;
+        if client.is_native_cpu() {
+            let (x, sizes) = (&xe_ch.data, [nb, gd]);
+            native_pull_back::set_up(client, x, coefficients, &geom_a_ch, ch_padded, sizes, tile)?;
+            geom_a_chunks.push((xe_ch.first_cell, xe_ch.num_cells, ch_padded, geom_a_ch));
+            continue;
+        }
         let setup = LaunchPlan::elementwise(
             client,
             KernelKind::PullBack,
@@ -1575,6 +1631,39 @@ where
                 per_cell_a,
             )?;
 
+            let chunks = r.chunks();
+            if client.is_native_cpu() {
+                let (kind, size) = (KernelKind::PullBack, size_of::<F>());
+                let plan = NativePlan::elementwise(client, kind, sub_padded, size, tile, live)?;
+                let inputs = native_pull_back::PointInputs {
+                    a: &a_pts,
+                    xi: points.points(),
+                    cells: points.cells(),
+                    flags: flags_buf,
+                    last_cell: last_cell as usize,
+                    points: PointRange {
+                        first: sub_first,
+                        num: sub_num,
+                        padded: sub_padded,
+                    },
+                };
+                for (out, idx, f) in [
+                    (&jac, jac_idx, CellPointFactor::Jacobian),
+                    (&pinv, pinv_idx, CellPointFactor::Pinv),
+                    (&det_s, det_idx, CellPointFactor::DetS),
+                ] {
+                    if let (Some(out), Some(idx)) = (out, idx) {
+                        let out = &out[chunks[idx]];
+                        let first = sub_first - out.first_cell;
+                        native_pull_back::factor(
+                            &plan, cell, degree, layout, f, &inputs, &out.data, first,
+                        )?;
+                    }
+                }
+                off += sub_num;
+                continue;
+            }
+
             // Plans under `KernelKind::PullBack` because this kernel shares the pull-back's
             // `pull_back_setup_body` + `expansion_loops` device basis evaluator over points.
             let eval_plan = LaunchPlan::elementwise(
@@ -1632,7 +1721,6 @@ where
                 Ok(())
             };
 
-            let chunks = r.chunks();
             if let (Some(jc), Some(idx)) = (jac.as_ref(), jac_idx) {
                 launch_factor(&jc[chunks[idx]], CellPointFactor::Jacobian)?;
             }
@@ -1819,6 +1907,20 @@ mod tests {
     fn assert_close(label: &str, got: &[f64], want: &[f64], tol: f64) {
         let err = reference::rel_err(got, want);
         assert!(err <= tol, "{label}: rel err {err:.3e} > tol {tol:.3e}");
+    }
+
+    /// Sets the cell flags that give det J its sign: by `Mesh::orient`, or on the native CPU
+    /// backend, which cannot orient yet (M25.T3), to both values in turn.
+    fn orient<F: Real>(mesh: &mut Mesh<F, D2, D3>, rule: tetraloma::OrientationRule) {
+        if !mesh.client().is_native_cpu() {
+            mesh.create_entities(1).unwrap();
+            mesh.orient(rule).unwrap();
+            return;
+        }
+        for block in tetraloma::DeviceGrid::cell_blocks(mesh) {
+            let flags: Vec<u32> = (0..block.flags.len() as u32).map(|c| c & 1).collect();
+            block.flags.share().write_host(&flags).unwrap();
+        }
     }
 
     fn offered_vector_sizes<F: Real>(client: &Client) -> Vec<usize> {
@@ -2015,16 +2117,16 @@ mod tests {
             .with_flipped_cells(9, 0.5)
             .build::<F, D2, D3>(client)
             .unwrap();
-        surf.create_entities(1).unwrap();
-        surf.orient(tetraloma::OrientationRule::AwayFrom([0.5, 0.5, -2.0]))
-            .unwrap();
+        orient(
+            &mut surf,
+            tetraloma::OrientationRule::AwayFrom([0.5, 0.5, -2.0]),
+        );
         check_mesh_factors(&surf, "oriented mixed_surface D2->D3");
         let mut sph = sphere(1, 2)
             .with_flipped_cells(5, 0.5)
             .build::<F, D2, D3>(client)
             .unwrap();
-        sph.create_entities(1).unwrap();
-        sph.orient(tetraloma::OrientationRule::Outward).unwrap();
+        orient(&mut sph, tetraloma::OrientationRule::Outward);
         check_mesh_factors(&sph, "oriented sphere D2->D3");
 
         // 3D curved tets, hexes, prisms and pyramids (mixed_box).
@@ -2327,8 +2429,7 @@ mod tests {
             .with_flipped_cells(5, 0.5)
             .build::<F, D2, D3>(client)
             .unwrap();
-        sph.create_entities(1).unwrap();
-        sph.orient(tetraloma::OrientationRule::Outward).unwrap();
+        orient(&mut sph, tetraloma::OrientationRule::Outward);
         let gsph = MeshAdapter::new(&sph);
         let rule_s = QuadRule::for_grid(&gsph, 2).unwrap();
         let pts_s = rule_s.get(Cell2::Triangle).unwrap().points();
@@ -2602,8 +2703,7 @@ mod tests {
         assert!(matches!(res, Some(GridError::SpaceMismatch(_))), "{res:?}");
         assert_eq!((counts.native, counts.cubecl), (0, 0));
 
-        // Compatible distinct native clients: empty succeeds, populated `cell_points_factors`
-        // reaches UnsupportedBackend.
+        // Compatible distinct native clients: empty launches nothing, populated runs.
         let mesh_native = build_surface(&native, false);
         let compat_flags = DeviceBuffer::<u32>::zeros(&native_other, 1).unwrap();
         let compat_grid = SurfaceFlagGrid::new(&mesh_native, compat_flags);
@@ -2633,15 +2733,13 @@ mod tests {
         assert_eq!((counts.native, counts.cubecl), (0, 0));
 
         let cp_pop = make_cp(&native, 1);
-        let (res_pop, counts) = record_backend_launches(|| {
-            cell_points_factors(&compat_grid, &cp_pop, false, false, true).err()
+        // `cell_points_factors` runs, on the grid's client, with flags of another native client.
+        let (det, counts) = record_backend_launches(|| {
+            cell_points_factors(&compat_grid, &cp_pop, false, false, true).unwrap()
         });
-        assert!(
-            matches!(res_pop, Some(GridError::UnsupportedBackend("CubeCL"))),
-            "{res_pop:?}"
-        );
-        assert_eq!((counts.native, counts.cubecl), (0, 0));
-        // `normals_block` runs, on the grid's client, with flags of another native client.
+        assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
+        assert_eq!(det.det_s.unwrap()[0].data.to_host().unwrap()[0], 1.0);
+        // So does `normals_block`.
         let (normals, counts) =
             record_backend_launches(|| normals_block(&compat_grid, 0, &pts_one).unwrap());
         assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");

@@ -665,7 +665,7 @@ where
 /// Reference points inside `cell`, `[q][tdim]`, none of them a quadrature point. A pyramid also has
 /// a point at the height 1 − 2⁻¹⁰, where the basis is clamped.
 ///
-/// No vertices: the callers add one where they can check it ([`first_vertex`]).
+/// No vertices: their tolerance is another one ([`cell_vertices`]).
 fn scattered_points(cell: CellType) -> Vec<f64> {
     let td = tetraloma_refcell::tdim(cell);
     let mut rng = SplitMix::new(41);
@@ -689,11 +689,14 @@ fn scattered_points(cell: CellType) -> Vec<f64> {
     out
 }
 
-/// The first vertex of `cell`. In f32 the derivatives through coefficients lose more digits there
-/// than the tolerance scale of J and K accounts for (up to 2.5 times the tolerance of K for
-/// p = 4–7, on CubeCL), so the comparison with the host takes it in f64 only.
-fn first_vertex(cell: CellType) -> &'static [f64] {
-    &tetraloma_refcell::vertices(cell)[0][..tetraloma_refcell::tdim(cell)]
+/// The vertices of `cell`, `[q][tdim]`, without the pyramid's apex, where J is singular.
+fn cell_vertices(cell: CellType) -> Vec<f64> {
+    let td = tetraloma_refcell::tdim(cell);
+    tetraloma_refcell::vertices(cell)
+        .iter()
+        .filter(|v| cell != CellType::Pyramid || v[2] < 0.5)
+        .flat_map(|v| v[..td].to_vec())
+        .collect()
 }
 
 /// The largest height at which the pyramid's basis is evaluated.
@@ -773,70 +776,34 @@ impl MeshVisitor for PullBackParity {
 }
 
 /// `cell_points_factors` with a different point in each cell, cells descending and repeated,
-/// against the host reference and CubeCL.
+/// against the host reference and CubeCL: at points inside the cells, and at their vertices with
+/// the tolerance of ADR-0101.
 fn check_cell_points<F, TD, GD>(what: &str, h: &HostMesh)
 where
     F: Real,
     TD: TopoDim + EmbeddedIn<GD>,
     GD: Dim,
 {
-    let (td, matrix) = (TD::N, TD::N * GD::N);
-    let surface = (td, GD::N) == (2, 3);
     let mesh = on_native(what, || build::<F, TD, GD>(h, &native()));
     let cubecl = build::<F, TD, GD>(h, &cubecl_reference::<F>());
     for b in 0..h.blocks.len() {
-        let cell = h.blocks[b].cell;
-        let mut set = scattered_points(cell);
-        if size_of::<F>() == 8 {
-            set.extend_from_slice(first_vertex(cell));
-        }
-        let (nc, nq) = (h.blocks[b].num_cells(), set.len() / td);
-        // The host evaluates at the points as `F` holds them.
-        let set: Vec<f64> = set.iter().map(|&x| F::narrow(x).widen()).collect();
-        let pairs: Vec<(usize, usize)> = (0..2 * nc * nq + 3)
-            .map(|i| (nc - 1 - i % nc, (i / nc + i) % nq))
-            .collect();
-        let cells: Vec<u32> = pairs.iter().map(|&(c, _)| c as u32).collect();
-        let points: Vec<f64> = pairs
-            .iter()
-            .flat_map(|&(_, q)| set[q * td..][..td].to_vec())
-            .collect();
+        let (cell, nc) = (h.blocks[b].cell, h.blocks[b].num_cells());
         // Bit 0 of the flags negates det J on surfaces.
         let flags: Vec<u32> = (0..nc as u32).map(|c| c % 2).collect();
         for m in [&mesh, &cubecl] {
             m.cell_blocks()[b].flags.share().write_host(&flags).unwrap();
         }
         let at = format!("{what}, block {b}, at per-cell points");
-        let got = on_native(&at, || {
-            cell_point_values(&mesh, &cell_points(mesh.client(), b, &cells, &points))
-        });
-        let other = cell_point_values(&cubecl, &cell_points(cubecl.client(), b, &cells, &points));
-
-        let j = reference::jacobians(&mesh, b, &set).expect("J");
-        let k = reference::pseudo_inverses(&mesh, b, &set).expect("K");
-        let d = reference::detj(&mesh, b, &set).expect("det J");
-        let pick = |v: &[f64], n: usize| -> Vec<f64> {
-            pairs
-                .iter()
-                .flat_map(|&(c, q)| v[(c * nq + q) * n..][..n].to_vec())
-                .collect()
-        };
-        let signed = pick(&d, 1)
-            .into_iter()
-            .zip(&cells)
-            .map(|(d, c)| if surface && c % 2 == 1 { -d } else { d })
-            .collect();
-        let sj = reference::jacobian_scale(&mesh, b, &set).expect("J scale");
-        let sk = reference::pinv_scale(&mesh, b, &set).expect("K scale");
-        let wants = [(pick(&j, matrix), sj), (pick(&k, matrix), sk), (signed, sj)];
-        for (((got, other), (want, scale)), name) in
-            got.iter().zip(&other).zip(&wants).zip(["J", "K", "det J"])
-        {
-            let wide = |v: &[F]| -> Vec<f64> { v.iter().map(|x| x.widen()).collect() };
-            assert_scaled::<F>(&wide(got), want, *scale, &format!("{name} of {at}"));
-            let at = format!("{name} of {at}, against CubeCL");
-            assert_scaled::<F>(&wide(got), &wide(other), *scale, &at);
-        }
+        // The host evaluates at the points as `F` holds them.
+        let [inside, vertices] = [scattered_points(cell), cell_vertices(cell)]
+            .map(|set| -> Vec<f64> { set.iter().map(|&x| F::narrow(x).widen()).collect() });
+        let sj = reference::jacobian_scale(&mesh, b, &inside).expect("J scale");
+        let sk = reference::pinv_scale(&mesh, b, &inside).expect("K scale");
+        check_factors_at(&mesh, &cubecl, b, &inside, [sj, sk], &at);
+        let sj = reference::vertex_jacobian_scale(&mesh, b, &vertices).expect("J scale");
+        let sk = reference::vertex_pinv_scale(&mesh, b, &vertices).expect("K scale");
+        let at_vertices = format!("{at}, vertices");
+        check_factors_at(&mesh, &cubecl, b, &vertices, [sj, sk], &at_vertices);
 
         // Above the clamp the basis is that at the clamp, so J does not change by a bit.
         if cell == CellType::Pyramid {
@@ -851,6 +818,67 @@ where
             assert!(low[0].iter().all(|x| x.widen().is_finite()), "{at}: apex");
             assert_bits(&high[0], &low[0], &format!("J at the apex of {at}"));
         }
+    }
+}
+
+/// J, K and signed det J of block `b` at the reference points `set` (`[q][tdim]`), each in many
+/// cells, with the tolerance scales `sj` of J and det J and `sk` of K.
+fn check_factors_at<F, TD, GD>(
+    mesh: &Mesh<F, TD, GD>,
+    cubecl: &Mesh<F, TD, GD>,
+    b: usize,
+    set: &[f64],
+    [sj, sk]: [f64; 2],
+    at: &str,
+) where
+    F: Real,
+    TD: TopoDim + EmbeddedIn<GD>,
+    GD: Dim,
+{
+    let (td, matrix) = (TD::N, TD::N * GD::N);
+    let surface = (td, GD::N) == (2, 3);
+    let nc = mesh.cell_blocks()[b].index_map.num_local();
+    let nq = set.len() / td;
+    // Every (cell, point) pair, then a few again.
+    let pairs: Vec<(usize, usize)> = (0..2 * nc * nq + 3)
+        .map(|i| (nc - 1 - i % nc, (i / nc + i) % nq))
+        .collect();
+    let cells: Vec<u32> = pairs.iter().map(|&(c, _)| c as u32).collect();
+    let points: Vec<f64> = pairs
+        .iter()
+        .flat_map(|&(_, q)| set[q * td..][..td].to_vec())
+        .collect();
+    let got = on_native(at, || {
+        cell_point_values(mesh, &cell_points(mesh.client(), b, &cells, &points))
+    });
+    let other = cell_point_values(cubecl, &cell_points(cubecl.client(), b, &cells, &points));
+
+    let j = reference::jacobians(mesh, b, set).expect("J");
+    let k = reference::pseudo_inverses(mesh, b, set).expect("K");
+    let d = reference::detj(mesh, b, set).expect("det J");
+    let pick = |v: &[f64], n: usize| -> Vec<f64> {
+        pairs
+            .iter()
+            .flat_map(|&(c, q)| v[(c * nq + q) * n..][..n].to_vec())
+            .collect()
+    };
+    let signed = pick(&d, 1)
+        .into_iter()
+        .zip(&cells)
+        .map(|(d, c)| if surface && c % 2 == 1 { -d } else { d })
+        .collect();
+    let wants = [(pick(&j, matrix), sj), (pick(&k, matrix), sk), (signed, sj)];
+    for (((got, other), (want, scale)), name) in
+        got.iter().zip(&other).zip(&wants).zip(["J", "K", "det J"])
+    {
+        // A tolerance of 1 or more would accept K = 0 (ADR-0101: the ball at high degree).
+        if name == "K" && reference::tolerance::<F>(*scale) >= 1.0 {
+            continue;
+        }
+        let wide = |v: &[F]| -> Vec<f64> { v.iter().map(|x| x.widen()).collect() };
+        assert_scaled::<F>(&wide(got), want, *scale, &format!("{name} of {at}"));
+        let at = format!("{name} of {at}, against CubeCL");
+        assert_scaled::<F>(&wide(got), &wide(other), *scale, &at);
     }
 }
 
@@ -1029,7 +1057,6 @@ fn native_pull_backs<F: Real>() {
 
 /// A2.
 #[test]
-#[ignore = "pending M25.T2"]
 fn native_basis_eval_pull_back_and_cell_points_factors_parity() {
     native_pull_backs::<f32>();
     native_pull_backs::<f64>();
@@ -1208,7 +1235,7 @@ where
     // Factors at per-cell points: J in seven chunks of points where chunked.
     let mesh = base.try_clone().expect("try_clone");
     let mut set = scattered_points(cell);
-    set.extend_from_slice(first_vertex(cell));
+    set.extend(cell_vertices(cell));
     let per_chunk = CHUNK_CELLS * nodes / td / 16 * 16;
     let pairs = (0..7 * per_chunk - 5).map(|i| (CELLS - 1 - i % CELLS, i % (set.len() / td)));
     let (cells, points): (Vec<u32>, Vec<Vec<f64>>) = pairs
@@ -1461,7 +1488,6 @@ fn with_threads(threads: usize) -> Client {
 
 /// A4.
 #[test]
-#[ignore = "pending M25.T2"]
 fn native_geometry_determinism_and_simd_invariance() {
     if let Ok(expected) = std::env::var("TETRALOMA_EXPECT_SIMD_TIER") {
         assert_eq!(simd_test::active_tier(), expected);

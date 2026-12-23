@@ -94,12 +94,10 @@ impl Strategy {
         }
     }
 
-    /// Whether the native CPU backend implements the strategy for `family`. The others run
-    /// CubeCL kernels only.
-    fn runs_natively(self, family: StrategyFamily) -> bool {
+    /// Whether the native CPU backend implements the strategy. The others run CubeCL kernels only.
+    fn runs_natively(self) -> bool {
         match self {
-            Strategy::Loops => true,
-            Strategy::SumFactorised => family != StrategyFamily::PullBack,
+            Strategy::Loops | Strategy::SumFactorised => true,
             Strategy::Direct | Strategy::Shared | Strategy::Cooperative => false,
         }
     }
@@ -462,7 +460,7 @@ pub(crate) fn choose(
         StrategyOverride::Fixed(s) => s,
     };
     let applies = wanted.applies(family, cell, degree, tensor)
-        && (!client.is_native_cpu() || wanted.runs_natively(family))
+        && (!client.is_native_cpu() || wanted.runs_natively())
         && (wanted != Strategy::Shared
             || table()?.is_some_and(|len| crate::shared::fits(client, len, elem_bytes)))
         && (wanted != Strategy::Cooperative || crate::cooperative::fits(client, elem_bytes));
