@@ -10,6 +10,7 @@ use tetraloma::{FacetQuadRule, FieldShape, PullBackOptions, VecShape};
 use tetraloma_geometry::testing::{
     Strategy, StrategyFamily, StrategyOverride, record_strategies, with_strategy,
 };
+use tetraloma_geometry::{cell_points_factors, gather_cell_a_to_points};
 
 /// Every family on `mesh` with the Gauss rule of degree 2: E-vector, the factors, `normals`
 /// (the facet normals of codimension 0 or the normals of codimension 1) and the pull-back.
@@ -1415,83 +1416,84 @@ fn native_plans<F: Real>(client: &tetraloma_device::Client) {
     }
 }
 
+/// Every geometry launcher runs on the native CPU backend without a CubeCL launch, whatever
+/// strategy is forced, and records only strategies that backend implements.
 #[test]
-fn native_cpu_geometry_launchers_reject_before_allocating_planning_or_recording() {
-    use tetraloma_device::testing::{
-        device_properties, record_backend_launches, record_plans, with_properties,
-    };
-
+fn native_cpu_runs_every_geometry_launcher() {
     let native = Client::cpu().unwrap();
-    let mesh = tetraloma_testing::square_box(Cell2::Quadrilateral, 2, 1)
-        .build::<f32, D2, D2>(&native)
-        .unwrap();
-    let rule = QuadRule::for_grid(&mesh, 2).unwrap();
-    let pts = rule.get(Cell2::Quadrilateral).unwrap();
-    let x = tetraloma_geometry::QuadField::<f32, VecShape<D2>>::uninit(
-        &native,
-        mesh.cell_blocks()[0].index_map.num_local(),
-        pts.len(),
-        4,
-    )
-    .unwrap();
-    let a_chunk = tetraloma_device::DeviceBuffer::<f32>::zeros(&native, 4).unwrap();
-    let a_cells = tetraloma_device::DeviceBuffer::<u32>::zeros(&native, 1).unwrap();
-    let a_pts = tetraloma_device::DeviceBuffer::<f32>::zeros(&native, 4).unwrap();
+    each_precision_on(&native, native_launchers::<f32>, native_launchers::<f64>);
+}
 
-    // Lower `max_page_size` to 1 byte so even a transient allocation before rejecting trips
-    // `AllocationTooLarge` instead of `UnsupportedBackend("CubeCL")`.
-    let mut no_alloc_props = (*device_properties(&native)).clone();
-    no_alloc_props.memory.max_page_size = 1;
+fn native_launchers<F: Real>(client: &tetraloma_device::Client) {
+    use tetraloma_device::DeviceBuffer;
+    use tetraloma_device::testing::record_backend_launches;
 
-    // The launchers the native CPU backend does not implement yet.
-    let before_bytes = native.memory_usage_bytes().0;
-    with_properties(no_alloc_props, || {
-        for (label, (res, plans, counts, ran)) in [
-            ("pull_back", {
-                let (((res, plans), counts), ran) = record_strategies(|| {
-                    record_backend_launches(|| {
-                        record_plans(|| {
-                            tetraloma_geometry::pull_back_block(
-                                &mesh,
-                                0,
-                                &x,
-                                &PullBackOptions::default(),
-                            )
-                            .map(|_| ())
-                        })
-                    })
-                });
-                (res, plans, counts, ran)
-            }),
-            ("gather_cell_a_to_points", {
-                let a_chunks = [(0usize, 1usize, 4usize, a_chunk.share())];
-                let (((res, plans), counts), ran) = record_strategies(|| {
-                    record_backend_launches(|| {
-                        record_plans(|| {
-                            tetraloma_geometry::gather_cell_a_to_points(
-                                &native, &a_chunks, &a_cells, &a_pts, 0, 1, 4, 1, 1,
-                            )
-                        })
-                    })
-                });
-                (res, plans, counts, ran)
-            }),
-        ] {
-            assert!(
-                matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
-                "{label}: {res:?}"
-            );
-            assert!(
-                plans.is_empty(),
-                "{label} planned before rejecting: {plans:?}"
-            );
-            assert!(ran.is_empty(), "{label} recorded strategies: {ran:?}");
-            assert_eq!((counts.native, counts.cubecl), (0, 0), "{label}");
+    let forced = Strategy::ALL.map(StrategyOverride::Fixed);
+    for s in forced.into_iter().chain([StrategyOverride::Policy]) {
+        for (cell, tensor) in [(Cell2::Quadrilateral, true), (Cell2::Triangle, false)] {
+            let mesh = tetraloma_testing::square_box(cell, 2, 2)
+                .build::<F, D2, D2>(client)
+                .unwrap();
+            let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+            let facets = FacetQuadRule::for_grid(&mesh, 2).unwrap();
+            let x = mesh.physical_points(&rule).unwrap();
+            let points = tetraloma_geometry::CellPoints::<F, D2>::new(
+                client,
+                0,
+                DeviceBuffer::from_host(client, &[1u32, 0]).unwrap(),
+                DeviceBuffer::from_host(client, &[F::narrow(0.25); 4]).unwrap(),
+            )
+            .unwrap();
+            let a = DeviceBuffer::from_host(client, &[F::narrow(3.0); 4]).unwrap();
+            let cells = DeviceBuffer::from_host(client, &[2u32]).unwrap();
+            let gathered = DeviceBuffer::<F>::zeros(client, 4).unwrap();
+            let sumfact = tensor && s == StrategyOverride::Fixed(Strategy::SumFactorised);
+            let launchers: [(&str, &dyn Fn()); 9] = [
+                ("X", &|| drop(mesh.physical_points(&rule).unwrap())),
+                ("J", &|| drop(mesh.jacobians(&rule).unwrap())),
+                ("det J", &|| drop(mesh.detj(&rule).unwrap())),
+                ("K", &|| drop(mesh.pseudo_inverse_jacobians(&rule).unwrap())),
+                ("facet normals", &|| {
+                    drop(mesh.facet_normals(&facets).unwrap())
+                }),
+                ("measure", &|| assert!(mesh.measure(2).unwrap() > 0.0)),
+                ("pull-back", &|| {
+                    drop(mesh.pull_back(&x, &PullBackOptions::default()).unwrap())
+                }),
+                ("cell_points_factors", &|| {
+                    let all = cell_points_factors(&mesh, &points, true, true, true).unwrap();
+                    assert!(all.jac.is_some() && all.pinv.is_some() && all.det_s.is_some());
+                }),
+                ("gather_cell_a_to_points", &|| {
+                    let chunks = [(0, 4, 4, a.share())];
+                    gather_cell_a_to_points(client, &chunks, &cells, &gathered, 0, 1, 4, 4, 1)
+                        .unwrap();
+                    assert_eq!(gathered.to_host().unwrap(), [F::narrow(3.0); 4]);
+                }),
+            ];
+            for (name, run) in launchers {
+                let (((), counts), ran) =
+                    record_strategies(|| record_backend_launches(|| with_every(s, run)));
+                assert!(
+                    counts.native > 0 && counts.cubecl == 0,
+                    "{name} on {cell:?} under {s:?}: {counts:?}"
+                );
+                for &(family, got) in &ran {
+                    let native = [Strategy::Loops, Strategy::SumFactorised].contains(&got);
+                    assert!(
+                        native,
+                        "{name} on {cell:?} under {s:?}: {family:?} ran {got:?}"
+                    );
+                }
+                if name == "pull-back" && s != StrategyOverride::Policy {
+                    let want = if sumfact {
+                        Strategy::SumFactorised
+                    } else {
+                        Strategy::Loops
+                    };
+                    assert_eq!(ran.last(), Some(&(StrategyFamily::PullBack, want)));
+                }
+            }
         }
-    });
-    assert_eq!(
-        native.memory_usage_bytes().0,
-        before_bytes,
-        "rejected native geometry launchers must not retain allocations"
-    );
+    }
 }

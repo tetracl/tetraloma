@@ -3,9 +3,9 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::testing::{record_plans, with_vector_size};
+use tetraloma_device::testing::{record_backend_launches, record_plans, with_vector_size};
 use tetraloma_device::{
-    DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, VectorSizeOverride,
+    Client, DeviceBuffer, KernelKind, LaunchPlan, Real, VECTOR_PAD, VectorSizeOverride,
     debug_assert_bindings,
 };
 use tetraloma_dims::CellType::{self, *};
@@ -13,7 +13,8 @@ use tetraloma_refcell::{LagrangeElement, NodeFamily, num_lagrange_nodes, tdim, v
 use tetraloma_topology::GridError;
 
 use super::{
-    broadcast_rows, device_coefficients, expansion, expansion_loops, loops_capacity, normalisation,
+    broadcast_rows, device_coefficients, expansion, expansion_loops, loops_capacity, native,
+    normalisation,
 };
 use crate::strategy::Strategy;
 
@@ -122,13 +123,13 @@ fn lagrange_loops_kernel<F: Float, N: Size>(
 /// The device's ψ table of (cell, degree, family) at `points` (flat, tdim per point) by the
 /// evaluator of strategy `s` (`Direct` or `Loops`), as `[(deriv, j)][point]` without padding.
 fn evaluate<F: Real>(
+    client: &Client,
     cell: CellType,
     degree: u32,
     family: NodeFamily,
     points: &[F],
     s: Strategy,
 ) -> Result<Vec<F>, GridError> {
-    let client = tetraloma_testing::test_client();
     let td = tdim(cell);
     let nb = num_lagrange_nodes(cell, degree);
     let count = points.len() / td;
@@ -140,13 +141,30 @@ fn evaluate<F: Real>(
             rows[d * padded + q] = points[q.min(count - 1) * td + d];
         }
     }
-    let rows = DeviceBuffer::from_host(&client, &rows)?;
+    let rows = DeviceBuffer::from_host(client, &rows)?;
     let c64 = device_coefficients(cell, degree, family)?;
     let c: Vec<F> = c64.iter().copied().map(F::narrow).collect();
-    let c = DeviceBuffer::from_host(&client, &c)?;
-    let out = DeviceBuffer::<F>::uninit(&client, (1 + td) * nb * padded)?;
+    let c = DeviceBuffer::from_host(client, &c)?;
+    if client.is_native_cpu() {
+        // One evaluator serves both strategies.
+        let mut table = vec![F::narrow(0.0); (1 + td) * nb * count];
+        for j in 0..nb {
+            let column: Vec<F> = (0..nb).map(|k| F::narrow(c64[k * nb + j])).collect();
+            let column = DeviceBuffer::from_host(client, &column)?;
+            let out = DeviceBuffer::<F>::uninit(client, (1 + td) * padded)?;
+            let ((), counts) = record_backend_launches(|| {
+                native::interpolate(client, cell, degree, &rows, &column, &out, 2).unwrap();
+            });
+            assert_eq!((counts.native, counts.cubecl), (1, 0));
+            for (d, values) in out.to_host()?.chunks_exact(padded).enumerate() {
+                table[(d * nb + j) * count..][..count].copy_from_slice(&values[..count]);
+            }
+        }
+        return Ok(table);
+    }
+    let out = DeviceBuffer::<F>::uninit(client, (1 + td) * nb * padded)?;
     let plan = LaunchPlan::elementwise(
-        &client,
+        client,
         KernelKind::PullBack,
         padded,
         size_of::<F>(),
@@ -163,8 +181,8 @@ fn evaluate<F: Real>(
             .into_iter()
             .map(F::narrow)
             .collect();
-        let crows = DeviceBuffer::from_host(&client, &crows)?;
-        debug_assert_bindings(&client, 4);
+        let crows = DeviceBuffer::from_host(client, &crows)?;
+        debug_assert_bindings(client, 4);
         // SAFETY: as for `direct` below; `crows` holds nb² · VECTOR_PAD elements and the kernel
         // reads its vectors (j nb + k) · VECTOR_PAD / n for j, k < nb.
         unsafe {
@@ -192,7 +210,7 @@ fn evaluate<F: Real>(
             .flat_map(|r| all[r * padded..r * padded + count].to_vec())
             .collect());
     }
-    debug_assert_bindings(&client, 3);
+    debug_assert_bindings(client, 3);
     // SAFETY: n divides VECTOR_PAD and so `padded`; the kernel handles vectors
     // v < num_vectors = padded / n and reads `rows` at d · padded / n + v < td · padded / n,
     // `c` below nb² + 2, and writes `out` at (d · nb + j) · padded / n + v < (1 + td) · nb ·
@@ -320,14 +338,14 @@ fn scales(cell: CellType, p: u32, family: NodeFamily, points: &[f64]) -> [f64; 2
 /// The device table of strategy `s` against `LagrangeElement::tabulate` at the same
 /// (narrowed, pyramid clamped) points: relative `tol` times [`scales`], against 1 for entries
 /// below 1 in magnitude.
-fn matches_host<F: Real>(tol: f64, s: Strategy) {
+fn matches_host<F: Real>(client: &Client, tol: f64, s: Strategy) {
     for (cell, p, family) in elements(s) {
         let td = tdim(cell);
         let points: Vec<F> = sample(cell, 40, 17 + u64::from(p))
             .into_iter()
             .map(F::narrow)
             .collect();
-        let got = evaluate::<F>(cell, p, family, &points, s).unwrap();
+        let got = evaluate::<F>(client, cell, p, family, &points, s).unwrap();
         let mut host: Vec<f64> = points.iter().map(|x| x.widen()).collect();
         if cell == Pyramid {
             for x in host.as_chunks_mut::<3>().0 {
@@ -357,24 +375,27 @@ fn matches_host<F: Real>(tol: f64, s: Strategy) {
 
 #[test]
 fn values_and_derivatives_match_the_host() {
+    let client = tetraloma_testing::test_client();
     for s in STRATEGIES {
-        matches_host::<f32>(tetraloma_testing::TOL_F32, s);
-        if tetraloma_testing::supports::<f64>(&tetraloma_testing::test_client()) {
-            matches_host::<f64>(tetraloma_testing::TOL_F64, s);
+        matches_host::<f32>(&client, tetraloma_testing::TOL_F32, s);
+        if tetraloma_testing::supports::<f64>(&client) {
+            matches_host::<f64>(&client, tetraloma_testing::TOL_F64, s);
         } else {
             eprintln!("values_and_derivatives_match_the_host: f64 is not supported; skipped");
         }
     }
 }
 
-/// `loops` agrees with `direct` at p ≤ 4 to the tolerance. Not bitwise: `direct`'s recurrence
+/// `loops` agrees with `direct` at p ≤ 4 to the tolerance. The native CPU backend has one
+/// evaluator, so there `direct` runs on the CubeCL reference client. Not bitwise: `direct`'s recurrence
 /// constants are comptime literals and `loops`' are runtime values, and the backends fuse
 /// multiply-adds around them differently (one f32 ulp on a triangle at p = 3).
-fn loops_like_direct<F: Real>(tol: f64) {
+fn loops_like_direct<F: Real>(client: &Client, tol: f64) {
+    let reference = tetraloma_testing::cubecl_reference_client();
     for (cell, p, family) in elements(Strategy::Direct) {
         let points: Vec<F> = sample(cell, 37, 9).into_iter().map(F::narrow).collect();
-        let direct = evaluate::<F>(cell, p, family, &points, Strategy::Direct).unwrap();
-        let loops = evaluate::<F>(cell, p, family, &points, Strategy::Loops).unwrap();
+        let direct = evaluate::<F>(&reference, cell, p, family, &points, Strategy::Direct).unwrap();
+        let loops = evaluate::<F>(client, cell, p, family, &points, Strategy::Loops).unwrap();
         for (i, (a, b)) in direct.iter().zip(&loops).enumerate() {
             let (a, b) = (a.widen(), b.widen());
             assert!(
@@ -387,9 +408,10 @@ fn loops_like_direct<F: Real>(tol: f64) {
 
 #[test]
 fn loops_agrees_with_direct() {
-    loops_like_direct::<f32>(tetraloma_testing::TOL_F32);
-    if tetraloma_testing::supports::<f64>(&tetraloma_testing::test_client()) {
-        loops_like_direct::<f64>(tetraloma_testing::TOL_F64);
+    let client = tetraloma_testing::test_client();
+    loops_like_direct::<f32>(&client, tetraloma_testing::TOL_F32);
+    if tetraloma_testing::supports::<f64>(&client) {
+        loops_like_direct::<f64>(&client, tetraloma_testing::TOL_F64);
     } else {
         eprintln!("loops_agrees_with_direct: f64 is not supported; skipped");
     }
@@ -398,8 +420,7 @@ fn loops_agrees_with_direct() {
 /// Every vector size the device offers gives the scalar result under strategy `s`: bitwise on
 /// the CPU runtime, to the tolerance (times [`scales`]) elsewhere. The plans are
 /// `KernelKind::PullBack` at the forced size.
-fn vector_size_independent<F: Real>(tol: f64, s: Strategy) {
-    let client = tetraloma_testing::test_client();
+fn vector_size_independent<F: Real>(client: &Client, tol: f64, s: Strategy) {
     let widest = client
         .properties()
         .io_optimized_vector_sizes(size_of::<F>())
@@ -410,13 +431,13 @@ fn vector_size_independent<F: Real>(tol: f64, s: Strategy) {
         let host: Vec<f64> = points.iter().map(|x| x.widen()).collect();
         let tol = tol * scales(cell, p, family, &host)[1];
         let scalar = with_vector_size(VectorSizeOverride::Scalar, || {
-            evaluate::<F>(cell, p, family, &points, s)
+            evaluate::<F>(client, cell, p, family, &points, s)
         })
         .unwrap();
         for n in [2, 4, 8, 16].into_iter().filter(|&n| n <= widest) {
             let (vector, plans) = record_plans(|| {
                 with_vector_size(VectorSizeOverride::Fixed(n), || {
-                    evaluate::<F>(cell, p, family, &points, s)
+                    evaluate::<F>(client, cell, p, family, &points, s)
                 })
             });
             assert!(
@@ -427,7 +448,7 @@ fn vector_size_independent<F: Real>(tol: f64, s: Strategy) {
             );
             for (i, (a, b)) in scalar.iter().zip(&vector.unwrap()).enumerate() {
                 let (a, b) = (a.widen(), b.widen());
-                if tetraloma_testing::bitwise_device() {
+                if client.is_native_cpu() || tetraloma_testing::bitwise_device() {
                     assert_eq!(
                         a.to_bits(),
                         b.to_bits(),
@@ -446,14 +467,26 @@ fn vector_size_independent<F: Real>(tol: f64, s: Strategy) {
 
 #[test]
 fn every_vector_size_gives_the_scalar_result() {
+    let client = tetraloma_testing::test_client();
     for s in STRATEGIES {
-        vector_size_independent::<f32>(tetraloma_testing::TOL_F32, s);
-        if tetraloma_testing::supports::<f64>(&tetraloma_testing::test_client()) {
-            vector_size_independent::<f64>(tetraloma_testing::TOL_F64, s);
+        vector_size_independent::<f32>(&client, tetraloma_testing::TOL_F32, s);
+        if tetraloma_testing::supports::<f64>(&client) {
+            vector_size_independent::<f64>(&client, tetraloma_testing::TOL_F64, s);
         } else {
             eprintln!("every_vector_size_gives_the_scalar_result: f64 is not supported; skipped");
         }
     }
+}
+
+/// The native evaluator against the host and, bitwise, at every vector size, whatever device the
+/// run selects.
+#[test]
+fn native_evaluator_matches_the_host_at_every_vector_size() {
+    let client = Client::cpu().unwrap();
+    matches_host::<f32>(&client, tetraloma_testing::TOL_F32, Strategy::Loops);
+    matches_host::<f64>(&client, tetraloma_testing::TOL_F64, Strategy::Loops);
+    vector_size_independent::<f32>(&client, tetraloma_testing::TOL_F32, Strategy::Loops);
+    vector_size_independent::<f64>(&client, tetraloma_testing::TOL_F64, Strategy::Loops);
 }
 
 /// The normalisation has one factor per basis function, and folding it in gives

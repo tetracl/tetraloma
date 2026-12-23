@@ -24,6 +24,7 @@
 //! 0 and 1, and every operation has a runtime operand.
 
 mod loops;
+pub(crate) mod native;
 mod pyramid;
 mod simplex;
 mod tensor;

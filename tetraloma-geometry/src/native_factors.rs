@@ -24,14 +24,18 @@ use crate::sumfact::native::{Tensor, block_2d, block_3d, block_prism};
 pub(crate) trait NativeReal: Real + Default {
     /// The vectors of `A`.
     type V<A: SimdArch>: SimdVec<Self, Arch = A>;
+    /// The largest finite value.
+    const LARGEST: Self;
 }
 
 impl NativeReal for f32 {
     type V<A: SimdArch> = A::F32;
+    const LARGEST: Self = f32::MAX;
 }
 
 impl NativeReal for f64 {
     type V<A: SimdArch> = A::F64;
+    const LARGEST: Self = f64::MAX;
 }
 
 /// `$body` with `$t` naming the concrete type, `f32` or `f64`, of the `Real` `$f`.
@@ -46,6 +50,7 @@ macro_rules! with_native_real {
         }
     };
 }
+pub(crate) use with_native_real;
 
 /// The buffers of a factor launch besides the chunk pair, as for `layout::factor_kernel`.
 pub(crate) struct Inputs<'a, F: Real> {
@@ -393,7 +398,7 @@ fn square_det<F: NativeReal, A: SimdArch, const TD: usize>(j: &Matrix<F::V<A>>) 
 
 /// det J, or sqrt(det(JᵀJ)) when TD < GD: `layout::detj_of`.
 #[inline(always)]
-fn detj<F: NativeReal, A: SimdArch, const TD: usize, const GD: usize>(
+pub(crate) fn detj<F: NativeReal, A: SimdArch, const TD: usize, const GD: usize>(
     j: &Matrix<F::V<A>>,
 ) -> F::V<A> {
     if TD == GD {
@@ -410,7 +415,7 @@ fn detj<F: NativeReal, A: SimdArch, const TD: usize, const GD: usize>(
 
 /// K = (JᵀJ)⁻¹Jᵀ: `layout::pinv_of`.
 #[inline(always)]
-fn pinv<F: NativeReal, A: SimdArch, const TD: usize, const GD: usize>(
+pub(crate) fn pinv<F: NativeReal, A: SimdArch, const TD: usize, const GD: usize>(
     arch: A,
     j: &Matrix<F::V<A>>,
 ) -> Matrix<F::V<A>> {

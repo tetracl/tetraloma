@@ -22,7 +22,7 @@ use tetraloma_topology::{GridError, Result};
 
 use crate::basis_eval::{
     broadcast_rows, device_coefficients, expansion, expansion_cooperative, expansion_loops,
-    loops_capacity,
+    loops_capacity, native,
 };
 use crate::cooperative::{self, Group, MAX_LEAVES, group_sum, position};
 use crate::strategy::{self, Strategy, StrategyFamily};
@@ -274,8 +274,7 @@ impl<F: Real> Interpolant<F> {
     /// `LengthMismatch` if `stride` is not a multiple of `VECTOR_PAD` or `points` does not hold
     /// tdim rows of it. Mixing native CPU and CubeCL across `points` and the interpolant
     /// gives `BackendMismatch`. Different CubeCL servers give `GridError::Server` with
-    /// `ServerError::ForeignHandle`, even at zero stride. Non-empty evaluation requires
-    /// CubeCL and gives `UnsupportedBackend` on native CPU. Size and allocation errors propagate.
+    /// `ServerError::ForeignHandle`, even at zero stride. Size and allocation errors propagate.
     pub fn evaluate(&self, points: &DeviceBuffer<F>, stride: usize) -> Result<DeviceBuffer<F>> {
         let td = tdim(self.cell);
         if !stride.is_multiple_of(VECTOR_PAD) || points.len() != td * stride {
@@ -289,7 +288,6 @@ impl<F: Real> Interpolant<F> {
         if stride == 0 {
             return Ok(DeviceBuffer::<F>::uninit(client, 0)?);
         }
-        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
         let out = DeviceBuffer::<F>::uninit(client, (1 + td) * stride)?;
         // The tensor pull-back (`sumfact`) has no evaluator of C': `tensor` = false makes it
         // fall back to `loops`, which `record_strategies` shows; nor has `shared` a table to
@@ -310,6 +308,11 @@ impl<F: Real> Interpolant<F> {
         } else {
             nb + 3 * td + 4
         };
+        if client.is_native_cpu() {
+            let (a, degree) = (&self.coefficients, self.degree);
+            native::interpolate(client, self.cell, degree, points, a, &out, live)?;
+            return Ok(out);
+        }
         if s == Strategy::Cooperative {
             // `loops`' values, the deepest tree of one unit per group and its control words.
             let live = 3 * cap + 3 * td + 22 + (MAX_LEAVES.ilog2() as usize + 2) * (td + 1) + 6;
@@ -521,37 +524,26 @@ mod tests {
         );
     }
 
+    /// On the native CPU backend the evaluator matches the host without a CubeCL launch, and an
+    /// empty evaluation launches nothing.
     #[test]
-    fn native_cpu_evaluate_rejects_before_allocating_planning_or_recording() {
-        use tetraloma_device::testing::{
-            device_properties, record_backend_launches, record_plans, with_properties,
-        };
+    fn native_cpu_evaluate_matches_the_host_without_cubecl() {
+        use tetraloma_device::testing::{record_backend_launches, record_plans};
 
         let native = Client::cpu().unwrap();
-        let f = Interpolant::<f32>::new(
-            &native,
-            CellType::Triangle,
-            1,
-            NodeFamily::Equispaced,
-            &[1.0; 3],
-        )
-        .unwrap();
-        let rows = DeviceBuffer::<f32>::zeros(&native, 2 * VECTOR_PAD).unwrap();
-        let mut no_alloc_props = (*device_properties(&native)).clone();
-        no_alloc_props.memory.max_page_size = 1;
-        let before_bytes = native.memory_usage_bytes().0;
-        let (((res, plans), counts), ran) = with_properties(no_alloc_props, || {
-            crate::strategy::hook::recording(|| {
-                record_backend_launches(|| record_plans(|| f.evaluate(&rows, VECTOR_PAD)))
+        let (((), plans), counts) = record_backend_launches(|| {
+            record_plans(|| {
+                matches_host::<f32>(&native, 1e-3);
+                matches_host::<f64>(&native, 1e-10);
             })
         });
-        assert!(matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))));
-        assert!(plans.is_empty(), "planned before rejecting: {plans:?}");
-        assert!(
-            ran.is_empty(),
-            "recorded strategies before rejecting: {ran:?}"
-        );
-        assert_eq!((counts.native, counts.cubecl), (0, 0));
-        assert_eq!(native.memory_usage_bytes().0, before_bytes);
+        assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
+        assert!(plans.iter().any(|(kind, _)| *kind == KernelKind::PullBack));
+
+        let (cell, family) = (CellType::Triangle, NodeFamily::Equispaced);
+        let f = Interpolant::<f32>::new(&native, cell, 1, family, &[1.0; 3]).unwrap();
+        let empty = DeviceBuffer::<f32>::zeros(&native, 0).unwrap();
+        let (out, counts) = record_backend_launches(|| f.evaluate(&empty, 0).unwrap());
+        assert_eq!((out.len(), counts.native, counts.cubecl), (0, 0, 0));
     }
 }

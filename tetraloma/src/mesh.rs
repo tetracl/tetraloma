@@ -849,8 +849,7 @@ where
     /// cell. Each [`pull_back_block`](crate::pull_back_block) call checks the input chunks
     /// against the mesh client. Mixing native CPU and CubeCL gives `BackendMismatch`.
     /// Different CubeCL servers give `GridError::Server` with `ServerError::ForeignHandle`.
-    /// Launching the kernel on native CPU gives `UnsupportedBackend`. Coordinate element,
-    /// allocation and device errors propagate from each block.
+    /// Coordinate element, allocation and device errors propagate from each block.
     ///
     /// # Example
     ///

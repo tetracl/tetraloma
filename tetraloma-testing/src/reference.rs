@@ -491,6 +491,10 @@ pub enum Amplification {
     /// (`LagrangeElement::coefficients`): for a pull-back through coefficients, times
     /// κ_F(J) / TD ([`pull_back_scale`]).
     Coefficients,
+    /// A_C = max_d Σ_k |∂_d φ_k(x)| Σ_j |C_kj|: the worst case for derivatives through expansion
+    /// coefficients. It enters the f32 scales at cell vertices by its square root
+    /// ([`vertex_jacobian_scale`]; ADR-0101).
+    CoefficientDerivatives,
 }
 
 /// The degree of the reference element A_ref of `cell`: 4, and 3 on pyramids, whose tests stop
@@ -553,6 +557,22 @@ pub fn amplification(
                             phi.abs() * data.row_sums[k]
                         })
                         .sum()
+                })
+                .collect()
+        }
+        Amplification::CoefficientDerivatives => {
+            let data = coefficient_data(cell, degree, family);
+            let tab = element.tabulate(points, 1).expect("tabulate");
+            // ∂_d φ_k(x) = Σ_j ∂_d ψ_j(x) V_jk, as for `Coefficients`.
+            let term = |d: usize, q: usize, k: usize| -> f64 {
+                let dphi: f64 = (0..n).map(|j| tab.get(d, q, j) * data.v[j * n + k]).sum();
+                dphi.abs() * data.row_sums[k]
+            };
+            (0..tab.num_points)
+                .map(|q| {
+                    (1..=td)
+                        .map(|d| (0..n).map(|k| term(d, q, k)).sum::<f64>())
+                        .fold(0.0, f64::max)
                 })
                 .collect()
         }
@@ -742,6 +762,60 @@ pub fn pinv_scale<G: DeviceGrid>(g: &G, b: usize, points: &[f64]) -> Result<f64>
     block_conditioned_scale(g, b, points, Amplification::Derivatives)
 }
 
+/// What ADR-0101 multiplies the scales of J, det J and K by where `F` evaluates them through
+/// expansion coefficients at the cell vertices `vertices`: max(1, A / A_ref) becomes
+/// max(1, A / A_ref, √(A_C / A_ref)) in f32 from degree 4 on, with A and A_ref of
+/// [`Amplification::Derivatives`] and A_C of [`Amplification::CoefficientDerivatives`]; 1
+/// otherwise.
+fn vertex_factor<F: Real>(
+    cell: CellType,
+    degree: u32,
+    family: NodeFamily,
+    vertices: &[f64],
+) -> f64 {
+    if size_of::<F>() != 4 || degree < 4 {
+        return 1.0;
+    }
+    let max = |degree, family, kind| {
+        amplification(cell, degree, family, vertices, kind)
+            .into_iter()
+            .fold(0.0, f64::max)
+    };
+    let a_ref = max(
+        reference_degree(cell),
+        NodeFamily::Equispaced,
+        Amplification::Derivatives,
+    );
+    let a_c = max(degree, family, Amplification::CoefficientDerivatives);
+    let scale = tolerance_scale(cell, degree, family, vertices, Amplification::Derivatives);
+    (a_c / a_ref).sqrt().max(scale) / scale
+}
+
+/// [`jacobian_scale`] of J and det J of block `b` computed in the grid's scalar type through
+/// expansion coefficients (`cell_points_factors`) at the cell vertices `vertices`, which are to
+/// be compared separately from other points (design section 16; ADR-0101).
+///
+/// # Errors
+///
+/// Device errors of the reads.
+pub fn vertex_jacobian_scale<G: DeviceGrid>(g: &G, b: usize, vertices: &[f64]) -> Result<f64> {
+    let e = &g.geometry_block(b).element;
+    let factor = vertex_factor::<G::F>(e.cell.into(), e.degree, e.family, vertices);
+    Ok(jacobian_scale(g, b, vertices)? * factor)
+}
+
+/// [`pinv_scale`] of K, as [`vertex_jacobian_scale`] for J. K is not to be compared where
+/// [`tolerance`] of this scale reaches 1: such a comparison checks nothing (ADR-0101).
+///
+/// # Errors
+///
+/// Device errors of the reads.
+pub fn vertex_pinv_scale<G: DeviceGrid>(g: &G, b: usize, vertices: &[f64]) -> Result<f64> {
+    let e = &g.geometry_block(b).element;
+    let factor = vertex_factor::<G::F>(e.cell.into(), e.degree, e.family, vertices);
+    Ok(pinv_scale(g, b, vertices)? * factor)
+}
+
 /// The tolerance scale of a pull-back of block `b` from the images of `points`:
 /// [`conditioned_scale`] with the [`Amplification::Coefficients`] factor (ADR-0044), times
 /// [`origin_ratio`] (ADR-0046).
@@ -891,6 +965,61 @@ fn invert(a: &[f64], n: usize) -> Vec<f64> {
 mod tests {
     use super::*;
     use tetraloma_refcell::gauss_rule;
+
+    /// ADR-0101: the factor is 1 in f64 and below degree 4, and √(A_C / A_ref) above where that
+    /// exceeds A / A_ref. On the interval at ξ = 0, A_C is Σ_k |φ_k'(0)| Σ_j |C_kj|.
+    #[test]
+    fn vertex_factor_applies_in_f32_from_degree_4() {
+        let (cell, family) = (CellType::Interval, NodeFamily::Equispaced);
+        // P1: φ_1' = 2√3 and C_1 = (−1, 1) / (2√3), so A_C = 2.
+        let a = amplification(
+            cell,
+            1,
+            family,
+            &[0.0],
+            Amplification::CoefficientDerivatives,
+        );
+        assert!((a[0] - 2.0).abs() < 1e-12, "{a:?}");
+        for cell in [
+            CellType::Interval,
+            CellType::Triangle,
+            CellType::Quadrilateral,
+            CellType::Tetrahedron,
+            CellType::Hexahedron,
+            CellType::Prism,
+        ] {
+            let points: Vec<f64> = tetraloma_refcell::vertices(cell)
+                .iter()
+                .flat_map(|v| v[..tetraloma_refcell::tdim(cell)].to_vec())
+                .collect();
+            let mut last = 1.0;
+            for p in 1..=5 {
+                assert_eq!(vertex_factor::<f64>(cell, p, family, &points), 1.0);
+                let f = vertex_factor::<f32>(cell, p, family, &points);
+                if p < 4 {
+                    assert_eq!(f, 1.0, "{cell:?} p = {p}");
+                    continue;
+                }
+                let worst = amplification(
+                    cell,
+                    p,
+                    family,
+                    &points,
+                    Amplification::CoefficientDerivatives,
+                )
+                .into_iter()
+                .fold(0.0, f64::max);
+                let a_ref = amplification(cell, 4, family, &points, Amplification::Derivatives)
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                let scale = tolerance_scale(cell, p, family, &points, Amplification::Derivatives);
+                let want = (worst / a_ref).sqrt().max(scale);
+                assert!((f * scale - want).abs() <= 1e-12 * want, "{cell:?} p = {p}");
+                assert!(f * scale > last, "{cell:?} p = {p}: {f}");
+                last = f * scale;
+            }
+        }
+    }
 
     #[test]
     fn invert_gives_the_inverse() {
