@@ -1071,7 +1071,6 @@ fn native_basis_eval_pull_back_and_cell_points_factors_parity() {
 
 /// A3, without MPI: the check of the MPI target `native_m25_mpi` on one rank and on 1–4 threads.
 #[test]
-#[ignore = "pending M25.T3"]
 fn native_orient_and_submeshes_serial_and_threads() {
     native_m25_mpi::check_orient_and_submeshes(&Serial);
     for ranks in 1..=4 {
@@ -1665,7 +1664,6 @@ fn io_roundtrips<C: Comm>(comm: &C) {
 /// A5, without MPI. The bound on the peak memory needs one process per rank: the MPI target
 /// `read_memory` checks it.
 #[test]
-#[ignore = "pending M25.T3"]
 fn native_distributed_io_roundtrip() {
     io_roundtrips(&Serial);
     for ranks in 1..=4 {

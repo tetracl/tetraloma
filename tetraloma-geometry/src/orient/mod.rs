@@ -6,10 +6,10 @@ mod direction;
 mod parity;
 mod propagate;
 
-use tetraloma_device::{DeviceBuffer, DeviceStrided, Real};
+use tetraloma_device::{DeviceBuffer, DeviceCsr, DeviceStrided, Real};
 use tetraloma_dims::{Codim1, Dim, TopoDim};
 use tetraloma_parallel::agree;
-use tetraloma_topology::{GridError, Result, facet_cells_of_parts, facet_rows};
+use tetraloma_topology::{EntityBlock, Result, facet_cells_of_parts, facet_rows};
 
 use crate::DeviceGrid;
 use parity::{Neighbours, SideExchange};
@@ -58,10 +58,10 @@ pub enum OrientationRule {
 ///
 /// # Errors
 ///
-/// `UnsupportedBackend` on native CPU, `RemoteFailure` on its CubeCL peers;
-/// `NonManifold`, `NonOrientable`, `NeedsReferencePoint` (agreed across ranks);
-/// `EntitiesNotCreated`, `ConnectivityNotCreated`; allocation, device and communication
-/// errors.
+/// `BackendMismatch` or `ForeignHandle` where an array of `g` belongs to another backend or
+/// device than its client, `EntitiesNotCreated`, `ConnectivityNotCreated` (`RemoteFailure` on
+/// the other ranks); `NonManifold`, `NonOrientable`, `NeedsReferencePoint` (agreed across
+/// ranks); allocation, device and communication errors.
 #[doc(hidden)]
 pub fn orientation_flags<F, TD, GD, G>(
     g: &G,
@@ -119,6 +119,33 @@ where
     })
 }
 
+/// The facet blocks of `g`, its (tdim − 1, tdim) rows and the facet rows of its cell blocks, once
+/// every array that `orient` reads is known to be usable with the grid's client. Not collective.
+#[allow(clippy::type_complexity)]
+fn checked_topology<G>(g: &G) -> Result<(&[EntityBlock], &DeviceCsr, Vec<&DeviceStrided<u32>>)>
+where
+    G: DeviceGrid,
+    G::TD: Codim1<G::GD>,
+{
+    let tdim = <G::TD as tetraloma_dims::Dim>::N;
+    let client = g.client();
+    let facet_blocks = g.entity_blocks(tdim - 1)?;
+    let up = parity::upward(g.connectivity(parity::facet_to_cell(tdim))?);
+    let rows = facet_rows(g.cell_blocks(), |key| g.connectivity(key))?;
+    client.check_buffer(&up.offsets)?;
+    client.check_buffer(&up.indices)?;
+    client.check_buffer(g.nodes())?;
+    for (b, (block, row)) in g.cell_blocks().iter().zip(&rows).enumerate() {
+        client.check_buffer(&row.data)?;
+        client.check_buffer(&block.origin_ids)?;
+        client.check_buffer(&g.geometry_block(b).dofmap.data)?;
+        if let Some(words) = g.permutation_info(b) {
+            client.check_buffer(words)?;
+        }
+    }
+    Ok((facet_blocks, up, rows))
+}
+
 /// Steps 1 and 2 of `orient` on `g`: the manifold check and the neighbour table, handed to
 /// `then` with the side exchange it was built with and the owned cells per facet.
 fn with_neighbours<G, T>(
@@ -129,19 +156,11 @@ where
     G: DeviceGrid,
     G::TD: Codim1<G::GD>,
 {
-    let tdim = <G::TD as tetraloma_dims::Dim>::N;
     let client = g.client();
-    // All three geometry hooks can be called without Mesh::orient. A rank with
-    // no facets skips the CubeCL launches but still joins the side exchanges.
-    agree(
-        g.comm(),
-        client
-            .as_cubecl()
-            .ok_or(GridError::UnsupportedBackend("CubeCL")),
-    )?;
-    let facet_blocks = g.entity_blocks(tdim - 1)?;
-    let up = parity::upward(g.connectivity(parity::facet_to_cell(tdim))?);
-    let rows = facet_rows(g.cell_blocks(), |key| g.connectivity(key))?;
+    // All three geometry hooks can be called without Mesh::orient, on a grid whose arrays may
+    // come from anywhere. A failure on one rank, also one without cells, must not leave the
+    // others waiting in the side exchanges.
+    let (facet_blocks, up, rows) = agree(g.comm(), checked_topology(g))?;
     let facet_cells = facet_cells_of_parts(client, g.cell_blocks(), facet_blocks, &rows)?;
     parity::manifold_check(g.comm(), &facet_cells.counts)?;
     let perms: Vec<_> = (0..g.cell_blocks().len())

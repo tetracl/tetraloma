@@ -10,16 +10,18 @@
 //! parent's sharing neighbourhood, which holds every other holder of a local node.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::Ordering;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
+use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings};
 use tetraloma_dims::TopoDim;
 use tetraloma_parallel::{CommDyn, IndexMap};
 use tetraloma_topology::{GridError, Result, Topology, VertexSharers};
 
 use super::sharers::{ChildItems, Decided, Shared, Sharing, child_items, hashed_owner, number};
-use super::{fit, plan};
+use super::{fit, native_plan, plan};
 
 /// `corner[2 · nodes[c · k + j]] = vertices[c · nvc + j] + 1` for the corners i = c · nvc + j <
 /// len, with u32 atomic stores (cells share corners, all with the same value).
@@ -75,32 +77,52 @@ pub(crate) fn child_nodes<TD: TopoDim>(
     let client = parent.client();
     let nn = node_map.num_local();
     // Two words per parent node: the child vertex + 1 of a corner node (0 otherwise), and 0.
-    let corner = DeviceBuffer::<u32>::zeros(client, nn.checked_mul(2).ok_or(GridError::TooLarge)?)?;
+    let mut corner =
+        DeviceBuffer::<u32>::zeros(client, nn.checked_mul(2).ok_or(GridError::TooLarge)?)?;
     if comm.size() > 1 {
         for b in blocks {
             let len = b.vertices.data.len();
             if len == 0 {
                 continue;
             }
-            let launch = plan(client, len)?;
-            debug_assert_bindings(client, 3);
-            // SAFETY: corners i < len = vertices.len() read vertices[i] and, with c = i / nvc <
-            // num_cells and j < nvc ≤ k, nodes[c · k + j] < num_cells · k = nodes.len(); that is
-            // a parent local node n < nn, so corner[2n] < 2 · nn, its length.
-            unsafe {
-                corner_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    b.vertices.data.as_cubecl()?.arg(),
-                    b.dofmap.data.as_cubecl()?.arg(),
-                    corner.as_cubecl()?.arg(),
-                    fit(len)?,
-                    b.vertices.stride,
-                    b.dofmap.stride,
-                    launch.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            if client.is_native_cpu() {
+                let plan = native_plan(client, len)?;
+                let [vertices, nodes, mut out] = borrow([
+                    Access::read(&b.vertices.data)?,
+                    Access::read(&b.dofmap.data)?,
+                    Access::write(&mut corner)?,
+                ])?;
+                let (vertices, nodes) = (vertices.slice::<u32>(), nodes.slice::<u32>());
+                let (nvc, k) = (b.vertices.stride as usize, b.dofmap.stride as usize);
+                // Cells share corners, all with the same value.
+                let corner = atomic_u32_slice(out.slice_mut());
+                plan.for_each_range(len, plan.chunk_size(), |start, end| {
+                    for (i, &v) in (start..end).zip(&vertices[start..end]) {
+                        let node = nodes[i / nvc * k + i % nvc] as usize;
+                        corner[2 * node].store(v + 1, Ordering::Relaxed);
+                    }
+                });
+            } else {
+                let launch = plan(client, len)?;
+                debug_assert_bindings(client, 3);
+                // SAFETY: corners i < len = vertices.len() read vertices[i] and, with c = i / nvc <
+                // num_cells and j < nvc ≤ k, nodes[c · k + j] < num_cells · k = nodes.len(); that is
+                // a parent local node n < nn, so corner[2n] < 2 · nn, its length.
+                unsafe {
+                    corner_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        b.vertices.data.as_cubecl()?.arg(),
+                        b.dofmap.data.as_cubecl()?.arg(),
+                        corner.as_cubecl()?.arg(),
+                        fit(len)?,
+                        b.vertices.stride,
+                        b.dofmap.stride,
+                        launch.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
     }

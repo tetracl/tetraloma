@@ -1950,18 +1950,10 @@ mod tests {
         }
     }
 
-    /// Sets the cell flags that give det J its sign: by `Mesh::orient`, or on the native CPU
-    /// backend, which cannot orient yet (M25.T3), to both values in turn.
+    /// Sets the cell flags that give det J its sign.
     fn orient<F: Real>(mesh: &mut Mesh<F, D2, D3>, rule: tetraloma::OrientationRule) {
-        if !mesh.client().is_native_cpu() {
-            mesh.create_entities(1).unwrap();
-            mesh.orient(rule).unwrap();
-            return;
-        }
-        for block in tetraloma::DeviceGrid::cell_blocks(mesh) {
-            let flags: Vec<u32> = (0..block.flags.len() as u32).map(|c| c & 1).collect();
-            block.flags.share().write_host(&flags).unwrap();
-        }
+        mesh.create_entities(1).unwrap();
+        mesh.orient(rule).unwrap();
     }
 
     fn offered_vector_sizes<F: Real>(client: &Client) -> Vec<usize> {

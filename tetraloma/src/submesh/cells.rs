@@ -34,7 +34,7 @@ where
     C: Comm,
 {
     let comm: &dyn CommDyn = &mesh.comm;
-    super::check_inputs(comm, mesh.client(), Some(tags))?;
+    super::check_tags(comm, mesh.client(), tags)?;
     if tags.dim != TD::N {
         return Err(GridError::DimensionMismatch {
             expected: (TD::N, GD::N),
@@ -53,7 +53,7 @@ where
         offset += b.index_map.num_local();
     }
     fit(offset)?;
-    let mask = select::tag_mask(tags, offset)?;
+    let mask = select::tag_mask(mesh.client(), tags, offset)?;
     let mut selected = Vec::new();
     let mut geometry = Vec::new();
     let mut flags = Vec::new();

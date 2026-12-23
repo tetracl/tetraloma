@@ -159,9 +159,8 @@ For a different CubeCL server, coefficient buffers and field chunks give
 quadrature point sets give `GridError::SpaceMismatch` in that case.
 
 **Unsupported operations.** If `UnsupportedBackend` names a kernel or CubeCL, check
-[which operations run natively](devices.md#the-cpu-runtime). For submeshes, manifold
-orientation (`Mesh::orient`) or function spaces, build the mesh and its inputs with a CubeCL
-client. For custom launches,
+[which operations run natively](devices.md#the-cpu-runtime). For function spaces, build the
+mesh and its inputs with a CubeCL client. For custom launches,
 `client.as_cubecl()` must return `Some` and `buffer.as_cubecl()?` must yield a view.
 
 **Native CPU thread settings.** Set `TETRALOMA_CPU_THREADS` to a positive integer before

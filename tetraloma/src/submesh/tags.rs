@@ -8,12 +8,13 @@
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{
     DeviceBuffer, ReduceOp, debug_assert_bindings, exclusive_scan, fill, reduce, scatter,
 };
 use tetraloma_topology::Result;
 
-use super::{fit, plan};
+use super::{fit, for_each_kept, native_plan, plan};
 use crate::{EntityMap, MeshTags, TagRegistry};
 
 /// `keep[i] = 1` where `child[indices[i]]` is a child cell (not `u32::MAX`), for i < len;
@@ -96,33 +97,49 @@ fn group_kernel(
 /// `child_dim`, with the entry count of each value in `values` (one count read each, the
 /// per-group count reads of the compaction).
 fn restrict(
+    client: &Client,
     tags: &MeshTags,
     child: &DeviceBuffer<u32>,
     child_dim: usize,
     values: &[i32],
 ) -> Result<(MeshTags, Vec<(i32, usize)>)> {
-    let client = tags.indices.client();
     let len = tags.indices.len();
     let num_parents = fit(child.len())?;
-    let keep = DeviceBuffer::<u32>::zeros(client, len)?;
+    let mut keep = DeviceBuffer::<u32>::zeros(client, len)?;
     if len > 0 {
-        let launch = plan(client, len)?;
-        debug_assert_bindings(client, 3);
-        // SAFETY: entries i < len read indices[i] and write keep[i] (len words each), and read
-        // child[p] only for p < num_parents = child.len().
-        unsafe {
-            keep_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                tags.indices.as_cubecl()?.arg(),
-                child.as_cubecl()?.arg(),
-                keep.as_cubecl()?.arg(),
-                fit(len)?,
-                num_parents,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = native_plan(client, len)?;
+            let [indices, map, mut out] = borrow([
+                Access::read(&tags.indices)?,
+                Access::read(child)?,
+                Access::write(&mut keep)?,
+            ])?;
+            let indices = indices.slice::<u32>();
+            let map = &map.slice::<u32>()[..child.len()];
+            plan.for_each_mut(&mut out.slice_mut::<u32>()[..len], |start, chunk| {
+                for (keep, &p) in chunk.iter_mut().zip(&indices[start..]) {
+                    *keep = u32::from(map.get(p as usize).is_some_and(|&c| c != u32::MAX));
+                }
+            });
+        } else {
+            let launch = plan(client, len)?;
+            debug_assert_bindings(client, 3);
+            // SAFETY: entries i < len read indices[i] and write keep[i] (len words each), and read
+            // child[p] only for p < num_parents = child.len().
+            unsafe {
+                keep_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    tags.indices.as_cubecl()?.arg(),
+                    child.as_cubecl()?.arg(),
+                    keep.as_cubecl()?.arg(),
+                    fit(len)?,
+                    num_parents,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
     let pos = exclusive_scan(&keep)?;
@@ -132,53 +149,87 @@ fn restrict(
     } else {
         0
     };
-    let indices = DeviceBuffer::<u32>::uninit(client, total)?;
-    let out_values = DeviceBuffer::<i32>::uninit(client, total)?;
+    let mut indices = DeviceBuffer::<u32>::uninit(client, total)?;
+    let mut out_values = DeviceBuffer::<i32>::uninit(client, total)?;
     if total > 0 {
-        let launch = plan(client, len)?;
-        debug_assert_bindings(client, 6);
-        // SAFETY: entries i < len read indices[i], values[i] and pos[i] (len and len + 1
-        // words) and child[p] for p < num_parents; kept entries write at pos[i] < pos[len] =
-        // total, the length of both outputs.
-        unsafe {
-            restrict_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                tags.indices.as_cubecl()?.arg(),
-                tags.values.as_cubecl()?.arg(),
-                child.as_cubecl()?.arg(),
-                pos.as_cubecl()?.arg(),
-                indices.as_cubecl()?.arg(),
-                out_values.as_cubecl()?.arg(),
-                fit(len)?,
-                num_parents,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = native_plan(client, len)?;
+            let [parents, values, map, pos, mut out, mut out_values] = borrow([
+                Access::read(&tags.indices)?,
+                Access::read(&tags.values)?,
+                Access::read(child)?,
+                Access::read(&pos)?,
+                Access::write(&mut indices)?,
+                Access::write(&mut out_values)?,
+            ])?;
+            let (parents, map) = (parents.slice::<u32>(), map.slice::<u32>());
+            let values = values.slice::<i32>();
+            let pos = &pos.slice::<u32>()[..len + 1];
+            let out = &mut out.slice_mut::<u32>()[..total];
+            for_each_kept(&plan, pos, out, 1, |i, x| x[0] = map[parents[i] as usize]);
+            let out = &mut out_values.slice_mut::<i32>()[..total];
+            for_each_kept(&plan, pos, out, 1, |i, x| x[0] = values[i]);
+        } else {
+            let launch = plan(client, len)?;
+            debug_assert_bindings(client, 6);
+            // SAFETY: entries i < len read indices[i], values[i] and pos[i] (len and len + 1
+            // words) and child[p] for p < num_parents; kept entries write at pos[i] < pos[len] =
+            // total, the length of both outputs.
+            unsafe {
+                restrict_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    tags.indices.as_cubecl()?.arg(),
+                    tags.values.as_cubecl()?.arg(),
+                    child.as_cubecl()?.arg(),
+                    pos.as_cubecl()?.arg(),
+                    indices.as_cubecl()?.arg(),
+                    out_values.as_cubecl()?.arg(),
+                    fit(len)?,
+                    num_parents,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
     let mut sizes = Vec::with_capacity(values.len());
     for &value in values {
         let n = if total > 0 {
-            let flags = DeviceBuffer::<u32>::uninit(client, len)?;
-            let launch = plan(client, len)?;
-            debug_assert_bindings(client, 3);
-            // SAFETY: entries i < len read keep[i] and values[i] and write flags[i], all of
-            // length len.
-            unsafe {
-                group_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    keep.as_cubecl()?.arg(),
-                    tags.values.as_cubecl()?.arg(),
-                    flags.as_cubecl()?.arg(),
-                    fit(len)?,
-                    value,
-                    launch.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            let mut flags = DeviceBuffer::<u32>::uninit(client, len)?;
+            if client.is_native_cpu() {
+                let plan = native_plan(client, len)?;
+                let [keep, values, mut out] = borrow([
+                    Access::read(&keep)?,
+                    Access::read(&tags.values)?,
+                    Access::write(&mut flags)?,
+                ])?;
+                let (keep, values) = (keep.slice::<u32>(), values.slice::<i32>());
+                plan.for_each_mut(&mut out.slice_mut::<u32>()[..len], |start, chunk| {
+                    for (i, x) in (start..).zip(chunk) {
+                        *x = keep[i] * u32::from(values[i] == value);
+                    }
+                });
+            } else {
+                let launch = plan(client, len)?;
+                debug_assert_bindings(client, 3);
+                // SAFETY: entries i < len read keep[i] and values[i] and write flags[i], all of
+                // length len.
+                unsafe {
+                    group_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        keep.as_cubecl()?.arg(),
+                        tags.values.as_cubecl()?.arg(),
+                        flags.as_cubecl()?.arg(),
+                        fit(len)?,
+                        value,
+                        launch.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
             // The per-group count read of the compaction (design "Conventions", ADR-0039 item 18).
             reduce(&flags, ReduceOp::Sum)?.to_host()?[0] as usize
@@ -226,11 +277,11 @@ pub(crate) fn child_tags(
     if let Some(t) = physical {
         let mut values: Vec<i32> = parent.group_values(pdim).into_iter().collect();
         values.sort_unstable();
-        let (tags, sizes) = restrict(t, &child, child_dim, &values)?;
+        let (tags, sizes) = restrict(client, t, &child, child_dim, &values)?;
         registry.set_physical(tags, sizes);
     }
     if let Some(t) = elementary {
-        let (tags, _) = restrict(t, &child, child_dim, &[])?;
+        let (tags, _) = restrict(client, t, &child, child_dim, &[])?;
         registry.set_elementary(tags);
     }
     Ok(registry)

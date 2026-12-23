@@ -4,6 +4,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, SortKeys, debug_assert_bindings, gather, radix_sort,
 };
@@ -14,7 +15,7 @@ use tetraloma_topology::{CellBlock, GridError, Result, Topology};
 use super::numbering::cell_map;
 use super::select::Selected;
 use super::sharers::child_vertices;
-use super::{fit, iota, place, plan};
+use super::{fit, for_each_row, iota, native_plan, place, plan};
 
 /// `out[2i + w] = ids[2 · map[i] + w]` for i < len and w ∈ {0, 1}: interleaved origin ids
 /// through an index map.
@@ -39,27 +40,40 @@ pub(crate) fn gather_pairs(
 ) -> Result<DeviceBuffer<u32>> {
     let client = ids.client();
     client.check_buffer(map)?;
-    let cubecl = client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
     let n = map.len();
-    let out = DeviceBuffer::<u32>::uninit(client, n.checked_mul(2).ok_or(GridError::TooLarge)?)?;
+    let mut out =
+        DeviceBuffer::<u32>::uninit(client, n.checked_mul(2).ok_or(GridError::TooLarge)?)?;
     if n > 0 {
         fit(out.len())?;
-        let launch = plan(client, n)?;
-        debug_assert_bindings(client, 3);
-        // SAFETY: the kernel reads map[i] for i < n = map.len(), and ids at 2 · map[i] + w,
-        // below ids.len() by the caller's contract; it writes out[2i + w] < 2n, its length.
-        unsafe {
-            gather_pairs_kernel::launch_unchecked(
-                cubecl,
-                launch.cube_count,
-                launch.cube_dim,
-                ids.as_cubecl()?.arg(),
-                map.as_cubecl()?.arg(),
-                out.as_cubecl()?.arg(),
-                fit(n)?,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = native_plan(client, n)?;
+            let [ids, map, mut dst] = borrow([
+                Access::read(ids)?,
+                Access::read(map)?,
+                Access::write(&mut out)?,
+            ])?;
+            let (ids, map) = (ids.slice::<u32>(), map.slice::<u32>());
+            for_each_row(&plan, &mut dst.slice_mut::<u32>()[..2 * n], 2, |i, row| {
+                row.copy_from_slice(&ids[2 * map[i] as usize..][..2]);
+            });
+        } else {
+            let launch = plan(client, n)?;
+            debug_assert_bindings(client, 3);
+            // SAFETY: the kernel reads map[i] for i < n = map.len(), and ids at 2 · map[i] + w,
+            // below ids.len() by the caller's contract; it writes out[2i + w] < 2n, its length.
+            unsafe {
+                gather_pairs_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    ids.as_cubecl()?.arg(),
+                    map.as_cubecl()?.arg(),
+                    out.as_cubecl()?.arg(),
+                    fit(n)?,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
     Ok(out)
@@ -101,8 +115,8 @@ pub(crate) fn child_topology<TD: TopoDim, CTD: TopoDim>(
         .try_fold(0usize, |acc, s| acc.checked_add(s.parents.len()))
         .ok_or(GridError::TooLarge)?;
     fit(num_cells)?;
-    let child_to_parent = DeviceBuffer::<u32>::uninit(client, num_cells)?;
-    let facet_of = if facet_children {
+    let mut child_to_parent = DeviceBuffer::<u32>::uninit(client, num_cells)?;
+    let mut facet_of = if facet_children {
         Some((
             DeviceBuffer::<u32>::uninit(client, num_cells)?,
             DeviceBuffer::<u32>::uninit(client, num_cells)?,
@@ -115,11 +129,11 @@ pub(crate) fn child_topology<TD: TopoDim, CTD: TopoDim>(
     let mut base = 0usize;
     for s in selected {
         let n = s.parents.len();
-        place(&s.parents, &child_to_parent, base, n)?;
+        place(&s.parents, &mut child_to_parent, base, n)?;
         if let Some((c, f)) = &s.facet_of {
             facet_blocks.push((c.share(), f.share()));
         }
-        if let (Some((cells, facets)), Some((c, f))) = (&facet_of, &s.facet_of) {
+        if let (Some((cells, facets)), Some((c, f))) = (&mut facet_of, &s.facet_of) {
             place(c, cells, base, n)?;
             place(f, facets, base, n)?;
         }
@@ -174,7 +188,7 @@ fn sparse_inverse(
     let mut keys = SortKeys::uninit(client, n, 1)?;
     place(child_to_parent, keys.words_mut(), 0, n)?;
     let (sorted, children) = radix_sort(&keys, &iota(client, n)?)?;
-    let parents = DeviceBuffer::<u32>::uninit(client, n)?;
-    place(sorted.words(), &parents, 0, n)?;
+    let mut parents = DeviceBuffer::<u32>::uninit(client, n)?;
+    place(sorted.words(), &mut parents, 0, n)?;
     Ok((parents, children))
 }

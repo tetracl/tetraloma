@@ -10,7 +10,7 @@ The table summarises the backends. The cubecl feature is the one you turn on in 
 
 | Backend | cubecl feature | Device | f64 | Tested |
 | --- | --- | --- | --- | --- |
-| Native CPU (device primitives, halo exchange, topology, graphs, tags and geometry) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
+| Native CPU (device primitives, halo exchange, topology, graphs, tags, geometry, orientation and submeshes) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
 | CubeCL CPU runtime | `cpu` | `cubecl::Device::cpu()` | yes | on every change (macOS, Linux) |
 | CUDA | `cuda` | `cubecl::Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
 | HIP | `hip` | `cubecl::Device::rocm(index)` | yes | by hand |
@@ -44,8 +44,11 @@ by name with `mesh.tags().named(codim, name)`.
 The geometry kernels run on the native CPU too: physical points, Jacobians and their
 determinants and inverses, normals, the [measure](concepts/geometric-factors.md) of a mesh, and the
 [pull-back](concepts/pull-back.md) of physical points. They use the CPU's SIMD registers, and
-the results do not depend on the register width or the number of threads. Use a CubeCL client
-for submeshes, manifold orientation (`Mesh::orient`) and function spaces.
+the results do not depend on the register width or the number of threads.
+
+[Manifold orientation](concepts/orientation.md#manifold-orientation) (`Mesh::orient`) and
+[submeshes](tutorials/tags-submeshes.md) run on the native CPU as well, and so do reading and
+writing meshes. Use a CubeCL client for function spaces.
 
 ```rust
 use tetraloma::{Client, DeviceBuffer};

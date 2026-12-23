@@ -12,6 +12,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{DeviceBuffer, Real, debug_assert_bindings};
 use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
 use tetraloma_geometry::{FacetQuadRule, detj_block};
@@ -19,7 +20,7 @@ use tetraloma_parallel::Comm;
 use tetraloma_topology::Result;
 
 use super::topology::ChildTopology;
-use super::{fit, plan};
+use super::{fit, native_plan, plan};
 use crate::Mesh;
 
 /// The comptime table of the flags kernel for one parent cell type: per local facet f, the
@@ -123,7 +124,7 @@ where
     TD::Lower: TopoDim,
 {
     let client = &mesh.client;
-    let out: Vec<DeviceBuffer<u32>> = child
+    let mut out: Vec<DeviceBuffer<u32>> = child
         .facet_blocks
         .iter()
         .map(|(cells, _)| DeviceBuffer::zeros(client, cells.len()))
@@ -144,36 +145,61 @@ where
             let (num_points, tile) = (detj.num_points(), detj.tile());
             for chunk in detj.chunks() {
                 fit(chunk.data.len())?;
-                for ((cells, facets), flags) in child.facet_blocks.iter().zip(&out) {
+                for ((cells, facets), flags) in child.facet_blocks.iter().zip(&mut out) {
                     let n = cells.len();
                     if n == 0 {
                         continue;
                     }
-                    let launch = plan(client, n)?;
-                    debug_assert_bindings(client, 4);
-                    // SAFETY: children i < n read cells[i] and facets[i] (n words each) and
-                    // write flags[i] (n words). Those with c in the chunk's cells and a local
-                    // facet in the table read det J at ((tl · num_points + q) · tile + lane)
-                    // with tl · tile + lane = c − first < chunk cells and q < num_points,
-                    // inside the chunk's padded tiles, whose length fits u32 (checked above).
-                    unsafe {
-                        flags_kernel::launch_unchecked::<F>(
-                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                            launch.cube_count,
-                            launch.cube_dim,
-                            cells.as_cubecl()?.arg(),
-                            facets.as_cubecl()?.arg(),
-                            chunk.data.as_cubecl()?.arg(),
-                            flags.as_cubecl()?.arg(),
-                            fit(n)?,
-                            fit(cell_begin + chunk.first_cell)?,
-                            fit(chunk.num_cells)?,
-                            fit(num_points)?,
-                            fit(tile)?,
-                            launch.items_per_unit,
-                            table.clone(),
-                        );
-                        tetraloma_device::native_exec::record_cubecl_launch();
+                    if client.is_native_cpu() {
+                        let begin = cell_begin + chunk.first_cell;
+                        fit(begin + chunk.num_cells)?;
+                        let plan = native_plan(client, n)?;
+                        let [cells, facets, detj, mut dst] = borrow([
+                            Access::read(cells)?,
+                            Access::read(facets)?,
+                            Access::read(&chunk.data)?,
+                            Access::write(flags)?,
+                        ])?;
+                        let (cells, facets) = (cells.slice::<u32>(), facets.slice::<u32>());
+                        let detj = detj.slice::<F>();
+                        plan.for_each_mut(&mut dst.slice_mut::<u32>()[..n], |start, block| {
+                            for (i, flag) in (start..).zip(block) {
+                                let c = cells[i] as usize;
+                                if (begin..begin + chunk.num_cells).contains(&c) {
+                                    let (q, flip) = table.facets[facets[i] as usize];
+                                    let (t, lane) = ((c - begin) / tile, (c - begin) % tile);
+                                    let d = detj[(t * num_points + q as usize) * tile + lane];
+                                    *flag = u32::from(flip ^ (d < F::from_int(0)));
+                                }
+                            }
+                        });
+                    } else {
+                        let launch = plan(client, n)?;
+                        debug_assert_bindings(client, 4);
+                        // SAFETY: children i < n read cells[i] and facets[i] (n words each) and
+                        // write flags[i] (n words). Those with c in the chunk's cells and a local
+                        // facet in the table read det J at ((tl · num_points + q) · tile + lane)
+                        // with tl · tile + lane = c − first < chunk cells and q < num_points,
+                        // inside the chunk's padded tiles, whose length fits u32 (checked above).
+                        unsafe {
+                            flags_kernel::launch_unchecked::<F>(
+                                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                                launch.cube_count,
+                                launch.cube_dim,
+                                cells.as_cubecl()?.arg(),
+                                facets.as_cubecl()?.arg(),
+                                chunk.data.as_cubecl()?.arg(),
+                                flags.as_cubecl()?.arg(),
+                                fit(n)?,
+                                fit(cell_begin + chunk.first_cell)?,
+                                fit(chunk.num_cells)?,
+                                fit(num_points)?,
+                                fit(tile)?,
+                                launch.items_per_unit,
+                                table.clone(),
+                            );
+                            tetraloma_device::native_exec::record_cubecl_launch();
+                        }
                     }
                 }
             }

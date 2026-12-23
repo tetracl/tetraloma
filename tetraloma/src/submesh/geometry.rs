@@ -4,6 +4,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, borrow};
 use tetraloma_device::{DeviceBuffer, DeviceStrided, Real, debug_assert_bindings, gather};
 use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
 use tetraloma_geometry::{CoordinateElement, Geometry, GeometryBlock, NodeFamily};
@@ -11,7 +12,7 @@ use tetraloma_parallel::{CommDyn, CommExt};
 use tetraloma_topology::{GridError, Result};
 
 use super::sharers::ChildItems;
-use super::{fit, plan};
+use super::{fit, for_each_row, native_plan, plan};
 use crate::builder::cell_name;
 
 /// `out[i · gd + g] = nodes[map[i] · gd + g]` for i < len and g < gd.
@@ -114,28 +115,41 @@ where
     } = items;
     let n = node_to_parent.len();
     let gd = GD::N;
-    let child_nodes =
+    let mut child_nodes =
         DeviceBuffer::<F>::uninit(client, n.checked_mul(gd).ok_or(GridError::TooLarge)?)?;
     if n > 0 {
         fit(child_nodes.len())?;
-        let launch = plan(client, n)?;
-        debug_assert_bindings(client, 3);
-        // SAFETY: the kernel reads map[i] for i < n = map.len() and nodes[map[i] · gd + g],
-        // within the parent's num_nodes · gd coordinates since map holds parent local nodes; it
-        // writes out[i · gd + g] < n · gd, its length.
-        unsafe {
-            gather_nodes_kernel::launch_unchecked::<F>(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                nodes.as_cubecl()?.arg(),
-                node_to_parent.as_cubecl()?.arg(),
-                child_nodes.as_cubecl()?.arg(),
-                fit(n)?,
-                fit(gd)?,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = native_plan(client, n)?;
+            let [nodes, map, mut out] = borrow([
+                Access::read(nodes)?,
+                Access::read(&node_to_parent)?,
+                Access::write(&mut child_nodes)?,
+            ])?;
+            let (nodes, map) = (nodes.slice::<F>(), map.slice::<u32>());
+            for_each_row(&plan, &mut out.slice_mut::<F>()[..n * gd], gd, |i, x| {
+                x.copy_from_slice(&nodes[map[i] as usize * gd..][..gd]);
+            });
+        } else {
+            let launch = plan(client, n)?;
+            debug_assert_bindings(client, 3);
+            // SAFETY: the kernel reads map[i] for i < n = map.len() and nodes[map[i] · gd + g],
+            // within the parent's num_nodes · gd coordinates since map holds parent local nodes; it
+            // writes out[i · gd + g] < n · gd, its length.
+            unsafe {
+                gather_nodes_kernel::launch_unchecked::<F>(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    nodes.as_cubecl()?.arg(),
+                    node_to_parent.as_cubecl()?.arg(),
+                    child_nodes.as_cubecl()?.arg(),
+                    fit(n)?,
+                    fit(gd)?,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
     let geometry_blocks = blocks

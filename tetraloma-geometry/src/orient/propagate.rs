@@ -25,15 +25,18 @@
 //! has converged, and any facet whose cells violate s_a ⊕ s_b = parity then makes the mesh
 //! non-orientable (the two cells of a facet carry one label after convergence).
 
+use std::sync::atomic::Ordering;
+
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
+use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings, fill};
 use tetraloma_dims::TopoDim;
 use tetraloma_parallel::{CommDyn, CommExt, Scatterer};
 use tetraloma_topology::{CellBlock, GridError, Result};
 
-use super::parity::{NONE, Neighbours, SideExchange, fit, plan};
+use super::parity::{NONE, Neighbours, SideExchange, fit, for_each_row, native_plan, plan};
 
 /// Words per state record: label hi, label lo, sign | relation << 1, pointer.
 pub(crate) const STATE: usize = 4;
@@ -263,48 +266,84 @@ impl Refresh<'_> {
     ) -> Result<()> {
         let client = &self.client;
         let num_facets = counts.len();
-        let values = DeviceBuffer::<u32>::uninit(client, 2 * SIDE * num_facets)?;
+        let mut values = DeviceBuffer::<u32>::uninit(client, 2 * SIDE * num_facets)?;
         if num_facets > 0 {
-            let launch = plan(client, 2 * num_facets)?;
-            debug_assert_bindings(client, 3);
-            // SAFETY: for i < 2 num_facets the kernel reads sides[i] and, for a side record,
-            // the four words of its cell c < num_cells (records hold local cells), within
-            // state's 4 (num_cells + num_facets) words; it writes values[3 i + 2] <
-            // 6 num_facets, values' length.
-            unsafe {
-                values_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    neighbours.sides.as_cubecl()?.arg(),
-                    state.as_cubecl()?.arg(),
-                    values.as_cubecl()?.arg(),
-                    fit(2 * num_facets)?,
-                    launch.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            if client.is_native_cpu() {
+                let plan = native_plan(client, 2 * num_facets)?;
+                let [sides, state, mut out] = borrow([
+                    Access::read(&neighbours.sides)?,
+                    Access::read(state)?,
+                    Access::write(&mut values)?,
+                ])?;
+                let (sides, state) = (sides.slice::<u32>(), state.slice::<u32>());
+                let out = &mut out.slice_mut::<u32>()[..2 * SIDE * num_facets];
+                for_each_row(&plan, out, SIDE, |i, row| {
+                    row.copy_from_slice(&match sides[i] {
+                        NONE => [0; SIDE],
+                        side => {
+                            let cell = &state[STATE * (side >> 2) as usize..][..STATE];
+                            [cell[0], cell[1], 2 | (cell[2] & 1)]
+                        }
+                    });
+                });
+            } else {
+                let launch = plan(client, 2 * num_facets)?;
+                debug_assert_bindings(client, 3);
+                // SAFETY: for i < 2 num_facets the kernel reads sides[i] and, for a side record,
+                // the four words of its cell c < num_cells (records hold local cells), within
+                // state's 4 (num_cells + num_facets) words; it writes values[3 i + 2] <
+                // 6 num_facets, values' length.
+                unsafe {
+                    values_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        neighbours.sides.as_cubecl()?.arg(),
+                        state.as_cubecl()?.arg(),
+                        values.as_cubecl()?.arg(),
+                        fit(2 * num_facets)?,
+                        launch.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
         // Collective, even without facets.
         let remote = self.exchange.remote(counts, &neighbours.sides, &values)?;
         if num_facets > 0 {
-            let launch = plan(client, num_facets)?;
-            debug_assert_bindings(client, 2);
-            // SAFETY: for f < num_facets the kernel reads remote[3 f + 2] < 3 num_facets,
-            // remote's length, and writes state[4 (num_cells + f) + 3] within its
-            // 4 (num_cells + num_facets) words.
-            unsafe {
-                remote_slots_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    remote.as_cubecl()?.arg(),
-                    state.as_cubecl()?.arg(),
-                    fit(num_facets)?,
-                    fit(neighbours.num_cells)?,
-                    launch.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            if client.is_native_cpu() {
+                let plan = native_plan(client, num_facets)?;
+                let [remote, mut out] = borrow([Access::read(&remote)?, Access::write(state)?])?;
+                let remote = remote.slice::<u32>();
+                let first = neighbours.num_cells;
+                let out = &mut out.slice_mut::<u32>()[STATE * first..][..STATE * num_facets];
+                for_each_row(&plan, out, STATE, |f, row| {
+                    let slot = (first + f) as u32;
+                    row.copy_from_slice(&match remote[SIDE * f..][..SIDE] {
+                        [_, _, 0] => [u32::MAX, u32::MAX, 0, slot],
+                        [hi, lo, sign] => [hi, lo, sign & 1, slot],
+                        _ => unreachable!("SIDE words"),
+                    });
+                });
+            } else {
+                let launch = plan(client, num_facets)?;
+                debug_assert_bindings(client, 2);
+                // SAFETY: for f < num_facets the kernel reads remote[3 f + 2] < 3 num_facets,
+                // remote's length, and writes state[4 (num_cells + f) + 3] within its
+                // 4 (num_cells + num_facets) words.
+                unsafe {
+                    remote_slots_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        remote.as_cubecl()?.arg(),
+                        state.as_cubecl()?.arg(),
+                        fit(num_facets)?,
+                        fit(neighbours.num_cells)?,
+                        launch.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
 
@@ -317,45 +356,70 @@ impl Refresh<'_> {
             let owned = block.index_map.num_owned();
             let mut words = DeviceBuffer::<u32>::uninit(client, SIDE * n)?;
             if owned > 0 {
-                let launch = plan(client, owned)?;
-                debug_assert_bindings(client, 2);
-                // SAFETY: for c < owned ≤ n the kernel reads state[4 (offset + c) + 2], a
-                // local cell of the block, and writes words[3 c + 2] < 3 n, words' length.
-                unsafe {
-                    pack_kernel::launch_unchecked(
-                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                        launch.cube_count,
-                        launch.cube_dim,
-                        state.as_cubecl()?.arg(),
-                        words.as_cubecl()?.arg(),
-                        fit(owned)?,
-                        fit(offset)?,
-                        launch.items_per_unit,
-                    );
-                    tetraloma_device::native_exec::record_cubecl_launch();
+                if client.is_native_cpu() {
+                    let plan = native_plan(client, owned)?;
+                    let [state, mut out] =
+                        borrow([Access::read(state)?, Access::write(&mut words)?])?;
+                    let state = state.slice::<u32>();
+                    let out = &mut out.slice_mut::<u32>()[..SIDE * owned];
+                    for_each_row(&plan, out, SIDE, |c, row| {
+                        let cell = &state[STATE * (offset + c)..][..STATE];
+                        row.copy_from_slice(&[cell[0], cell[1], cell[2] & 1]);
+                    });
+                } else {
+                    let launch = plan(client, owned)?;
+                    debug_assert_bindings(client, 2);
+                    // SAFETY: for c < owned ≤ n the kernel reads state[4 (offset + c) + 2], a
+                    // local cell of the block, and writes words[3 c + 2] < 3 n, words' length.
+                    unsafe {
+                        pack_kernel::launch_unchecked(
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                            launch.cube_count,
+                            launch.cube_dim,
+                            state.as_cubecl()?.arg(),
+                            words.as_cubecl()?.arg(),
+                            fit(owned)?,
+                            fit(offset)?,
+                            launch.items_per_unit,
+                        );
+                        tetraloma_device::native_exec::record_cubecl_launch();
+                    }
                 }
             }
             // Collective over the block's map; fills the ghost words.
             scatterer.forward(&mut words)?;
             if n > owned {
-                let launch = plan(client, n - owned)?;
-                debug_assert_bindings(client, 2);
-                // SAFETY: for j < n − owned the kernel reads words[3 (owned + j) + 2] < 3 n,
-                // the forwarded ghost words, and writes state[4 (offset + owned + j) + 3], a
-                // ghost cell of the block within the local cells.
-                unsafe {
-                    unpack_kernel::launch_unchecked(
-                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                        launch.cube_count,
-                        launch.cube_dim,
-                        words.as_cubecl()?.arg(),
-                        state.as_cubecl()?.arg(),
-                        fit(n - owned)?,
-                        fit(offset)?,
-                        fit(owned)?,
-                        launch.items_per_unit,
-                    );
-                    tetraloma_device::native_exec::record_cubecl_launch();
+                if client.is_native_cpu() {
+                    let ghosts = n - owned;
+                    let plan = native_plan(client, ghosts)?;
+                    let [words, mut out] = borrow([Access::read(&words)?, Access::write(state)?])?;
+                    let words = words.slice::<u32>();
+                    let first = offset + owned;
+                    let out = &mut out.slice_mut::<u32>()[STATE * first..][..STATE * ghosts];
+                    for_each_row(&plan, out, STATE, |j, row| {
+                        let cell = &words[SIDE * (owned + j)..][..SIDE];
+                        row.copy_from_slice(&[cell[0], cell[1], cell[2], (first + j) as u32]);
+                    });
+                } else {
+                    let launch = plan(client, n - owned)?;
+                    debug_assert_bindings(client, 2);
+                    // SAFETY: for j < n − owned the kernel reads words[3 (owned + j) + 2] < 3 n,
+                    // the forwarded ghost words, and writes state[4 (offset + owned + j) + 3], a
+                    // ghost cell of the block within the local cells.
+                    unsafe {
+                        unpack_kernel::launch_unchecked(
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                            launch.cube_count,
+                            launch.cube_dim,
+                            words.as_cubecl()?.arg(),
+                            state.as_cubecl()?.arg(),
+                            fit(n - owned)?,
+                            fit(offset)?,
+                            fit(owned)?,
+                            launch.items_per_unit,
+                        );
+                        tetraloma_device::native_exec::record_cubecl_launch();
+                    }
                 }
             }
             offset += n;
@@ -405,22 +469,33 @@ pub(crate) fn propagate<TD: TopoDim>(
     for block in cell_blocks {
         let n = block.index_map.num_local();
         if n > 0 {
-            let launch = plan(client, n)?;
-            debug_assert_bindings(client, 2);
-            // SAFETY: for c < n the kernel reads ids[2 c + 1] < 2 n, the block's interleaved
-            // ids, and writes state[4 (offset + c) + 3] < 4 num_cells ≤ len.
-            unsafe {
-                init_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    block.origin_ids.as_cubecl()?.arg(),
-                    old.as_cubecl()?.arg(),
-                    fit(n)?,
-                    fit(offset)?,
-                    launch.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            if client.is_native_cpu() {
+                let plan = native_plan(client, n)?;
+                let [ids, mut out] =
+                    borrow([Access::read(&block.origin_ids)?, Access::write(&mut old)?])?;
+                let ids = ids.slice::<u32>();
+                let out = &mut out.slice_mut::<u32>()[STATE * offset..][..STATE * n];
+                for_each_row(&plan, out, STATE, |c, row| {
+                    row.copy_from_slice(&[ids[2 * c], ids[2 * c + 1], 0, (offset + c) as u32]);
+                });
+            } else {
+                let launch = plan(client, n)?;
+                debug_assert_bindings(client, 2);
+                // SAFETY: for c < n the kernel reads ids[2 c + 1] < 2 n, the block's interleaved
+                // ids, and writes state[4 (offset + c) + 3] < 4 num_cells ≤ len.
+                unsafe {
+                    init_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        block.origin_ids.as_cubecl()?.arg(),
+                        old.as_cubecl()?.arg(),
+                        fit(n)?,
+                        fit(offset)?,
+                        launch.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
         offset += n;
@@ -436,7 +511,7 @@ pub(crate) fn propagate<TD: TopoDim>(
         for (block, table) in cell_blocks.iter().zip(&neighbours.table) {
             let n = block.index_map.num_local();
             if n > 0 {
-                round(client, &old, &new, table, &status, n, offset)?;
+                round(client, &old, &mut new, table, &mut status, n, offset)?;
             }
             offset += n;
         }
@@ -458,13 +533,16 @@ pub(crate) fn propagate<TD: TopoDim>(
 fn round(
     client: &Client,
     old: &DeviceBuffer<u32>,
-    new: &DeviceBuffer<u32>,
+    new: &mut DeviceBuffer<u32>,
     table: &DeviceStrided<u32>,
-    status: &DeviceBuffer<u32>,
+    status: &mut DeviceBuffer<u32>,
     n: usize,
     offset: usize,
 ) -> Result<()> {
     let k = table.stride.max(1);
+    if client.is_native_cpu() {
+        return native_round(client, old, new, table, status, n, offset);
+    }
     let launch = plan(client, n)?;
     debug_assert_bindings(client, 4);
     // SAFETY: for i < n the kernel reads table[i k + e] < n k, the block's table, and the
@@ -488,5 +566,62 @@ fn round(
         );
         tetraloma_device::native_exec::record_cubecl_launch();
     }
+    Ok(())
+}
+
+/// [`round_kernel`] on the native CPU backend.
+fn native_round(
+    client: &Client,
+    old: &DeviceBuffer<u32>,
+    new: &mut DeviceBuffer<u32>,
+    table: &DeviceStrided<u32>,
+    status: &mut DeviceBuffer<u32>,
+    n: usize,
+    offset: usize,
+) -> Result<()> {
+    let k = table.stride.max(1) as usize;
+    let plan = native_plan(client, n)?;
+    let [old, table, mut new, mut status] = borrow([
+        Access::read(old)?,
+        Access::read(&table.data)?,
+        Access::write(new)?,
+        Access::write(status)?,
+    ])?;
+    let (old, table) = (old.slice::<u32>(), table.slice::<u32>());
+    let status = atomic_u32_slice(&mut status.slice_mut()[..2]);
+    // The label, the sign word and the pointer of a slot; labels compare as (hi, lo).
+    let state = |slot: usize| {
+        let s = &old[STATE * slot..][..STATE];
+        ((s[0], s[1]), s[2], s[3])
+    };
+    let new = &mut new.slice_mut::<u32>()[STATE * offset..][..STATE * n];
+    for_each_row(&plan, new, STATE, |i, row| {
+        let (label, word, pointer) = state(offset + i);
+        let (sign, relation) = (word & 1, (word >> 1) & 1);
+        // Jump: the pointer's pointer, and its label if smaller.
+        let (jump_label, jump_word, mut ptr) = state(pointer as usize);
+        let mut rel = relation ^ ((jump_word >> 1) & 1);
+        let (mut best, mut best_sign) = (label, sign);
+        if jump_label < best {
+            (best, best_sign) = (jump_label, (jump_word & 1) ^ relation);
+        }
+        let mut violated = false;
+        for &record in table[i * k..][..k].iter().filter(|&&r| r != NONE) {
+            let (m, parity) = (record >> 1, record & 1);
+            let (label_m, word_m, _) = state(m as usize);
+            let sign_m = word_m & 1;
+            violated |= (sign ^ sign_m) != parity;
+            if label_m < best {
+                (best, best_sign, ptr, rel) = (label_m, sign_m ^ parity, m, parity);
+            }
+        }
+        row.copy_from_slice(&[best.0, best.1, best_sign | (rel << 1), ptr]);
+        if (best, best_sign) != (label, sign) {
+            status[0].store(1, Ordering::Relaxed);
+        }
+        if violated {
+            status[1].store(1, Ordering::Relaxed);
+        }
+    });
     Ok(())
 }

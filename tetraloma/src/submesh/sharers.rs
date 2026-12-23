@@ -17,15 +17,17 @@
 //! their owners differently.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
+use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings, exclusive_scan};
 use tetraloma_dims::TopoDim;
 use tetraloma_parallel::{CommDyn, CommExt, IndexMap, Neighbourhood, ReverseOp, owner_hash};
 use tetraloma_topology::{GridError, Result, Topology, VertexSharers, decode_origin_ids};
 
-use super::{fit, plan};
+use super::{fit, for_each_kept, native_plan, plan};
 
 /// A child vertex used by child cells, some owned here.
 const USED: u32 = 1;
@@ -269,7 +271,7 @@ pub(crate) fn child_items(
     let parallel = comm.size() > 1;
 
     // Codes: USED, then USED_IN_OWNED over the owned cells' rows.
-    let code = DeviceBuffer::<u32>::zeros(client, nv)?;
+    let mut code = DeviceBuffer::<u32>::zeros(client, nv)?;
     let last = fit(nv)?.saturating_sub(1);
     for (pass, value) in [(false, USED), (true, USED_IN_OWNED)] {
         for &(r, num_owned) in rows {
@@ -281,24 +283,37 @@ pub(crate) fn child_items(
                 r.data.len()
             };
             if len > 0 && nv > 0 {
-                let launch = plan(client, len)?;
-                debug_assert_bindings(client, 2);
-                // SAFETY: the kernel reads rows[i] for i < len ≤ rows.len() (the owned cells
-                // come first) and stores to code[min(rows[i], last)] with last < nv, its
-                // length.
-                unsafe {
-                    mark_kernel::launch_unchecked(
-                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                        launch.cube_count,
-                        launch.cube_dim,
-                        r.data.as_cubecl()?.arg(),
-                        code.as_cubecl()?.arg(),
-                        fit(len)?,
-                        last,
-                        value,
-                        launch.items_per_unit,
-                    );
-                    tetraloma_device::native_exec::record_cubecl_launch();
+                if client.is_native_cpu() {
+                    let plan = native_plan(client, len)?;
+                    let [rows, mut out] =
+                        borrow([Access::read(&r.data)?, Access::write(&mut code)?])?;
+                    let rows = rows.slice::<u32>();
+                    let code = atomic_u32_slice(out.slice_mut());
+                    plan.for_each_range(len, plan.chunk_size(), |start, end| {
+                        for &v in &rows[start..end] {
+                            code[v.min(last) as usize].fetch_or(value, Ordering::Relaxed);
+                        }
+                    });
+                } else {
+                    let launch = plan(client, len)?;
+                    debug_assert_bindings(client, 2);
+                    // SAFETY: the kernel reads rows[i] for i < len ≤ rows.len() (the owned cells
+                    // come first) and stores to code[min(rows[i], last)] with last < nv, its
+                    // length.
+                    unsafe {
+                        mark_kernel::launch_unchecked(
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                            launch.cube_count,
+                            launch.cube_dim,
+                            r.data.as_cubecl()?.arg(),
+                            code.as_cubecl()?.arg(),
+                            fit(len)?,
+                            last,
+                            value,
+                            launch.items_per_unit,
+                        );
+                        tetraloma_device::native_exec::record_cubecl_launch();
+                    }
                 }
             }
         }
@@ -308,20 +323,31 @@ pub(crate) fn child_items(
     let shared = if parallel {
         let mut x = DeviceBuffer::<u32>::uninit(client, nv)?;
         if nv > 0 {
-            let launch = plan(client, nv)?;
-            debug_assert_bindings(client, 1);
-            // SAFETY: the kernel writes x[v] for v < nv, its length.
-            unsafe {
-                ghost_ones_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    launch.cube_count,
-                    launch.cube_dim,
-                    x.as_cubecl()?.arg(),
-                    fit(nv)?,
-                    fit(parent_map.num_owned())?,
-                    launch.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+            if client.is_native_cpu() {
+                let plan = native_plan(client, nv)?;
+                let owned = parent_map.num_owned();
+                let [mut out] = borrow([Access::write(&mut x)?])?;
+                plan.for_each_mut(&mut out.slice_mut::<u32>()[..nv], |start, chunk| {
+                    for (i, x) in chunk.iter_mut().enumerate() {
+                        *x = u32::from(start + i >= owned);
+                    }
+                });
+            } else {
+                let launch = plan(client, nv)?;
+                debug_assert_bindings(client, 1);
+                // SAFETY: the kernel writes x[v] for v < nv, its length.
+                unsafe {
+                    ghost_ones_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        launch.cube_count,
+                        launch.cube_dim,
+                        x.as_cubecl()?.arg(),
+                        fit(nv)?,
+                        fit(parent_map.num_owned())?,
+                        launch.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
         parent_map
@@ -332,33 +358,62 @@ pub(crate) fn child_items(
         None
     };
 
-    let s = DeviceBuffer::<u32>::uninit(client, nv)?;
-    let u = DeviceBuffer::<u32>::uninit(client, nv)?;
+    let mut s = DeviceBuffer::<u32>::uninit(client, nv)?;
+    let mut u = DeviceBuffer::<u32>::uninit(client, nv)?;
     if nv > 0 {
-        let launch = plan(client, nv)?;
-        debug_assert_bindings(client, 4);
-        // SAFETY: the kernel reads code[v] (and shared[v] when given; else code again, never
-        // read) and writes s[v] and u[v] for v < nv, the length of all four.
-        unsafe {
-            classify_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                code.as_cubecl()?.arg(),
-                shared.as_ref().unwrap_or(&code).as_cubecl()?.arg(),
-                s.as_cubecl()?.arg(),
-                u.as_cubecl()?.arg(),
-                fit(nv)?,
-                launch.items_per_unit,
-                shared.is_some(),
+        if client.is_native_cpu() {
+            let plan = native_plan(client, nv)?;
+            let [code, words, mut s, mut u] = borrow([
+                Access::read(&code)?,
+                Access::read(shared.as_ref().unwrap_or(&code))?,
+                Access::write(&mut s)?,
+                Access::write(&mut u)?,
+            ])?;
+            let code = code.slice::<u32>();
+            let shared = shared.as_ref().map(|_| words.slice::<u32>());
+            plan.for_each_slices_mut(
+                [
+                    &mut s.slice_mut::<u32>()[..nv],
+                    &mut u.slice_mut::<u32>()[..nv],
+                ],
+                |start, [s, u]| {
+                    for (i, (s, u)) in s.iter_mut().zip(u.iter_mut()).enumerate() {
+                        let used = code[start + i] > 0;
+                        let shared = shared.is_some_and(|x| x[start + i] > 0);
+                        *s = u32::from(used && shared);
+                        *u = u32::from(used && !shared);
+                    }
+                },
             );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        } else {
+            let launch = plan(client, nv)?;
+            debug_assert_bindings(client, 4);
+            // SAFETY: the kernel reads code[v] (and shared[v] when given; else code again, never
+            // read) and writes s[v] and u[v] for v < nv, the length of all four.
+            unsafe {
+                classify_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    code.as_cubecl()?.arg(),
+                    shared.as_ref().unwrap_or(&code).as_cubecl()?.arg(),
+                    s.as_cubecl()?.arg(),
+                    u.as_cubecl()?.arg(),
+                    fit(nv)?,
+                    launch.items_per_unit,
+                    shared.is_some(),
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
     let (pos_s, pos_u) = (exclusive_scan(&s)?, exclusive_scan(&u)?);
     drop((s, u));
     // The count read of the compaction (design "Conventions", ADR-0039 item 18).
-    let (num_shared, num_unshared) = if nv > 0 {
+    let (num_shared, num_unshared) = if nv > 0 && client.is_native_cpu() {
+        let [s, u] = borrow([Access::read(&pos_s)?, Access::read(&pos_u)?])?;
+        (s.slice::<u32>()[nv] as usize, u.slice::<u32>()[nv] as usize)
+    } else if nv > 0 {
         let out = DeviceBuffer::<u32>::uninit(client, 2)?;
         let one = plan(client, 1)?;
         debug_assert_bindings(client, 3);
@@ -383,7 +438,7 @@ pub(crate) fn child_items(
     };
 
     // The used shared items to the host.
-    let shared_rows = DeviceBuffer::<u32>::uninit(
+    let mut shared_rows = DeviceBuffer::<u32>::uninit(
         client,
         num_shared.checked_mul(5).ok_or(GridError::TooLarge)?,
     )?;
@@ -392,26 +447,45 @@ pub(crate) fn child_items(
         && num_shared > 0
     {
         fit(shared_rows.len())?;
-        let launch = plan(client, nv)?;
-        debug_assert_bindings(client, 6);
-        // SAFETY: items v < nv read code, shared, pos_s and pos_u at v (nv or nv + 1 words
-        // each) and extra at 2v and 2v + 1 (two words per item, the caller's contract); the
-        // used shared ones write row pos_s[v] < pos_s[nv] = num_shared of `out`, 5 words each.
-        unsafe {
-            shared_rows_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                code.as_cubecl()?.arg(),
-                sh.as_cubecl()?.arg(),
-                pos_s.as_cubecl()?.arg(),
-                pos_u.as_cubecl()?.arg(),
-                extra.as_cubecl()?.arg(),
-                shared_rows.as_cubecl()?.arg(),
-                fit(nv)?,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = native_plan(client, nv)?;
+            let [code, pos_s, pos_u, extra, mut out] = borrow([
+                Access::read(&code)?,
+                Access::read(&pos_s)?,
+                Access::read(&pos_u)?,
+                Access::read(extra)?,
+                Access::write(&mut shared_rows)?,
+            ])?;
+            let (code, pos_u) = (code.slice::<u32>(), pos_u.slice::<u32>());
+            let extra = extra.slice::<u32>();
+            // `pos_s` scans the flags of the used shared items.
+            let pos_s = &pos_s.slice::<u32>()[..nv + 1];
+            let out = &mut out.slice_mut::<u32>()[..5 * num_shared];
+            for_each_kept(&plan, pos_s, out, 5, |v, row| {
+                row.copy_from_slice(&[v as u32, code[v], extra[2 * v], extra[2 * v + 1], pos_u[v]]);
+            });
+        } else {
+            let launch = plan(client, nv)?;
+            debug_assert_bindings(client, 6);
+            // SAFETY: items v < nv read code, shared, pos_s and pos_u at v (nv or nv + 1 words
+            // each) and extra at 2v and 2v + 1 (two words per item, the caller's contract); the
+            // used shared ones write row pos_s[v] < pos_s[nv] = num_shared of `out`, 5 words each.
+            unsafe {
+                shared_rows_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    code.as_cubecl()?.arg(),
+                    sh.as_cubecl()?.arg(),
+                    pos_s.as_cubecl()?.arg(),
+                    pos_u.as_cubecl()?.arg(),
+                    extra.as_cubecl()?.arg(),
+                    shared_rows.as_cubecl()?.arg(),
+                    fit(nv)?,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
         // The child sharer rows of shared vertices, or the node-owner candidates of shared
         // nodes, to the host (design "Conventions", ADR-0039 item 18).
@@ -436,68 +510,122 @@ pub(crate) fn child_items(
     fit(num_local)?;
 
     // The ghost places back to the device (design "Conventions", ADR-0040).
-    let ghost = DeviceBuffer::<u32>::zeros(client, nv)?;
+    let mut ghost = DeviceBuffer::<u32>::zeros(client, nv)?;
     if num_shared > 0 {
         let place = DeviceBuffer::from_host(client, &decided.places)?;
-        let launch = plan(client, num_shared)?;
-        debug_assert_bindings(client, 3);
-        // SAFETY: rows i < num_shared read rows[5i] < 5 · num_shared and place[i]
-        // (num_shared words), and write ghost[rows[5i]], a parent local item below nv.
-        unsafe {
-            ghost_places_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                shared_rows.as_cubecl()?.arg(),
-                place.as_cubecl()?.arg(),
-                ghost.as_cubecl()?.arg(),
-                fit(num_shared)?,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = native_plan(client, num_shared)?;
+            let [rows, place, mut out] = borrow([
+                Access::read(&shared_rows)?,
+                Access::read(&place)?,
+                Access::write(&mut ghost)?,
+            ])?;
+            let (rows, place) = (rows.slice::<u32>(), place.slice::<u32>());
+            // Every row holds another item.
+            let ghost = atomic_u32_slice(out.slice_mut());
+            plan.for_each_range(num_shared, plan.chunk_size(), |start, end| {
+                for (i, &p) in (start..end).zip(&place[start..end]) {
+                    ghost[rows[5 * i] as usize].store(p, Ordering::Relaxed);
+                }
+            });
+        } else {
+            let launch = plan(client, num_shared)?;
+            debug_assert_bindings(client, 3);
+            // SAFETY: rows i < num_shared read rows[5i] < 5 · num_shared and place[i]
+            // (num_shared words), and write ghost[rows[5i]], a parent local item below nv.
+            unsafe {
+                ghost_places_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    shared_rows.as_cubecl()?.arg(),
+                    place.as_cubecl()?.arg(),
+                    ghost.as_cubecl()?.arg(),
+                    fit(num_shared)?,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
-    let owned = DeviceBuffer::<u32>::uninit(client, nv)?;
-    let to_child = DeviceBuffer::<u32>::uninit(client, nv)?;
-    let to_parent = DeviceBuffer::<u32>::uninit(client, num_local)?;
+    let mut owned = DeviceBuffer::<u32>::uninit(client, nv)?;
+    let mut to_child = DeviceBuffer::<u32>::uninit(client, nv)?;
+    let mut to_parent = DeviceBuffer::<u32>::uninit(client, num_local)?;
     if nv > 0 {
-        let launch = plan(client, nv)?;
-        debug_assert_bindings(client, 3);
-        // SAFETY: the kernel reads code[v] and ghost[v] and writes owned[v] for v < nv, their
-        // length.
-        unsafe {
-            owned_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count.clone(),
-                launch.cube_dim,
-                code.as_cubecl()?.arg(),
-                ghost.as_cubecl()?.arg(),
-                owned.as_cubecl()?.arg(),
-                fit(nv)?,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = native_plan(client, nv)?;
+            let [code, ghost, mut out] = borrow([
+                Access::read(&code)?,
+                Access::read(&ghost)?,
+                Access::write(&mut owned)?,
+            ])?;
+            let (code, ghost) = (code.slice::<u32>(), ghost.slice::<u32>());
+            plan.for_each_mut(&mut out.slice_mut::<u32>()[..nv], |start, chunk| {
+                for (i, x) in chunk.iter_mut().enumerate() {
+                    *x = u32::from(code[start + i] > 0 && ghost[start + i] == 0);
+                }
+            });
+        } else {
+            let launch = plan(client, nv)?;
+            debug_assert_bindings(client, 3);
+            // SAFETY: the kernel reads code[v] and ghost[v] and writes owned[v] for v < nv, their
+            // length.
+            unsafe {
+                owned_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    code.as_cubecl()?.arg(),
+                    ghost.as_cubecl()?.arg(),
+                    owned.as_cubecl()?.arg(),
+                    fit(nv)?,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
         let pos_o = exclusive_scan(&owned)?;
-        debug_assert_bindings(client, 5);
-        // SAFETY: used items v < nv read code, ghost and pos_o at v (nv or nv + 1 words) and
-        // write to_child[v] < nv and to_parent[c], where c is pos_o[v] < num_owned for owned
-        // items and a ghost place in [num_owned, num_local) otherwise, below num_local, its
-        // length.
-        unsafe {
-            place_vertices_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                launch.cube_count,
-                launch.cube_dim,
-                code.as_cubecl()?.arg(),
-                ghost.as_cubecl()?.arg(),
-                pos_o.as_cubecl()?.arg(),
-                to_child.as_cubecl()?.arg(),
-                to_parent.as_cubecl()?.arg(),
-                fit(nv)?,
-                launch.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            let plan = native_plan(client, nv)?;
+            let [code, ghost, pos_o, mut child, mut parent] = borrow([
+                Access::read(&code)?,
+                Access::read(&ghost)?,
+                Access::read(&pos_o)?,
+                Access::write(&mut to_child)?,
+                Access::write(&mut to_parent)?,
+            ])?;
+            let (code, ghost) = (code.slice::<u32>(), ghost.slice::<u32>());
+            let pos_o = pos_o.slice::<u32>();
+            // Every used item has its own child item.
+            let parent = atomic_u32_slice(parent.slice_mut());
+            plan.for_each_mut(&mut child.slice_mut::<u32>()[..nv], |start, chunk| {
+                for (v, x) in (start..).zip(chunk).filter(|(v, _)| code[*v] > 0) {
+                    *x = ghost[v].checked_sub(1).unwrap_or(pos_o[v]);
+                    parent[*x as usize].store(v as u32, Ordering::Relaxed);
+                }
+            });
+        } else {
+            let launch = plan(client, nv)?;
+            debug_assert_bindings(client, 5);
+            // SAFETY: used items v < nv read code, ghost and pos_o at v (nv or nv + 1 words) and
+            // write to_child[v] < nv and to_parent[c], where c is pos_o[v] < num_owned for owned
+            // items and a ghost place in [num_owned, num_local) otherwise, below num_local, its
+            // length.
+            unsafe {
+                place_vertices_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    launch.cube_count,
+                    launch.cube_dim,
+                    code.as_cubecl()?.arg(),
+                    ghost.as_cubecl()?.arg(),
+                    pos_o.as_cubecl()?.arg(),
+                    to_child.as_cubecl()?.arg(),
+                    to_parent.as_cubecl()?.arg(),
+                    fit(nv)?,
+                    launch.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
     }
 
