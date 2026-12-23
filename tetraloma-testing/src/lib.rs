@@ -26,6 +26,7 @@ pub mod function_space;
 pub mod io_parallel;
 mod meshes;
 pub mod native_m24_mpi;
+pub mod native_m25_mpi;
 pub mod oracle;
 pub mod parallel;
 pub mod partition;
