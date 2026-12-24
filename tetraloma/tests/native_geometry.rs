@@ -530,25 +530,13 @@ fn sumfact_values<F: Real, TD: TopoDim + Codim0<TD>>(
     quantities.into_iter().map(named).collect()
 }
 
-/// Whether the native `sumfact` values of degree `p` are also compared with CubeCL's on `client`:
-/// at every degree, except on CUDA, which takes p = 1–12, 16 and 20 (maintainer's decision,
-/// 2026-12-24).
-///
-/// CubeCL compiles one kernel per degree and quantity there, one at a time and for up to 11 min
-/// each. The omitted degrees run the same kernel source, and the native values of every degree are
-/// checked against the analytic reference on every target.
-fn compares_sumfact(client: &Client, p: u32) -> bool {
-    client.name() != "cuda" || matches!(p, 1..=12 | 16 | 20)
-}
-
 /// `sumfact` at degree `p` on one tensor cell type, for every tensor volume and facet rule,
-/// against the analytic reference and, where [`compares_sumfact`] says so, `sumfact` on CubeCL.
+/// against the analytic reference and `sumfact` on CubeCL.
 fn sumfact_at<F: Real, TD: TopoDim + Codim0<TD>>(cell: TD::Cell, p: u32) {
     let host = warped(cell.into(), p);
     let what = format!("{cell:?} p={p}");
     let mesh = on_native(&what, || build::<F, TD, TD>(&host, &native()));
-    let reference = cubecl_reference::<F>();
-    let cubecl = compares_sumfact(&reference, p).then(|| build::<F, TD, TD>(&host, &reference));
+    let cubecl = build::<F, TD, TD>(&host, &cubecl_reference::<F>());
     // The Gauss–Lobatto points of degree 3 would be nodes at every even p.
     for (kind, degree) in [
         (QuadratureType::Gauss, 3),
@@ -593,10 +581,9 @@ fn sumfact_at<F: Real, TD: TopoDim + Codim0<TD>>(cell: TD::Cell, p: u32) {
         want.push((normals.collect(), scale));
         assert_values::<F>(&got, &want, &what);
 
-        let Some(cubecl) = &cubecl else { continue };
         let (rule, facet_rule) = rules(cubecl.client());
         let sets = (rule.get(cell).unwrap(), facet_rule.get(cell).unwrap());
-        let other = sumfact_values(cubecl, sets, |_, _, f| with_every_family(SUMFACT, f));
+        let other = sumfact_values(&cubecl, sets, |_, _, f| with_every_family(SUMFACT, f));
         for (((name, got), (_, other)), (_, scale)) in got.iter().zip(&other).zip(&want) {
             assert_scaled::<F>(got, other, *scale, &format!("{name} of {what}, CubeCL"));
         }
@@ -622,8 +609,8 @@ fn sumfact_cells_at<F: Real>(p: u32) {
     sumfact_at::<F, D3>(Cell3::Hexahedron, p);
 }
 
-/// A1: a test per part, precision and degree, so that a run can spread them over processes. CubeCL
-/// compiles the kernels of one process one at a time.
+/// A1: a test per part, precision and degree, so that a run can spread them over processes. The
+/// kernels of one process are compiled one at a time.
 mod native_evector_factors_sumfact_equispaced_and_measure_parity {
     /// `$run::<$f>` at each degree: the first list in every build, the second in release only.
     macro_rules! degrees {
