@@ -1,6 +1,6 @@
 # ADR-0102: The runs of a milestone gate take one hour, two at most
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-24
 Decision issue: #419
 Raised by: Maintainer request during the M25 gate (#401)
@@ -70,4 +70,6 @@ Row `milestone` of the Checks table: "Once, at the gate" becomes "Once, at the g
 
 ## Decision
 
-Open.
+> Accept ADR-0102 and admin merge it, 2026-12-24, said to the agent in a session.
+
+Option 2 applies as written.

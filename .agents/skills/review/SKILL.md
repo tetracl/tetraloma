@@ -62,8 +62,11 @@ main branch.
 
 1. **Check** that every task issue of the milestone is closed and the main
    branch's checks pass.
-2. **Evidence.** Run the `milestone` check from `AGENTS.md` once. Record
-   what ran and where.
+2. **Evidence.** First show the maintainer the run table, with an estimate for
+   each machine and how it was obtained, reduced by rule 11, Gate time, of
+   `AGENTS.md`. If it does not fit in two hours, stop and ask. Then run the
+   `milestone` check from `AGENTS.md` once. Record what ran and where, and
+   each reduction with what covers it and what is lost.
 3. **Acceptance.** For every row of the plan's acceptance table, name the
    passing test. No test may still be ignored with a `pending` marker of
    this milestone.

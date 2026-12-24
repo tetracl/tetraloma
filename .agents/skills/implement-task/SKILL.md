@@ -50,7 +50,11 @@ for a decision when the code cannot do what the design states.
    `gh pr create --draft`, titled `<task id>: <what changed>`, with these
    sections in its description: `Closes #<issue>`; acceptance rows covered;
    checks run; deviations from the plan; anything the maintainer must look at.
-2. Start the `full` check. Hosted CI runs on the push.
+2. Start the `full` check. Hosted CI runs on the push. Run each acceptance
+   test the task adds or enables once on every backend its row names, and
+   give the times in the description; split a test that takes more than
+   10 min on a backend, and name a backend that was unavailable (`AGENTS.md`,
+   rule 11, Gate time).
 3. At the same time, unless the plan marks the task trivial, run the review
    skill in task mode. Fix its findings and any failed check together, then
    repeat only the runs the fixes reach (`AGENTS.md`, Checks). Strictly at
