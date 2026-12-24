@@ -13,8 +13,9 @@ A mesh divides a domain, such as a solid body or its surface, into simple cells:
 triangles, quadrilaterals, tetrahedra, hexahedra, prisms and pyramids. Numerical methods for
 partial differential equations integrate over these cells. For that they need the cells'
 geometry at many points: positions, Jacobian matrices, their determinants and inverses, and
-normal vectors. tetraloma stores the mesh in device memory and computes these quantities there,
-with kernels that CubeCL compiles for the selected device.
+normal vectors. tetraloma stores the mesh in device memory and computes these quantities there.
+On the native CPU backend it uses built-in SIMD kernels. On all other devices CubeCL compiles the
+kernels for the selected device.
 
 A mesh has two dimensions. Its topological dimension is the dimension of its cells: 2 for
 triangles. Its geometric dimension is the dimension of the space it lives in: 3 for a triangulated
