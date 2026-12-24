@@ -33,7 +33,8 @@ enables it, against stubs of the public interface.
 
 ## Verification set
 
-What the milestone tier runs, on which machines, once.
+What the milestone tier runs, on which machines, once, with an estimate of the time on each machine
+(ADR-0102).
 
 ## Decisions
 
