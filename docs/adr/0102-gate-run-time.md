@@ -43,7 +43,7 @@ Option 2, with these rules.
 4. **Record.** The gate record lists each reduction, what covers it and what is lost. If the runs still do not fit in two hours, the gate stops and asks before it starts them.
 5. **Tasks find slow tests.** A task that adds or enables an acceptance test runs it once on every backend its row names before the pull request is ready, and gives the times. A test that takes more than 10 min on a backend is split in that task. A backend that was unavailable is named in the pull request.
 
-The A1 split and its thinning on CUDA (#418) are the first use of rules 2 and 3. The maintainer decided them separately; they do not depend on this ADR.
+The A1 split (#418) is the first use of rule 2. The maintainer decided it separately; it does not depend on this ADR. Fewer degrees on CUDA were allowed too, but the split alone was enough.
 
 ## Changes if accepted
 
