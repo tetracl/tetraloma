@@ -19,7 +19,7 @@ Measured at the M25 gate (`1cd189e`, 2026-12-23 and 2026-12-24), with a reduced 
 | A4000: CUDA without acceptance test A1 | 15 min |
 | A4000: A1 | stopped unfinished after 2 h 30 min; estimated at over 5 h |
 
-1. **One test set the length of the gate.** A1 ran 20 degrees in two precisions as one test. CubeCL compiles the kernels of a process one at a time, up to 11 min each. The GPU was idle and one CPU core busy.
+1. **One test set the length of the gate.** A1 ran 20 degrees in two precisions as one test. The kernels of a process are compiled one at a time, up to 11 min each. Most of that is the NVIDIA driver's compile step, which its cache saves in a later run. The GPU was idle and one CPU core busy.
 2. **The gate was the first to find out.** A1 had not completed on CUDA in any task of M25. No rule asks a task to report that.
 3. **The reduced set was found by hand, at the gate.** Without it, the plan's set repeats runs that already passed on the same code.
 
