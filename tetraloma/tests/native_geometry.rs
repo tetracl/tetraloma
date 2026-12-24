@@ -590,34 +590,65 @@ fn sumfact_at<F: Real, TD: TopoDim + Codim0<TD>>(cell: TD::Cell, p: u32) {
     }
 }
 
-fn native_factors<F: Real>() {
-    for p in 1..=max_degree() {
-        visit_high_order_meshes::<F>(MeshSet::Accuracy, p, &mut FactorParity);
-        // The sweep takes GLL nodes on the tensor cells only.
-        let gll = |h: HostMesh| h.perturbed(0.05).with_node_family(NodeFamily::Gll);
-        let triangles = gll(square_box(Cell2::Triangle, 3, p));
-        check_equispaced::<F, D2, D2>(&format!("GLL triangles p={p}"), &triangles);
-        for cell in [Cell3::Tetrahedron, Cell3::Prism] {
-            let h = gll(cube_box(cell, 2, p));
-            check_equispaced::<F, D3, D3>(&format!("GLL {cell:?} p={p}"), &h);
-        }
-    }
-    let degrees: Vec<u32> = if cfg!(debug_assertions) {
-        vec![1, 4, 8, 12, 16, 20]
-    } else {
-        (1..=20).collect()
-    };
-    for p in degrees {
-        sumfact_at::<F, D2>(Cell2::Quadrilateral, p);
-        sumfact_at::<F, D3>(Cell3::Hexahedron, p);
+/// Every quantity of A1 at degree `p` on the M9h meshes.
+fn factors_at<F: Real>(p: u32) {
+    visit_high_order_meshes::<F>(MeshSet::Accuracy, p, &mut FactorParity);
+    // The sweep takes GLL nodes on the tensor cells only.
+    let gll = |h: HostMesh| h.perturbed(0.05).with_node_family(NodeFamily::Gll);
+    let triangles = gll(square_box(Cell2::Triangle, 3, p));
+    check_equispaced::<F, D2, D2>(&format!("GLL triangles p={p}"), &triangles);
+    for cell in [Cell3::Tetrahedron, Cell3::Prism] {
+        let h = gll(cube_box(cell, 2, p));
+        check_equispaced::<F, D3, D3>(&format!("GLL {cell:?} p={p}"), &h);
     }
 }
 
-/// A1.
-#[test]
-fn native_evector_factors_sumfact_equispaced_and_measure_parity() {
-    native_factors::<f32>();
-    native_factors::<f64>();
+/// `sumfact` at degree `p` on both tensor cell types.
+fn sumfact_cells_at<F: Real>(p: u32) {
+    sumfact_at::<F, D2>(Cell2::Quadrilateral, p);
+    sumfact_at::<F, D3>(Cell3::Hexahedron, p);
+}
+
+/// A1: a test per part, precision and degree, so that a run can spread them over processes. The
+/// kernels of one process are compiled one at a time.
+mod native_evector_factors_sumfact_equispaced_and_measure_parity {
+    /// `$run::<$f>` at each degree: the first list in every build, the second in release only.
+    macro_rules! degrees {
+        ($name:ident, $run:ident::<$f:ty>; $($low:ident $pl:literal),*; $($high:ident $ph:literal),*) => {
+            mod $name {
+                $(
+                    #[test]
+                    fn $low() {
+                        super::super::$run::<$f>($pl);
+                    }
+                )*
+                $(
+                    #[test]
+                    #[cfg_attr(debug_assertions, ignore = "runs in release builds only")]
+                    fn $high() {
+                        super::super::$run::<$f>($ph);
+                    }
+                )*
+            }
+        };
+    }
+    macro_rules! factors {
+        ($name:ident, $f:ty) => {
+            degrees!($name, factors_at::<$f>; p1 1, p2 2, p3 3, p4 4; p5 5, p6 6, p7 7, p8 8);
+        };
+    }
+    macro_rules! sumfact {
+        ($name:ident, $f:ty) => {
+            degrees!($name, sumfact_cells_at::<$f>;
+                p1 1, p4 4, p8 8, p12 12, p16 16, p20 20;
+                p2 2, p3 3, p5 5, p6 6, p7 7, p9 9, p10 10, p11 11, p13 13, p14 14, p15 15,
+                p17 17, p18 18, p19 19);
+        };
+    }
+    factors!(factors_f32, f32);
+    factors!(factors_f64, f64);
+    sumfact!(sumfact_f32, f32);
+    sumfact!(sumfact_f64, f64);
 }
 
 // ---------------------------------------------------------------------------------------------
