@@ -124,3 +124,5 @@ Option 2 applies as written. Said by the maintainer to the agent in the session 
 - On the time limit and nightly runs: "20 minutes is fine, and nightly runs on main are acceptable"
 - On p = 1, 2, 4, 5 and 8 at gates: "Degrees. That's fine for me."
 - On the record in an issue, the script and the check at gates: "Yes, I agree, please write the ADR"
+
+Amended by ADR-0104 (2026-12-26): the table of the full runs gets the row "CUDA, MPI on 2 and 4 ranks".

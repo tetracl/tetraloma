@@ -77,3 +77,5 @@ Each design edit carries the marker `(ADR-0093)`. Option 3 amends ADR-0037 (expa
 > Accept ADR 93 as recommended, 2026-12-13, said to the agent in a session.
 
 Option 3 applies as written. The design, ADR cross-references, `AGENTS.md`, `verify` skill, `docs/dev-environment.md`, CI checks, `scripts/remote-dev.sh` and its tests are applied in pull request #326.
+
+Amended by ADR-0104 (2026-12-26): "no MPI" no longer holds for CUDA runs through `scripts/hpc/remote-test.sh`; `scripts/remote-dev.sh` is unchanged.
