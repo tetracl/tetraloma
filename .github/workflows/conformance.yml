@@ -1,11 +1,11 @@
 # tetraloma-conformance against ndelement at the pinned commit, and tools/defelement-verify (docs/design.md, §18, A.10; ADR-0084).
-# Nightly, on changes to conformance/, tools/defelement-verify/, tetraloma-refcell/, tetraloma-element/ or tetraloma-dims/, and by hand.
+# In ci.yml's nightly set, on branches that change conformance/, tools/defelement-verify/, tetraloma-refcell/, tetraloma-element/ or tetraloma-dims/, and by hand.
 name: conformance
 
 on:
-  schedule:
-    - cron: "17 2 * * *"
+  workflow_call:
   push:
+    branches-ignore: [main]
     paths:
       - "conformance/**"
       - "tools/defelement-verify/**"

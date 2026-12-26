@@ -1,0 +1,42 @@
+# Tests of tetraloma and tetraloma-function that hosted CI's pull request set leaves to the nightly
+# set (ADR-0103, "Hosted CI", items 1 and 2). scripts/ci-tetraloma-shard.sh and
+# scripts/ci-function-shard.sh read this list: shards of the pull request set skip these tests, and
+# their shard `n` runs them. scripts/check-ci-shards.sh fails if a test is in neither set, or is
+# missing from the pull request set and not listed here.
+#
+# crate | test target | test | MPI target with the same cases on 1-4 ranks (- for none) | reason
+#
+# A ThreadComm test is listed only if its MPI target, which every pull request runs under Open MPI,
+# calls the same check with at least the same cases. These stay in the pull request set, because no
+# MPI target covers them: submesh_threads::child_topology_matches_one_rank and
+# submesh_threads::corner_cases_match_one_rank (their checks run on threads only),
+# parallel_threads::high_order_parallel_invariance at p = 2 and 3 (high_order_parallel runs p = 1, 4
+# and 8), and io_threads::global_mesh_identical_subset at 5-7 ranks.
+
+tetraloma | integration | orient_threads::outward_recovers_flipped_sphere | orient_parallel | orient_cases(Full) holds its cases
+tetraloma | integration | orient_threads::three_cells_on_an_edge_is_non_manifold | orient_parallel | orient_cases(Full) holds its cases
+tetraloma | integration | orient_threads::mobius_strip_is_non_orientable | orient_parallel | orient_cases(Full) holds its cases
+tetraloma | integration | orient_threads::outward_on_open_surface_needs_reference_point | orient_parallel | orient_cases(Full) holds its cases
+tetraloma | integration | orient_threads::ranks_without_cells_take_part | - | 16 ranks (ADR-0103 names the rank counts above 4 that run nightly)
+tetraloma | integration | submesh_threads::ball_boundary_normals_point_outward | submesh_parallel | submesh_cases(Full) holds its cases
+tetraloma | integration | submesh_threads::submeshes_match_one_rank | submesh_parallel | submesh_cases(Full) holds the Quick cases
+tetraloma | integration | submesh_threads::non_manifold_is_agreed | submesh_parallel | the same cases
+tetraloma | integration | parallel_threads::parallel_invariance | parallel_invariance | cases(Full) holds the Quick cases
+tetraloma | integration | parallel_threads::high_order_parallel_invariance::p1 | high_order_parallel | the same cases at p = 1
+tetraloma | integration | parallel_threads::high_order_parallel_invariance::p4 | high_order_parallel | the same cases at p = 4
+tetraloma | integration | parallel_threads::scatter | scatter | the target runs every case, the test every third
+tetraloma | integration | parallel_threads::determinism | determinism | the same cases
+tetraloma | integration | parallel_threads::locality | locality | the same check
+tetraloma | integration | io_threads::global_mesh_identical::ranks_2 | gmsh_parallel | the target reads the full corpus, the test a subset
+tetraloma | integration | io_threads::global_mesh_identical::ranks_3 | gmsh_parallel | the target reads the full corpus, the test a subset
+tetraloma | integration | io_threads::global_mesh_identical::ranks_4 | gmsh_parallel | the target reads the full corpus, the test a subset
+tetraloma | integration | io_threads::global_mesh_identical::ranks_8 | - | 8 ranks (ADR-0103 names the rank counts above 4 that run nightly)
+tetraloma | compile | ui | - | compile-fail test; also runs on a branch that changes what it tests (scripts/ci-select.sh)
+tetraloma-function | integration | parallel::bijection | function_space_bijection | the same check
+tetraloma-function | integration | parallel::count_invariance | function_space_count_invariance | the same check
+tetraloma-function | integration | parallel::ghosts | function_space_ghosts | the same check
+tetraloma-function | integration | parallel::writers | function_space_writers | the same check
+tetraloma-function | integration | parallel::complex_halo | function_complex_halo | the same check
+tetraloma-function | integration | eval_parallel::lagrange_continuity | function_eval_lagrange | the same check
+tetraloma-function | integration | eval_parallel::n1curl_continuity | function_eval_n1curl | the same check
+tetraloma-function | integration | eval_parallel::rt_continuity | function_eval_rt | the same check

@@ -60,8 +60,10 @@ For one pull request, after the draft is open.
 For a milestone whose tasks are all closed, from a clean checkout of the
 main branch.
 
-1. **Check** that every task issue of the milestone is closed and the main
-   branch's checks pass.
+1. **Check** that every task issue of the milestone is closed and that the
+   nightly set is green on the gate's commit: its check `nightly` has passed
+   (`gh api repos/{owner}/{repo}/commits/<commit>/check-runs?check_name=nightly`).
+   If it has not run there, start it: `gh workflow run ci.yml --ref main`.
 2. **Evidence.** First show the maintainer the run table, with an estimate for
    each machine and how it was obtained, reduced by rule 11, Gate time, of
    `AGENTS.md`. If it does not fit in two hours, stop and ask. Then run the

@@ -1,25 +1,35 @@
-# Hosted CI jobs of docs/design.md, "CI matrix": cpu, mpi-mpich, mpi-openmpi, vulkan, docs and
-# pages.
-# The commands are the ones docs/dev-environment.md, "Test commands", records.
+# Hosted CI (docs/design.md, "CI matrix"; ADR-0103). The commands are the ones
+# docs/dev-environment.md, "Test commands", records.
 #
-# Every push runs once; a pull request shows the checks of its head commit's push run, so there
-# is no pull_request trigger (it ran every job twice). Caches hold dependencies only and are
-# saved from main alone: branches restore main's caches instead of evicting them, since all
-# workflows share 10 GB per repository.
+#   push to a branch  the pull request set (cpu, cpu-tetraloma, cpu-function, mpi with Open MPI,
+#                     vulkan, docs) and the nightly parts whose subject the branch changes; for a
+#                     branch with process documents only, just the short job process-documents
+#   push to main      docs and pages if the site's sources changed since the last deployment; no test
+#   every night, and by hand on the head of any branch or tag
+#                     the nightly set: every job, unless a nightly run has finished on main's commit
+#
+# The job select decides, with scripts/ci-select.sh. A pull request shows the checks of its head
+# commit's push run, so there is no pull_request trigger (it ran every job twice). Caches hold
+# dependencies only and are saved by the nightly set on main alone: branches restore main's caches
+# instead of evicting them, since all workflows share 10 GB per repository.
 name: ci
 
 on:
   push:
+    branches: ["**"]
+  schedule:
+    - cron: "17 1 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 # A newer push cancels a branch's running run; on main it waits instead, so a Pages deployment
-# that has started (job pages) is never cancelled.
+# that has started (job pages) is never cancelled. The nightly set has a group of its own: no push
+# cancels it, and it delays no deployment.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.ref }}-${{ github.event_name == 'push' && 'push' || 'nightly' }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -34,8 +44,58 @@ env:
   XDG_DATA_HOME: /home/runner/.local/share
 
 jobs:
-  cpu:
+  select:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+      deployments: read
+    outputs:
+      names: ${{ steps.select.outputs.names }}
+      pr: ${{ steps.select.outputs.pr }}
+      docs: ${{ steps.select.outputs.docs }}
+      mpi: ${{ steps.select.outputs.mpi }}
+      ui: ${{ steps.select.outputs.ui }}
+      metis: ${{ steps.select.outputs.metis }}
+      shards: ${{ steps.select.outputs.shards }}
+      nightly: ${{ steps.select.outputs.nightly }}
+      # Whether this run saves the caches.
+      save: ${{ steps.select.outputs.nightly == 'true' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: |
+          scripts/tests/ci-select.sh
+          scripts/tests/ci-changes.sh
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Two commands: in a pipe, a failure of the script would go unnoticed and skip every job.
+        run: |
+          scripts/ci-changes.sh "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_SHA" >"$RUNNER_TEMP/jobs"
+          tee -a "$GITHUB_OUTPUT" <"$RUNNER_TEMP/jobs"
+
+  # The short job: a branch that changes process documents only.
+  process-documents:
+    needs: select
+    if: needs.select.outputs.names == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/check-name.sh
+
+  # The lint, dependency and name checks, and the CPU tests of the crates that cpu-tetraloma and
+  # cpu-function do not run, in the three shares of scripts/ci-cpu-shard.sh. The checks are in share 1.
+  cpu:
+    name: cpu-${{ matrix.shard }}
+    needs: select
+    if: needs.select.outputs.pr == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust toolchain from rust-toolchain.toml
@@ -45,46 +105,33 @@ jobs:
           rustc --version
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          # Shared with cpu-tetraloma, which builds a subset and saves nothing.
+          # Shared by the jobs that build with default features; share 1 saves it.
           shared-key: cpu
           cache-directories: ~/.local/share/tracel
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt --all -- --check
-      # The CI shard scripts (E3), local/CI CPU runner (ADR-0073), remote dev and Rex helpers
-      # (ADR-0093, #383, #389) and Vulkan CI suite (ADR-0094).
-      - run: |
-          shellcheck --version
-          shellcheck scripts/ci-tetraloma-shard.sh scripts/ci-function-shard.sh scripts/check-ci-shards.sh scripts/test-cpu.sh scripts/ci-vulkan.sh scripts/remote-dev.sh scripts/remote-dev-rex.sh scripts/hpc/lib/rex.sh scripts/hpc/tests/fake-bin/rex scripts/tests/remote-dev.sh
-          scripts/tests/remote-dev.sh
-      # The project's name (ADR-0066, rule 5).
-      - run: scripts/check-name.sh
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      # `cargo test --workspace` split across cpu, cpu-tetraloma and cpu-function: tetraloma's
-      # suite and tetraloma-geometry's integration tests run in cpu-tetraloma, tetraloma-function
-      # runs in cpu-function (3 shards), and scripts/test-cpu.sh runs CubeCL crates at
-      # `--test-threads=1` (avoiding C14 server-thread contention) while keeping host-only crates
-      # parallel.
-      - run: scripts/test-cpu.sh --exclude tetraloma --exclude tetraloma-geometry --exclude tetraloma-function
-      # The serial examples (ADR-0060 item 6) in the debug build; halo_exchange runs in the mpi
-      # jobs.
-      - run: scripts/run-examples.sh --serial
-        env:
-          TETRALOMA_EXAMPLES_PROFILE: debug
-      - run: cargo test -p tetraloma-geometry --features bench --lib -- --test-threads=1
-      - run: cargo test -p tetraloma-geometry --features bench --doc
-      # Partition-quality tests with vendored METIS, the design's CI default (M7 T3): only what
-      # the feature changes; the rest of tetraloma's suite ran above.
-      - name: Partitioner tests with METIS
+          save-if: ${{ needs.select.outputs.save == 'true' && matrix.shard == 1 }}
+      - if: matrix.shard == 1
+        run: cargo fmt --all -- --check
+      # The CI scripts (E3, ADR-0094, ADR-0103), local/CI CPU runner (ADR-0073), remote dev and Rex
+      # helpers (ADR-0093, #383, #389).
+      - if: matrix.shard == 1
         run: |
-          cargo test -p tetraloma-partition --features metis
-          cargo test -p tetraloma --features metis --test integration partition_threads::
-          cargo test -p tetraloma --features metis --doc -- partitioner
+          shellcheck --version
+          shellcheck scripts/ci-*.sh scripts/check-ci-shards.sh scripts/test-cpu.sh scripts/remote-dev.sh scripts/remote-dev-rex.sh scripts/hpc/lib/rex.sh scripts/hpc/tests/fake-bin/rex scripts/tests/*.sh
+          scripts/tests/remote-dev.sh
+          scripts/tests/ci-nightly-issue.sh
+      # The project's name (ADR-0066, rule 5).
+      - if: matrix.shard == 1
+        run: scripts/check-name.sh
+      - if: matrix.shard == 1
+        run: cargo clippy --workspace --all-targets -- -D warnings
       # Rustdoc without warnings and every public item documented (ADR-0060 item 7); the
       # partitioner and I/O features in ptscotch.yml.
-      - run: scripts/check-docs.sh default
+      - if: matrix.shard == 1
+        run: scripts/check-docs.sh default
       # Default workspace dependency checks, and guard that every required crate stays on the
       # default lists (M11 A13, G11; M18 A1, A2, A6, G2).
-      - run: |
+      - if: matrix.shard == 1
+        run: |
           out=$(scripts/check-workspace-deps.sh)
           echo "$out"
           guard_list() {
@@ -103,24 +150,29 @@ jobs:
           guard_list "element-only" tetraloma-element
           guard_list "foundation-only" tetraloma-foundation-tests
       # Negative check: the script must still find MPI (exit 3) when a feature pulls it in.
-      - run: |
+      - if: matrix.shard == 1
+        run: |
           rc=0
           scripts/check-workspace-deps.sh --features tetraloma-mpi-tests/mpi || rc=$?
           test "$rc" -eq 3
       # Negative check: the script must find CubeCL (exit 3) on a crate that depends on it (M11 A13).
-      - run: |
+      - if: matrix.shard == 1
+        run: |
           rc=0
           scripts/check-workspace-deps.sh --no-cubecl tetraloma-geometry || rc=$?
           test "$rc" -eq 3
       # Negative check: the script must find a mesh crate (exit 3) on a crate that depends on one (M18 A1).
-      - run: |
+      - if: matrix.shard == 1
+        run: |
           rc=0
           scripts/check-workspace-deps.sh --no-mesh tetraloma-topology || rc=$?
           test "$rc" -eq 3
       # Self-test: --no-mesh must catch direct and transitive dev-dependency-only mesh edges (M18 G14).
-      - run: scripts/check-workspace-deps.sh --self-test
+      - if: matrix.shard == 1
+        run: scripts/check-workspace-deps.sh --self-test
       # Negative check: the script must find disallowed normal/build dependencies (exit 3) under --element-only (rule 8; M11 G11).
-      - run: |
+      - if: matrix.shard == 1
+        run: |
           rc=0
           scripts/check-workspace-deps.sh --element-only tetraloma-topology || rc=$?
           test "$rc" -eq 3
@@ -128,13 +180,15 @@ jobs:
           scripts/check-workspace-deps.sh --element-only tetraloma-comm || rc=$?
           test "$rc" -eq 3
       # Negative check: the script must find a disallowed workspace dependency (exit 3) on a crate above the foundation (M18 A6).
-      - run: |
+      - if: matrix.shard == 1
+        run: |
           rc=0
           scripts/check-workspace-deps.sh --foundation-only tetraloma-testing || rc=$?
           test "$rc" -eq 3
       # Public names of the five foundation crates, and guard that all five stay in DEFAULT_CRATES
       # (M18 A3, G2; M20 A2; ADR-0074, ADR-0086).
-      - run: |
+      - if: matrix.shard == 1
+        run: |
           out=$(scripts/check-foundation-names.sh)
           echo "$out"
           for crate in tetraloma-comm tetraloma-device tetraloma-parallel tetraloma-partition tetraloma-graph; do
@@ -144,25 +198,139 @@ jobs:
             }
           done
       # Negative check: the script must find forbidden names (exit 3) on a mesh crate (M18 A3).
-      - run: |
+      - if: matrix.shard == 1
+        run: |
           rc=0
           scripts/check-foundation-names.sh --crates tetraloma-topology || rc=$?
           test "$rc" -eq 3
-      # Unconditional shard-coverage check so removing or altering any shard matrix entry in
-      # cpu-tetraloma or cpu-function cannot disable the check itself.
+      - run: scripts/ci-cpu-shard.sh "${{ matrix.shard }}"
+      # Share 1 saves the cache of every cpu job, so it also builds what only the others build.
+      - if: needs.select.outputs.save == 'true' && matrix.shard == 1
+        run: cargo test --workspace --no-run
+
+  # The METIS tests with vendored METIS, the design's CI default (M7 T3): only what the feature
+  # changes. Nightly, and on a branch that changes tetraloma-partition.
+  metis:
+    needs: select
+    if: needs.select.outputs.metis == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
+            --profile minimal
+          rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: cpu
+          cache-directories: ~/.local/share/tracel
+          save-if: false
+      - name: Partitioner tests with METIS
+        run: |
+          cargo test -p tetraloma-partition --features metis
+          cargo test -p tetraloma --features metis --test integration partition_threads::
+          cargo test -p tetraloma --features metis --doc -- partitioner
+
+  # Every test is in the nightly set, and each one missing from the pull request set is listed with
+  # its reason. Nightly, and on a branch that changes the shards or the tests they share out.
+  shards:
+    needs: select
+    if: needs.select.outputs.shards == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
+            --profile minimal
+          rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: cpu
+          cache-directories: ~/.local/share/tracel
+          save-if: false
       - run: scripts/check-ci-shards.sh
 
-  # tetraloma's tests, the larger half of `cargo test --workspace` (with the cpu job's), in the twelve
-  # shards of scripts/ci-tetraloma-shard.sh, eleven jobs: in one job they took 52-59 min (M8 review).
-  # Shard 1 also runs tetraloma-geometry's integration tests. Shards 11 and 12 (7 min together) share
-  # a job. Complete shard coverage is checked unconditionally in the cpu job (scripts/check-ci-shards.sh).
-  cpu-tetraloma:
-    name: cpu-tetraloma-${{ matrix.shard }}
+  # tetraloma's compile-fail tests (trybuild). Nightly, and on a branch that changes tetraloma's
+  # sources or those of the crates it re-exports.
+  ui:
+    needs: select
+    if: needs.select.outputs.ui == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
+            --profile minimal
+          rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: cpu
+          cache-directories: ~/.local/share/tracel
+          save-if: false
+      - run: scripts/ci-tetraloma-shard.sh ui
+
+  # The ThreadComm tests whose cases the MPI targets also run, and those on 8 and 16 ranks
+  # (scripts/ci-nightly-tests.txt).
+  cpu-nightly:
+    name: cpu-nightly-${{ matrix.crate }}
+    needs: select
+    if: needs.select.outputs.nightly == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, "11,12"]
+        crate: [tetraloma, function]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
+            --profile minimal
+          rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: cpu
+          cache-directories: ~/.local/share/tracel
+          save-if: false
+      - run: scripts/ci-${{ matrix.crate }}-shard.sh n
+
+  # The native CPU geometry tests at every degree: p = 5-8 and most `sumfact` degrees run in release
+  # builds only (M25).
+  native-release:
+    needs: select
+    if: needs.select.outputs.nightly == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      TETRALOMA_TEST_DEVICE: native-cpu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
+            --profile minimal
+          rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: cpu
+          cache-directories: ~/.local/share/tracel
+          save-if: false
+      - run: cargo test --release -p tetraloma-geometry
+      - run: cargo test --release -p tetraloma --test integration 'native_geometry::'
+
+  # tetraloma's tests in the eleven shards of scripts/ci-tetraloma-shard.sh, and tetraloma-geometry's
+  # integration tests next to shard 5 (the doc tests), grouped into five jobs by their times.
+  cpu-tetraloma:
+    name: cpu-tetraloma-${{ matrix.shard }}
+    needs: select
+    if: needs.select.outputs.pr == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1,2,7", "3,8,10,11", "4,9", 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust toolchain from rust-toolchain.toml
@@ -181,18 +349,20 @@ jobs:
           .venv/bin/pip install --quiet --disable-pip-version-check vtk==9.7.1 meshio==5.3.5
           .venv/bin/python scripts/oracles/vtk_oracle.py versions
       - run: scripts/ci-tetraloma-shard.sh "${{ matrix.shard }}"
-      - if: matrix.shard == 1
+      - if: matrix.shard == 5
         run: cargo test -p tetraloma-geometry --test integration
 
-  # tetraloma-function's tests (~46 min in bare `ci/cpu` under CubeCL C14 thread contention),
-  # sharded into three parallel jobs at `--test-threads=1` and verified by scripts/check-ci-shards.sh.
+  # tetraloma-function's tests in the three shards of scripts/ci-function-shard.sh, at
+  # `--test-threads=1` (C14), in two jobs.
   cpu-function:
     name: cpu-function-${{ matrix.shard }}
+    needs: select
+    if: needs.select.outputs.pr == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, "2,3"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust toolchain from rust-toolchain.toml
@@ -207,44 +377,37 @@ jobs:
           save-if: false
       - run: scripts/ci-function-shard.sh "${{ matrix.shard }}"
 
-  # Each MPI in two jobs: the MPI tests, and the hdf5 steps (together 25 min in one job, M8
-  # review). The hdf5 jobs restore the mpi jobs' cache and save none.
+  # scripts/ci-select.sh chooses the jobs. Pull request set: the MPI tests under Open MPI in two jobs,
+  # ranks 1 and 4 and ranks 2 and 3. Nightly, and on a branch that changes communication,
+  # partitioning or I/O code: also those under MPICH, and each MPI's hdf5 steps. The hdf5 jobs restore
+  # the cache of their MPI's tests and save none.
   #
   # MPICH runs on Ubuntu 26.04 (MPICH 4.3.2): Ubuntu 24.04's MPICH 4.2.0 is built with PMIx,
   # which its hydra launcher does not serve, so every process of `mpirun -n N` is a singleton
   # (Launchpad bug 2072338; ADR-0068). Open MPI stays on Ubuntu 24.04. The scripts' rank-count
   # guard (TETRALOMA_EXPECT_RANKS) fails any run whose world size differs from -n.
   mpi:
-    name: mpi-${{ matrix.mpi }}${{ matrix.part == 'hdf5' && '-hdf5' || '' }}
-    runs-on: ${{ matrix.runner }}
+    name: mpi-${{ matrix.mpi }}${{ matrix.part == 'hdf5' && '-hdf5' || matrix.ranks == '1 4' && '-1,4' || matrix.ranks == '2 3' && '-2,3' || '' }}
+    needs: select
+    if: needs.select.outputs.mpi != '[]'
+    runs-on: ${{ matrix.mpi == 'mpich' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
-        mpi: [mpich, openmpi]
-        part: [tests, hdf5]
-        include:
-          # bind: one hardware thread per rank. Each rank's CPU runtime starts one thread per
-          # CPU it may use; unbound, 3-4 ranks oversubscribe the 4 vCPUs and exceed the time
-          # limit (M6).
-          - mpi: mpich
-            runner: ubuntu-26.04
-            packages: mpich libmpich-dev libhdf5-mpich-dev
-            bind: -bind-to hwthread
-          - mpi: openmpi
-            runner: ubuntu-24.04
-            packages: openmpi-bin libopenmpi-dev libhdf5-openmpi-dev
-            bind: --use-hwthread-cpus --bind-to hwthread
+        include: ${{ fromJSON(needs.select.outputs.mpi) }}
     env:
       # Single node: some runner VMs expose an RDMA device that UCX picks but cannot use
       # (ibv_create_srq: Operation not supported), so MPI_Init fails.
       UCX_TLS: self,sm,tcp
-      TETRALOMA_MPIRUN_FLAGS: ${{ matrix.bind }}
+      # One hardware thread per rank. Each rank's CPU runtime starts one thread per CPU it may use;
+      # unbound, 3-4 ranks oversubscribe the 4 vCPUs and exceed the time limit (M6).
+      TETRALOMA_MPIRUN_FLAGS: ${{ matrix.mpi == 'mpich' && '-bind-to hwthread' || '--use-hwthread-cpus --bind-to hwthread' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: MPI, its parallel HDF5 (M8 VTKHDF) and libclang (rsmpi's bindgen)
         uses: ./.github/actions/apt-install
         with:
-          packages: ${{ matrix.packages }} libclang-dev
+          packages: ${{ matrix.mpi == 'mpich' && 'mpich libmpich-dev libhdf5-mpich-dev' || 'openmpi-bin libopenmpi-dev libhdf5-openmpi-dev' }} libclang-dev
       - run: mpirun --version
       - name: Rust toolchain from rust-toolchain.toml
         run: |
@@ -254,23 +417,23 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           # The runner image in the key: 24.04 and 26.04 builds never share a cache.
-          key: mpi-${{ matrix.mpi }}-${{ matrix.runner }}
+          key: mpi-${{ matrix.mpi }}-${{ matrix.mpi == 'mpich' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
           cache-directories: ~/.local/share/tracel
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}
+          save-if: ${{ needs.select.outputs.save == 'true' && matrix.part == 'tests' && matrix.ranks != '2 3' }}
       - name: Pinned Python oracles of the VTK tests (ADR-0024, ADR-0035)
         run: |
           python3 -m venv .venv
           .venv/bin/pip install --quiet --disable-pip-version-check vtk==9.7.1 meshio==5.3.5
           .venv/bin/python scripts/oracles/vtk_oracle.py versions
-      - if: matrix.part == 'tests'
+      - if: matrix.part == 'tests' && matrix.ranks != '2 3'
         run: cargo clippy -p tetraloma-mpi-tests --features mpi --all-targets -- -D warnings
       - if: matrix.part == 'tests'
-        run: scripts/mpi-test.sh 1 2 3 4
-      - name: Native CPU MPI on 1–4 ranks
+        run: scripts/mpi-test.sh ${{ matrix.ranks }}
+      - name: Native CPU MPI
         if: matrix.part == 'tests'
         run: |
           scripts/tests/mpi-cpu.sh
-          scripts/mpi-test.sh 1 2 3 4
+          scripts/mpi-test.sh ${{ matrix.ranks }}
         env:
           TETRALOMA_TEST_DEVICE: native-cpu
           # Exercise multiple Rayon workers even with one hardware thread per rank.
@@ -278,11 +441,11 @@ jobs:
           TETRALOMA_MPI_TESTS: allreduce_smoke,comm,scatter,foundation_scatter,multilevel_ranks,native_m24_mpi,orient_parallel,submesh_parallel,gmsh_parallel,vtk_parallel,read_memory,native_m25_mpi
       # A singleton launch must fail the rank-count guard, and so must every rank of an -n 2
       # launch with TETRALOMA_EXPECT_RANKS=3 (ADR-0068).
-      - if: matrix.part == 'tests'
+      - if: matrix.part == 'tests' && matrix.ranks != '2 3'
         run: scripts/check-rank-guard.sh
       # The MPI examples (ADR-0060 item 6; ADR-0067; ADR-0068) run on 1-4 ranks in the hdf5 part:
       # parallel_io writes VTKHDF with feature hdf5.
-      - if: matrix.part == 'tests'
+      - if: matrix.part == 'tests' && matrix.ranks != '2 3'
         run: cargo clippy -p tetraloma-examples --features mpi --all-targets -- -D warnings
       # Feature hdf5 with the parallel HDF5 of this MPI's Ubuntu package (ADR-0035, rules 8-9;
       # 1.10.10 on Ubuntu 24.04 for Open MPI, 1.14.6 on Ubuntu 26.04 for MPICH; the next step
@@ -357,6 +520,8 @@ jobs:
   # full GPU matrices run on Metal (local Mac) and CUDA (Locust).
   vulkan:
     name: vulkan
+    needs: select
+    if: needs.select.outputs.pr == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -375,7 +540,7 @@ jobs:
         with:
           key: vulkan
           cache-directories: ~/.local/share/tracel
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ needs.select.outputs.save == 'true' }}
       - run: scripts/ci-vulkan.sh --release
         env:
           TETRALOMA_TEST_DEVICE: vulkan
@@ -383,9 +548,11 @@ jobs:
   # The user documentation (docs/design.md, "User documentation"; ADR-0067, rule 7) on the image
   # of ptscotch.yml (MPI, its parallel HDF5, Scotch, PT-Scotch, METIS and ParMETIS): the site
   # (book and API, scripts/build-site.sh) and its checks, the parmetis audit, the book's doctests
-  # and the doctests of the thirteen library crates with the site's features. On main it uploads the
-  # site, which the job pages deploys.
+  # and the doctests of the thirteen library crates with the site's features. After a merge that
+  # changes the site's sources it uploads the site, which the job pages deploys.
   docs:
+    needs: select
+    if: needs.select.outputs.docs == 'true'
     runs-on: ubuntu-24.04
     env:
       # As in the mpi jobs: the one-process MPI doctests must not pick an unusable RDMA device.
@@ -412,9 +579,9 @@ jobs:
           cache-directories: ~/.local/share/tracel
           # The book tools have their own cache below.
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ needs.select.outputs.save == 'true' }}
       # mdBook and mdbook-katex at their pinned versions (scripts/install-doc-tools.sh), cached
-      # per pin and toolchain; saved from main only, as the other caches.
+      # per pin and toolchain; saved as the other caches.
       - id: doc-tools
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -423,7 +590,7 @@ jobs:
             ~/.cargo/bin/mdbook-katex
           key: doc-tools-${{ runner.os }}-${{ hashFiles('scripts/install-doc-tools.sh', 'rust-toolchain.toml') }}
       - run: scripts/install-doc-tools.sh
-      - if: github.ref == 'refs/heads/main' && steps.doc-tools.outputs.cache-hit != 'true'
+      - if: needs.select.outputs.save == 'true' && steps.doc-tools.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -456,15 +623,15 @@ jobs:
             -p tetraloma-device -p tetraloma-parallel -p tetraloma-topology \
             -p tetraloma-geometry -p tetraloma-partition -p tetraloma-graph -p tetraloma-io \
             -p tetraloma-element -p tetraloma-function
-      - if: github.ref == 'refs/heads/main'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
 
-  # Deploys the site of the docs job to GitHub Pages, from main only (.github/workflows/pages.yml).
+  # Deploys the site of the docs job to GitHub Pages, after a merge only (.github/workflows/pages.yml).
   pages:
     needs: docs
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     # A called workflow gets at most its caller's permissions: contents: read for pages.yml's
     # top level too.
     permissions:
@@ -472,3 +639,32 @@ jobs:
       pages: write
       id-token: write
     uses: ./.github/workflows/pages.yml
+
+  conformance:
+    needs: select
+    if: needs.select.outputs.nightly == 'true'
+    uses: ./.github/workflows/conformance.yml
+
+  ptscotch:
+    needs: select
+    if: needs.select.outputs.nightly == 'true'
+    uses: ./.github/workflows/ptscotch.yml
+
+  # The result of the nightly set: green only if every job passed, so a gate reads this check of its
+  # commit. A failure on main opens an issue labelled `nightly`, or comments on the open one.
+  nightly:
+    needs: [select, cpu, metis, shards, ui, cpu-nightly, native-release, cpu-tetraloma, cpu-function, mpi, vulkan, docs, conformance, ptscotch]
+    # Also when select failed, which skips every other job.
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.select.result != 'success' || needs.select.outputs.nightly == 'true') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/ci-nightly-issue.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ toJSON(needs.*.result) }}
+          REPORT: ${{ github.ref == 'refs/heads/main' }}

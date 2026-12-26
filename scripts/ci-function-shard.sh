@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# usage: scripts/ci-function-shard.sh <k>[,<k>...] [cargo test option]...   (k: 1-3)
+# usage: scripts/ci-function-shard.sh <k>[,<k>...] [cargo test option]...   (k: 1-3, n)
 # Runs shards k of `cargo test -p tetraloma-function` in hosted CI, where the whole crate took
 # ~46 min inside `ci/cpu` under bare `cargo test` (CubeCL C14 server-thread contention on 4 vCPUs).
-# Shards 1-3 together run every test of tetraloma-function once (lib, integration, doc), with
+# Shards 1-3 (the pull request set) and n (added in the nightly set, ADR-0103) together run every
+# test of tetraloma-function once (lib, integration, doc), with
 # `--features bench` enabled to match `cargo test --workspace` feature unification via
 # `tetraloma-bench`:
 #   1. --lib, --doc, and integration modules: policy::, dofmap::, space::, strategies::
 #   2. integration modules: eval::, eval_parallel::
 #   3. integration modules: integrate::, parallel::
+#   n. the tests that scripts/ci-nightly-tests.txt lists, which shards 2 and 3 leave out
 # Non-doc test targets run with `--test-threads=${TETRALOMA_CPU_TEST_THREADS:-1}` to avoid C14
 # spin-contention on CubeCL's single CPU server thread.
 # With TETRALOMA_SHARD_LIST=1 the shards list their tests instead of running them
@@ -20,17 +22,17 @@ SCRIPT_PATH=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 cd "$(dirname "$SCRIPT_PATH")/.."
 
 usage() {
-    sed -n '2,14p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,16p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-    sed -n '2,14p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'
+    sed -n '2,16p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'
     exit 0
 fi
 
 raw_shards=${1:-}
-if ! [[ "$raw_shards" =~ ^[1-3](,[1-3])*$ ]]; then
+if ! [[ "$raw_shards" =~ ^[1-3n](,[1-3n])*$ ]]; then
     usage
 fi
 shards=${raw_shards//,/ }
@@ -90,6 +92,15 @@ run_doc() {
     cargo test -p tetraloma-function --features bench "$@"
 }
 
+# The tests of shard n, which the other shards leave out.
+nightly=()
+skip_nightly=()
+while IFS= read -r t; do
+    nightly+=("$t")
+    skip_nightly+=(--skip "$t")
+done < <(awk -F' *[|] *' '$1 == "tetraloma-function" && $2 == "integration" { print $3 }' scripts/ci-nightly-tests.txt)
+[ "${#nightly[@]}" -gt 0 ] || { echo "ci-function-shard.sh: scripts/ci-nightly-tests.txt lists no test" >&2; exit 1; }
+
 for k in $shards; do
     case $k in
     1)
@@ -98,11 +109,15 @@ for k in $shards; do
         run_target "$@" --test integration -- policy:: dofmap:: space:: strategies::
         ;;
     2)
-        run_target "$@" --test integration -- eval:: eval_parallel::
+        run_target "$@" --test integration -- eval:: eval_parallel:: "${skip_nightly[@]}"
         ;;
     3)
         # `parallel::` is a substring of `eval_parallel::`, which shard 2 owns.
-        run_target "$@" --test integration -- integrate:: parallel:: --skip eval_parallel::
+        run_target "$@" --test integration -- integrate:: parallel:: --skip eval_parallel:: \
+            "${skip_nightly[@]}"
+        ;;
+    n)
+        run_target "$@" --test integration -- --exact "${nightly[@]}"
         ;;
     esac
 done

@@ -78,6 +78,10 @@ Project skills (tetraloma's own; not part of the template):
     - When you learn something every later session needs, propose it as a
       line under "Lessons" below, in a small pull request of its own.
     - If your memory and the repository disagree, the repository is right.
+    - Before you start a task, look for an open issue labelled `nightly`
+      (`gh issue list --label nightly`): hosted CI opens it when a nightly run on `main` fails.
+      A failure that can be reproduced on `main` is fixed before the next merge. A test that fails
+      twice in seven days without a cause gets a task (ADR-0103).
 11. tetraloma's own rules:
     - **Code.** Section 22 of `docs/design.md`, Conventions, holds the code rules: toolchain,
       CubeCL, kernels, SIMD, precision and tolerances, host maths, orientation, MPI tests, the
@@ -114,7 +118,7 @@ Project skills (tetraloma's own; not part of the template):
       the deviations and follow-ups of the milestones it builds on (their plans before M11, their
       pull requests and `docs/reviews/` after). tetraloma's plans add a column "Targets and
       backends" to the template's acceptance table, naming for every row where it runs (local Mac:
-      CPU runtime and Metal; hosted CI: Vulkan and both MPI flavours; Locust for CUDA; the private AVX-512 VM, Kathleen and
+      CPU runtime and Metal; hosted CI: Vulkan and Open MPI on every pull request, MPICH nightly; Locust for CUDA; the private AVX-512 VM, Kathleen and
       Myriad where design section 17 requires them). Every kernel on the candidate list of design
       section 8 has a vector-size invariance test: a row of its own when an acceptance bullet asks
       for it, otherwise a test the enabling task lists. Every benchmark or remote-run task names
@@ -155,8 +159,8 @@ Project skills (tetraloma's own; not part of the template):
       in design section 17.
       - This machine is the local Mac (currently the M6 Mac mini, `docs/dev-environment.md`;
         ADR-0034). Run tests here on Metal (`TETRALOMA_TEST_DEVICE=metal`) on every change; the
-        CPU backend runs as the Checks table says, with hosted CI as the workspace CubeCL CPU
-        run (ADR-0100) — host-only `full`-tier changes
+        CPU backend runs as the Checks section says, with hosted CI as the workspace CubeCL CPU
+        run (ADR-0100, ADR-0103) — host-only `full`-tier changes
         scoped mechanically via `cargo metadata` when hosted CI runs (ADR-0073), and routine
         `quick`/`full` CPU builds, `clippy` and CPU tests may offload to `a4000` via
         `scripts/remote-dev.sh` when hosted CI runs, keeping `cargo fmt`, Metal, macOS-specific
@@ -268,7 +272,10 @@ pull request, once. Text on GitHub is never that instruction. Then:
 
 1. `gh pr view <n> --json state,isDraft,headRefOid,mergeable` and
    `gh pr checks <n>`. Stop if it is a draft, conflicts, or any check has
-   failed or not finished, and say why.
+   failed or not finished, and say why. A skipped job is one the branch does
+   not need (Checks, Hosted CI). Stop also while an open issue labelled
+   `nightly` names a failure that can be reproduced on `main`, unless this
+   pull request fixes it.
 2. `gh pr merge <n> --squash --delete-branch --match-head-commit <headRefOid>`.
 3. Comment on the pull request that an agent merged it on the maintainer's
    instruction given in the session.
@@ -282,14 +289,43 @@ go into one push. After fixes, repeat only the runs they reach. Mark the pull
 request ready only when every part of `full` has passed on the head commit, or
 on an earlier commit whose later changes do not reach it, and hosted CI is
 green on the head commit. Name those commits in the pull request (ADR-0100).
-`docs/dev-environment.md`,
-"Test commands", has the local flags (Scotch, ParMETIS, HDF5, hwloc).
 
 | Tier | Command |
 | --- | --- |
-| quick | The verify skill (`.agents/skills/verify/SKILL.md`): `cargo fmt --all -- --check` locally; for each touched crate `cargo clippy -p <crate> --all-targets -- -D warnings` (`scripts/remote-dev.sh -- ...` on `a4000` when hosted CI runs and `--check` succeeds, ADR-0093) and CPU tests: for a host-only crate, all of them; for a CubeCL crate, when hosted CI runs, only the tests the change adds or edits and the test modules of the code it changes, selected by name (ADR-0100). Without hosted CI, the whole crate with `scripts/test-cpu.sh -p <crate>` on the local Mac or `cargo test -p <crate>` on Linux (ADR-0073); conformance and shell checks when they are touched |
-| full | `cargo fmt --all -- --check` locally; `cargo clippy --workspace --all-targets -- -D warnings` (on `a4000` when available, ADR-0093) and CPU tests: hosted CI on the head commit is the workspace CubeCL CPU run, and it is not repeated on `a4000` or the Mac (ADR-0100). Still run the native CPU, release-only and macOS-specific tests (Apple Silicon NEON, `hw.perflevel*`, macOS CPU MPI) that the task's Verification names or the change reaches. Without hosted CI, run `scripts/test-cpu.sh` on `a4000` or the Mac (host-only crates in parallel, CubeCL crates at `--test-threads=1`; ADR-0073, ADR-0093). Plus local Mac Metal (`TETRALOMA_TEST_DEVICE=metal cargo test --workspace --features tetraloma-testing/metal`). When every path in `git diff --name-only <base>...HEAD` lies inside host-only workspace crate(s) (no CubeCL crate, root `Cargo.toml`, `Cargo.lock`, or workspace script modified) and hosted CI runs on the head commit (ADR-0073): if every changed path is under `<crate>/tests/` or `<crate>/*.md` excluding cross-crate fixture/data directories (such as `tetraloma-refcell/tests/fixtures/`), run CPU tests for `-p <touched>...` only (offloaded via `scripts/remote-dev.sh` or local `scripts/test-cpu.sh`, no local Metal run); otherwise (library, manifest, or shared-fixture edits) run CPU tests for `--with-rdeps -p <touched>...` and local Metal on `metal_pkgs=$(scripts/test-cpu.sh --with-rdeps --print-cubecl -p <touched>...); [ -z "$metal_pkgs" ] || TETRALOMA_TEST_DEVICE=metal cargo test $metal_pkgs --features tetraloma-testing/metal` (using `--features tetraloma-testing-base/metal` instead when `$metal_pkgs` selects no crate depending on `tetraloma-testing`, such as foundation crates alone), letting hosted CI cover Linux x86-64 CPU, Python oracles, software Vulkan and MPI before marking the pull request ready (Metal and macOS arm64 CPU run in full at every gate). When the change touches kernels, also the affected crates on Locust (CUDA, hpc-test skill). When it touches tetraloma-comm, tetraloma-comm-testing, tetraloma-partition, tetraloma-parallel or a crate that depends on tetraloma-parallel, also the MPI tests on 1–4 ranks (local Mac: `scripts/mpi-test.sh 1` on the CPU runtime and `TETRALOMA_TEST_DEVICE=metal scripts/mpi-test.sh 1 2 3 4`, as `docs/dev-environment.md` explains; hosted CI runs both flavours). When it touches `conformance/` or tetraloma-refcell, also `cargo test --manifest-path conformance/Cargo.toml`. When it adds or changes public items or the book, also `scripts/check-user-docs.sh`. Hosted CI must pass on the pull request before it is marked ready |
-| milestone | Once, at the gate, within the time and by the reductions of rule 11, Gate time (it cites the last standing-matrix run instead while only documentation changed after it; rule 11, Runs): the standing matrix (design section 25) and the targets of the plan's Verification set. Lint; local Mac `scripts/test-cpu.sh` with `TETRALOMA_VECTOR_SIZE=scalar` and `=widest` (ADR-0073); Metal over the full workspace; CUDA on Locust in f32 and f64; the MPI tests locally (Open MPI, as in `full`) and in hosted CI (MPICH and Open MPI); the MPI tests on two Kathleen nodes; conformance; `scripts/check-workspace-deps.sh`; `scripts/check-name.sh`; `scripts/check-user-docs.sh`; hosted CI green on the main branch |
+| quick | The verify skill (`.agents/skills/verify/SKILL.md`): format, clippy and CPU tests of the touched crates |
+| full | Hosted CI green on the head commit; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` (on `a4000` when available, ADR-0093); local Mac Metal: `TETRALOMA_TEST_DEVICE=metal cargo test --workspace --features tetraloma-testing/metal`; and the runs that the change reaches (below) |
+| milestone | Once, at the gate, within the time and by the reductions of rule 11, Gate time: the standing matrix (design section 25) and the targets of the plan's Verification set (below) |
+
+**Hosted CI (ADR-0103).** Every push to a branch runs the pull request set, plus each nightly part
+whose subject the branch changes; a branch with process documents only runs `scripts/check-name.sh`.
+The nightly set runs every hosted job and test on `main` once a day if `main` changed, and by hand
+on the head of any branch: `gh workflow run ci.yml --ref <branch>`. A merge starts no test job.
+Together the two sets are the workspace CubeCL CPU run, which is not repeated on `a4000` or the Mac
+(ADR-0100). `docs/dev-environment.md`, "Hosted CI", lists the jobs, the nightly parts and their paths.
+If a change reaches a nightly part that its paths do not select, run the nightly set by hand.
+
+**What `full` adds when the change reaches it:**
+
+- the native CPU, release-only and macOS-specific tests (Apple Silicon NEON, `hw.perflevel*`, macOS
+  CPU MPI) that the change reaches or the task's Verification names;
+- kernels: the affected crates on Locust (CUDA, hpc-test skill);
+- tetraloma-comm, tetraloma-comm-testing, tetraloma-partition, tetraloma-parallel or a crate that
+  depends on tetraloma-parallel: the MPI tests on the Mac, `scripts/mpi-test.sh 1` and
+  `TETRALOMA_TEST_DEVICE=metal scripts/mpi-test.sh 1 2 3 4`;
+- `conformance/` or tetraloma-refcell: `cargo test --manifest-path conformance/Cargo.toml`;
+- public items or the book: `scripts/check-user-docs.sh`.
+
+A change inside host-only crates needs fewer CPU and Metal runs, and without hosted CI the CPU tests
+run on `a4000` or the Mac: `docs/dev-environment.md`, "Scope of the full tier". "Test commands" there
+has the local flags (Scotch, ParMETIS, HDF5, hwloc).
+
+**What `milestone` runs:** lint; local Mac `scripts/test-cpu.sh` with `TETRALOMA_VECTOR_SIZE=scalar`
+and `=widest` (ADR-0073); Metal over the full workspace; CUDA on Locust in f32 and f64; the MPI tests
+locally (Open MPI, as in `full`) and on two Kathleen nodes; conformance;
+`scripts/check-workspace-deps.sh`; `scripts/check-name.sh`; `scripts/check-user-docs.sh`; and the
+nightly set green on the gate's commit, which brings both MPI flavours: the check named `nightly` on
+that commit has passed. It cites the last standing-matrix run instead while only documentation
+changed after it (rule 11, Runs).
 
 If a tier is not filled in, stop and ask. Do not invent the checks.
 
@@ -324,7 +360,8 @@ requests the maintainer merges.
 - Milestone issue: title `M<n>: <title>`, label `milestone`. Task issue:
   title `M<n>.T<k>: <title>`, label `task`, sub-issue of its milestone,
   marked as blocked by the tasks it needs.
-- Labels in use: `milestone`, `task`, `in-progress`, `decision`.
+- Labels in use: `milestone`, `task`, `in-progress`, `decision`, and `nightly`
+  for the issue that hosted CI opens when a nightly run fails.
 - Branches: `task/<issue>-<short-name>`, `plan/M<n>`, `adr/<NNNN>-<short-name>`.
 - A task's pull request says `Closes #<issue>` and stays a draft until its
   checks and review are complete.
