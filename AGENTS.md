@@ -82,6 +82,10 @@ Project skills (tetraloma's own; not part of the template):
       (`gh issue list --label nightly`): hosted CI opens it when a nightly run on `main` fails.
       A failure that can be reproduced on `main` is fixed before the next merge. A test that fails
       twice in seven days without a cause gets a task (ADR-0103).
+    - Then run `scripts/full-tests-due.sh start` (ADR-0103). If the full-range CUDA run is due and
+      no comment on the issue "Full test runs" says that it is in progress, start it in the
+      background and carry on with the task: `docs/dev-environment.md`, "Full test runs". An
+      unreachable machine leaves it due. When the script reports UNKNOWN, treat the run as due.
 11. tetraloma's own rules:
     - **Code.** Section 22 of `docs/design.md`, Conventions, holds the code rules: toolchain,
       CubeCL, kernels, SIMD, precision and tolerances, host maths, orientation, MPI tests, the
@@ -93,8 +97,8 @@ Project skills (tetraloma's own; not part of the template):
       Every task adds, besides its acceptance tests, the unit tests, property tests and rustdoc
       examples its code needs. At the gate, a test that is skipped or ignored on a required
       backend counts as missing, whatever the reason (an early return, an environment switch, an
-      `#[ignore]`, with or without a `pending` marker); the one exception is an unavailable Locust run
-      (Test targets, below).
+      `#[ignore]`, with or without a `pending` marker); the one exception is a CUDA run that no
+      machine could take and `scripts/full-tests-due.sh gate` does not report (Test targets, below).
     - **Runs.** Only the runs that show the code works and the timings a decision needs
       (ADR-0057). The standing matrix stays (design section 25). Beyond it: no exhaustive sweeps
       over parameters, sizes, degrees or targets, no repeats of passing runs, and after review
@@ -110,7 +114,12 @@ Project skills (tetraloma's own; not part of the template):
       cut a backend, a precision, an acceptance row, an MPI flavour or a code path that no other run
       reaches; a thinned parameter keeps its ends and a value for every method the code or a policy
       chooses. Record each reduction with what covers it and what is lost. If the runs still do not
-      fit, ask before starting them. A task runs each acceptance test it adds or enables once on every
+      fit, ask before starting them. On CUDA and Metal the tests named by degree run at the gate
+      degrees only (p = 1, 2, 4, 5 and 8, pyramids p = 1–3, `sumfact` p = 1, 2, 4, 8, 12, 16 and
+      20: `scripts/full-tests.sh gate <part>`), an exception to the rule on thinned parameters; the
+      full-range runs cover the others (ADR-0103). `scripts/full-tests-due.sh gate` prints the
+      runs that are due. A gate does not pass while one is due, and cites the recorded pass of a run
+      that is not; start the due runs with the milestone's last task. A task runs each acceptance test it adds or enables once on every
       backend its row names, gives the times in its pull request, and splits a test that takes more
       than 10 min.
     - **Plans.** Before writing a plan, also read the public API of the crates the milestone
@@ -168,9 +177,11 @@ Project skills (tetraloma's own; not part of the template):
       - CUDA runs go through `scripts/hpc/remote-test.sh` only (skill: hpc-test). Never run GPU
         work on a login node, and never submit jobs with hand-written `qsub` or `ssh` commands.
       - Locust (`locust`) is the CUDA platform for every run: after every task that changes
-        kernels, at every gate, and for benchmarks (ADR-0014). When Locust is unavailable, use the
-        fallbacks below first; a required CUDA run that none of them could take is recorded, not
-        counted as missing.
+        kernels, at every gate, for the full-range runs, and for benchmarks (ADR-0014). After a
+        kernel task CUDA runs once before the pull request is ready, and again only if a later fix
+        reaches a kernel or its launch code (ADR-0103). When Locust is unavailable, use the A4000
+        workstation; a required CUDA run that neither could take is recorded, not counted as
+        missing, except a run that `scripts/full-tests-due.sh` reports at a gate.
       - The A4000 workstation (`a4000`, one RTX A4000, sm_86, Threadripper 3970X 32c/64t, 251 GB
         RAM; ADR-0037, ADR-0093) has two roles: routine CPU build, `clippy` and CPU test offload
         from the local Mac through `scripts/remote-dev.sh` (ADR-0093), and first CUDA fallback
@@ -180,11 +191,10 @@ Project skills (tetraloma's own; not part of the template):
         only if its `node load:` line is `idle` before and after, and no MPI (one GPU). All
         software, trees and target caches for tetraloma on it live under `~/local_disk`, never in
         its network home.
-      - Myriad V100 (`myriad-v100`) and A100 (`myriad-a100`) only: as the fallback when the A4000
-        workstation is unavailable too, or a benchmark cannot get an idle node; for multi-GPU
-        tests (`--gpus 2`; the GPU-aware transport is deferred, ADR-0059); to compare
-        architecture-dependent results; for CUDA-version- or architecture-specific changes; or
-        when the maintainer asks. Say why when you schedule them.
+      - Myriad V100 (`myriad-v100`) and A100 (`myriad-a100`) are no routine fallback (ADR-0103).
+        Use them only for multi-GPU tests (`--gpus 2`; the GPU-aware transport is deferred,
+        ADR-0059); to compare architecture-dependent results; for CUDA-version- or
+        architecture-specific changes; or when the maintainer asks. Say why when you schedule them.
       - For non-MPI CPU work otherwise assigned to Kathleen, use the private
         AVX-512 VM first when the job fits 7 vCPUs and about 30 GiB RAM, including gate checks
         (ADR-0097). Follow "Private AVX-512 VM" in `docs/dev-environment.md` and use
@@ -193,12 +203,11 @@ Project skills (tetraloma's own; not part of the template):
         Use VM results only for comparisons on that VM. Keep prescribed platforms (§8).
       - Kathleen (`kathleen`, Slurm, Xeon Gold 6248 with AVX-512) runs prescribed benchmarks,
         hardware-specific and larger jobs, and CPU checks the VM cannot run (record why).
-        Use a whole node for CPU-only work. Kathleen runs MPI beyond 4 ranks and the
-        two-node MPI tests at every gate (ADR-0016, ADR-0097).
+        Use a whole node for CPU-only work. Kathleen runs MPI beyond 4 ranks and, at a gate
+        where they are due, the two-node MPI tests (ADR-0016, ADR-0097, ADR-0103).
         Never more than two nodes per job.
       - Myriad's CPU-only D nodes (`myriad-cpu`, `-ac allow=D`, never a GPU node) run CPU-only
-        work only as the fallback: Kathleen unreachable, a job still queued after `--max-wait`,
-        or the maintainer asks; say why. They request the whole node (`--cores 36`).
+        work only when the maintainer asks (ADR-0103). They request the whole node (`--cores 36`).
       - Never draw SIMD conclusions from a node shared with other jobs.
       - Locust and the A4000 workstation have no scheduler (open multi-user nodes): never draw
         benchmark or timing conclusions from their runs unless the `node load:` line is `idle`
@@ -320,8 +329,10 @@ run on `a4000` or the Mac: `docs/dev-environment.md`, "Scope of the full tier". 
 has the local flags (Scotch, ParMETIS, HDF5, hwloc).
 
 **What `milestone` runs:** lint; local Mac `scripts/test-cpu.sh` with `TETRALOMA_VECTOR_SIZE=scalar`
-and `=widest` (ADR-0073); Metal over the full workspace; CUDA on Locust in f32 and f64; the MPI tests
-locally (Open MPI, as in `full`) and on two Kathleen nodes; conformance;
+and `=widest` (ADR-0073); Metal over the full workspace and at the gate degrees in release; the runs
+that `scripts/full-tests-due.sh gate` reports as due (CUDA in f32 and f64, the full range on CUDA and
+Metal, MPI on two Kathleen nodes, native CPU with AVX-512; ADR-0103), and the recorded pass of each
+one that is not; the MPI tests locally (Open MPI, as in `full`); conformance;
 `scripts/check-workspace-deps.sh`; `scripts/check-name.sh`; `scripts/check-user-docs.sh`; and the
 nightly set green on the gate's commit, which brings both MPI flavours: the check named `nightly` on
 that commit has passed. It cites the last standing-matrix run instead while only documentation

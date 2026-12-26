@@ -64,11 +64,16 @@ main branch.
    nightly set is green on the gate's commit: its check `nightly` has passed
    (`gh api repos/{owner}/{repo}/commits/<commit>/check-runs?check_name=nightly`).
    If it has not run there, start it: `gh workflow run ci.yml --ref main`.
+   Run `scripts/full-tests-due.sh gate`. The gate does not pass while a run
+   is due or unknown.
 2. **Evidence.** First show the maintainer the run table, with an estimate for
    each machine and how it was obtained, reduced by rule 11, Gate time, of
    `AGENTS.md`. If it does not fit in two hours, stop and ask. Then run the
-   `milestone` check from `AGENTS.md` once. Record what ran and where, and
-   each reduction with what covers it and what is lost.
+   `milestone` check from `AGENTS.md` once, with the full runs that are due,
+   and update the issue "Full test runs" (`docs/dev-environment.md`). Record
+   what ran and where, the recorded pass that the gate cites for each full
+   run that is not due, and each reduction with what covers it and what is
+   lost.
 3. **Acceptance.** For every row of the plan's acceptance table, name the
    passing test. No test may still be ignored with a `pending` marker of
    this milestone.

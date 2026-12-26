@@ -32,7 +32,11 @@ If one fails, say which and stop.
      Split anything larger. Give each `Needs`, `Touches`, `Size`,
      `Protected paths`, `Sign-off needed`.
    - **Verification set:** the gate's runs with an estimate of the time on each
-     machine, within the limits of `AGENTS.md`, rule 11, Gate time.
+     machine, within the limits of `AGENTS.md`, rule 11, Gate time. CUDA and
+     Metal run the parts of `scripts/full-tests.sh gate`; name the full runs
+     that the milestone's changes will make due (`docs/dev-environment.md`,
+     "Full test runs"). Acceptance criteria keep their full degree ranges: the
+     task that enables a test runs the whole range once.
    - **Open questions:** only what the maintainer must answer.
 3. No status fields and no checkboxes: state lives on GitHub.
 4. Open a pull request titled `Plan <milestone>`. Tell the maintainer it is

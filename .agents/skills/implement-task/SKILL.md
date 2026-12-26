@@ -24,7 +24,10 @@ description: Take one task issue to a reviewed pull request, tests first. Use wh
 ## 2. Start
 
 1. Check again that the issue is open, not `in-progress`, and unblocked, and
-   look at an open issue labelled `nightly` first (`AGENTS.md`, rule 10).
+   look at an open issue labelled `nightly` first (`AGENTS.md`, rule 10). Run
+   `scripts/full-tests-due.sh start`, and start a due full-range run in the
+   background unless one is in progress (`docs/dev-environment.md`, "Full
+   test runs").
 2. `gh issue edit <n> --add-label in-progress --add-assignee @me`.
 3. Update the main branch and create `task/<n>-<short-name>` from it.
 4. Read the task's section in `docs/plans/<milestone>.md`, the design
@@ -65,6 +68,9 @@ for a decision when the code cannot do what the design states.
 4. When `full`, hosted CI on the head commit and the review are complete,
    update the checks in the description, run `gh pr ready <n>`, and tell the
    maintainer it is ready, with what to look at first.
+
+For the last task of a milestone, also run `scripts/full-tests-due.sh gate`
+and start the runs it reports, so that the gate finds them done.
 
 The maintainer merges, or tells you to (see Merging in `AGENTS.md`). The
 merge closes the issue.
