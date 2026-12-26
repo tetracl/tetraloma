@@ -32,6 +32,7 @@ while [ $# -gt 0 ]; do
     esac
     shift 2
 done
+[[ $today =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || usage
 
 known() { [[ $1 =~ ^[0-9a-f]{7,40}$ ]] && git cat-file -e "$1^{commit}" 2>/dev/null; }
 
@@ -103,14 +104,15 @@ launches() {
     kernels
     paths "$crates|^tetraloma-parallel/src/"
 }
-# The checks of the MPI targets are in tetraloma-testing.
+# The checks of the MPI targets are in the testing crates, the rank-count guard in tetraloma-testing-base.
 distributed() {
-    paths '^tetraloma-(comm|parallel|partition|io)/(src/|build\.rs|Cargo\.toml)|^tetraloma-mpi-tests/|^scripts/mpi-test\.sh$'
-    holding '^tetraloma(-function|-graph|-topology|-testing)?/src/' 'CommDyn|CommExt|Scatterer|IndexMap|tetraloma_(comm|parallel)'
+    paths '^tetraloma-(comm|parallel|partition|io|comm-testing|testing-base)/(src/|build\.rs|Cargo\.toml)|^tetraloma-mpi-tests/|^scripts/mpi-test\.sh$'
+    holding '^tetraloma(-function|-geometry|-graph|-topology|-testing)?/src/' 'CommDyn|CommExt|Scatterer|IndexMap|tetraloma_(comm|parallel)'
 }
+# All of tetraloma-geometry counts here too: its native kernels read tables that other files build.
 native() {
     local src='^tetraloma(-(device|parallel|topology|graph|geometry|function))?/src/'
-    paths "$policies|$src.*(native|simd)"
+    paths "$policies|^tetraloma-geometry/src/|$src.*(native|simd)"
     holding "$src" 'native|simd'
 }
 

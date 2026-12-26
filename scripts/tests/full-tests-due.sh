@@ -17,6 +17,9 @@ chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH" ISSUE_FILE="$tmp/issue.json"
 cd "$tmp/repo"
 git init -q .
+# No background maintenance: it packs the object that a case below moves away.
+git config maintenance.auto false
+git config gc.auto 0
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.org
 
 # commit <file> <line>: adds the line to the file and prints the commit.
@@ -42,6 +45,12 @@ table=$(commit tetraloma-geometry/src/sumfact/mod.rs 'fn t() {}')
 plan=$(commit tetraloma-device/src/plan.rs 'fn p() {}')
 choice=$(commit tetraloma-function/src/policy.rs 'fn q() {}')
 harness=$(commit tetraloma-testing/src/parallel.rs 'use tetraloma_comm::CommDyn;')
+orient=$(commit tetraloma-geometry/src/orient/propagate.rs 'use tetraloma_parallel::CommDyn;')
+ranks=$(commit tetraloma-comm-testing/src/world_size.rs 'fn w() {}')
+guard=$(commit tetraloma-testing-base/src/lib.rs 'fn h() {}')
+cube=$(commit tetraloma-function/src/eval.rs '#[cube(launch)]')
+exec=$(commit tetraloma-graph/src/quality.rs 'native_exec();')
+plain=$(commit tetraloma-function/src/util.rs 'fn u() {}')
 
 # issue <run>=<date>,<commit>...: the record with these rows.
 issue() {
@@ -71,7 +80,7 @@ check() {
 
 all 2027-01-01 "$host"
 check "a kernel changed nine days after the pass" 1 start "$kernel" '^DUE +CUDA, full range: .*tetraloma-geometry/src/measure.rs' '! Metal' '! nothing is due'
-check "at a gate, Metal too" 1 gate "$kernel" '^DUE +CUDA, full range' '^DUE +Metal, full range' '^DUE +CUDA, gate degrees' '^ok +MPI on two nodes' '^ok +Native CPU'
+check "at a gate, Metal too" 1 gate "$kernel" '^DUE +CUDA, full range' '^DUE +Metal, full range' '^DUE +CUDA, gate degrees' '^ok +MPI on two nodes' '^DUE +Native CPU'
 all 2027-01-03 "$host"
 check "seven days are enough" 1 start "$kernel" '^DUE +CUDA, full range'
 all 2027-01-04 "$host"
@@ -92,13 +101,25 @@ check "communication" 1 gate "$comm" '^DUE +MPI on two nodes' '^ok +CUDA, gate d
 all 2026-12-01 "$comm"
 check "native code" 1 gate "$simd" '^DUE +Native CPU' '^DUE +CUDA, full range' '^ok +MPI'
 all 2026-12-01 "$simd"
-check "the tables of a kernel" 1 gate "$table" '^DUE +CUDA, full range: .*sumfact/mod.rs' '^ok +Native CPU'
+check "the tables of a kernel" 1 gate "$table" '^DUE +CUDA, full range: .*sumfact/mod.rs' '^DUE +Native CPU'
 all 2026-12-01 "$table"
 check "launch plans" 1 gate "$plan" '^DUE +CUDA, full range' '^DUE +Native CPU' '^ok +MPI'
 all 2026-12-01 "$plan"
 check "the choice of a strategy" 1 gate "$choice" '^DUE +CUDA, full range' '^DUE +Native CPU'
 all 2026-12-01 "$choice"
 check "the checks of the MPI targets" 1 gate "$harness" '^DUE +MPI on two nodes' '^ok +CUDA, gate degrees'
+all 2026-12-01 "$harness"
+check "distributed code in tetraloma-geometry" 1 gate "$orient" '^DUE +MPI on two nodes: .*orient/propagate.rs'
+all 2026-12-01 "$orient"
+check "the checks of the communicators" 1 gate "$ranks" '^DUE +MPI on two nodes' '^ok +CUDA, gate degrees'
+all 2026-12-01 "$ranks"
+check "the rank-count guard" 1 gate "$guard" '^DUE +MPI on two nodes' '^ok +CUDA, gate degrees'
+all 2026-12-01 "$guard"
+check "a kernel outside tetraloma-geometry" 1 gate "$cube" '^DUE +CUDA, full range: .*eval.rs' '^ok +Native CPU'
+all 2026-12-01 "$cube"
+check "native code without native in its path" 1 gate "$exec" '^DUE +Native CPU.*quality.rs' '^ok +CUDA, full range'
+all 2026-12-01 "$exec"
+check "neither kernel nor native code" 1 gate "$plain" '^ok +CUDA, full range' '^DUE +CUDA, gate degrees' '^ok +MPI' '^ok +Native CPU'
 
 issue "CUDA, full range=none,none"
 check "no recorded pass" 1 start "$docs" '^DUE +CUDA, full range: no pass'
@@ -129,4 +150,8 @@ check "another issue" 3 start "$docs" 'cannot read the issue' '! nothing is due'
 echo '{"title":"Full test runs","body":"x"}' >"$ISSUE_FILE"
 check "an issue without the table" 3 start "$docs" 'cannot read the issue' '! nothing is due'
 check "an unknown commit to test" 3 start 0000000000000000000000000000000000000001 'unknown commit' '! nothing is due'
+status=0
+scripts/full-tests-due.sh start --today tomorrow >/dev/null 2>&1 || status=$?
+[ "$status" = 2 ] || { echo "FAIL  a --today that is none: exit status $status"; exit 1; }
+echo "ok    a --today that is none"
 echo "PASS"

@@ -18,8 +18,8 @@
 # the gate's workspace or tetraloma part.
 #
 # The degree parts run one process per test, because a process compiles its kernels one at a time:
-# TETRALOMA_FULL_TESTS_JOBS at once (default 5 on CUDA, 3 for sumfact-f64: more ran out of 16 GB; 1 on Metal). They use
-# the strategies of the policy (TETRALOMA_GEOM_STRATEGY=policy, as in M18's gate), except
+# TETRALOMA_FULL_TESTS_JOBS at once (default 5 on CUDA, 3 for sumfact-f64: more ran out of 16 GB; 1 on
+# Metal). They use the strategies of the policy (TETRALOMA_GEOM_STRATEGY=policy, as in M18's gate), except
 # native_geometry:: and gll_simplices_and_prisms, which choose their own. An ignored test is a failure.
 set -euo pipefail
 export LC_ALL=C
@@ -61,6 +61,8 @@ names() { sed -n 's/: test$//p'; }
 run_one() {
     local name=$1 log start=$SECONDS status=0
     log=$(mktemp)
+    # shellcheck disable=SC2064 # expand now
+    trap "rm -f '$log'" EXIT
     case $name in
     native_geometry::* | high_order::gll_simplices_and_prisms::*) ;;
     *) export TETRALOMA_GEOM_STRATEGY=${TETRALOMA_GEOM_STRATEGY:-policy} ;;
@@ -73,7 +75,6 @@ run_one() {
         tail -n 40 "$log"
         status=1
     fi
-    rm -f "$log"
     return "$status"
 }
 
@@ -159,6 +160,7 @@ metal) jobs=1 ;;
     ;;
 esac
 jobs=${TETRALOMA_FULL_TESTS_JOBS:-$jobs}
+[[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo "full-tests.sh: TETRALOMA_FULL_TESTS_JOBS must be a positive number" >&2; exit 2; }
 features=(--features "tetraloma-testing/$device")
 
 case "$device $set $part" in
@@ -176,7 +178,7 @@ case "$device $set $part" in
     ;;
 esac
 
-TEST_EXE=$(cargo test --release -p tetraloma "${features[@]}" --test integration --no-run --message-format=json |
+TEST_EXE=$(cargo test --release -p tetraloma "${features[@]}" --test integration --no-run --message-format=json-render-diagnostics |
     python3 -I -c '
 import json, sys
 for line in sys.stdin:
@@ -192,7 +194,7 @@ if [ "$part" = tetraloma ]; then
     exec cargo test --release -p tetraloma "${features[@]}" --no-fail-fast -- --test-threads=4 $(skips <<<"$all")
 fi
 tests=$(select_tests "$set" "$part" <<<"$all")
-[ "$device" != metal ] || tests=$(grep -v '_f64::' <<<"$tests")
+[ "$device" != metal ] || tests=$(grep -v '_f64::' <<<"$tests" || true)
 [ -n "$tests" ] || { echo "full-tests.sh: no test selected" >&2; exit 1; }
 if [ "$list" = true ]; then
     echo "$tests"

@@ -117,7 +117,8 @@ Project skills (tetraloma's own; not part of the template):
       fit, ask before starting them. On CUDA and Metal the tests named by degree run at the gate
       degrees only (p = 1, 2, 4, 5 and 8, pyramids p = 1–3, `sumfact` p = 1, 2, 4, 8, 12, 16 and
       20: `scripts/full-tests.sh gate <part>`), an exception to the rule on thinned parameters; the
-      full-range runs cover the others (ADR-0103). `scripts/full-tests-due.sh gate` prints the
+      full-range runs cover the others (ADR-0103). These tests run the strategies of the policy only
+      (`docs/dev-environment.md`, "Full test runs"). `scripts/full-tests-due.sh gate` prints the
       runs that are due. A gate does not pass while one is due, and cites the recorded pass of a run
       that is not; start the due runs with the milestone's last task. A task runs each acceptance test it adds or enables once on every
       backend its row names, gives the times in its pull request, and splits a test that takes more
