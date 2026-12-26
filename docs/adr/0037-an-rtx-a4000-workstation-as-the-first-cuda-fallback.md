@@ -64,3 +64,5 @@ Option 2. Most of the fallback runs are correctness runs, and a CUDA target with
 Accepted by the maintainer on 2026-11-03, as proposed (option 2), without conditions. The maintainer asked for the setup in the same message, which covers its one-time SSH commands. Applied in `adr: 0037 apply` on its own branch, with the runner target.
 
 Amended by ADR-0093 (2026-12-13): expands `a4000`'s role to routine CPU build, `clippy`, and CPU test offload via `scripts/remote-dev.sh` while preserving `~/local_disk` storage, shared-node politeness, no CPU benchmarks, no MPI, and `scripts/hpc/remote-test.sh` for all CUDA runs.
+
+Amended by ADR-0104 (2026-12-26): the workstation is also the fallback for the MPI tests on CUDA, on 2 and 4 ranks that share its GPU.

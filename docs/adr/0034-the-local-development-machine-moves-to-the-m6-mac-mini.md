@@ -316,3 +316,5 @@ installed, D2), including `scripts/mpi-test.sh` setting the hwloc workaround its
 `adr: 0034 apply`. When applying, the sentence "MPI runs beyond the M3 Max's 4 ranks" in
 "Development environment and test targets" also became "the local Mac's 4 ranks". The code change
 (rule B3 and the host records) is a separate task after the apply.
+
+Amended by ADR-0104 (2026-12-26): the local MPI rule becomes MPI on the CPU backends only; MPI on Metal ends once the CUDA run on 2 and 4 ranks has a recorded pass.

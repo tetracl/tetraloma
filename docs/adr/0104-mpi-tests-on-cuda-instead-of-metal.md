@@ -1,6 +1,6 @@
 # ADR-0104: MPI tests on CUDA instead of Metal
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-26
 Decision issue: #433
 Raised by: Maintainer question during #428
@@ -60,4 +60,6 @@ Option 3, with these rules.
 
 ## Decision
 
-Pending.
+> I accept ADR-0104 as written, please apply it, 2026-12-26, said to the agent in a session.
+
+Option 3 applies as written.
