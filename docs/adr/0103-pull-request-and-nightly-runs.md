@@ -1,6 +1,6 @@
 # ADR-0103: Pull request, nightly and full-range runs
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-26
 Decision issue: #425
 Raised by: Maintainer request to reduce churn in the development process
@@ -117,7 +117,9 @@ Part of the gain in the CPU jobs ends with M26, when the CubeCL CPU runtime and 
 
 ## Decision
 
-Open. Said by the maintainer to the agent in the session of 2026-12-26, before this ADR was written:
+> I accept ADR-0103 as written, please apply it, 2026-12-26, said to the agent in a session.
+
+Option 2 applies as written. Said by the maintainer to the agent in the session of 2026-12-26, before this ADR was written:
 
 - On the time limit and nightly runs: "20 minutes is fine, and nightly runs on main are acceptable"
 - On p = 1, 2, 4, 5 and 8 at gates: "Degrees. That's fine for me."
