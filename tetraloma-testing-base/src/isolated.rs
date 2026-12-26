@@ -192,7 +192,8 @@ pub fn run_isolated_thread_ranks(
 ) {
     if std::env::var(ISOLATED_TEST_CHILD_VAR).as_deref() == Ok(case) {
         run_thread_ranks(ranks, check);
-        println!("{}", completion_marker(case));
+        // With one test thread libtest leaves `test <name> ... ` open on the current line.
+        println!("\n{}", completion_marker(case));
         let _ = io::stdout().flush();
         return;
     }
@@ -284,5 +285,22 @@ mod tests {
         assert_eq!(in_process, vec![3, 3]);
         try_run_isolated_case(CASE, Duration::from_secs(10), &[(MODE_VAR, "ok")])
             .expect("subsequent isolated test must complete cleanly");
+    }
+
+    /// With one test thread libtest prints `test <name> ... ` without a line break before the test
+    /// runs, so the marker must not rely on starting at the beginning of a line (#439).
+    #[test]
+    fn isolated_case_completes_with_one_test_thread() {
+        const CASE: &str = "isolated::tests::isolated_case_completes_with_one_test_thread";
+
+        if std::env::var(ISOLATED_TEST_CHILD_VAR).as_deref() == Ok(CASE) {
+            run_isolated_thread_ranks(CASE, 2, Duration::from_secs(5), |comm| {
+                assert_eq!(comm.sum(1 + comm.rank() as u64), 3);
+            });
+            return;
+        }
+
+        try_run_isolated_case(CASE, Duration::from_secs(10), &[("RUST_TEST_THREADS", "1")])
+            .expect("isolated test must complete with one test thread");
     }
 }
