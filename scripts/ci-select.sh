@@ -46,10 +46,13 @@ branch)
         docs/*) continue ;;
         esac
         names=false pr=true docs=true
-        # The path rules of ADR-0103, "Hosted CI", item 3.
+        # The path rules of ADR-0103, "Hosted CI", item 3. The jobs with HDF5 are also the only ones
+        # that test the VTKHDF writer and the MPI examples.
         case $path in
         tetraloma-comm/* | tetraloma-comm-testing/* | tetraloma-parallel/* | tetraloma-partition/* | \
-            tetraloma-io/* | tetraloma-mpi-tests/* | scripts/mpi-test.sh) mpich_hdf5=true ;;
+            tetraloma-io/* | tetraloma-mpi-tests/* | scripts/mpi-test.sh | \
+            tetraloma/src/vtk.rs | tetraloma/tests/io_threads.rs | \
+            tetraloma-examples/* | scripts/run-examples.sh) mpich_hdf5=true ;;
         esac
         case $path in
         # The public items of the crates tetraloma re-exports (tetraloma-refcell through

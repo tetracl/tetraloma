@@ -43,6 +43,10 @@ check "code before process document" branch "$set_pr openmpi" tetraloma-bench/sr
 check "crate document" branch "$set_pr openmpi" tetraloma-bench/docs/x.md
 # MPICH and HDF5.
 check "MPICH, HDF5 and shard check" branch "$set_pr shards all-mpi" tetraloma-mpi-tests/Cargo.toml
+check "VTKHDF writer" branch "$set_pr ui all-mpi" tetraloma/src/vtk.rs
+check "VTKHDF tests" branch "$set_pr shards all-mpi" tetraloma/tests/io_threads.rs
+check "MPI examples" branch "$set_pr all-mpi" tetraloma-examples/examples/parallel_io.rs
+check "the examples' runner" branch "$set_pr all-mpi" scripts/run-examples.sh
 for path in tetraloma-comm/tests/a.rs tetraloma-comm-testing/src/a.rs tetraloma-parallel/Cargo.toml \
     tetraloma-io/tests/a.rs tetraloma-mpi-tests/tests/comm.rs scripts/mpi-test.sh; do
     check "MPICH and HDF5: $path" branch "$set_pr all-mpi" "$path"

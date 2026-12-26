@@ -112,6 +112,14 @@ for job, (axis, expected, literal) in want.items():
         finding(f"job '{job}': {axis}: {entries!r}: a step's `if` names the entry {literal}")
     else:
         print(f"ok    ci.yml:{job}: {axis}: {entries!r}")
+# The job `nightly` is green only if every job of the set is: it must need them all, `ui` among them.
+rest = {"nightly", "process-documents", "pages"}
+needs = set((jobs.get("nightly") or {}).get("needs") or [])
+missing = sorted((set(jobs) | set(want) | {"ui"}) - rest - (needs & set(jobs)))
+if missing:
+    finding(f"job 'nightly' does not need, or ci.yml does not have: {', '.join(missing)}")
+else:
+    print(f"ok    ci.yml:nightly: needs all {len(needs)} jobs of the set")
 sys.exit(1 if fail else 0)
 PY
 then

@@ -28,7 +28,7 @@ allowed-tools: Bash(cargo fmt *) Bash(cargo clippy *) Bash(cargo test *) Bash(sc
          on the Mac or `cargo test -p <crate>` on Linux, ADR-0073).
     3. If `conformance/` or `tetraloma-refcell` changed: `cargo test --manifest-path conformance/Cargo.toml`
        when BLAS/LAPACK is available locally; otherwise say it was skipped.
-    4. If shell scripts under `scripts/` changed: `bash -n <script>` for each, and `shellcheck <script>`
+    4. If shell scripts under `scripts/` or workflows under `.github/workflows/` changed: `bash -n <script>` for each, and `shellcheck <script>`
        when shellcheck is installed (plus `scripts/tests/remote-dev.sh` when `scripts/remote-dev.sh` changed, and
        `scripts/tests/ci-*.sh`, `scripts/check-ci-shards.sh` and, when installed, `actionlint` when
        hosted CI's workflows or scripts changed).

@@ -393,7 +393,7 @@ GitHub Actions runs on the repository's GitHub copy (M0). Every job uses `ubuntu
 
 ### The pull request set and the nightly set (ADR-0103)
 
-The job `select` chooses the jobs of a run with `scripts/ci-changes.sh` (the event and the changed paths) and `scripts/ci-select.sh` (the rules); their tests are `scripts/tests/ci-changes.sh` and `scripts/tests/ci-select.sh`. A branch is compared as a whole with `main`, not by its last push.
+The job `select` chooses the jobs of a run with `scripts/ci-changes.sh` (the event and the changed paths) and `scripts/ci-select.sh` (the rules); their tests are `scripts/tests/ci-changes.sh` and `scripts/tests/ci-select.sh`. A branch is compared as a whole with `main`, not by its last push. The workflows conformance and ptscotch are not chosen by `select` on a branch: they run on each push that touches their paths, so look for their last run on an earlier commit of the branch.
 
 | Job | Runs | Set |
 | --- | --- | --- |
@@ -403,13 +403,13 @@ The job `select` chooses the jobs of a run with `scripts/ci-changes.sh` (the eve
 | cpu-function (2 jobs) | shards 1–3 of `scripts/ci-function-shard.sh` | pull request |
 | mpi-openmpi-1,4 and -2,3 | every MPI target on these rank counts, on the CubeCL and the native CPU backend; the rank-count guard in the first | pull request |
 | vulkan, docs | `scripts/ci-vulkan.sh --release`; `scripts/check-user-docs.sh`, the book's and the API's doctests | pull request |
-| mpi-mpich, mpi-mpich-hdf5, mpi-openmpi-hdf5 | the MPI targets under MPICH; tetraloma-io, the VTKHDF tests and the MPI examples with `hdf5` | nightly; branches that change tetraloma-comm, tetraloma-comm-testing, tetraloma-parallel, tetraloma-partition, tetraloma-io, tetraloma-mpi-tests or `scripts/mpi-test.sh` |
+| mpi-mpich, mpi-mpich-hdf5, mpi-openmpi-hdf5 | the MPI targets under MPICH; tetraloma-io, the VTKHDF tests and the MPI examples with `hdf5` | nightly; branches that change tetraloma-comm, tetraloma-comm-testing, tetraloma-parallel, tetraloma-partition, tetraloma-io, tetraloma-mpi-tests, tetraloma-examples, `tetraloma/src/vtk.rs`, `tetraloma/tests/io_threads.rs`, `scripts/mpi-test.sh` or `scripts/run-examples.sh` |
 | ui | tetraloma's compile-fail test | nightly; branches that change `tetraloma/src/`, the test's files, `src/` of a crate that tetraloma re-exports, or `rust-toolchain.toml` |
 | metis | the partitioner tests with METIS | nightly; branches that change tetraloma-partition |
-| shards | `scripts/check-ci-shards.sh` | nightly; branches that change `ci.yml`, the shard or selection scripts, `scripts/test-cpu.sh`, the test files or manifest of tetraloma or tetraloma-function, the manifest of tetraloma-mpi-tests, or the root `Cargo.toml` |
+| shards | `scripts/check-ci-shards.sh` | nightly; branches that change `ci.yml`, the shard scripts, `scripts/ci-select.sh`, `scripts/ci-nightly-tests.txt`, `scripts/test-cpu.sh`, the test files or manifest of tetraloma or tetraloma-function, the manifest of tetraloma-mpi-tests, or the root `Cargo.toml` |
 | cpu-nightly-tetraloma, -function | shard `n`: the tests of `scripts/ci-nightly-tests.txt` | nightly |
 | native-release | tetraloma-geometry, and tetraloma's `native_geometry::`, on the native CPU backend in release at every degree | nightly |
-| conformance, ptscotch | the two workflows of these names | nightly; branches that change their paths |
+| conformance, ptscotch | the two workflows of these names | nightly; pushes to a branch that touch their paths |
 | nightly | green only if every job of the set passed; on `main` a failure opens an issue labelled `nightly`, or comments on the open one | nightly |
 
 A new test is in the pull request set unless `scripts/ci-nightly-tests.txt` lists it with its reason. A `ThreadComm` test may be listed only if an MPI target runs the same check with at least the same cases.
