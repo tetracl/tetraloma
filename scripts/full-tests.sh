@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# usage: scripts/full-tests.sh gate|full <part>
+#        scripts/full-tests.sh gate|full --list <part>   print the part's degree tests, run none
+#        scripts/full-tests.sh --check                   check the parts against the workspace's tests
+# The device tests of a gate and of the full-range runs (ADR-0103, "Degrees at a gate"; design section
+# 25) on TETRALOMA_TEST_DEVICE, cuda (scripts/hpc/remote-test.sh sets it) or metal. Each part is one
+# command, short enough for one job:
+#   gate workspace   CUDA: every crate but tetraloma, release. Metal: the whole workspace, debug.
+#   gate tetraloma   CUDA only: tetraloma without its tests named by degree, release.
+#   gate degrees     tetraloma's tests named by degree at p = 1, 2, 3, 4, 5 and 8, sumfact at p = 1, 2,
+#                    4, 8, 12, 16 and 20, release. p = 3 is there for the pyramids, which have no tests
+#                    of their own.
+#   full degrees     the same tests at p = 3, 6 and 7, and the launch checks at p = 9 and 10, release.
+#   full sumfact-f32, full sumfact-f64   every sumfact degree, release.
+# A test named by degree ends in ::p<degree>. A test that loops over degrees itself runs whole, with
+# the gate's workspace or tetraloma part.
+#
+# The degree parts run one process per test, because a process compiles its kernels one at a time:
+# TETRALOMA_FULL_TESTS_JOBS at once (default 5 on CUDA: eight ran out of 16 GB; 1 on Metal). They use
+# the strategies of the policy (TETRALOMA_GEOM_STRATEGY=policy, as the gates since M13 did on CUDA),
+# except native_geometry::, which chooses its own. An ignored test is a failure.
+set -euo pipefail
+export LC_ALL=C
+cd "$(dirname "$0")/.."
+
+GATE_PARTS="degrees"
+FULL_PARTS="degrees sumfact-f32 sumfact-f64"
+
+usage() {
+    sed -n '2,4p' "$0" | sed 's/^# //' >&2
+    exit 2
+}
+
+# select_tests <set> <part>: of the test names on stdin, those of a degree part.
+select_tests() {
+    awk -v want="$1 $2" '
+        match($0, /::p[0-9]+$/) {
+            p = substr($0, RSTART + 3) + 0
+            if (match($0, /::sumfact_f(32|64)::/)) {
+                full = "full sumfact-" substr($0, RSTART + 10, 3)
+                gate = p ~ /^(1|2|4|8|12|16|20)$/
+            } else {
+                full = p ~ /^(1|2|4|5|8)$/ ? "" : "full degrees"
+                gate = p ~ /^(1|2|3|4|5|8)$/
+            }
+            if (want == full || (gate && want == "gate degrees")) print
+        }
+    '
+}
+
+# The --skip options that leave out the tests named by degree, from the test names on stdin.
+skips() {
+    sed -n 's/\(.*::p\)[0-9][0-9]*$/\1/p' | sort -u | sed 's/^/--skip /'
+}
+
+names() { sed -n 's/: test$//p'; }
+
+# Runs the test $1 of the executable $TEST_EXE in a process of its own.
+run_one() {
+    local name=$1 log start=$SECONDS status=0
+    log=$(mktemp)
+    case $name in
+    native_geometry::*) ;;
+    *) export TETRALOMA_GEOM_STRATEGY=${TETRALOMA_GEOM_STRATEGY:-policy} ;;
+    esac
+    (cd tetraloma && "$TEST_EXE" --exact "$name" --nocapture) >"$log" 2>&1 || status=$?
+    if [ "$status" = 0 ] && grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored' "$log"; then
+        echo "ok    $name ($((SECONDS - start)) s)"
+    else
+        echo "FAIL  $name ($((SECONDS - start)) s), exit status $status"
+        tail -n 40 "$log"
+        status=1
+    fi
+    rm -f "$log"
+    return "$status"
+}
+
+check() {
+    local tmp set part t fail=0
+    tmp=$(mktemp -d)
+    # shellcheck disable=SC2064 # expand now
+    trap "rm -rf '$tmp'" EXIT
+    cargo test -p tetraloma --test integration -- --list --format terse | names | sort >"$tmp/all"
+    grep -E '::p[0-9]+$' "$tmp/all" >"$tmp/degree"
+    # What runs with the gate's tetraloma part: everything the --skip options leave.
+    # shellcheck disable=SC2046 # words
+    cargo test -p tetraloma --test integration -- --list --format terse $(skips <"$tmp/all") |
+        names | sort >"$tmp/rest"
+    for set in gate full; do
+        : >"$tmp/$set"
+        for part in $([ "$set" = gate ] && echo "$GATE_PARTS" || echo "$FULL_PARTS"); do
+            select_tests "$set" "$part" <"$tmp/all" >"$tmp/part"
+            echo "ok    $set $part: $(wc -l <"$tmp/part" | tr -d ' ') tests"
+            [ -s "$tmp/part" ] || { echo "FAIL  $set $part is empty"; fail=1; }
+            cat "$tmp/part" >>"$tmp/$set"
+        done
+        while IFS= read -r t; do
+            echo "FAIL  in two parts of $set: $t"
+            fail=1
+        done < <(sort "$tmp/$set" | uniq -d)
+    done
+    while IFS= read -r t; do
+        echo "FAIL  in no part: $t"
+        fail=1
+    done < <(sort -u "$tmp/gate" "$tmp/full" "$tmp/rest" | comm -23 "$tmp/all" -)
+    while IFS= read -r t; do
+        echo "FAIL  named by degree, but in the gate's tetraloma part: $t"
+        fail=1
+    done < <(comm -12 "$tmp/degree" "$tmp/rest")
+    # The degree parts take the tests of one executable: no other may have tests named by degree.
+    while IFS= read -r t; do
+        echo "FAIL  tests named by degree outside tetraloma's integration tests: $t"
+        fail=1
+    done < <(git grep -lE 'degree_tests!|^ *fn p[0-9]+ *\( *\) *\{|\bp[0-9]+ [0-9]+, *p[0-9]+ [0-9]+' -- '*.rs' ':!tetraloma/tests/')
+    [ "$fail" = 0 ] || exit 1
+    echo "PASS  $(wc -l <"$tmp/degree" | tr -d ' ') tests named by degree, $(wc -l <"$tmp/rest" | tr -d ' ') others"
+}
+
+case ${1:-} in
+--check)
+    [ $# -eq 1 ] || usage
+    check
+    exit
+    ;;
+--run-one) # internal, for xargs
+    run_one "$2"
+    exit
+    ;;
+gate | full) set=$1 && shift ;;
+*) usage ;;
+esac
+list=false
+if [ "${1:-}" = --list ]; then
+    list=true
+    shift
+fi
+[ $# -eq 1 ] || usage
+part=$1
+case "$set $part" in
+"gate workspace" | "gate tetraloma") [ "$list" = false ] || usage ;;
+"gate degrees" | "full degrees" | "full sumfact-f32" | "full sumfact-f64") ;;
+*) usage ;;
+esac
+
+device=${TETRALOMA_TEST_DEVICE:-}
+case $device in
+cuda)
+    jobs=5
+    # The remote machines have no Python oracles.
+    export TETRALOMA_SKIP_PYTHON=${TETRALOMA_SKIP_PYTHON:-1}
+    ;;
+metal) jobs=1 ;;
+*)
+    echo "full-tests.sh: TETRALOMA_TEST_DEVICE must be cuda or metal, not '$device'" >&2
+    exit 2
+    ;;
+esac
+jobs=${TETRALOMA_FULL_TESTS_JOBS:-$jobs}
+features=(--features "tetraloma-testing/$device")
+
+case "$device $set $part" in
+"cuda gate workspace")
+    exec cargo test --release --workspace --exclude tetraloma "${features[@]}" --no-fail-fast -- --test-threads=4
+    ;;
+"metal gate workspace") exec cargo test --workspace "${features[@]}" --no-fail-fast ;;
+"metal gate tetraloma")
+    echo "full-tests.sh: on Metal, 'gate workspace' runs tetraloma too" >&2
+    exit 2
+    ;;
+esac
+
+TEST_EXE=$(cargo test --release -p tetraloma "${features[@]}" --test integration --no-run --message-format=json |
+    python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line) if line.startswith("{") else {}
+    if m.get("executable") and m["target"]["name"] == "integration":
+        print(m["executable"])')
+[ -x "$TEST_EXE" ] || { echo "full-tests.sh: no test executable" >&2; exit 1; }
+export TEST_EXE
+all=$("$TEST_EXE" --list --format terse | names)
+
+if [ "$part" = tetraloma ]; then
+    # shellcheck disable=SC2046 # words
+    exec cargo test --release -p tetraloma "${features[@]}" --no-fail-fast -- --test-threads=4 $(skips <<<"$all")
+fi
+tests=$(select_tests "$set" "$part" <<<"$all")
+if [ "$list" = true ]; then
+    echo "$tests"
+    exit
+fi
+echo "$set $part on $device: $(wc -l <<<"$tests" | tr -d ' ') tests, $jobs at a time"
+status=0
+xargs -n 1 -P "$jobs" "$0" --run-one <<<"$tests" || status=1
+[ "$status" = 0 ] && echo "PASS  $set $part on $device" || echo "FAIL  $set $part on $device"
+exit "$status"
