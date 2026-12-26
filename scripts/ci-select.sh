@@ -13,7 +13,8 @@
 # pr       cpu, cpu-tetraloma, cpu-function and vulkan
 # docs     the docs job
 # mpi      the matrix of the mpi job, a JSON list ([] for none)
-# ui, metis, shards   tetraloma's compile-fail test, the METIS tests, scripts/check-ci-shards.sh
+# ui, metis, shards   tetraloma's compile-fail test, the METIS tests, scripts/check-ci-shards.sh with
+#          scripts/full-tests.sh --check
 # nightly  the jobs only the nightly set has
 # Tests: scripts/tests/ci-select.sh.
 set -euo pipefail
@@ -68,6 +69,7 @@ branch)
         # What the check reads: the shards and the tests they share out, the crates and test targets.
         .github/workflows/ci.yml | scripts/ci-*-shard.sh | scripts/ci-nightly-tests.txt | \
             scripts/ci-select.sh | scripts/check-ci-shards.sh | scripts/test-cpu.sh | \
+            scripts/full-tests.sh | \
             tetraloma/tests/* | tetraloma-function/tests/* | Cargo.toml | tetraloma/Cargo.toml | \
             tetraloma-function/Cargo.toml | tetraloma-mpi-tests/Cargo.toml) shards=true ;;
         esac

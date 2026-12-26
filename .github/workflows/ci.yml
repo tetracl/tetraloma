@@ -116,9 +116,10 @@ jobs:
       - if: matrix.shard == 1
         run: |
           shellcheck --version
-          shellcheck scripts/ci-*.sh scripts/check-ci-shards.sh scripts/test-cpu.sh scripts/remote-dev.sh scripts/remote-dev-rex.sh scripts/hpc/lib/rex.sh scripts/hpc/tests/fake-bin/rex scripts/tests/*.sh
+          shellcheck scripts/ci-*.sh scripts/check-ci-shards.sh scripts/full-tests*.sh scripts/test-cpu.sh scripts/remote-dev.sh scripts/remote-dev-rex.sh scripts/hpc/lib/rex.sh scripts/hpc/tests/fake-bin/rex scripts/tests/*.sh
           scripts/tests/remote-dev.sh
           scripts/tests/ci-nightly-issue.sh
+          scripts/tests/full-tests-due.sh
       # The project's name (ADR-0066, rule 5).
       - if: matrix.shard == 1
         run: scripts/check-name.sh
@@ -251,6 +252,8 @@ jobs:
           cache-directories: ~/.local/share/tracel
           save-if: false
       - run: scripts/check-ci-shards.sh
+      # The gate degrees and the full range together select every test (ADR-0103).
+      - run: scripts/full-tests.sh --check
 
   # tetraloma's compile-fail tests (trybuild). Nightly, and on a branch that changes tetraloma's
   # sources or those of the crates it re-exports.

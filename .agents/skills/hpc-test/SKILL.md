@@ -1,6 +1,6 @@
 ---
 name: hpc-test
-description: Use the private AVX-512 VM first for suitable non-MPI CPU verification via scripts/remote-dev.sh and standalone benchmarks in a VM shell. Run tetraloma tests on the UCL remote targets through scripts/hpc/remote-test.sh — Locust for every CUDA run (kernel tasks, milestone gates, benchmarks); the A4000 workstation as the first CUDA fallback (routine CPU dev offload uses scripts/remote-dev.sh instead, ADR-0093); Myriad V100/A100 only for multi-GPU tests, architecture comparisons and as the fallback after it; Kathleen for prescribed AVX-512 benchmarks, larger or hardware-specific jobs, VM fallback and MPI beyond four ranks or across two nodes (Myriad D as CPU fallback). Use for every CUDA test run and for 8-rank MPI runs.
+description: Use the private AVX-512 VM first for suitable non-MPI CPU verification via scripts/remote-dev.sh and standalone benchmarks in a VM shell. Run tetraloma tests on the UCL remote targets through scripts/hpc/remote-test.sh — Locust for every CUDA run (kernel tasks, milestone gates, benchmarks); the A4000 workstation as the first CUDA fallback (routine CPU dev offload uses scripts/remote-dev.sh instead, ADR-0093); Myriad V100/A100 only for multi-GPU tests, architecture comparisons and requests of the maintainer; Kathleen for prescribed AVX-512 benchmarks, larger or hardware-specific jobs, VM fallback and MPI beyond four ranks or across two nodes. Use for every CUDA test run, the full runs of ADR-0103 and 8-rank MPI runs.
 argument-hint: "[target] [-- command]"
 ---
 
@@ -9,9 +9,11 @@ Run a test command on a remote target and report the result. Arguments: $ARGUMEN
 ## 1. Choose the target
 
 - **`locust`** unless one of the cases below applies. It is the CUDA platform for every run:
-  after kernel changes, at every milestone gate, and for benchmarks. No queue, and a build
-  takes about a minute (ADR-0014).
-- **`a4000`** (one RTX A4000, sm_86, x86-64; no scheduler, shared CPU; ADR-0037), the first
+  after kernel changes, at every milestone gate, for the full-range runs, and for benchmarks. No
+  queue, and a build takes about a minute (ADR-0014). After a kernel task run it once before the
+  pull request is ready, and again only if a later fix reaches a kernel or its launch code
+  (ADR-0103).
+- **`a4000`** (one RTX A4000, sm_86, x86-64; no scheduler, shared CPU; ADR-0037), the
   fallback:
     - when Locust is unreachable, or a run fails because another user occupies its GPU (the
       `node load:` line names another user's GPU process);
@@ -20,8 +22,7 @@ Run a test command on a remote target and report the result. Arguments: $ARGUMEN
   Never for CPU benchmarks or MPI (one GPU, no MPI; `--gpus 2` and `--ranks` are rejected).
   State the reason in one line when you choose it. All software for tetraloma on the workstation
   lives under `~/local_disk`, never in its network home.
-- **`myriad-v100`** or **`myriad-a100`** only:
-    - as the fallback when `a4000` is unavailable too, or a benchmark cannot get an idle node;
+- **`myriad-v100`** or **`myriad-a100`**, no routine fallback (ADR-0103), only:
     - multi-GPU tests (`--gpus 2` on V100, `--gpus 4` on A100; Locust has one GPU; the
       GPU-aware transport is deferred, ADR-0059);
     - a Locust failure or result that looks architecture-dependent, to compare (sm_70, sm_80);
@@ -35,15 +36,14 @@ Run a test command on a remote target and report the result. Arguments: $ARGUMEN
   RAM (ADR-0097). Also prefer it for standalone CPU benchmarks that need no prescribed platform. Follow the VM instructions below. Routine A4000 offload stays unchanged.
 - **`kathleen`** (Slurm, whole nodes of 2 × 20-core Xeon Gold 6248, AVX-512) for CPU
   benchmarks that require that platform, larger or machine-specific jobs, checks the VM cannot run
-  (say why), and MPI runs beyond 4 ranks. Every milestone gate
-  also runs the MPI tests on two Kathleen nodes (ADR-0016). Never more than two nodes per job:
+  (say why), and MPI runs beyond 4 ranks. A milestone gate also runs the MPI tests on two
+  Kathleen nodes when `scripts/full-tests-due.sh gate` reports them due (ADR-0016, ADR-0103). Never more than two nodes per job:
   `--nodes 1` (default, QoS `singlenode`, at most 6 h) or `--nodes 2` (`test` up to 1 h, else
   `small`); `--ranks N` on two nodes spreads the ranks over both. If its jobs stay pending
   because the nodes are drained or reserved (`ReqNodeNotAvail`; maintenance), cancel them and
-  use `myriad-cpu`, with that reason.
+  tell the maintainer.
 - **`myriad-cpu`** (a CPU-only D node, `-ac allow=D`; 36 cores, Xeon Gold 6240; never a GPU
-  node) only as the fallback for CPU-only runs: Kathleen unreachable, a job still queued after
-  `--max-wait`, or the user asks. State the reason in one line. The job sets
+  node) only when the maintainer asks (ADR-0103). The job sets
   `TETRALOMA_TEST_DEVICE=cpu`, and the runner rejects `--gpus` for this target.
 
 If the user named a target, use it.
@@ -57,6 +57,9 @@ If the user named a target, use it.
   `tetraloma-graph`, `tetraloma-foundation-tests`; docs/dev-environment.md, "Test commands").
   `tools/env-check/` runs with `cargo run --release --manifest-path tools/env-check/Cargo.toml --features cuda`.
   On `myriad-cpu` (and `kathleen`) the job sets `TETRALOMA_TEST_DEVICE=cpu`; add no CUDA feature.
+- The full runs of ADR-0103 (gate degrees and full range on CUDA): one job per part of
+  `scripts/full-tests.sh`, with the options, times and rules for the record issue of
+  `docs/dev-environment.md`, "Full test runs".
 - `myriad-cpu`: always `--cores 36`. The CPU runtime's threads follow the job's slots, so a
   smaller request runs the CPU runtime on fewer threads (and shares the node with other jobs).
 - `--gpus 2` for multi-GPU tests on V100 (`--gpus 4` on A100); `--ranks N`
@@ -71,7 +74,7 @@ If the user named a target, use it.
   Test suites and MPI runs keep the whole node unbound. A Myriad D node (2 × 18 cores) is two
   sockets as well: bind a benchmark there to socket 0 the same way, with the CPU list of node 0
   from `numactl --hardware` in the job, and record it.
-- Benchmarks on a fallback target (`myriad-cpu`, `myriad-v100`, `myriad-a100`): pass
+- Benchmarks on Myriad, when the maintainer asks (`myriad-cpu`, `myriad-v100`, `myriad-a100`): pass
   `--fallback-reason "<why>"` to `vector_sweep` and `mesh_throughput`; `perf_record` rejects
   Myriad records without one (ADR-0014, ADR-0016).
 - Minimum runs (ADR-0057): run what the plan names, once. Do not add sweeps, sizes, degrees
@@ -81,7 +84,7 @@ If the user named a target, use it.
 - Benchmarks or timings on Locust or `a4000`: neither has a scheduler, and both are shared with
   other users. Use the result only if the summary's `node load:` line is `idle` before and after
   the run; otherwise discard it and repeat the run later (ADR-0002, ADR-0037). Benchmark records
-  come from Locust (Myriad as its fallback), never from `a4000`.
+  come from Locust, never from `a4000`.
 
 ## 3. Run
 
@@ -136,4 +139,4 @@ read them only as far as needed to locate a failure.
 | `CUDA_ERROR_UNSUPPORTED_PTX_VERSION` | Only with `cuda-cpp` (NVRTC; the default `cuda` path picks the PTX version for the driver, ADR-0001): the CUDA toolkit is newer than the node's driver. Use the toolkit recorded in docs/dev-environment.md. |
 | A V100 build or load failure after loading a CUDA 13 toolkit | CUDA 13 dropped sm_70. Use CUDA 12.x. |
 | Exit status 124 | The run exceeded `--max-wait` and was deleted. Report it; resubmit only if the queue was the cause. |
-| Locust unavailable, or its GPU occupied by another user | Run on `a4000` instead and say why (`myriad-v100` if `a4000` is unavailable or busy too); Locust runs never block a milestone. |
+| Locust unavailable, or its GPU occupied by another user | Run on `a4000` instead and say why. If that is unavailable or busy too, record it; a full run then stays due (ADR-0103), and a gate waits for it. |
