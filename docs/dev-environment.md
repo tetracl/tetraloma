@@ -18,7 +18,7 @@ Personal details (user ids, host names that are not public, project codes) never
 | A4000 workstation (`a4000`) | Departmental workstation: one NVIDIA RTX A4000 16 GB (compute capability 8.6), AMD Ryzen Threadripper 3970X (32 cores, 64 threads, AVX2), 251 GB RAM; Ubuntu 22.04 | SSH to the node (alias in `targets.env`, keys); open multi-user node without a scheduler (runner kind `direct`, plus `scripts/remote-dev.sh`) | routine `quick`/`full` CPU build, `clippy` and CPU test offload from the local Mac (ADR-0093); first CUDA fallback and fourth architecture (ADR-0037); no CPU benchmarks, no MPI |
 | Hosted CI | GitHub Actions, `ubuntu-24.04` x86-64 runners (the MPICH jobs: `ubuntu-26.04`) | automatic | CPU runtime, Vulkan (software), MPICH and Open MPI, conformance |
 
-The design names the local machine by role, "the local Mac"; this file names the current one (ADR-0034). Until 2026-11-01 it was an Apple M3 Max (64 GB, 12 performance and 4 efficiency cores); its records below stay as history.
+The design names the local machine by role, "the local Mac"; this file names the current one (ADR-0034). **From 2026-12-21 until about 2027-01-09 the M6 Mac mini is not available, and the local Mac is the M3 Max again** (macOS 27.3, 64 GB, 40 GPU cores): Metal and other local runs of this time are from it, and records name it. Until 2026-11-01 it was an Apple M3 Max (64 GB, 12 performance and 4 efficiency cores); its records below stay as history.
 
 Myriad also has U and V nodes with 4 × A100 80 GB. The runner uses L nodes unless a test needs the larger memory.
 
