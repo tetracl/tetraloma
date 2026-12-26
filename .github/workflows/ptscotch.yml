@@ -1,13 +1,13 @@
 # Partitioner tests (docs/design.md, "CI matrix"; M7), on Ubuntu's Scotch, PT-Scotch, ParMETIS and
-# Open MPI, in the two feature sets of ADR-0033. Nightly, on changes to tetraloma-partition/,
+# Open MPI, in the two feature sets of ADR-0033. In ci.yml's nightly set, on branches that change tetraloma-partition/,
 # tetraloma-graph/, ptscotch-sys/, parmetis-sys/, the pipeline's dual graph, the Gmsh reader, the M7 and M8 MPI
 # targets or their test infrastructure, and scripts/check-docs.sh, and by hand.
 name: ptscotch
 
 on:
-  schedule:
-    - cron: "43 2 * * *"
+  workflow_call:
   push:
+    branches-ignore: [main]
     paths:
       - "tetraloma-partition/**"
       - "tetraloma-graph/**"

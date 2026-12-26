@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # usage: scripts/check-ci-shards.sh [cargo test option]...
-# Checks that the CI shard scripts still run every test of `tetraloma` and `tetraloma-function`
-# once (E3), without running the tests:
-#   1. `.github/workflows/ci.yml` has exactly two `shard:` matrices: `cpu-tetraloma` (shards 1-12,
-#      each once; entries like "11,12" hold two) and `cpu-function` (shards 1-3, each once).
-#      Vulkan runs as a single representative job (`scripts/ci-vulkan.sh`, ADR-0094) rather than
-#      a shard matrix.
-#   2. every test of `cargo test -p tetraloma` (lib, compile, integration and doc tests) is
-#      selected by exactly one of shards 1-12, h5-h8 (p = 5-8, which hosted CI does not run) or
-#      the exclusion below, by `scripts/ci-tetraloma-shard.sh` (`TETRALOMA_SHARD_LIST=1`).
-#   3. `tetraloma`'s test targets are the library, `compile` and `integration` (with doc tests);
-#      another target would be in no listing.
-#   4. `tetraloma-function`'s test targets are the library and `integration` (with doc tests),
-#      and every test of `cargo test -p tetraloma-function` is selected by exactly one of shards
-#      1-3 of `scripts/ci-function-shard.sh` (`TETRALOMA_SHARD_LIST=1`).
+# Checks hosted CI's pull request set and nightly set (ADR-0103) without running a test:
+#   1. `.github/workflows/ci.yml` runs every shard: `cpu` shares 1-3 of scripts/ci-cpu-shard.sh,
+#      `cpu-tetraloma` shards 1-11 (entries like "4,9" hold two) and `cpu-function` shards 1-3, each
+#      once, and `cpu-nightly` shard `n` of both crates. Vulkan runs one representative suite
+#      (`scripts/ci-vulkan.sh`, ADR-0094) rather than shards.
+#   2. every test of `cargo test -p tetraloma` (lib, compile, integration and doc tests) and of
+#      `cargo test -p tetraloma-function` is in the nightly set: selected by exactly one shard of
+#      the pull request set or by `n` or `ui` (`TETRALOMA_SHARD_LIST=1` lists them), apart from the
+#      release-only degrees below, which hosted CI does not run.
+#   3. the tests missing from the pull request set are exactly those of scripts/ci-nightly-tests.txt,
+#      each with a reason and, for a ThreadComm copy, an MPI target that exists.
+#   4. `tetraloma`'s test targets are the library, `compile` and `integration`, and
+#      `tetraloma-function`'s the library and `integration` (with doc tests); another target would be
+#      in no listing.
+#   5. scripts/ci-cpu-shard.sh and the jobs above cover every workspace crate once.
 # It lists the tests of one build, by default debug with default features. An ignored test counts
 # as selected (p = 5-8 in debug builds): the check is about selection.
 # The options (for example --release) go to every cargo test. Exit status 1 on any finding.
@@ -22,11 +23,9 @@ set -o pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 
-shards=(1 2 3 4 5 6 7 8 9 10 11 12)
-uncovered=(h5 h6 h7 h8)
-fn_shards=(1 2 3)
-# In no shard: p = 9 and 10, release only; Metal, CUDA and the CPU runtime run them (the shard
-# script's header).
+list=scripts/ci-nightly-tests.txt
+# Not in hosted CI: M9h's tests at p = 5-8 (shards h5-h8), and p = 9 and 10. They are release only,
+# and Metal and CUDA run them (the shard script's header).
 excluded=(
     "integration high_order::open_ended_ranges_launch::p9"
     "integration high_order::open_ended_ranges_launch::p10"
@@ -35,15 +34,10 @@ fail=0
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# 1. The CI shard matrices (`cpu-tetraloma` and `cpu-function`; vulkan runs scripts/ci-vulkan.sh since ADR-0094).
-# Parses `.github/workflows/ci.yml` with a real YAML parser (PyYAML if available, else Ruby's
-# stdlib Psych YAML parser) into JSON, then validates `jobs`:
-#   - `cpu-tetraloma` and `cpu-function` must each have `strategy.matrix` with exact keys
-#     `{"shard"}` (rejecting any `exclude`, `include`, extra axis, quoted or unquoted).
-#   - No other job may declare a `shard` matrix axis (or `include`/`exclude` referencing `shard`).
-#   - Grouped string entries must match `^[0-9]+(,[0-9]+)*$` (no whitespace or empty parts).
-#   - `cpu-tetraloma`'s unflattened entries must keep literal integer `1` (`if: matrix.shard == 1`,
-#     which runs `tetraloma-geometry --test integration`).
+# 1. The CI shard matrices, read with a YAML parser (PyYAML if available, else Ruby's Psych). Each job
+# must have `strategy.matrix` with exactly one axis (no `include`, `exclude` or second axis); no other
+# job may have an axis `shard`. `cpu-tetraloma` must keep the literal entry 5 and `cpu` the literal 1,
+# which steps of these jobs name in their `if`.
 parse_ci_jobs_json() {
     local wf=$1
     if python3 -c 'import yaml' >/dev/null 2>&1; then
@@ -73,119 +67,105 @@ PY
 
 if ! parse_ci_jobs_json .github/workflows/ci.yml >"$tmp/ci_jobs.json" ||
     ! python3 -I - .github/workflows/ci.yml "$tmp/ci_jobs.json" <<'PY'
-import json, re, sys
+import json, sys
 
-path = sys.argv[1]
-json_path = sys.argv[2]
+path, json_path = sys.argv[1:3]
+# job: (axis, every shard once, entry that a step's `if` names)
 want = {
-    "cpu-tetraloma": [str(i) for i in range(1, 13)],
-    "cpu-function": ["1", "2", "3"],
+    "cpu": ("shard", ["1", "2", "3"], 1),
+    "cpu-tetraloma": ("shard", [str(i) for i in range(1, 12)], 5),
+    "cpu-function": ("shard", ["1", "2", "3"], None),
+    "cpu-nightly": ("crate", ["tetraloma", "function"], None),
 }
-# Unflattened raw entries required by `if: matrix.shard == ...` conditions in `.github/workflows/ci.yml`.
-required_raw_entries = {
-    "cpu-tetraloma": [1],
-    "cpu-function": [],
-}
-
 with open(json_path, encoding="utf-8") as f:
-    doc = json.load(f)
-jobs = doc.get("jobs")
-if not isinstance(jobs, dict):
-    print(f"FAIL  {path}: missing top-level jobs mapping")
-    sys.exit(1)
-
+    jobs = json.load(f)["jobs"]
 fail = False
 
-for job, cfg in jobs.items():
-    if not isinstance(cfg, dict):
-        if job in want:
-            print(f"FAIL  {path} ({job}): job definition is not a mapping")
-            fail = True
-        continue
-    strategy = cfg.get("strategy")
-    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
-    if job not in want:
-        if isinstance(matrix, dict):
-            has_shard = "shard" in matrix
-            for key in ("include", "exclude"):
-                entries = matrix.get(key)
-                if isinstance(entries, list) and any(isinstance(e, dict) and "shard" in e for e in entries):
-                    has_shard = True
-            if has_shard:
-                print(f"FAIL  {path}: unexpected shard matrix under job '{job}'")
-                fail = True
 
-for job, expected in want.items():
-    cfg = jobs.get(job)
-    if not isinstance(cfg, dict):
-        print(f"FAIL  {path}: missing job '{job}'")
-        fail = True
-        continue
-    strategy = cfg.get("strategy")
-    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
-    if not isinstance(matrix, dict):
-        print(f"FAIL  {path} ({job}): missing strategy.matrix mapping")
-        fail = True
-        continue
-    if set(matrix.keys()) != {"shard"}:
-        print(f"FAIL  {path} ({job}): strategy.matrix must contain only the 'shard' axis (got keys: {sorted(matrix.keys())})")
-        fail = True
-        continue
-    parsed = matrix["shard"]
-    if not isinstance(parsed, list):
-        print(f"FAIL  {path} ({job}): strategy.matrix.shard must be a list (got: {parsed!r})")
-        fail = True
-        continue
-    for req in required_raw_entries[job]:
-        if not any(type(x) is type(req) and x == req for x in parsed):
-            print(f"FAIL  {path} ({job}): raw shard matrix must keep literal entry {req!r} for conditional workflow steps (got: {parsed!r})")
-            fail = True
-    items = []
-    bad_elem = False
-    for elem in parsed:
-        if type(elem) is int:
-            items.append(str(elem))
-        elif isinstance(elem, str):
-            if not re.fullmatch(r"[0-9]+(,[0-9]+)*", elem):
-                print(f"FAIL  {path} ({job}): invalid grouped shard string {elem!r} (expected digits separated by commas, no whitespace)")
-                fail = True
-                bad_elem = True
-            else:
-                items.extend(elem.split(","))
-        else:
-            print(f"FAIL  {path} ({job}): unsupported shard element {elem!r}")
-            fail = True
-            bad_elem = True
-    if not bad_elem and sorted(items) == sorted(expected):
-        print(f"ok    ci.yml:{job}:        shard: {parsed!r}")
-    elif not bad_elem:
-        print(f"FAIL  ci.yml:{job}: shard: {parsed!r}: expected shards {' '.join(expected)}, each once")
-        fail = True
+def finding(text):
+    global fail
+    fail = True
+    print(f"FAIL  {path}: {text}")
 
+
+def matrix_of(job):
+    strategy = (jobs.get(job) or {}).get("strategy") or {}
+    return strategy.get("matrix")
+
+
+for job in jobs:
+    matrix = matrix_of(job)
+    if job not in want and "shard" in json.dumps(matrix):
+        finding(f"unexpected shard matrix under job '{job}'")
+for job, (axis, expected, literal) in want.items():
+    matrix = matrix_of(job)
+    if not isinstance(matrix, dict) or list(matrix) != [axis] or not isinstance(matrix[axis], list):
+        finding(f"job '{job}' must have a strategy.matrix with the one axis '{axis}', a list (got {matrix!r})")
+        continue
+    entries = matrix[axis]
+    # Several shards in one entry: "4,9", without spaces.
+    items = [item for entry in entries for item in str(entry).split(",")]
+    if sorted(items) != sorted(expected):
+        finding(f"job '{job}': {axis}: {entries!r}: expected {' '.join(expected)}, each once")
+    elif literal is not None and literal not in [e for e in entries if type(e) is int]:
+        finding(f"job '{job}': {axis}: {entries!r}: a step's `if` names the entry {literal}")
+    else:
+        print(f"ok    ci.yml:{job}: {axis}: {entries!r}")
 sys.exit(1 if fail else 0)
 PY
 then
     fail=1
 fi
 
-# 3. The test targets (before step 2, whose listings assume them).
-cargo metadata --no-deps --format-version 1 | python3 -I -c '
-import json, sys
-for p in json.load(sys.stdin)["packages"]:
-    if p["name"] == "tetraloma":
-        for t in p["targets"]:
-            print(" ".join(t["kind"]), t["name"])
-' | sort >"$tmp/targets"
-printf '%s\n' "lib tetraloma" "test compile" "test integration" >"$tmp/known"
-if cmp -s "$tmp/known" "$tmp/targets"; then
-    echo "ok    targets: $(tr '\n' ',' <"$tmp/targets" | sed 's/,$//')"
-else
-    echo "FAIL  tetraloma's targets are not the library, \`compile\` and \`integration\` (update the shard script and this check):"
-    sed 's/^/        /' "$tmp/targets"
+cargo metadata --no-deps --format-version 1 >"$tmp/metadata.json"
+
+# 5. The crates.
+for k in 1 2 3; do scripts/ci-cpu-shard.sh --dry-run "$k" 2>&1; done >"$tmp/cpu"
+if ! python3 -I - "$tmp/metadata.json" "$tmp/cpu" <<'PY'
+import json, re, sys
+from collections import Counter
+
+crates = {p["name"] for p in json.load(open(sys.argv[1]))["packages"]}
+runs = Counter(c for line in open(sys.argv[2]) if line.startswith("+ cargo test")
+               for c in re.findall(r" -p (\S+)", line))
+# tetraloma-geometry's unit and doc tests are two commands; cpu-tetraloma runs its integration tests.
+expected = Counter({c: 1 for c in crates - {"tetraloma", "tetraloma-function"}})
+expected["tetraloma-geometry"] = 2
+if runs != expected:
+    diff = {c: (runs[c], expected[c]) for c in runs.keys() | expected.keys() if runs[c] != expected[c]}
+    print(f"FAIL  scripts/ci-cpu-shard.sh: crate: (runs, expected): {diff}")
+    sys.exit(1)
+print(f"ok    scripts/ci-cpu-shard.sh: {len(expected)} crates")
+PY
+then
     fail=1
 fi
 
-# 2. The tests. Each listing follows a `+ cargo test` line, which names its target.
+# 3. The list's rows: five fields, known MPI targets.
+sed '/^#/d; /^$/d; s/ *| */|/g' "$list" >"$tmp/list"
+if ! python3 -I - "$tmp/metadata.json" "$tmp/list" "$list" <<'PY'
+import json, sys
+
+targets = {t["name"] for p in json.load(open(sys.argv[1]))["packages"]
+           if p["name"] == "tetraloma-mpi-tests" for t in p["targets"] if t["kind"] == ["test"]}
+fail = False
+for line in open(sys.argv[2]):
+    row = [f.strip() for f in line.rstrip("\n").split("|")]
+    if len(row) != 5 or not all(row) or row[0] not in ("tetraloma", "tetraloma-function"):
+        what = "needs a crate, a target, a test, an MPI target or -, and a reason"
+    elif row[3] != "-" and row[3] not in targets:
+        what = f"tetraloma-mpi-tests has no target {row[3]}"
+    else:
+        continue
+    print(f"FAIL  {sys.argv[3]}: {what}: {line.strip()}")
+    fail = True
+sys.exit(1 if fail else 0)
+PY
+then
+    fail=1
+fi
+
+# Each listing follows a `+ cargo test` line, which names its target.
 tag() {
     awk '
         /^\+ cargo test / {
@@ -205,95 +185,101 @@ tag() {
         /: test$/ { sub(/: test$/, ""); print t " " $0 }
     '
 }
-for target in --lib "--test compile" "--test integration" --doc; do
-    echo "+ cargo test $target"
-    # shellcheck disable=SC2086 # $target is one or two words
-    cargo test -p tetraloma "$@" $target -- --list --format terse
-done | tag | sort >"$tmp/all"
-: >"$tmp/selected"
-for k in "${shards[@]}" "${uncovered[@]}"; do
-    if ! TETRALOMA_SHARD_LIST=1 scripts/ci-tetraloma-shard.sh "$k" "$@" >"$tmp/shard"; then
-        echo "FAIL  shard $k: scripts/ci-tetraloma-shard.sh failed"
-        fail=1
-        continue
-    fi
-    tag <"$tmp/shard" | sed "s/^/$k /" >>"$tmp/selected"
-    echo "ok    shard $k: $(tag <"$tmp/shard" | wc -l | tr -d ' ') tests"
-done
-for e in "${excluded[@]}"; do echo "excluded $e"; done >>"$tmp/selected"
-cut -d ' ' -f 2- "$tmp/selected" | sort >"$tmp/names"
 
-comm -23 "$tmp/all" "$tmp/names" >"$tmp/missing"
-uniq -d "$tmp/names" >"$tmp/dups"
-comm -13 "$tmp/all" <(sort -u "$tmp/names") >"$tmp/unknown"
-while IFS= read -r t; do echo "FAIL  in no shard: $t"; done <"$tmp/missing"
-while IFS= read -r t; do
-    where=$(t="$t" awk '{ k = $1; sub(/^[^ ]+ /, ""); if ($0 == ENVIRON["t"]) printf " %s", k }' "$tmp/selected")
-    echo "FAIL  in more than one shard ($where): $t"
-done <"$tmp/dups"
-# A selected name the full listing lacks: an exclusion that no longer exists.
-while IFS= read -r t; do echo "FAIL  selected but not in the full listing: $t"; done <"$tmp/unknown"
-if [ -s "$tmp/missing" ] || [ -s "$tmp/dups" ] || [ -s "$tmp/unknown" ]; then
-    fail=1
-fi
-if [ "$(wc -l <"$tmp/all")" -eq 0 ]; then
-    echo "FAIL  the full listing is empty"
-    fail=1
-fi
-
-# 4. tetraloma-function's test targets and shards 1-3 (`scripts/ci-function-shard.sh`).
-cargo metadata --no-deps --format-version 1 | python3 -I -c '
+# check_crate <crate> <shard script> <known targets> <shards of the pull request set> <shards added
+# by the nightly set> <shards hosted CI does not run> [cargo test option]...
+# Steps 2-4 for one crate. Reads `excluded`, the tests in no shard.
+check_crate() {
+    local crate=$1 script=$2 known=$3 pr=$4 added=$5 not_hosted=$6 target k set where t
+    shift 6
+    local features=()
+    [ "$crate" != tetraloma-function ] || features=(--features bench)
+    local targets
+    targets=$(python3 -I -c '
 import json, sys
-for p in json.load(sys.stdin)["packages"]:
-    if p["name"] == "tetraloma-function":
-        for t in p["targets"]:
-            print(" ".join(t["kind"]), t["name"])
-' | sort >"$tmp/fn_targets"
-printf '%s\n' "lib tetraloma_function" "test integration" >"$tmp/fn_known"
-if cmp -s "$tmp/fn_known" "$tmp/fn_targets"; then
-    echo "ok    tetraloma-function targets: $(tr '\n' ',' <"$tmp/fn_targets" | sed 's/,$//')"
-else
-    echo "FAIL  tetraloma-function's targets are not the library and \`integration\` (update scripts/ci-function-shard.sh and this check):"
-    sed 's/^/        /' "$tmp/fn_targets"
-    fail=1
-fi
-
-for target in --lib "--test integration" --doc; do
-    echo "+ cargo test -p tetraloma-function --features bench $target"
-    # shellcheck disable=SC2086 # $target is one or two words
-    cargo test -p tetraloma-function --features bench "$@" $target -- --list --format terse
-done | tag | sort >"$tmp/fn_all"
-: >"$tmp/fn_selected"
-for k in "${fn_shards[@]}"; do
-    if ! TETRALOMA_SHARD_LIST=1 scripts/ci-function-shard.sh "$k" "$@" >"$tmp/fn_shard"; then
-        echo "FAIL  tetraloma-function shard $k: scripts/ci-function-shard.sh failed"
+print(",".join(sorted(" ".join(t["kind"]) + " " + t["name"] for p in json.load(open(sys.argv[1]))["packages"]
+                      if p["name"] == sys.argv[2] for t in p["targets"])))
+' "$tmp/metadata.json" "$crate")
+    if [ "$targets" = "$known" ]; then
+        echo "ok    $crate: targets $targets"
+    else
+        echo "FAIL  $crate: targets $targets, expected $known (update $script and this check)"
         fail=1
-        continue
     fi
-    tag <"$tmp/fn_shard" | sed "s/^/$k /" >>"$tmp/fn_selected"
-    echo "ok    tetraloma-function shard $k: $(tag <"$tmp/fn_shard" | wc -l | tr -d ' ') tests"
-done
-cut -d ' ' -f 2- "$tmp/fn_selected" | sort >"$tmp/fn_names"
 
-comm -23 "$tmp/fn_all" "$tmp/fn_names" >"$tmp/fn_missing"
-uniq -d "$tmp/fn_names" >"$tmp/fn_dups"
-comm -13 "$tmp/fn_all" <(sort -u "$tmp/fn_names") >"$tmp/fn_unknown"
-while IFS= read -r t; do echo "FAIL  tetraloma-function in no shard: $t"; done <"$tmp/fn_missing"
-while IFS= read -r t; do
-    where=$(t="$t" awk '{ k = $1; sub(/^[^ ]+ /, ""); if ($0 == ENVIRON["t"]) printf " %s", k }' "$tmp/fn_selected")
-    echo "FAIL  tetraloma-function in more than one shard ($where): $t"
-done <"$tmp/fn_dups"
-while IFS= read -r t; do echo "FAIL  tetraloma-function selected but not in the full listing: $t"; done <"$tmp/fn_unknown"
-if [ -s "$tmp/fn_missing" ] || [ -s "$tmp/fn_dups" ] || [ -s "$tmp/fn_unknown" ]; then
-    fail=1
-fi
-if [ "$(wc -l <"$tmp/fn_all")" -eq 0 ]; then
-    echo "FAIL  the tetraloma-function full listing is empty"
-    fail=1
-fi
+    for target in ${known//,/ }; do
+        case $target in
+        compile | integration) target="--test $target" ;;
+        lib) target=--lib ;;
+        *) continue ;;
+        esac
+        echo "+ cargo test $target"
+        # shellcheck disable=SC2086 # $target is one or two words
+        cargo test -p "$crate" ${features[@]+"${features[@]}"} "$@" $target -- --list --format terse
+    done >"$tmp/listing"
+    {
+        echo "+ cargo test --doc"
+        cargo test -p "$crate" ${features[@]+"${features[@]}"} "$@" --doc -- --list --format terse
+    } >>"$tmp/listing"
+    tag <"$tmp/listing" | sort >"$tmp/all"
+    if [ ! -s "$tmp/all" ]; then
+        echo "FAIL  $crate: the full listing is empty"
+        fail=1
+    fi
+
+    # `<set> <shard> <target> <test>` of every selected test.
+    : >"$tmp/selected"
+    for k in $pr $added $not_hosted; do
+        set=not-hosted
+        [[ " $added " != *" $k "* ]] || set=nightly
+        [[ " $pr " != *" $k "* ]] || set="pr"
+        if ! TETRALOMA_SHARD_LIST=1 "$script" "$k" "$@" >"$tmp/shard"; then
+            echo "FAIL  $crate: $script $k failed"
+            fail=1
+            continue
+        fi
+        tag <"$tmp/shard" | sed "s/^/$set $k /" >>"$tmp/selected"
+        echo "ok    $crate shard $k ($set): $(tag <"$tmp/shard" | wc -l | tr -d ' ') tests"
+    done
+    [ "$crate" != tetraloma ] || printf 'not-hosted excluded %s\n' "${excluded[@]}" >>"$tmp/selected"
+
+    cut -d ' ' -f 3- "$tmp/selected" | sort >"$tmp/names"
+    while IFS= read -r t; do
+        echo "FAIL  $crate: in no shard, so not in the nightly set: $t"
+        fail=1
+    done < <(comm -23 "$tmp/all" "$tmp/names")
+    while IFS= read -r t; do
+        where=$(t="$t" awk '{ k = $2; sub(/^[^ ]+ [^ ]+ /, ""); if ($0 == ENVIRON["t"]) printf " %s", k }' "$tmp/selected")
+        echo "FAIL  $crate: in more than one shard ($where): $t"
+        fail=1
+    done < <(uniq -d "$tmp/names")
+    # A selected name the full listing lacks: an exclusion that no longer exists.
+    while IFS= read -r t; do
+        echo "FAIL  $crate: selected but not in the full listing: $t"
+        fail=1
+    done < <(comm -13 "$tmp/all" <(sort -u "$tmp/names"))
+
+    # The tests the pull request set lacks are the listed ones.
+    awk '$1 != "nightly" { sub(/^[^ ]+ [^ ]+ /, ""); print }' "$tmp/selected" | sort -u >"$tmp/not-nightly"
+    awk -F'|' -v crate="$crate" '$1 == crate { print $2 " " $3 }' "$tmp/list" | sort >"$tmp/listed"
+    while IFS= read -r t; do
+        echo "FAIL  $crate: missing from the pull request set and not in $list: $t"
+        fail=1
+    done < <(comm -23 "$tmp/all" "$tmp/not-nightly" | comm -23 - "$tmp/listed")
+    while IFS= read -r t; do
+        echo "FAIL  $crate: in $list, but no such test runs in the nightly set only: $t"
+        fail=1
+    done < <(comm -23 "$tmp/all" "$tmp/not-nightly" | comm -13 - "$tmp/listed")
+    summary+="$(wc -l <"$tmp/all" | tr -d ' ') tests of $crate, $(wc -l <"$tmp/listed" | tr -d ' ') of them in the nightly set only; "
+}
+
+summary=
+check_crate tetraloma scripts/ci-tetraloma-shard.sh "lib tetraloma,test compile,test integration" \
+    "1 2 3 4 5 6 7 8 9 10 11" "n ui" "h5 h6 h7 h8" "$@"
+check_crate tetraloma-function scripts/ci-function-shard.sh "lib tetraloma_function,test integration" \
+    "1 2 3" "n" "" "$@"
 
 if [ "$fail" -ne 0 ]; then
     exit 1
 fi
-echo "PASS  $(wc -l <"$tmp/all" | tr -d ' ') tests of tetraloma (shards ${shards[*]}, ${uncovered[*]} or exclusion; cpu-tetraloma holds ${shards[*]});" \
-    "$(wc -l <"$tmp/fn_all" | tr -d ' ') tests of tetraloma-function (shards ${fn_shards[*]}; cpu-function holds ${fn_shards[*]})"
+echo "PASS  ${summary%; }"
