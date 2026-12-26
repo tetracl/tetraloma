@@ -22,14 +22,16 @@ allowed-tools: Bash(cargo fmt *) Bash(cargo clippy *) Bash(cargo test *) Bash(sc
        - For a CubeCL crate, when hosted CI runs, run only the tests the change adds or edits and
          the test modules of the code it changes, by name:
          `scripts/remote-dev.sh -- scripts/test-cpu.sh -p <crate> -- <filter>...`; hosted CI runs the
-         rest (ADR-0100). For a host-only crate, or without hosted CI, run the whole crate:
+         rest (ADR-0100, ADR-0103). For a host-only crate, or without hosted CI, run the whole crate:
        - `scripts/remote-dev.sh -- scripts/test-cpu.sh -p <crate>` (or `--device native-cpu -- cargo test -p <crate>`
          when verifying M24–M26 native CPU paths; local fallback: `scripts/test-cpu.sh -p <crate>`
          on the Mac or `cargo test -p <crate>` on Linux, ADR-0073).
     3. If `conformance/` or `tetraloma-refcell` changed: `cargo test --manifest-path conformance/Cargo.toml`
        when BLAS/LAPACK is available locally; otherwise say it was skipped.
     4. If shell scripts under `scripts/` changed: `bash -n <script>` for each, and `shellcheck <script>`
-       when shellcheck is installed (plus `scripts/tests/remote-dev.sh` when `scripts/remote-dev.sh` changed).
+       when shellcheck is installed (plus `scripts/tests/remote-dev.sh` when `scripts/remote-dev.sh` changed, and
+       `scripts/tests/ci-*.sh`, `scripts/check-ci-shards.sh` and, when installed, `actionlint` when
+       hosted CI's workflows or scripts changed).
     5. `tools/env-check/` is outside the workspace: if it changed, run the commands above with
        `--manifest-path tools/env-check/Cargo.toml`.
 4. Report in at most ten lines: each command and its result, plus the first error if one failed.

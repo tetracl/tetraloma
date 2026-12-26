@@ -23,7 +23,8 @@ description: Take one task issue to a reviewed pull request, tests first. Use wh
 
 ## 2. Start
 
-1. Check again that the issue is open, not `in-progress`, and unblocked.
+1. Check again that the issue is open, not `in-progress`, and unblocked, and
+   look at an open issue labelled `nightly` first (`AGENTS.md`, rule 10).
 2. `gh issue edit <n> --add-label in-progress --add-assignee @me`.
 3. Update the main branch and create `task/<n>-<short-name>` from it.
 4. Read the task's section in `docs/plans/<milestone>.md`, the design
@@ -50,7 +51,8 @@ for a decision when the code cannot do what the design states.
    `gh pr create --draft`, titled `<task id>: <what changed>`, with these
    sections in its description: `Closes #<issue>`; acceptance rows covered;
    checks run; deviations from the plan; anything the maintainer must look at.
-2. Start the `full` check. Hosted CI runs on the push. Run each acceptance
+2. Start the `full` check. Hosted CI runs the pull request set on the push,
+   and the nightly parts the branch changes (`AGENTS.md`, Checks). Run each acceptance
    test the task adds or enables once on every backend its row names, and
    give the times in the description; split a test that takes more than
    10 min on a backend, and name a backend that was unavailable (`AGENTS.md`,
