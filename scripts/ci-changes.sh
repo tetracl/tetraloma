@@ -2,7 +2,7 @@
 # usage: scripts/ci-changes.sh <event> <ref> <commit>
 # Prints the job switches of a run of .github/workflows/ci.yml (scripts/ci-select.sh) for the GitHub
 # event push, schedule or workflow_dispatch. Needs the full history (origin/main), and gh for
-# schedule and for a push to main.
+# schedule and for a push to main. Tests: scripts/tests/ci-changes.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -17,7 +17,7 @@ paths() { git -c core.quotePath=false diff --no-renames --name-only "$1" "$2"; }
 deployed() {
     local id sha
     while read -r id sha; do
-        if gh api "repos/$repo/deployments/$id/statuses" --jq '.[].state' | grep -qx success; then
+        if [ "$(gh api "repos/$repo/deployments/$id/statuses" --jq 'any(.[]; .state == "success")')" = true ]; then
             echo "$sha"
             return
         fi

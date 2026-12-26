@@ -52,17 +52,21 @@ branch)
             tetraloma-io/* | tetraloma-mpi-tests/* | scripts/mpi-test.sh) mpich_hdf5=true ;;
         esac
         case $path in
-        # The public items of the crates tetraloma re-exports: any of their sources.
-        tetraloma/src/* | tetraloma/tests/ui/* | tetraloma/tests/compile.rs | \
+        # The public items of the crates tetraloma re-exports (tetraloma-refcell through
+        # tetraloma-geometry): any of their sources. The expected messages depend on the toolchain.
+        tetraloma/src/* | tetraloma/tests/ui/* | tetraloma/tests/compile.rs | rust-toolchain.toml | \
             tetraloma-comm/src/* | tetraloma-device/src/* | tetraloma-dims/src/* | \
             tetraloma-element/src/* | tetraloma-function/src/* | tetraloma-geometry/src/* | \
             tetraloma-graph/src/* | tetraloma-parallel/src/* | tetraloma-partition/src/* | \
-            tetraloma-topology/src/*) ui=true ;;
+            tetraloma-refcell/src/* | tetraloma-topology/src/*) ui=true ;;
         esac
         case $path in
         tetraloma-partition/*) metis=true ;;
+        # What the check reads: the shards and the tests they share out, the crates and test targets.
         .github/workflows/ci.yml | scripts/ci-*-shard.sh | scripts/ci-nightly-tests.txt | \
-            scripts/ci-select.sh | scripts/check-ci-shards.sh | tetraloma/tests/* | tetraloma-function/tests/*) shards=true ;;
+            scripts/ci-select.sh | scripts/check-ci-shards.sh | scripts/test-cpu.sh | \
+            tetraloma/tests/* | tetraloma-function/tests/* | Cargo.toml | tetraloma/Cargo.toml | \
+            tetraloma-function/Cargo.toml | tetraloma-mpi-tests/Cargo.toml) shards=true ;;
         esac
     done
     ;;

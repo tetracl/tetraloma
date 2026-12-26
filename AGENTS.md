@@ -360,7 +360,8 @@ requests the maintainer merges.
 - Milestone issue: title `M<n>: <title>`, label `milestone`. Task issue:
   title `M<n>.T<k>: <title>`, label `task`, sub-issue of its milestone,
   marked as blocked by the tasks it needs.
-- Labels in use: `milestone`, `task`, `in-progress`, `decision`.
+- Labels in use: `milestone`, `task`, `in-progress`, `decision`, and `nightly`
+  for the issue that hosted CI opens when a nightly run fails.
 - Branches: `task/<issue>-<short-name>`, `plan/M<n>`, `adr/<NNNN>-<short-name>`.
 - A task's pull request says `Closes #<issue>` and stays a draft until its
   checks and review are complete.

@@ -19,7 +19,7 @@ echo "ci-nightly-issue.sh: the nightly set did not pass: $RESULTS"
 
 url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
 jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq \
-    '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name] | join(", ")')
+    '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name] | join(", ")') || jobs=
 body="The nightly set failed on \`main\` at $GITHUB_SHA: ${jobs:-no job named}. [Run]($url).
 
 A failure that can be reproduced on \`main\` is fixed before the next merge (ADR-0103)."

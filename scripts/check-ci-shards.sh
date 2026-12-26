@@ -103,8 +103,9 @@ for job, (axis, expected, literal) in want.items():
         finding(f"job '{job}' must have a strategy.matrix with the one axis '{axis}', a list (got {matrix!r})")
         continue
     entries = matrix[axis]
-    # Several shards in one entry: "4,9", without spaces.
-    items = [item for entry in entries for item in str(entry).split(",")]
+    # cpu-tetraloma and cpu-function take several shards in one entry: "4,9", without spaces.
+    grouped = job in ("cpu-tetraloma", "cpu-function")
+    items = [item for entry in entries for item in (str(entry).split(",") if grouped else [str(entry)])]
     if sorted(items) != sorted(expected):
         finding(f"job '{job}': {axis}: {entries!r}: expected {' '.join(expected)}, each once")
     elif literal is not None and literal not in [e for e in entries if type(e) is int]:
@@ -146,15 +147,17 @@ sed '/^#/d; /^$/d; s/ *| */|/g' "$list" >"$tmp/list"
 if ! python3 -I - "$tmp/metadata.json" "$tmp/list" "$list" <<'PY'
 import json, sys
 
+# The targets that the pull request set runs: those that need the feature `mpi` alone.
 targets = {t["name"] for p in json.load(open(sys.argv[1]))["packages"]
-           if p["name"] == "tetraloma-mpi-tests" for t in p["targets"] if t["kind"] == ["test"]}
+           if p["name"] == "tetraloma-mpi-tests" for t in p["targets"]
+           if t["kind"] == ["test"] and t.get("required-features") == ["mpi"]}
 fail = False
 for line in open(sys.argv[2]):
     row = [f.strip() for f in line.rstrip("\n").split("|")]
     if len(row) != 5 or not all(row) or row[0] not in ("tetraloma", "tetraloma-function"):
         what = "needs a crate, a target, a test, an MPI target or -, and a reason"
     elif row[3] != "-" and row[3] not in targets:
-        what = f"tetraloma-mpi-tests has no target {row[3]}"
+        what = f"the pull request set runs no MPI target {row[3]}"
     else:
         continue
     print(f"FAIL  {sys.argv[3]}: {what}: {line.strip()}")
