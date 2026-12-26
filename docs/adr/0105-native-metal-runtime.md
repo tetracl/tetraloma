@@ -1,6 +1,6 @@
 # ADR-0105: The native Metal runtime is the supported Metal path
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-26
 Decision issue: #436
 Raised by: #432, found by a run for #428
@@ -82,4 +82,6 @@ Option 3, with these rules.
 
 ## Decision
 
-Pending.
+> I accept ADR-0105 as written, please apply it, 2026-12-26, said to the agent in a session.
+
+Option 3 applies as written.
