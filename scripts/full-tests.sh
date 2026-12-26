@@ -18,7 +18,7 @@
 # the gate's workspace or tetraloma part.
 #
 # The degree parts run one process per test, because a process compiles its kernels one at a time:
-# TETRALOMA_FULL_TESTS_JOBS at once (default 5 on CUDA: eight ran out of 16 GB; 1 on Metal). They use
+# TETRALOMA_FULL_TESTS_JOBS at once (default 5 on CUDA, 3 for sumfact-f64: more ran out of 16 GB; 1 on Metal). They use
 # the strategies of the policy (TETRALOMA_GEOM_STRATEGY=policy, as in M18's gate), except
 # native_geometry:: and gll_simplices_and_prisms, which choose their own. An ignored test is a failure.
 set -euo pipefail
@@ -147,7 +147,8 @@ esac
 device=${TETRALOMA_TEST_DEVICE:-}
 case $device in
 cuda)
-    jobs=5
+    # Five f64 sumfact tests at once ran out of the A4000's 16 GB (#428).
+    [ "$part" = sumfact-f64 ] && jobs=3 || jobs=5
     # The remote machines have no Python oracles.
     export TETRALOMA_SKIP_PYTHON=${TETRALOMA_SKIP_PYTHON:-1}
     ;;
