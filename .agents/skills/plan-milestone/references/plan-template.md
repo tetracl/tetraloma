@@ -34,7 +34,7 @@ enables it, against stubs of the public interface.
 ## Verification set
 
 What the milestone tier runs, on which machines, once, with an estimate of the time on each machine
-(ADR-0102).
+(ADR-0102), and which full runs the milestone's changes make due (ADR-0103).
 
 ## Decisions
 

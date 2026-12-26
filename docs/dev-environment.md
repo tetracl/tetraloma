@@ -9,12 +9,12 @@ Personal details (user ids, host names that are not public, project codes) never
 | Target | Hardware | Access | Role |
 | --- | --- | --- | --- |
 | Local Mac (`local`): M6 Mac mini | Apple M6, macOS 27.2, arm64; 24 GB; 12 cores in three performance levels (2 Super, 4 Performance, 6 Efficiency) | local | Claude Code; CubeCL CPU runtime (f32, f64) and Metal (f32) on every change; MPI on the CPU runtime on 1 rank and on Metal on 1–4 ranks (M6), with the hwloc workaround (Notes on the local Mac) |
-| Myriad V100 | E and F nodes: 36 cores (Xeon Gold 6140 or 6240), 192 GB RAM, 2 × V100 (compute capability 7.0) | SGE: `-l gpu=N` with `-ac allow=EF` | multi-GPU tests, architecture comparisons and the fallback (ADR-0014) |
-| Myriad A100 | L nodes: 36 cores, 192 GB RAM, 4 × A100 40 GB (compute capability 8.0) | SGE: `-l gpu=N` with `-ac allow=L` | second CUDA architecture; comparisons and fallback (no CUDA 13: Myriad's driver supports CUDA 12.4) |
-| Myriad CPU (`myriad-cpu`) | D nodes: 36 cores (Xeon Gold 6240, AVX-512), 192 GB RAM, no GPU | SGE: `-ac allow=D`, no `-l gpu`; `--cores 36` for the whole node; the job sets `TETRALOMA_TEST_DEVICE=cpu` | fallback for CPU-only runs when Kathleen is unavailable (ADR-0014, ADR-0016) |
+| Myriad V100 | E and F nodes: 36 cores (Xeon Gold 6140 or 6240), 192 GB RAM, 2 × V100 (compute capability 7.0) | SGE: `-l gpu=N` with `-ac allow=EF` | multi-GPU tests, architecture comparisons and requests of the maintainer; no routine fallback (ADR-0014, ADR-0103) |
+| Myriad A100 | L nodes: 36 cores, 192 GB RAM, 4 × A100 40 GB (compute capability 8.0) | SGE: `-l gpu=N` with `-ac allow=L` | second CUDA architecture; as the V100 (no CUDA 13: Myriad's driver supports CUDA 12.4) |
+| Myriad CPU (`myriad-cpu`) | D nodes: 36 cores (Xeon Gold 6240, AVX-512), 192 GB RAM, no GPU | SGE: `-ac allow=D`, no `-l gpu`; `--cores 36` for the whole node; the job sets `TETRALOMA_TEST_DEVICE=cpu` | CPU-only runs that the maintainer asks for (ADR-0016, ADR-0103) |
 | Private AVX-512 VM | Ice Lake, 7 vCPUs, about 30 GiB RAM, 800 GiB data volume | SSH via `scripts/remote-dev.sh` | first choice for suitable non-MPI CPU checks and standalone benchmarks previously on Kathleen (ADR-0097) |
-| Kathleen (`kathleen`) | 190 diskless nodes: 2 × 20 cores (Xeon Gold 6248, Cascade Lake, AVX-512), 192 GB RAM, Omni-Path; RHEL 9.6 | Slurm (runner kind `slurm`), whole nodes, at most two per job (`--nodes 1` or `2`); QoS `singlenode`, `test` or `small`; the job sets `TETRALOMA_TEST_DEVICE=cpu` | CPU checks beyond the VM's capacity or when unavailable, prescribed CPU benchmarks (CpuSimd512); MPI beyond 4 ranks; two-node MPI at every milestone gate (ADR-0016, ADR-0097) |
-| Locust | NVIDIA GH200 Grace Hopper: Grace aarch64 CPU, Hopper GPU (compute capability 9.0) | UCL ARC experimental system; SSH to the node itself (alias `locust`, keys); open multi-user node without a scheduler (runner kind `direct`) | CUDA platform for every run: after every task that changes kernels, at every milestone gate, and for benchmarks (ADR-0014); aarch64 host and Hopper GPU |
+| Kathleen (`kathleen`) | 190 diskless nodes: 2 × 20 cores (Xeon Gold 6248, Cascade Lake, AVX-512), 192 GB RAM, Omni-Path; RHEL 9.6 | Slurm (runner kind `slurm`), whole nodes, at most two per job (`--nodes 1` or `2`); QoS `singlenode`, `test` or `small`; the job sets `TETRALOMA_TEST_DEVICE=cpu` | CPU checks beyond the VM's capacity or when unavailable, prescribed CPU benchmarks (CpuSimd512); MPI beyond 4 ranks; two-node MPI at a gate when it is due (ADR-0016, ADR-0097, ADR-0103) |
+| Locust | NVIDIA GH200 Grace Hopper: Grace aarch64 CPU, Hopper GPU (compute capability 9.0) | UCL ARC experimental system; SSH to the node itself (alias `locust`, keys); open multi-user node without a scheduler (runner kind `direct`) | CUDA platform for every run: after every task that changes kernels, at every milestone gate, for the full-range runs, and for benchmarks (ADR-0014, ADR-0103); aarch64 host and Hopper GPU |
 | A4000 workstation (`a4000`) | Departmental workstation: one NVIDIA RTX A4000 16 GB (compute capability 8.6), AMD Ryzen Threadripper 3970X (32 cores, 64 threads, AVX2), 251 GB RAM; Ubuntu 22.04 | SSH to the node (alias in `targets.env`, keys); open multi-user node without a scheduler (runner kind `direct`, plus `scripts/remote-dev.sh`) | routine `quick`/`full` CPU build, `clippy` and CPU test offload from the local Mac (ADR-0093); first CUDA fallback and fourth architecture (ADR-0037); no CPU benchmarks, no MPI |
 | Hosted CI | GitHub Actions, `ubuntu-24.04` x86-64 runners (the MPICH jobs: `ubuntu-26.04`) | automatic | CPU runtime, Vulkan (software), MPICH and Open MPI, conformance |
 
@@ -190,8 +190,7 @@ Keep the requested input sizes, precision, thread-count cases and test filters.
 Use Kathleen directly for MPI assigned to it, prescribed benchmark runs,
 Cascade Lake or NUMA requirements, or jobs that exceed this capacity.
 If the VM is unavailable or the runner cannot execute the requested command,
-record why and use Kathleen, then the existing Myriad CPU fallback when
-eligible. A failed test is a finding. A passing run needs no duplicate.
+record why and use Kathleen. A failed test is a finding. A passing run needs no duplicate.
 
 ### Configuration
 
@@ -406,7 +405,7 @@ The job `select` chooses the jobs of a run with `scripts/ci-changes.sh` (the eve
 | mpi-mpich, mpi-mpich-hdf5, mpi-openmpi-hdf5 | the MPI targets under MPICH; tetraloma-io, the VTKHDF tests and the MPI examples with `hdf5` | nightly; branches that change tetraloma-comm, tetraloma-comm-testing, tetraloma-parallel, tetraloma-partition, tetraloma-io, tetraloma-mpi-tests, tetraloma-examples, `tetraloma/src/vtk.rs`, `tetraloma/tests/io_threads.rs`, `scripts/mpi-test.sh` or `scripts/run-examples.sh` |
 | ui | tetraloma's compile-fail test | nightly; branches that change `tetraloma/src/`, the test's files, `src/` of a crate that tetraloma re-exports, or `rust-toolchain.toml` |
 | metis | the partitioner tests with METIS | nightly; branches that change tetraloma-partition |
-| shards | `scripts/check-ci-shards.sh` | nightly; branches that change `ci.yml`, the shard scripts, `scripts/ci-select.sh`, `scripts/ci-nightly-tests.txt`, `scripts/test-cpu.sh`, the test files or manifest of tetraloma or tetraloma-function, the manifest of tetraloma-mpi-tests, or the root `Cargo.toml` |
+| shards | `scripts/check-ci-shards.sh`, `scripts/full-tests.sh --check` | nightly; branches that change `ci.yml`, the shard scripts, `scripts/full-tests.sh`, `scripts/ci-select.sh`, `scripts/ci-nightly-tests.txt`, `scripts/test-cpu.sh`, the test files or manifest of tetraloma or tetraloma-function, the manifest of tetraloma-mpi-tests, or the root `Cargo.toml` |
 | cpu-nightly-tetraloma, -function | shard `n`: the tests of `scripts/ci-nightly-tests.txt` | nightly |
 | native-release | tetraloma-geometry, and tetraloma's `native_geometry::`, on the native CPU backend in release at every degree | nightly |
 | conformance, ptscotch | the two workflows of these names | nightly; pushes to a branch that touch their paths |
@@ -431,12 +430,14 @@ Fixed by M0; the verify skill, the test-runner and the hpc-test skill use them.
 | CPU runtime on Locust | `scripts/hpc/remote-test.sh locust -- env TETRALOMA_TEST_DEVICE=cpu cargo test --release --workspace` |
 | AVX-512 correctness (VM first, ADR-0097) | `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release -p tetraloma-device --lib --test integration simd::` |
 | CPU runtime on a Kathleen node (large jobs or fallback, AVX-512; the runner sets `TETRALOMA_TEST_DEVICE=cpu`) | `scripts/hpc/remote-test.sh kathleen -- cargo test --release --workspace` |
-| CPU runtime on a Myriad D node (fallback; the runner sets `TETRALOMA_TEST_DEVICE=cpu`) | `scripts/hpc/remote-test.sh myriad-cpu --cores 36 -- cargo test --release --workspace` |
-| MPI on two Kathleen nodes (every gate) | `scripts/hpc/remote-test.sh kathleen --nodes 2 --ranks 16 -- 'TETRALOMA_MPIRUN_FLAGS="--map-by node:PE=5 --bind-to core" scripts/mpi-test.sh 2 4 8 16'` |
+| CPU runtime on a Myriad D node (when the maintainer asks; the runner sets `TETRALOMA_TEST_DEVICE=cpu`) | `scripts/hpc/remote-test.sh myriad-cpu --cores 36 -- cargo test --release --workspace` |
+| MPI on two Kathleen nodes (at a gate, when due: Full test runs) | `scripts/hpc/remote-test.sh kathleen --nodes 2 --ranks 16 -- 'TETRALOMA_MPIRUN_FLAGS="--map-by node:PE=5 --bind-to core" scripts/mpi-test.sh 2 4 8 16'` |
 | MPI | `scripts/mpi-test.sh 1 2 3 4` |
 | rank-count guard (a singleton launch must fail, and every rank of `-n N` with `TETRALOMA_EXPECT_RANKS=N+1`; default N = 2) | `scripts/check-rank-guard.sh [--ranks N]` |
 | rank-count guard on two Kathleen nodes (the variable reaches the second node) | `scripts/hpc/remote-test.sh kathleen --nodes 2 --ranks 16 -- 'TETRALOMA_MPIRUN_FLAGS="--map-by node:PE=5 --bind-to core" scripts/check-rank-guard.sh --ranks 16'` (16 ranks of 5 cores need both 40-core nodes) |
 | Hosted CI runs every crate, and every test of `tetraloma` and `tetraloma-function` is in the nightly set, each one missing from the pull request set with its reason (lists the tests, runs none; E3, ADR-0103) | `scripts/check-ci-shards.sh` |
+| full runs: which are due; one part of a gate or of the full range (ADR-0103; Full test runs) | `scripts/full-tests-due.sh start` or `gate`; `scripts/full-tests.sh gate\|full <part>` |
+| the parts of `scripts/full-tests.sh` select every test of tetraloma's `integration` executable (lists the tests, runs none) | `scripts/full-tests.sh --check` |
 | one test file (a crate's integration tests are one executable, `integration`, with a module per file; `tetraloma`'s `trybuild` UI test is its own target `compile`) | `cargo test -p tetraloma --test integration io_threads::`; `cargo test -p tetraloma --test compile` |
 | MPI on CUDA (Myriad V100; both ranks use GPU 0 until per-rank selection) | `scripts/hpc/remote-test.sh myriad-v100 --gpus 2 --ranks 2 -- scripts/mpi-test.sh` |
 | conformance | `cargo test --manifest-path conformance/Cargo.toml` |
@@ -457,6 +458,26 @@ MPI runs of any crate (`--features mpi`, `ptscotch`, `parmetis`) need no extra `
 `scripts/hpc/remote-test.sh` runs everything after `--` as one shell command line (`bash -c`). Pass a compound command as one quoted argument, `-- 'A && B'`, not as `-- bash -c 'A && B'`.
 
 `scripts/mpi-test.sh` takes its rank counts from its arguments, else `TETRALOMA_RANKS`, else 1–4. `TETRALOMA_MPIRUN_FLAGS` adds launcher flags and `TETRALOMA_MPI_TEST_TIMEOUT` sets the per-run limit (600 s); each run's output and the build's `build.json` are in `TETRALOMA_MPI_TEST_DIR` (default `target/mpi-test/`; `scripts/hpc` jobs set `<results>/mpi-test`, so two jobs in one tree keep theirs apart, and the runner copies them back with the job's results); `TETRALOMA_MPI_FEATURES` adds tetraloma-mpi-tests features and `TETRALOMA_MPI_PROFILE=release` builds the release profile (debug otherwise). A `TETRALOMA_TEST_DEVICE` other than `cpu` adds the tetraloma-testing feature of the same name to the build, so inside `scripts/hpc` jobs the ranks open CUDA. The build uses the debug profile by default; on Myriad debug builds rely on the root `Cargo.toml`'s `[profile.dev.package.buildid]` override (buildid 1.0.5 otherwise aborts on an overflow), which separate cargo roots such as env-check and conformance do not inherit. Every rank opens `Device::cuda(0)` for now; choosing the node-local GPU per rank (`local_gpu_index` in the API walkthrough) is a follow-up.
+
+### Full test runs (ADR-0103)
+
+The issue "Full test runs" (#430, pinned) records the last pass of five runs. `scripts/full-tests-due.sh start` (before a task) and `scripts/full-tests-due.sh gate` (at a gate) compare it with the changes since then and print the runs that are due. Exit status: 0 nothing is due, 1 a run is due, 3 it cannot tell (the issue cannot be read, or a commit is unknown: `git fetch origin`); treat a run it cannot judge as due. Tests, without network: `scripts/tests/full-tests-due.sh`.
+
+| Run | Command, one job per part |
+| --- | --- |
+| CUDA, full range | `scripts/hpc/remote-test.sh locust --time 02:00:00 -- scripts/full-tests.sh full <part>` with `degrees`, `sumfact-f32`, `sumfact-f64` |
+| Metal, full range | `TETRALOMA_TEST_DEVICE=metal scripts/full-tests.sh full <part>` with the same parts |
+| CUDA, gate degrees | `scripts/hpc/remote-test.sh locust --time 02:00:00 -- scripts/full-tests.sh gate <part>` with `workspace`, `tetraloma`, `degrees` |
+| MPI on two nodes | the row "MPI on two Kathleen nodes" above |
+| Native CPU with AVX-512 | `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release -p tetraloma-device -p tetraloma-foundation-tests -p tetraloma-topology -p tetraloma-graph -p tetraloma-geometry`, and the same with `-p tetraloma --test integration -- native_geometry:: native_cpu:: graph_coarsen::` |
+
+A gate also runs Metal: `TETRALOMA_TEST_DEVICE=metal scripts/full-tests.sh gate <part>` with `workspace` (debug, the command of the `full` tier) and `degrees`. It is not in the record, because every change runs Metal.
+
+- **Degrees.** The degree parts take tetraloma's tests named by degree (`…::p<degree>`). At a gate: p = 1, 2, 4, 5 and 8, and p = 3 because the pyramids have no tests of their own; `sumfact` at p = 1, 2, 4, 8, 12, 16 and 20. The full range: p = 3, 6 and 7, the launch checks at p = 9 and 10, and every `sumfact` degree. A test that loops over degrees itself, such as `strategies_agree_across_degrees_and_cells` of tetraloma-function, runs whole at a gate. `scripts/full-tests.sh --check` proves that no test is in neither set.
+- **Strategies.** The degree parts run the strategies of the policy (`TETRALOMA_GEOM_STRATEGY=policy`), as the gates did on CUDA since M12 (C18) and on Metal at M24; `native_geometry::` chooses its own. The debug run of the workspace on Metal takes every strategy at p = 1–4.
+- **Processes.** Each test named by degree runs in a process of its own, because a process compiles its kernels one at a time: five at once on CUDA (eight ran out of the A4000's 16 GB, M25), one at a time on the Mac. `TETRALOMA_FULL_TESTS_JOBS` changes the number.
+- **Starting a run.** If Locust is unavailable or its GPU occupied, use `a4000`. Look at the comments of the issue first: another session may have started the run. Comment with the run, the commit and the machine, and run from a detached worktree at that commit (Lessons in `AGENTS.md`).
+- **Recording it.** When every part has passed, edit the run's row in the issue: date (UTC), full commit, machine. The commit must be on `main`; for a run on a branch take the commit of `main` with the same tested code. A failed part changes nothing in the table: say so in the comment. If the machine is unreachable, the run stays due.
 
 ### MPI and multi-rank tests (M6)
 
@@ -591,3 +612,4 @@ From `IMPLEMENTATION.md` of the earlier workflow (ADR-0069).
 | 2026-12-23 | ADR-0100: hosted CI is the workspace CubeCL CPU run of a task pull request; `quick` runs the affected tests of a CubeCL crate; `full`, hosted CI and the first review round start together. |
 | 2026-12-24 | ADR-0102: the runs of a gate take one hour as a target and two hours at most; order of reductions, what is never cut, and acceptance tests run once on every named backend in their task. |
 | 2026-12-26 | ADR-0103 (#427): hosted CI in a pull request set and a nightly set, chosen by `scripts/ci-select.sh`; the `ThreadComm` tests that MPI targets cover move to the nightly set (`scripts/ci-nightly-tests.txt`); a merge starts no test job; process documents run a short job. |
+| 2026-12-26 | ADR-0103 (#428): `scripts/full-tests.sh` runs the gate degrees and the full range in parts; the issue "Full test runs" and `scripts/full-tests-due.sh` say which runs are due; Myriad leaves the routine fallbacks. |

@@ -62,7 +62,7 @@ check "ui: its own files" branch "$set_pr ui shards openmpi" tetraloma/tests/ui/
 check "not ui: tests of a re-exported crate" branch "$set_pr openmpi" tetraloma-topology/tests/a.rs
 # The shard check.
 for path in .github/workflows/ci.yml scripts/ci-cpu-shard.sh scripts/ci-tetraloma-shard.sh \
-    scripts/ci-function-shard.sh scripts/ci-nightly-tests.txt scripts/check-ci-shards.sh \
+    scripts/ci-function-shard.sh scripts/ci-nightly-tests.txt scripts/check-ci-shards.sh scripts/full-tests.sh \
     scripts/test-cpu.sh tetraloma/tests/gmsh.rs tetraloma-function/tests/eval.rs Cargo.toml \
     tetraloma/Cargo.toml tetraloma-function/Cargo.toml; do
     check "shard check: $path" branch "$set_pr shards openmpi" "$path"

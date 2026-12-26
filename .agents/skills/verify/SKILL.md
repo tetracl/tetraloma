@@ -31,7 +31,9 @@ allowed-tools: Bash(cargo fmt *) Bash(cargo clippy *) Bash(cargo test *) Bash(sc
     4. If shell scripts under `scripts/` or workflows under `.github/workflows/` changed: `bash -n <script>` for each, and `shellcheck <script>`
        when shellcheck is installed (plus `scripts/tests/remote-dev.sh` when `scripts/remote-dev.sh` changed, and
        `scripts/tests/ci-*.sh`, `scripts/check-ci-shards.sh` and, when installed, `actionlint` when
-       hosted CI's workflows or scripts changed).
+       hosted CI's workflows or scripts changed, `scripts/tests/full-tests-due.sh` when
+       `scripts/full-tests-due.sh` changed, and `scripts/full-tests.sh --check` when that script
+       or a test named by degree changed).
     5. `tools/env-check/` is outside the workspace: if it changed, run the commands above with
        `--manifest-path tools/env-check/Cargo.toml`.
 4. Report in at most ten lines: each command and its result, plus the first error if one failed.
