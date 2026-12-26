@@ -48,12 +48,17 @@ issue = json.load(sys.stdin)
 if issue["title"] != "Full test runs":
     sys.exit("wrong title")
 today = datetime.date.fromisoformat(sys.argv[1])
-found = False
+found, names = False, set()
 for line in issue["body"].splitlines():
-    cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
-    if cells[:3] == ["Run", "Last pass", "Commit"]:
-        found = True
-    elif found and len(cells) == 4 and not set(cells[0]) <= set("-: "):
+    cells = [c.strip().strip("`").strip() for c in line.strip().strip("|").split("|")]
+    if not found:
+        found = cells[:3] == ["Run", "Last pass", "Commit"]
+    elif not line.strip().startswith("|"):
+        break  # the end of the table
+    elif len(cells) != 4 or cells[0] in names:
+        sys.exit("a row without four cells, or two rows of one run")
+    elif not set(cells[0]) <= set("-: "):
+        names.add(cells[0])
         try:
             days = (today - datetime.date.fromisoformat(cells[1])).days
         except ValueError:
@@ -84,23 +89,28 @@ cubecl() {
 # The crates with kernels or host code that starts launches.
 crates='^(tetraloma|tetraloma-(topology|graph|geometry|function))/src/'
 
-# Kernels, launch code, tetraloma-device, the policies, the CubeCL pin.
+# tetraloma-device and the policies, with the code that reads them.
+policies='^tetraloma-device/(src/|build\.rs|Cargo\.toml)|^tetraloma[^/]*/(vector|degree)-policy\.toml$|^tetraloma-function/src/policy\.rs$'
+
+# Kernels, launch code, tetraloma-device, the policies, the CubeCL pin. All of tetraloma-geometry counts:
+# its other files choose the strategies and build the tables of its kernels.
 kernels() {
-    paths '^tetraloma-device/(src/|build\.rs|Cargo\.toml)|^tetraloma[^/]*/(vector|degree)-policy\.toml$'
+    paths "$policies|^tetraloma-geometry/src/"
     holding "$crates" '#\[cube|LaunchPlan|launch_unchecked|::launch'
     [ "$(cubecl "$base")" = "$(cubecl "$head")" ] || echo "Cargo.toml (CubeCL)"
 }
 launches() {
     kernels
-    paths "$crates"
+    paths "$crates|^tetraloma-parallel/src/"
 }
+# The checks of the MPI targets are in tetraloma-testing.
 distributed() {
-    paths '^tetraloma-(comm|parallel|partition|io)/(src/|build\.rs|Cargo\.toml)|^tetraloma-mpi-tests/'
-    holding '^tetraloma(-function)?/src/' 'Communicator|CommDyn|Scatterer|IndexMap|tetraloma_(comm|parallel)'
+    paths '^tetraloma-(comm|parallel|partition|io)/(src/|build\.rs|Cargo\.toml)|^tetraloma-mpi-tests/|^scripts/mpi-test\.sh$'
+    holding '^tetraloma(-function|-graph|-topology|-testing)?/src/' 'CommDyn|CommExt|Scatterer|IndexMap|tetraloma_(comm|parallel)'
 }
 native() {
     local src='^tetraloma(-(device|parallel|topology|graph|geometry|function))?/src/'
-    paths "$src.*(native|simd)"
+    paths "$policies|$src.*(native|simd)"
     holding "$src" 'native|simd'
 }
 

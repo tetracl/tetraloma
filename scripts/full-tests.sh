@@ -12,13 +12,15 @@
 #                    of their own.
 #   full degrees     the same tests at p = 3, 6 and 7, and the launch checks at p = 9 and 10, release.
 #   full sumfact-f32, full sumfact-f64   every sumfact degree, release.
+# On Metal the f64 tests are left out: Metal has no f64, and they would compare with the CubeCL CPU
+# runtime, which does not run again at p >= 5 (ADR-0103, "Degrees at a gate", item 5).
 # A test named by degree ends in ::p<degree>. A test that loops over degrees itself runs whole, with
 # the gate's workspace or tetraloma part.
 #
 # The degree parts run one process per test, because a process compiles its kernels one at a time:
 # TETRALOMA_FULL_TESTS_JOBS at once (default 5 on CUDA: eight ran out of 16 GB; 1 on Metal). They use
-# the strategies of the policy (TETRALOMA_GEOM_STRATEGY=policy, as the gates since M13 did on CUDA),
-# except native_geometry::, which chooses its own. An ignored test is a failure.
+# the strategies of the policy (TETRALOMA_GEOM_STRATEGY=policy, as in M18's gate), except
+# native_geometry:: and gll_simplices_and_prisms, which choose their own. An ignored test is a failure.
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
@@ -60,7 +62,7 @@ run_one() {
     local name=$1 log start=$SECONDS status=0
     log=$(mktemp)
     case $name in
-    native_geometry::*) ;;
+    native_geometry::* | high_order::gll_simplices_and_prisms::*) ;;
     *) export TETRALOMA_GEOM_STRATEGY=${TETRALOMA_GEOM_STRATEGY:-policy} ;;
     esac
     (cd tetraloma && "$TEST_EXE" --exact "$name" --nocapture) >"$log" 2>&1 || status=$?
@@ -163,6 +165,10 @@ case "$device $set $part" in
     exec cargo test --release --workspace --exclude tetraloma "${features[@]}" --no-fail-fast -- --test-threads=4
     ;;
 "metal gate workspace") exec cargo test --workspace "${features[@]}" --no-fail-fast ;;
+"metal full sumfact-f64")
+    echo "full-tests.sh: Metal has no f64" >&2
+    exit 2
+    ;;
 "metal gate tetraloma")
     echo "full-tests.sh: on Metal, 'gate workspace' runs tetraloma too" >&2
     exit 2
@@ -185,12 +191,14 @@ if [ "$part" = tetraloma ]; then
     exec cargo test --release -p tetraloma "${features[@]}" --no-fail-fast -- --test-threads=4 $(skips <<<"$all")
 fi
 tests=$(select_tests "$set" "$part" <<<"$all")
+[ "$device" != metal ] || tests=$(grep -v '_f64::' <<<"$tests")
+[ -n "$tests" ] || { echo "full-tests.sh: no test selected" >&2; exit 1; }
 if [ "$list" = true ]; then
     echo "$tests"
     exit
 fi
 echo "$set $part on $device: $(wc -l <<<"$tests" | tr -d ' ') tests, $jobs at a time"
 status=0
-xargs -n 1 -P "$jobs" "$0" --run-one <<<"$tests" || status=1
+xargs -n 1 -P "$jobs" scripts/full-tests.sh --run-one <<<"$tests" || status=1
 [ "$status" = 0 ] && echo "PASS  $set $part on $device" || echo "FAIL  $set $part on $device"
 exit "$status"

@@ -38,6 +38,10 @@ pin=$(commit docs/x.md more)
 policy=$(commit tetraloma-function/degree-policy.toml '[Gpu]')
 comm=$(commit tetraloma-comm/src/lib.rs 'fn c() {}')
 simd=$(commit tetraloma-device/src/simd/neon.rs 'fn s() {}')
+table=$(commit tetraloma-geometry/src/sumfact/mod.rs 'fn t() {}')
+plan=$(commit tetraloma-device/src/plan.rs 'fn p() {}')
+choice=$(commit tetraloma-function/src/policy.rs 'fn q() {}')
+harness=$(commit tetraloma-testing/src/parallel.rs 'use tetraloma_comm::CommDyn;')
 
 # issue <run>=<date>,<commit>...: the record with these rows.
 issue() {
@@ -87,6 +91,14 @@ all 2026-12-01 "$policy"
 check "communication" 1 gate "$comm" '^DUE +MPI on two nodes' '^ok +CUDA, gate degrees' '^ok +Native CPU'
 all 2026-12-01 "$comm"
 check "native code" 1 gate "$simd" '^DUE +Native CPU' '^DUE +CUDA, full range' '^ok +MPI'
+all 2026-12-01 "$simd"
+check "the tables of a kernel" 1 gate "$table" '^DUE +CUDA, full range: .*sumfact/mod.rs' '^ok +Native CPU'
+all 2026-12-01 "$table"
+check "launch plans" 1 gate "$plan" '^DUE +CUDA, full range' '^DUE +Native CPU' '^ok +MPI'
+all 2026-12-01 "$plan"
+check "the choice of a strategy" 1 gate "$choice" '^DUE +CUDA, full range' '^DUE +Native CPU'
+all 2026-12-01 "$choice"
+check "the checks of the MPI targets" 1 gate "$harness" '^DUE +MPI on two nodes' '^ok +CUDA, gate degrees'
 
 issue "CUDA, full range=none,none"
 check "no recorded pass" 1 start "$docs" '^DUE +CUDA, full range: no pass'
@@ -96,6 +108,11 @@ issue "CUDA, full range=2026-13-01,$base"
 check "a date that is none" 3 start "$docs" '^UNKNOWN +CUDA, full range' '! nothing is due'
 issue "CUDA, full range=2027-02-01,$base"
 check "a date in the future" 3 start "$docs" '^UNKNOWN +CUDA, full range'
+issue "CUDA, full range=2027-01-09,$docs" "CUDA, full range=none,none"
+check "two rows of one run" 3 start "$docs" 'cannot read the issue' '! nothing is due'
+# shellcheck disable=SC2016 # Markdown's backticks
+printf '{"title":"Full test runs","body":"| Run | Last pass | Commit | Machine |\\n| - | - | - | - |\\n| CUDA, full range | 2027-01-09 | ` %s ` | M |\\n\\n| A | B |\\n| CUDA, full range | none | none | M |\\n"}\n' "$docs" >"$ISSUE_FILE"
+check "another table after it" 0 start "$docs" 'nothing is due'
 all 2027-01-09 0000000000000000000000000000000000000001
 check "an unknown commit" 3 start "$docs" '^UNKNOWN +CUDA, full range: .*0000000' '! nothing is due'
 all 2027-01-09 --output=x

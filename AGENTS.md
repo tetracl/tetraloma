@@ -97,8 +97,8 @@ Project skills (tetraloma's own; not part of the template):
       Every task adds, besides its acceptance tests, the unit tests, property tests and rustdoc
       examples its code needs. At the gate, a test that is skipped or ignored on a required
       backend counts as missing, whatever the reason (an early return, an environment switch, an
-      `#[ignore]`, with or without a `pending` marker); the one exception is an unavailable Locust run
-      (Test targets, below).
+      `#[ignore]`, with or without a `pending` marker); the one exception is a CUDA run that no
+      machine could take and `scripts/full-tests-due.sh gate` does not report (Test targets, below).
     - **Runs.** Only the runs that show the code works and the timings a decision needs
       (ADR-0057). The standing matrix stays (design section 25). Beyond it: no exhaustive sweeps
       over parameters, sizes, degrees or targets, no repeats of passing runs, and after review

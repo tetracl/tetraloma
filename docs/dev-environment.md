@@ -466,15 +466,15 @@ The issue "Full test runs" (#430, pinned) records the last pass of five runs. `s
 | Run | Command, one job per part |
 | --- | --- |
 | CUDA, full range | `scripts/hpc/remote-test.sh locust --time 02:00:00 -- scripts/full-tests.sh full <part>` with `degrees`, `sumfact-f32`, `sumfact-f64` |
-| Metal, full range | `TETRALOMA_TEST_DEVICE=metal scripts/full-tests.sh full <part>` with the same parts |
+| Metal, full range | `TETRALOMA_TEST_DEVICE=metal scripts/full-tests.sh full <part>` with `degrees`, `sumfact-f32` (Metal has no f64) |
 | CUDA, gate degrees | `scripts/hpc/remote-test.sh locust --time 02:00:00 -- scripts/full-tests.sh gate <part>` with `workspace`, `tetraloma`, `degrees` |
 | MPI on two nodes | the row "MPI on two Kathleen nodes" above |
-| Native CPU with AVX-512 | `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release -p tetraloma-device -p tetraloma-foundation-tests -p tetraloma-topology -p tetraloma-graph -p tetraloma-geometry`, and the same with `-p tetraloma --test integration -- native_geometry:: native_cpu:: graph_coarsen::` |
+| Native CPU with AVX-512 | `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release -p tetraloma-device -p tetraloma-parallel -p tetraloma-foundation-tests -p tetraloma-topology -p tetraloma-graph -p tetraloma-geometry`, and the same with `-p tetraloma --test integration -- native_geometry:: native_cpu:: graph_coarsen::` |
 
 A gate also runs Metal: `TETRALOMA_TEST_DEVICE=metal scripts/full-tests.sh gate <part>` with `workspace` (debug, the command of the `full` tier) and `degrees`. It is not in the record, because every change runs Metal.
 
 - **Degrees.** The degree parts take tetraloma's tests named by degree (`…::p<degree>`). At a gate: p = 1, 2, 4, 5 and 8, and p = 3 because the pyramids have no tests of their own; `sumfact` at p = 1, 2, 4, 8, 12, 16 and 20. The full range: p = 3, 6 and 7, the launch checks at p = 9 and 10, and every `sumfact` degree. A test that loops over degrees itself, such as `strategies_agree_across_degrees_and_cells` of tetraloma-function, runs whole at a gate. `scripts/full-tests.sh --check` proves that no test is in neither set.
-- **Strategies.** The degree parts run the strategies of the policy (`TETRALOMA_GEOM_STRATEGY=policy`), as the gates did on CUDA since M12 (C18) and on Metal at M24; `native_geometry::` chooses its own. The debug run of the workspace on Metal takes every strategy at p = 1–4.
+- **Strategies.** The degree parts run the strategies of the policy (`TETRALOMA_GEOM_STRATEGY=policy`), as M18's gate and most later ones did on CUDA (C18), and M24's on Metal; `native_geometry::` and `gll_simplices_and_prisms` choose their own. The debug run of the workspace on Metal takes every strategy at p = 1–4.
 - **Processes.** Each test named by degree runs in a process of its own, because a process compiles its kernels one at a time: five at once on CUDA (eight ran out of the A4000's 16 GB, M25), one at a time on the Mac. `TETRALOMA_FULL_TESTS_JOBS` changes the number.
 - **Starting a run.** If Locust is unavailable or its GPU occupied, use `a4000`. Look at the comments of the issue first: another session may have started the run. Comment with the run, the commit and the machine, and run from a detached worktree at that commit (Lessons in `AGENTS.md`).
 - **Recording it.** When every part has passed, edit the run's row in the issue: date (UTC), full commit, machine. The commit must be on `main`; for a run on a branch take the commit of `main` with the same tested code. A failed part changes nothing in the table: say so in the comment. If the machine is unreachable, the run stays due.
