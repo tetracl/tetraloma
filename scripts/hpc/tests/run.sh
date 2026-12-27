@@ -508,9 +508,6 @@ case_cubecl_toml_written() {
     expect_no_grep "$TREE/cubecl.toml" 'not synced' "local cubecl.toml not synced"
     expect_grep "$TREE/results/$id/prologue.txt" '^kernel caches: .*XDG_CACHE_HOME=.*/tetraloma-cache/xdg .*cubecl database=.*/tetraloma-cache/xdg/cubecl' \
         "prologue records the database location"
-    # 4 GiB is the driver's maximum; at its default of 1 GiB it drops kernels of the full runs (#440).
-    expect_grep "$TREE/results/$id/prologue.txt" '^kernel caches: CUDA_CACHE_PATH=.*/tetraloma-cache/nv CUDA_CACHE_MAXSIZE=4294967296 ' \
-        "the job sets the size of the driver's cache"
     commit_file second.txt second
     rt myriad-v100 -- 'test -f cubecl.toml && echo still-there'
     expect_status 0 "second run"
@@ -902,7 +899,8 @@ case_direct_remote_timeout() {
 case_job_environment() {
     # shellcheck disable=SC2016 # expanded by the job, not here
     rt locust -- 'echo "tree=$TETRALOMA_HPC_TREE"; echo "mpi=$TETRALOMA_MPI_TEST_DIR"
-        echo "commit=$TETRALOMA_HPC_COMMIT"; echo "dirty=$TETRALOMA_HPC_DIRTY"'
+        echo "commit=$TETRALOMA_HPC_COMMIT"; echo "dirty=$TETRALOMA_HPC_DIRTY"
+        echo "cache=$(printenv CUDA_CACHE_MAXSIZE)"'
     expect_status 0 "direct run"
     local id tree=$REMOTE/locust/dev_e0-test
     id=$(job_id)
@@ -913,6 +911,8 @@ case_job_environment() {
     expect_line "$LOCAL/target/hpc/locust/$id/output.log" "commit=$(g rev-parse HEAD)" \
         "TETRALOMA_HPC_COMMIT"
     expect_line "$LOCAL/target/hpc/locust/$id/output.log" "dirty=no" "TETRALOMA_HPC_DIRTY"
+    # 4 GiB is the driver's maximum; at its default of 1 GiB it drops kernels of the full runs (#440).
+    expect_line "$LOCAL/target/hpc/locust/$id/output.log" "cache=4294967296" "CUDA_CACHE_MAXSIZE"
 }
 
 # The ssh that starts a direct job returns at once, not when the job ends (M9h T3: a

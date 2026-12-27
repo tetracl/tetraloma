@@ -37,9 +37,9 @@ macro_rules! for_each_precision {
     }};
 }
 
-/// Runs `f`, a check in `F`, if the device supports `F`.
+/// Runs `f`, a check in `F`: always in f32, in f64 if the device supports it.
 pub fn run_if_supported<F: Real>(f: impl FnOnce()) {
-    if tetraloma_testing::supports::<F>(&client()) {
+    if size_of::<F>() == 4 || tetraloma_testing::supports::<F>(&client()) {
         f();
     } else {
         eprintln!("{} is not supported on this device; skipped", name::<F>());
@@ -663,7 +663,8 @@ macro_rules! for_each_strategy {
 /// shards (T12); meshes with pyramids stop at p = 3 (ADR-0041) in `$run`.
 ///
 /// `degree_tests!($name, $run; part: F, arg; ...)` makes these tests for every part, each calling
-/// `$run::<F>(p, arg)` where the device supports `F`: `$name::part::p<p>`. The parts run in
+/// `$run::<F>(p, arg)` where the device supports `F`: `$name::part::p<p>`. A list of degrees after
+/// `$run` replaces p = 1–8. The parts run in
 /// processes of their own on CUDA, where a process compiles its kernels one at a time (#440). The
 /// name of an f64 part ends in `_f64`, by which `scripts/full-tests.sh` leaves it out on Metal.
 #[macro_export]
@@ -674,6 +675,12 @@ macro_rules! degree_tests {
         }
     };
     ($name:ident, $run:ident; $($part:ident: $f:ty, $arg:expr);* $(;)?) => {
+        $crate::degree_tests!(
+            $name, $run, (p1 1, p2 2, p3 3, p4 4; p5 5, p6 6, p7 7, p8 8);
+            $($part: $f, $arg);*
+        );
+    };
+    ($name:ident, $run:ident, $degrees:tt; $($part:ident: $f:ty, $arg:expr);* $(;)?) => {
         mod $name {
             $(
                 mod $part {
@@ -681,10 +688,13 @@ macro_rules! degree_tests {
                     fn run(p: u32) {
                         run_if_supported::<$f>(|| super::super::$run::<$f>(p, $arg));
                     }
-                    $crate::degree_tests!(@@ run; p1 1, p2 2, p3 3, p4 4; p5 5, p6 6, p7 7, p8 8);
+                    $crate::degree_tests!(@@ run; $degrees);
                 }
             )*
         }
+    };
+    (@@ $run:path; ($($degrees:tt)*)) => {
+        $crate::degree_tests!(@@ $run; $($degrees)*);
     };
     (@ $run:ident; $($degrees:tt)*) => {
         $crate::degree_tests!(@@ super::$run; $($degrees)*);

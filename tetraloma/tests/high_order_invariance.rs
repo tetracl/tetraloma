@@ -396,45 +396,39 @@ where
     );
 }
 
-/// The meshes of one part of `vector_size_invariance`.
-#[derive(Clone, Copy)]
-enum SizeMeshes {
-    /// Rule 8's small cases on one group.
-    Small(MeshGroup),
-    /// Rule 8's large quadrilateral and hexahedron cases, from p = 3.
-    Large,
-}
-
-fn vector_sizes_at<F: Real>(p: u32, meshes: SizeMeshes) {
+/// Rule 8's small cases on the meshes of `group`.
+fn vector_sizes_at<F: Real>(p: u32, group: MeshGroup) {
     let client = &client();
-    match meshes {
-        SizeMeshes::Small(group) => {
-            visit_mesh_group::<F>(MeshSet::Invariance, group, p, &mut VectorSizes { client });
-        }
-        SizeMeshes::Large if p >= 3 => {
-            let quads = tetraloma_testing::square_box(Cell2::Quadrilateral, 129, p).perturbed(0.05);
-            large::<F, D2, D2>(client, "large quadrilateral box", &quads, p);
-            if !cfg!(debug_assertions) {
-                let hexes = tetraloma_testing::cube_box(Cell3::Hexahedron, 26, p).perturbed(0.05);
-                large::<F, D3, D3>(client, "large hexahedron box", &hexes, p);
-            }
-        }
-        SizeMeshes::Large => {}
-    }
+    visit_mesh_group::<F>(MeshSet::Invariance, group, p, &mut VectorSizes { client });
 }
 
 crate::degree_tests!(
     vector_size_invariance, vector_sizes_at;
-    flat_f32: f32, SizeMeshes::Small(MeshGroup::Flat);
-    flat_f64: f64, SizeMeshes::Small(MeshGroup::Flat);
-    surfaces_f32: f32, SizeMeshes::Small(MeshGroup::Surfaces);
-    surfaces_f64: f64, SizeMeshes::Small(MeshGroup::Surfaces);
-    solids_f32: f32, SizeMeshes::Small(MeshGroup::Solids);
-    solids_f64: f64, SizeMeshes::Small(MeshGroup::Solids);
-    hexahedra_f32: f32, SizeMeshes::Small(MeshGroup::Hexahedra);
-    hexahedra_f64: f64, SizeMeshes::Small(MeshGroup::Hexahedra);
-    large_f32: f32, SizeMeshes::Large;
-    large_f64: f64, SizeMeshes::Large;
+    flat_f32: f32, MeshGroup::Flat;
+    flat_f64: f64, MeshGroup::Flat;
+    surfaces_f32: f32, MeshGroup::Surfaces;
+    surfaces_f64: f64, MeshGroup::Surfaces;
+    solids_f32: f32, MeshGroup::Solids;
+    solids_f64: f64, MeshGroup::Solids;
+    hexahedra_f32: f32, MeshGroup::Hexahedra;
+    hexahedra_f64: f64, MeshGroup::Hexahedra;
+);
+
+/// Rule 8's large cases: quadrilaterals, and in release builds hexahedra.
+fn large_vector_sizes_at<F: Real>(p: u32, _: ()) {
+    let client = &client();
+    let quads = tetraloma_testing::square_box(Cell2::Quadrilateral, 129, p).perturbed(0.05);
+    large::<F, D2, D2>(client, "large quadrilateral box", &quads, p);
+    if !cfg!(debug_assertions) {
+        let hexes = tetraloma_testing::cube_box(Cell3::Hexahedron, 26, p).perturbed(0.05);
+        large::<F, D3, D3>(client, "large hexahedron box", &hexes, p);
+    }
+}
+
+crate::degree_tests!(
+    large_vector_size_invariance, large_vector_sizes_at, (p3 3, p4 4; p5 5, p6 6, p7 7, p8 8);
+    boxes_f32: f32, ();
+    boxes_f64: f64, ();
 );
 
 /// Tile widths 1 and 16 give the same results (rule 8).

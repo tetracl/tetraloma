@@ -69,18 +69,22 @@ factors=high_order::factors_match_host_reference
 pull_back=high_order::pull_back_recovers_reference_points
 parallel=parallel_threads::high_order_parallel_invariance
 # The vector sizes and tiles have a test per group of meshes and precision too (#440):
-# `<test>::<part>::p<p>`. The shards take all parts of a degree.
-parts=()
-for g in flat surfaces solids hexahedra large; do parts+=("${g}_f32" "${g}_f64"); done
+# `<test>::<part>::p<p>`. The shards take all parts of a degree, and the vector sizes on large meshes
+# (from p = 3) with the other vector sizes.
+large=high_order_invariance::large_vector_size_invariance
 # tests_of <test>::p<p>...: the names of these tests, with every part of those that have parts.
 tests_of() {
-    local t part
+    local t p group
     for t in "$@"; do
+        p=${t##*::}
         case ${t%::*} in
         "$sizes" | "$tiles")
-            for part in "${parts[@]}"; do
-                [[ $t == "$tiles"::* && $part == large_* ]] || echo "${t%::*}::$part::${t##*::}"
+            for group in flat surfaces solids hexahedra; do
+                echo "${t%::*}::${group}_f32::$p ${t%::*}::${group}_f64::$p"
             done
+            if [[ $t == "$sizes"::* && $p != p[12] ]]; then
+                echo "$large::boxes_f32::$p $large::boxes_f64::$p"
+            fi
             ;;
         *) echo "$t" ;;
         esac
