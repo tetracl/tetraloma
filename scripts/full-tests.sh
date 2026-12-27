@@ -60,27 +60,25 @@ skips() {
 }
 
 # Before each test name on stdin: the share of the GPU's memory it needs, in sixteenths, and its rank in
-# the order of starting. Measured on the A4000 with its 16 GB (#440): at p = 8 up to 6 GB on hexahedra,
-# elsewhere at most 2.3 GB. Most of it is the stack of the kernels, which a larger GPU reserves for more
-# threads, so the shares hold there too.
+# the order of starting. Measured on the A4000 with its 16 GB (#440): tests at p = 8 whose meshes hold
+# hexahedra need 1.4 to 6.2 GB, at p = 4 and 5 up to 1.9 GB, the others less than 1 GB. Most of it is the stack
+# of the kernels, which a larger GPU reserves for more threads, so the shares hold there too.
 shares() {
     awk '{
         match($0, /::p[0-9]+$/)
         p = substr($0, RSTART + 3) + 0
         share = 1
-        rank = 3
-        if (/::sumfact_f(32|64)::/) {
-            if (p >= 12) share = /_f64::/ ? 2 : 1.5
-            if (p >= 13) rank = p == 16 ? 0 : 1
-        } else if (p >= 7) {
-            share = 2.5
-            if (/hexahedra|two_runs|factors/) share = 4
-            if (/size_invariance::(hexahedra|boxes)/) share = 6
-            rank = 1
-        } else if (p >= 5) {
+        if (/::(sumfact_f(32|64)|flat_f..|surfaces_f..|solids_f..)::/) share = p >= 7 && /solids/ ? 1 : 0.5
+        else if (p >= 5 || (p == 4 && /size_invariance::.*_f64/)) {
             share = 2
-            rank = 2
-        } else if (p == 3) rank = 2
+            if (p >= 7) {
+                if (/pull_back_recovers/) share = 2.5
+                if (/two_runs|factors_match|factors_f64|hexahedra_f64/) share = 4
+                if (/size_invariance::(boxes|hexahedra_f32)/) share = 6.5
+            }
+        }
+        rank = p >= 7 || (p == 3 && /size_invariance/) ? 1 : 2
+        if (share >= 4 || (/::sumfact_f/ && p == 16)) rank = 0
         print share, rank, $0
     }'
 }
