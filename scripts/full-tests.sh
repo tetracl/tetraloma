@@ -65,8 +65,9 @@ module_tests() { grep "^$1" | grep -vE '::p[0-9]+$'; }
 
 # Before each test name on stdin: the share of the GPU's memory it needs, in sixteenths, and its rank in
 # the order of starting. Measured on the A4000 with its 16 GB (#440): tests at p = 8 whose meshes hold
-# hexahedra need 1.4 to 6.2 GB, at p = 4 and 5 up to 1.9 GB, the others less than 1 GB. Most of it is the
-# stack of the kernels, which a larger GPU reserves for more threads, so the shares hold there too.
+# hexahedra need 1.4 to 6.2 GB, at p = 4 and 5 up to 1.9 GB, at p = 6 up to 2.9 GB, the launch checks at
+# p = 9 and 10 up to 4.3 GB, the others less than 1 GB. Most of it is the stack of the kernels, which a
+# larger GPU reserves for more threads, so the shares hold there too.
 shares() {
     awk '{
         match($0, /::p[0-9]+$/)
@@ -74,8 +75,10 @@ shares() {
         share = 1
         if (/::(sumfact_f(32|64)|flat_f..|surfaces_f..|solids_f..)::/) share = p >= 7 && /solids/ ? 1 : 0.5
         else if (p >= 5 || (p == 4 && /size_invariance::.*_f64/)) {
-            share = 2
+            share = p == 6 && /size_invariance::.*_f64/ ? 3 : 2
+            if (/open_ended/) share = 4.5
             if (p >= 7) {
+                if (/parallel/) share = 3
                 if (/pull_back_recovers/) share = 2.5
                 if (/two_runs|factors_match|factors_f64|hexahedra_f64/) share = 4
                 if (/size_invariance::(boxes|hexahedra_f32)/) share = 6.5
