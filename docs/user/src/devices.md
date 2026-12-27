@@ -15,8 +15,8 @@ The table summarises the backends. The cubecl feature is the one you turn on in 
 | CUDA | `cuda` | `cubecl::Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
 | HIP | `hip` | `cubecl::Device::rocm(index)` | yes | by hand |
 | Vulkan | `vulkan` | `cubecl::Device::vulkan(kind)` | if the adapter has `shaderFloat64` | continuous integration, software Vulkan |
-| Metal | `metal` | `cubecl::Device::metal_msl(kind)` | no | on every change (Apple silicon) |
-| native Metal | `metal-native` | `cubecl::Device::metal(kind)` | no | not tested |
+| Metal | `metal-native` | `cubecl::Device::metal(kind)` | no | on every change (Apple silicon) |
+| Metal through wgpu | `metal` | `cubecl::Device::metal_msl(kind)` | no | not tested; [can give wrong results](#metal) |
 | wgpu (WGSL) | `wgpu` | `cubecl::Device::wgpu(kind)` | with `SHADER_F64` | best effort |
 
 The program `devices` of the repository opens a device and prints what this chapter describes:
@@ -92,13 +92,23 @@ On macOS, some kernels run on the performance cores only, where that is faster.
 
 ## Metal
 
-On Apple silicon, the supported path to the GPU is wgpu with Metal shading language, the cubecl
-feature `metal`, opened with `cubecl::Device::metal_msl(WgpuDeviceKind::DefaultDevice)`. Metal has no
-64-bit floating-point arithmetic, so meshes on Metal use `f32`; an `f64` mesh is refused (see
-[f64 support](#f64-support)). tetraloma is tested on Metal on every change.
+On Apple silicon, use CubeCL's native Metal runtime: the cubecl feature `metal-native`, opened with
+`cubecl::Device::metal(MetalDevice::DefaultDevice)`. It needs macOS 15 or newer. tetraloma is tested
+on it.
 
-CubeCL also has a native Metal runtime, the feature `metal-native` and `cubecl::Device::metal`.
-tetraloma does not test it; use the wgpu path unless you have a reason not to.
+**Warning: Metal through wgpu can give wrong results without an error.** The cubecl feature `metal`
+(`cubecl::Device::metal_msl`) reaches the same GPU through wgpu, which compiles kernels with fast
+math. On an M3 Max with macOS 27.3, Apple's compiler then dropped a term from a sum in one of
+tetraloma's kernels, and the Jacobians were wrong. We know of no wrong result at tetraloma's default
+settings, but your own kernels can be affected too, and tetraloma no longer tests this path. If you
+use it, compare your results with the CPU backend.
+
+To move a program from wgpu to the native runtime, change the cubecl feature from `metal` to
+`metal-native`, and `Device::metal_msl(WgpuDeviceKind::DefaultDevice)` to
+`Device::metal(MetalDevice::DefaultDevice)`. Nothing else in tetraloma's interface changes.
+
+Metal has no 64-bit floating-point arithmetic, so meshes on Metal use `f32`; an `f64` mesh is
+refused (see [f64 support](#f64-support)).
 
 ## CUDA
 
@@ -152,13 +162,13 @@ this falls through to the CPU:
 
 ```rust
 use cubecl::Device;
-use cubecl::device::WgpuDeviceKind;
+use cubecl::device::{MetalDevice, WgpuDeviceKind};
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 // The first device that opens: a CUDA GPU, a Vulkan or Metal GPU, else the CPU.
 let device = Device::cuda(0)
     .or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice))
-    .or_else(|_| Device::metal_msl(WgpuDeviceKind::DefaultDevice))
+    .or_else(|_| Device::metal(MetalDevice::DefaultDevice))
     .or_else(|_| Device::cpu())?;
 let client = tetraloma::Device::from_cubecl(device).client()?;
 println!("running on {}", client.name());
@@ -193,7 +203,7 @@ Its `main` reads the variable, opens the device and runs the rest of the program
 On a Mac, this runs it on Metal:
 
 ```sh
-TETRALOMA_TEST_DEVICE=metal cargo run --release -p tetraloma-examples --features metal --example devices
+TETRALOMA_TEST_DEVICE=metal-native cargo run --release -p tetraloma-examples --features metal-native --example devices
 ```
 
 The program then prints the device's properties, read from the client:

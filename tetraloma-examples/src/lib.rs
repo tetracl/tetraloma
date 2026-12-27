@@ -41,14 +41,15 @@
 //! binary `figures` writes them), and a `#[cfg(doctest)]` module runs the Rust blocks of every
 //! book chapter as doctests.
 //!
-//! The features `cpu` (the default), `cuda`, `vulkan` and `metal` choose the CubeCL runtimes the
-//! programs can open; `mpi` builds the MPI programs (`halo_exchange`, `distributed_mesh`,
-//! `parallel_io`) and `hdf5` the VTKHDF part of `parallel_io`. See [Cargo features]. To run a
-//! program:
+//! The features `cpu` (the default), `cuda`, `vulkan`, `metal-native` and `metal` choose the CubeCL
+//! runtimes the programs can open. On a Mac use `metal-native`; `metal` reaches the GPU through
+//! wgpu, which [can give wrong results]. `mpi` builds the MPI programs (`halo_exchange`,
+//! `distributed_mesh`, `parallel_io`) and `hdf5` the VTKHDF part of `parallel_io`. See [Cargo
+//! features]. To run a program:
 //!
 //! ```sh
 //! cargo run --release -p tetraloma-examples --example surface_submesh
-//! cargo run --release -p tetraloma-examples --features metal --example geometric_factors
+//! cargo run --release -p tetraloma-examples --features metal-native --example geometric_factors
 //! mpirun -n 2 target/release/examples/halo_exchange   # built with --features mpi
 //! ```
 //!
@@ -59,6 +60,7 @@
 //! [Halo exchange]: https://tetracl.github.io/tetraloma/tutorials/halo-exchange.html
 //! [A first program]: https://tetracl.github.io/tetraloma/getting-started/first-program.html
 //! [Compute devices]: https://tetracl.github.io/tetraloma/devices.html
+//! [can give wrong results]: https://tetracl.github.io/tetraloma/devices.html#metal
 //! [Building a mesh]: https://tetracl.github.io/tetraloma/tutorials/build-mesh.html
 //! [Iterating over a mesh]: https://tetracl.github.io/tetraloma/tutorials/iterate.html
 //! [Pulling back points]: https://tetracl.github.io/tetraloma/tutorials/pull-back.html
@@ -90,9 +92,10 @@ pub mod surface_submesh;
 pub mod vtk_output;
 
 /// The device of Listing B8 among the runtimes this build links: CUDA GPU `gpu` (feature
-/// `cuda`), then Vulkan (`vulkan`), then Metal through wgpu (`metal`), then the CPU runtime
-/// (`cpu`, the default); the first that opens. A device name from [`devices::DEVICE_VAR`]
-/// overrides this order, including `native-cpu` and `cubecl-cpu`.
+/// `cuda`), then Vulkan (`vulkan`), then the native Metal runtime (`metal-native`), then Metal
+/// through wgpu (`metal`), then the CPU runtime (`cpu`, the default); the first that opens. A
+/// device name from [`devices::DEVICE_VAR`] overrides this order, including `native-cpu` and
+/// `cubecl-cpu`.
 ///
 /// `gpu` is the node-local GPU index, `local_gpu_index(&comm)` under MPI and 0 otherwise; only
 /// CUDA and HIP use it.
@@ -132,6 +135,11 @@ fn device_for(name: &str, gpu: usize) -> Result<tetraloma::Device, DeviceUnavail
     {
         use cubecl::device::WgpuDeviceKind;
         device = device.or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice));
+    }
+    #[cfg(feature = "metal-native")]
+    {
+        use cubecl::device::MetalDevice;
+        device = device.or_else(|_| Device::metal(MetalDevice::DefaultDevice));
     }
     #[cfg(feature = "metal")]
     {

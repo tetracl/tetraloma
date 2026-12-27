@@ -296,6 +296,14 @@ extent. A mesh that is $10^5$ units across with cells of size $10^{-3}$ still ha
 $5 \times 10^4$ at its edges, where neighbouring `f32` numbers are about $0.004$ apart, so its
 cells there lose most of their digits. Use `f64` for such meshes.
 
+### Wrong results on Metal
+
+Values on an Apple GPU are far from those of the CPU backend, and no error is reported. If your
+program uses the cubecl feature `metal` (`cubecl::Device::metal_msl`), it reaches the GPU through
+wgpu, which compiles kernels with fast math; Apple's compiler has then dropped a term from a sum in
+one of tetraloma's kernels. Change the feature to `metal-native` and open the device with
+`cubecl::Device::metal(MetalDevice::DefaultDevice)` ([Metal](devices.md#metal)).
+
 ### Results that differ in the last digits
 
 Results on different devices agree within the tolerances, $10^{-5}$ relative in `f32` and

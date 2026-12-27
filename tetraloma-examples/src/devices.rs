@@ -12,13 +12,14 @@ use tetraloma::Client;
 use tetraloma::prelude::*;
 
 /// The environment variable that names the device of the `devices` program: `native-cpu`, `cpu`, `cubecl-cpu`, `cuda`,
-/// `hip`, `vulkan`, `metal`, `metal-native` or `wgpu`, or unset for the first device the build
+/// `hip`, `vulkan`, `metal-native`, `metal` or `wgpu`, or unset for the first device the build
 /// can open. tetraloma's own tests read the same variable.
 pub const DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 
 // ANCHOR: open
 /// The device `name` selects; `gpu` is the GPU index of CUDA and HIP. An empty name tries CUDA,
-/// HIP, Vulkan, Metal and the CPU runtime in turn and takes the first that opens.
+/// HIP, Vulkan, native Metal, Metal through wgpu and the CPU runtime in turn and takes the first
+/// that opens.
 ///
 /// # Errors
 ///
@@ -38,13 +39,16 @@ pub fn open(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>>
         let device = Device::cuda(gpu)
             .or_else(|_| Device::rocm(gpu))
             .or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice))
+            .or_else(|_| Device::metal(MetalDevice::DefaultDevice))
             .or_else(|_| Device::metal_msl(WgpuDeviceKind::DefaultDevice))
             .or_else(|_| Device::cpu())?;
         return Ok(device.into());
     }
     let device = named(name, gpu).ok_or_else(|| {
-        format!("unknown device '{name}': expected native-cpu, cpu, cubecl-cpu, cuda, hip, vulkan, metal, \
-                 metal-native or wgpu")
+        format!(
+            "unknown device '{name}': expected native-cpu, cpu, cubecl-cpu, cuda, hip, vulkan, \
+                 metal-native, metal or wgpu"
+        )
     })?;
     Ok(device?)
 }
@@ -207,6 +211,37 @@ mod tests {
         if let Ok(device) = selected {
             assert!(matches!(device, tetraloma::Device::CubeCl(Device::Wgpu(_))));
         }
+    }
+
+    #[test]
+    fn explicit_native_metal_never_falls_back() {
+        let selected = crate::device_for("metal-native", 0);
+        assert_eq!(
+            selected.is_ok(),
+            Device::metal(MetalDevice::DefaultDevice).is_ok()
+        );
+        if let Ok(device) = selected {
+            assert!(matches!(
+                device,
+                tetraloma::Device::CubeCl(Device::Metal(_))
+            ));
+        }
+    }
+
+    /// Without a name, the native Metal runtime comes before Metal through wgpu and the CPU
+    /// runtime, also in a build that links all three.
+    #[test]
+    fn native_metal_comes_before_wgpu_metal() {
+        let earlier = Device::cuda(0)
+            .or_else(|_| Device::rocm(0))
+            .or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice));
+        if earlier.is_ok() || Device::metal(MetalDevice::DefaultDevice).is_err() {
+            return;
+        }
+        let native = |device| matches!(device, tetraloma::Device::CubeCl(Device::Metal(_)));
+        assert!(native(open("", 0).unwrap()));
+        #[cfg(feature = "metal-native")]
+        assert!(native(crate::device_for("", 0).unwrap()));
     }
 
     #[test]

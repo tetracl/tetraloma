@@ -17,6 +17,9 @@ default = ["cpu"]
 cpu = ["cubecl/cpu", "tetraloma-testing/cpu"]
 cuda = ["cubecl/cuda", "tetraloma-testing/cuda"]
 vulkan = ["cubecl/vulkan", "tetraloma-testing/vulkan"]
+# Apple GPUs through CubeCL's native Metal runtime, the supported path (ADR-0105).
+metal-native = ["cubecl/metal-native", "tetraloma-testing/metal-native"]
+# Metal through wgpu: best effort, not tested; it can give wrong results (ADR-0105).
 metal = ["cubecl/metal", "tetraloma-testing/metal"]
 # The MPI examples (halo_exchange, distributed_mesh, parallel_io) under mpirun.
 mpi = ["tetraloma/mpi", "tetraloma-testing/mpi", "dep:mpi"]

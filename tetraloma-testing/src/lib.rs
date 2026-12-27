@@ -10,8 +10,8 @@
 //! on. The API examples name the test mesh each hidden line makes, so you can follow them without
 //! this crate.
 //!
-//! The variable `TETRALOMA_TEST_DEVICE` (for example `cpu`, `metal`, `vulkan` or `cuda`) picks the
-//! device of the tests; [Compute devices] describes the same choice for programs. The crate's
+//! The variable `TETRALOMA_TEST_DEVICE` (for example `cpu`, `metal-native`, `vulkan` or `cuda`)
+//! picks the device of the tests; [Compute devices] describes the same choice for programs. The crate's
 //! features forward `tetraloma-testing-base`'s and CubeCL's runtime features; besides
 //! `tetraloma-testing-base` and this crate, only tetraloma-bench and tetraloma-examples enable
 //! them. tetraloma-device's feature `gpu-aware-cuda` is empty and reserved.
