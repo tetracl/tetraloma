@@ -43,7 +43,7 @@ SGE_CASES="usage missing_targets_env job_script_sge_lines exit_status_passthroug
 failing_command_first_error summary_header_and_length max_wait_deletes_job results_copied
 results_survive_resync busy_tree_refused cubecl_toml_written myriad_cpu_job_script
 myriad_cpu_rejects_gpus"
-DIRECT_CASES="rex_watch rex_watch_lost_contact status_lists_jobs cancel_deletes_job direct_remote_timeout prune_merged_branch_trees
+DIRECT_CASES="a4000_ranks rex_watch rex_watch_lost_contact status_lists_jobs cancel_deletes_job direct_remote_timeout prune_merged_branch_trees
 job_environment direct_start_returns direct_job_group_ended no_answer_ends_runner"
 SLURM_CASES="kathleen_job_script kathleen_two_nodes kathleen_rejects kathleen_max_wait_cancels
 kathleen_status_and_cancel cancel_only_own_jobs"
@@ -285,8 +285,8 @@ case_usage() {
     expect_status 2 "--gpus 2 on locust (one GPU)"
     rt a4000 --gpus 2 -- true
     expect_status 2 "--gpus 2 on a4000 (one GPU)"
-    rt a4000 --ranks 2 -- true
-    expect_status 2 "--ranks on a4000 (no MPI)"
+    rt a4000 --ranks 5 -- true
+    expect_status 2 "--ranks 5 on a4000 (at most 4)"
     expect_absent "$FAKE_STATE/ssh.log" "nothing contacted on usage errors"
 }
 
@@ -755,6 +755,17 @@ case_cancel_only_own_jobs() {
     RC=$?
     expect_status 1 "cancel of another user's job"
     expect_absent "$FAKE_STATE/sge/qdel.log" "no qdel of another user's job"
+}
+
+case_a4000_ranks() {
+    local n
+    export TETRALOMA_REX_HOSTS=""
+    for n in 2 4; do
+        # shellcheck disable=SC2016 # the job expands the variables
+        rt a4000 --ranks "$n" -- 'echo "ranks=$TETRALOMA_RANKS device=$TETRALOMA_TEST_DEVICE"'
+        expect_status 0 "--ranks $n on a4000"
+        expect_grep "$LOCAL/target/hpc/a4000/$(job_id)/output.log" "^ranks=$n device=cuda$" "the job sees $n ranks"
+    done
 }
 
 case_rex_watch() {

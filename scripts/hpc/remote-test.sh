@@ -31,6 +31,8 @@ DEFAULT_MAX_WAIT=03:00:00
 # Kathleen (ADR-0016): whole nodes of 40 cores, at most two per job.
 KATHLEEN_CORES=40
 KATHLEEN_MAX_NODES=2
+# The ranks of a job share the one GPU of the A4000 workstation (ADR-0104).
+A4000_MAX_RANKS=4
 
 usage() {
     cat <<EOF
@@ -51,7 +53,8 @@ two nodes up to 1 h, small for two nodes beyond that (ADR-0016).
   --gpus N           GPUs of the job (default 1; at most 2 on myriad-v100, 4 on myriad-a100;
                      not accepted on myriad-cpu and kathleen)
   --ranks N          reserve N slots and export TETRALOMA_RANKS=N; the command starts mpirun
-                     (kathleen: at most 40 per node; on two nodes mpirun maps by node)
+                     (kathleen: at most 40 per node; on two nodes mpirun maps by node;
+                     a4000: at most 4, which share its GPU)
   --cores N          CPU cores of the job (36: a whole Myriad node, for CPU benchmarks and
                      every CPU-runtime run on myriad-cpu, whose threads follow the slots);
                      ignored on direct targets, which reserve nothing, and on kathleen,
@@ -152,7 +155,8 @@ parse_args() {
         locust) [ "$OPT_GPUS" -le 1 ] || usage_error "--gpus $OPT_GPUS: Locust has one GH200" ;;
         a4000)
             [ "$OPT_GPUS" -le 1 ] || usage_error "--gpus $OPT_GPUS: a4000 has one RTX A4000 (ADR-0037)"
-            [ -z "$OPT_RANKS" ] || usage_error "--ranks $OPT_RANKS: a4000 has no MPI (ADR-0037)"
+            [ "${OPT_RANKS:-1}" -le "$A4000_MAX_RANKS" ] ||
+                usage_error "--ranks $OPT_RANKS: at most $A4000_MAX_RANKS ranks share the GPU of a4000 (ADR-0104)"
             ;;
         kathleen)
             [ -z "$OPT_GPUS_GIVEN" ] ||
