@@ -823,10 +823,8 @@ pub enum MeshSet {
 pub enum MeshGroup {
     /// Intervals, curves, triangles and quadrilaterals in the plane.
     Flat,
-    /// Surfaces in 3D, without their normals.
+    /// Surfaces in 3D.
     Surfaces,
-    /// The normals of the surfaces in 3D.
-    SurfaceNormals,
     /// Tetrahedra, prisms and pyramids.
     Solids,
     /// Hexahedra.
@@ -834,13 +832,7 @@ pub enum MeshGroup {
 }
 
 impl MeshGroup {
-    pub const ALL: [MeshGroup; 5] = [
-        Self::Flat,
-        Self::Surfaces,
-        Self::SurfaceNormals,
-        Self::Solids,
-        Self::Hexahedra,
-    ];
+    pub const ALL: [MeshGroup; 4] = [Self::Flat, Self::Surfaces, Self::Solids, Self::Hexahedra];
 }
 
 /// Calls `v` on every mesh of `set` at degree `p`: [`visit_mesh_group`] for every group.
@@ -856,8 +848,7 @@ pub fn visit_mesh_group<F: Real>(set: MeshSet, group: MeshGroup, p: u32, v: &mut
     let accuracy = set == MeshSet::Accuracy;
     match group {
         MeshGroup::Flat => visit_flat::<F>(accuracy, p, v),
-        MeshGroup::Surfaces => visit_surfaces::<F>(accuracy, p, false, v),
-        MeshGroup::SurfaceNormals => visit_surfaces::<F>(accuracy, p, true, v),
+        MeshGroup::Surfaces => visit_surfaces::<F>(accuracy, p, v),
         MeshGroup::Solids => {
             for cell in [Cell3::Tetrahedron, Cell3::Prism, Cell3::Pyramid] {
                 if cell != Cell3::Pyramid || p <= 3 {
@@ -909,8 +900,7 @@ fn visit_flat<F: Real>(accuracy: bool, p: u32, v: &mut impl MeshVisitor) {
     }
 }
 
-/// The surfaces' normals if `normals`, otherwise their common quantities.
-fn visit_surfaces<F: Real>(accuracy: bool, p: u32, normals: bool, v: &mut impl MeshVisitor) {
+fn visit_surfaces<F: Real>(accuracy: bool, p: u32, v: &mut impl MeshVisitor) {
     use tetraloma_testing::{mixed_surface, sphere};
     let mut surfaces = vec![("mixed surface", mixed_surface(1, p))];
     if accuracy {
@@ -918,11 +908,8 @@ fn visit_surfaces<F: Real>(accuracy: bool, p: u32, normals: bool, v: &mut impl M
     }
     for (what, h) in &surfaces {
         let what = mesh_name(what, p, NodeFamily::Equispaced);
-        if normals {
-            v.normals::<F, D2, D3>(&what, h);
-        } else {
-            v.common::<F, D2, D3>(&what, h);
-        }
+        v.common::<F, D2, D3>(&what, h);
+        v.normals::<F, D2, D3>(&what, h);
     }
 }
 

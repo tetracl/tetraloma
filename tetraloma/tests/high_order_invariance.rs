@@ -408,8 +408,6 @@ crate::degree_tests!(
     flat_f64: f64, MeshGroup::Flat;
     surfaces_f32: f32, MeshGroup::Surfaces;
     surfaces_f64: f64, MeshGroup::Surfaces;
-    surface_normals_f32: f32, MeshGroup::SurfaceNormals;
-    surface_normals_f64: f64, MeshGroup::SurfaceNormals;
     solids_f32: f32, MeshGroup::Solids;
     solids_f64: f64, MeshGroup::Solids;
     hexahedra_f32: f32, MeshGroup::Hexahedra;
@@ -499,8 +497,6 @@ crate::degree_tests!(
     flat_f64: f64, MeshGroup::Flat;
     surfaces_f32: f32, MeshGroup::Surfaces;
     surfaces_f64: f64, MeshGroup::Surfaces;
-    surface_normals_f32: f32, MeshGroup::SurfaceNormals;
-    surface_normals_f64: f64, MeshGroup::SurfaceNormals;
     solids_f32: f32, MeshGroup::Solids;
     solids_f64: f64, MeshGroup::Solids;
     hexahedra_f32: f32, MeshGroup::Hexahedra;

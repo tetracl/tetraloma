@@ -79,7 +79,7 @@ tests_of() {
         p=${t##*::}
         case ${t%::*} in
         "$sizes" | "$tiles")
-            for group in flat surfaces surface_normals solids hexahedra; do
+            for group in flat surfaces solids hexahedra; do
                 echo "${t%::*}::${group}_f32::$p ${t%::*}::${group}_f64::$p"
             done
             if [[ $t == "$sizes"::* && $p != p[12] ]]; then

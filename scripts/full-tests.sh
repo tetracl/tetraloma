@@ -72,7 +72,7 @@ shares() {
         match($0, /::p[0-9]+$/)
         p = substr($0, RSTART + 3) + 0
         share = 1
-        if (/::(sumfact_f(32|64)|flat_f..|surfaces_f..|surface_normals_f..|solids_f..)::/) share = p >= 7 && /solids/ ? 1 : 0.5
+        if (/::(sumfact_f(32|64)|flat_f..|surfaces_f..|solids_f..)::/) share = p >= 7 && /solids/ ? 1 : 0.5
         else if (p >= 5 || (p == 4 && /size_invariance::.*_f64/)) {
             share = 2
             if (p >= 7) {
