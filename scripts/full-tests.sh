@@ -21,9 +21,10 @@
 # degrees itself runs whole, with the gate's workspace or tetraloma part.
 #
 # The degree parts run one process per test, because a process compiles its kernels one at a time:
-# TETRALOMA_FULL_TESTS_JOBS at once (default 5 on CUDA, 3 for sumfact-f64: more ran out of 16 GB; 1 on
-# Metal). They use the strategies of the policy (TETRALOMA_GEOM_STRATEGY=policy, as in M18's gate), except
-# native_geometry:: and gll_simplices_and_prisms, which choose their own. An ignored test is a failure.
+# TETRALOMA_FULL_TESTS_JOBS at once (default 10 on CUDA, 1 on Metal), the slowest first, and on CUDA only
+# while the GPU memory they are expected to need fits (shares below). They use the strategies of the
+# policy (TETRALOMA_GEOM_STRATEGY=policy, as in M18's gate), except native_geometry:: and
+# gll_simplices_and_prisms, which choose their own. An ignored test is a failure.
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
@@ -58,6 +59,32 @@ skips() {
     sed -n 's/\(.*::p\)[0-9][0-9]*$/\1/p' | sort -u | sed 's/^/--skip /'
 }
 
+# Before each test name on stdin: the share of the GPU's memory it needs, in sixteenths, and its rank in
+# the order of starting. Measured on the A4000 with its 16 GB (#440): at p = 8 up to 6 GB on hexahedra,
+# elsewhere at most 2.3 GB. Most of it is the stack of the kernels, which a larger GPU reserves for more
+# threads, so the shares hold there too.
+shares() {
+    awk '{
+        match($0, /::p[0-9]+$/)
+        p = substr($0, RSTART + 3) + 0
+        share = 1
+        rank = 3
+        if (/::sumfact_f(32|64)::/) {
+            if (p >= 12) share = /_f64::/ ? 2 : 1.5
+            if (p >= 13) rank = p == 16 ? 0 : 1
+        } else if (p >= 7) {
+            share = 2.5
+            if (/hexahedra|two_runs|factors/) share = 4
+            if (/size_invariance::(hexahedra|boxes)/) share = 6
+            rank = 1
+        } else if (p >= 5) {
+            share = 2
+            rank = 2
+        } else if (p == 3) rank = 2
+        print share, rank, $0
+    }'
+}
+
 names() { sed -n 's/: test$//p'; }
 
 # Runs the test $1 of the executable $TEST_EXE in a process of its own.
@@ -79,6 +106,30 @@ run_one() {
         status=1
     fi
     return "$status"
+}
+
+# Runs the tests of `shares` on stdin, at most $1 at once and $2 sixteenths of the GPU's memory.
+schedule() {
+    python3 -I -c '
+import subprocess, sys, time
+jobs, budget = int(sys.argv[1]), float(sys.argv[2])
+rows = [line.split() for line in sys.stdin]
+waiting = [(float(share), name) for share, _, name in sorted(rows, key=lambda r: int(r[1]))]
+running, failed = [], False
+while waiting or running:
+    for run in [r for r in running if r[1].poll() is not None]:
+        running.remove(run)
+        failed |= run[1].returncode != 0
+    free = budget - sum(share for share, _ in running)
+    for test in list(waiting):
+        if len(running) < jobs and (test[0] <= free or not running):
+            waiting.remove(test)
+            free -= test[0]
+            running.append((test[0], subprocess.Popen(
+                ["scripts/full-tests.sh", "--run-one", test[1]], stdin=subprocess.DEVNULL)))
+    time.sleep(0.2)
+sys.exit(failed)
+' "$1" "$2"
 }
 
 check() {
@@ -128,7 +179,7 @@ case ${1:-} in
     check
     exit
     ;;
---run-one) # internal, for xargs
+--run-one) # internal, for schedule
     run_one "$2"
     exit
     ;;
@@ -151,8 +202,7 @@ esac
 device=${TETRALOMA_TEST_DEVICE:-}
 case $device in
 cuda)
-    # Five f64 sumfact tests at once ran out of the A4000's 16 GB (#428).
-    [ "$part" = sumfact-f64 ] && jobs=3 || jobs=5
+    jobs=10
     # The remote machines have no Python oracles.
     export TETRALOMA_SKIP_PYTHON=${TETRALOMA_SKIP_PYTHON:-1}
     ;;
@@ -203,8 +253,8 @@ if [ "$list" = true ]; then
     echo "$tests"
     exit
 fi
-echo "$set $part on $device: $(wc -l <<<"$tests" | tr -d ' ') tests, $jobs at a time"
+echo "$set $part on $device: $(wc -l <<<"$tests" | tr -d ' ') tests, at most $jobs at a time"
 status=0
-xargs -n 1 -P "$jobs" scripts/full-tests.sh --run-one <<<"$tests" || status=1
+shares <<<"$tests" | schedule "$jobs" 14 || status=1
 [ "$status" = 0 ] && echo "PASS  $set $part on $device" || echo "FAIL  $set $part on $device"
 exit "$status"
