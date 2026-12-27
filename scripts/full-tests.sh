@@ -7,7 +7,10 @@
 # runs, or metal, the best-effort path through wgpu (ADR-0105). Each part is one command, short enough
 # for one job:
 #   gate workspace   CUDA: every crate but tetraloma, release. Metal: the whole workspace, debug.
-#   gate tetraloma   CUDA only: tetraloma without its tests named by degree, release.
+#   gate tetraloma   CUDA only: tetraloma without its tests named by degree, release. Its integration
+#                    tests run in a process per module, six at once, beside the unit and compile-fail
+#                    tests; then native_cpu:: alone, because its CPU runtime starves beside others and
+#                    a test with a time limit fails (#440).
 #   gate degrees     tetraloma's tests named by degree at p = 1, 2, 3, 4, 5 and 8, sumfact at p = 1, 2,
 #                    4, 8, 12, 16 and 20, release. p = 3 is there for the pyramids, which have no tests
 #                    of their own.
@@ -85,19 +88,30 @@ shares() {
 
 names() { sed -n 's/: test$//p'; }
 
-# Runs the test $1 of the executable $TEST_EXE in a process of its own.
+# The tests of module $1 (`name::`) that are not named by degree.
+module_tests() { "$TEST_EXE" --list --format terse | names | grep "^$1" | grep -vE '::p[0-9]+$'; }
+
+# Runs the test $1 of the executable $TEST_EXE, or for `<module>::` its tests that are not named by
+# degree, in a process of its own.
 run_one() {
-    local name=$1 log start=$SECONDS status=0
+    local name=$1 log start=$SECONDS status=0 count=1 t args
     log=$(mktemp)
     # shellcheck disable=SC2064 # expand now
     trap "rm -f '$log'" EXIT
+    args=("$name" --nocapture)
     case $name in
+    *::)
+        args=(--test-threads=4)
+        while IFS= read -r t; do args+=("$t"); done < <(module_tests "$name")
+        count=$((${#args[@]} - 1))
+        [ "$count" -gt 0 ] || { echo "FAIL  $name has no test"; return 1; }
+        ;;
     native_geometry::* | high_order::gll_simplices_and_prisms::*) ;;
     *) export TETRALOMA_GEOM_STRATEGY=${TETRALOMA_GEOM_STRATEGY:-policy} ;;
     esac
-    (cd tetraloma && "$TEST_EXE" --exact "$name" --nocapture) >"$log" 2>&1 || status=$?
-    if [ "$status" = 0 ] && grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored' "$log"; then
-        echo "ok    $name ($((SECONDS - start)) s)"
+    (cd tetraloma && "$TEST_EXE" --exact "${args[@]}") >"$log" 2>&1 || status=$?
+    if [ "$status" = 0 ] && grep -q "^test result: ok\. $count passed; 0 failed; 0 ignored" "$log"; then
+        echo "ok    $name ($((SECONDS - start)) s$([ "$count" = 1 ] || echo ", $count tests"))"
     else
         echo "FAIL  $name ($((SECONDS - start)) s), exit status $status"
         tail -n 40 "$log"
@@ -241,8 +255,20 @@ export TEST_EXE
 all=$("$TEST_EXE" --list --format terse | names)
 
 if [ "$part" = tetraloma ]; then
-    # shellcheck disable=SC2046 # words
-    exec cargo test --release -p tetraloma "${features[@]}" --no-fail-fast -- --test-threads=4 $(skips <<<"$all")
+    modules=$(grep -vE '::p[0-9]+$' <<<"$all" | sed 's/::.*/::/' | sort -u)
+    echo "gate tetraloma on $device: $(grep -cvE '::p[0-9]+$' <<<"$all") integration tests in $(wc -l <<<"$modules" | tr -d ' ') modules"
+    status=0
+    log=$(mktemp)
+    cargo test --release -p tetraloma "${features[@]}" --no-fail-fast --lib --test compile -- --test-threads=4 >"$log" 2>&1 &
+    others=$!
+    grep -v '^native_cpu::$' <<<"$modules" | sed 's/^/2 1 /' | schedule 6 14 || status=1
+    wait "$others" || status=1
+    cat "$log"
+    rm -f "$log"
+    scripts/full-tests.sh --run-one native_cpu:: || status=1
+    cargo test --release -p tetraloma "${features[@]}" --doc || status=1
+    [ "$status" = 0 ] && echo "PASS  gate tetraloma on $device" || echo "FAIL  gate tetraloma on $device"
+    exit "$status"
 fi
 tests=$(select_tests "$set" "$part" <<<"$all")
 [[ $device != metal* ]] || tests=$(grep -v '_f64::' <<<"$tests" || true)
