@@ -52,7 +52,8 @@ tetraloma uses the [rsmpi](https://github.com/rsmpi/rsmpi) crate `mpi`, version 
 needs:
 
 - an MPI implementation, found through pkg-config or through its compiler wrapper `mpicc` on the
-  `PATH`. tetraloma is tested with MPICH and Open MPI, on 1 to 4 ranks, on every change.
+  `PATH`. tetraloma is tested on the CPU with Open MPI, on 1 to 4 ranks, on every change, and with
+  MPICH every night. [Which devices are tested with MPI](devices.md#one-gpu-per-mpi-rank) differs.
 - libclang, because rsmpi generates its MPI bindings with bindgen (Ubuntu: `libclang-dev`; macOS:
   the Xcode command-line tools).
 

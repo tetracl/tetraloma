@@ -87,7 +87,8 @@ describes.
 This book and the API documentation describe the `main` branch of the repository. Versioned
 copies of the documentation will start with the first release. Every change is tested on the CPU
 runtime and on Metal. Continuous integration on Linux also tests MPICH, Open MPI and a software
-Vulkan driver. NVIDIA GPUs are tested through CUDA after every change to a kernel.
+Vulkan driver. NVIDIA GPUs are tested through CUDA after every change to a kernel, and with MPI on 2
+and 4 ranks before a milestone is finished. Metal with MPI is not tested.
 
 ## How this documentation is organised
 

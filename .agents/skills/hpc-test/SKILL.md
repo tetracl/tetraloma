@@ -19,7 +19,8 @@ Run a test command on a remote target and report the result. Arguments: $ARGUMEN
       `node load:` line names another user's GPU process);
     - a Locust failure or result that looks architecture-dependent, to compare (sm_86).
 
-  Never for CPU benchmarks or MPI (one GPU, no MPI; `--gpus 2` and `--ranks` are rejected).
+  Never for CPU benchmarks. It has one GPU (`--gpus 2` is rejected), which up to 4 MPI ranks
+  share (`--ranks 4`; ADR-0104).
   State the reason in one line when you choose it. All software for tetraloma on the workstation
   lives under `~/local_disk`, never in its network home.
 - **`myriad-v100`** or **`myriad-a100`**, no routine fallback (ADR-0103), only:
@@ -62,6 +63,11 @@ If the user named a target, use it.
   `docs/dev-environment.md`, "Full test runs".
 - `myriad-cpu`: always `--cores 36`. The CPU runtime's threads follow the job's slots, so a
   smaller request runs the CPU runtime on fewer threads (and shares the node with other jobs).
+- MPI on CUDA on 2 and 4 ranks (ADR-0104): at a gate when `scripts/full-tests-due.sh gate` reports it
+  due, and once before the pull request of a task that changes tetraloma-comm or
+  tetraloma-parallel is ready. The ranks share the one GPU:
+  `scripts/hpc/remote-test.sh locust --gpus 1 --ranks 4 --time 02:00:00 -- TETRALOMA_SKIP_PYTHON=1 scripts/mpi-test.sh 2 4`,
+  on `a4000` with the same options.
 - `--gpus 2` for multi-GPU tests on V100 (`--gpus 4` on A100); `--ranks N`
   for MPI runs; `--time 01:00:00` unless the test needs longer.
 - Benchmarks (tetraloma-bench, from M3s) on Myriad: `--cores 36` so the node's CPU is not shared,

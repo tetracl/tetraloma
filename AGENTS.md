@@ -180,7 +180,8 @@ Project skills (tetraloma's own; not part of the template):
       - Locust (`locust`) is the CUDA platform for every run: after every task that changes
         kernels, at every gate, for the full-range runs, and for benchmarks (ADR-0014). After a
         kernel task CUDA runs once before the pull request is ready, and again only if a later fix
-        reaches a kernel or its launch code (ADR-0103). When Locust is unavailable, use the A4000
+        reaches a kernel or its launch code (ADR-0103). It also takes the MPI run on CUDA on 2 and 4
+        ranks, which share the GPU (ADR-0104). When Locust is unavailable, use the A4000
         workstation; a required CUDA run that neither could take is recorded, not counted as
         missing, except a run that `scripts/full-tests-due.sh` reports at a gate.
       - The A4000 workstation (`a4000`, one RTX A4000, sm_86, Threadripper 3970X 32c/64t, 251 GB
@@ -189,9 +190,9 @@ Project skills (tetraloma's own; not part of the template):
         through `scripts/hpc/remote-test.sh` when Locust is unreachable or a run fails because
         another user occupies its GPU, and to compare architecture-dependent results (say why when
         you schedule a CUDA fallback). Never CPU benchmarks there (its CPU is shared), GPU timings
-        only if its `node load:` line is `idle` before and after, and no MPI (one GPU). All
-        software, trees and target caches for tetraloma on it live under `~/local_disk`, never in
-        its network home.
+        only if its `node load:` line is `idle` before and after. MPI on it is for the CUDA run on
+        2 and 4 ranks, which share the GPU (`--ranks` up to 4; ADR-0104). All software, trees and
+        target caches for tetraloma on it live under `~/local_disk`, never in its network home.
       - Myriad V100 (`myriad-v100`) and A100 (`myriad-a100`) are no routine fallback (ADR-0103).
         Use them only for multi-GPU tests (`--gpus 2`; the GPU-aware transport is deferred,
         ADR-0059); to compare architecture-dependent results; for CUDA-version- or
@@ -320,8 +321,10 @@ If a change reaches a nightly part that its paths do not select, run the nightly
   CPU MPI) that the change reaches or the task's Verification names;
 - kernels: the affected crates on Locust (CUDA, hpc-test skill);
 - tetraloma-comm, tetraloma-comm-testing, tetraloma-partition, tetraloma-parallel or a crate that
-  depends on tetraloma-parallel: the MPI tests on the Mac, `scripts/mpi-test.sh 1` and
-  `TETRALOMA_TEST_DEVICE=metal scripts/mpi-test.sh 1 2 3 4`;
+  depends on tetraloma-parallel: the MPI tests on the Mac's CPU: `scripts/mpi-test.sh 1`, and the
+  native targets on 1–4 ranks (`docs/dev-environment.md`, "Test commands", MPI on the CPU);
+- tetraloma-comm or tetraloma-parallel: also the MPI tests on CUDA on 2 and 4 ranks, once before the
+  pull request is ready (ADR-0104; `docs/dev-environment.md`, "Full test runs");
 - `conformance/` or tetraloma-refcell: `cargo test --manifest-path conformance/Cargo.toml`;
 - public items or the book: `scripts/check-user-docs.sh`.
 
@@ -332,8 +335,9 @@ has the local flags (Scotch, ParMETIS, HDF5, hwloc).
 **What `milestone` runs:** lint; local Mac `scripts/test-cpu.sh` with `TETRALOMA_VECTOR_SIZE=scalar`
 and `=widest` (ADR-0073); Metal over the full workspace and at the gate degrees in release; the runs
 that `scripts/full-tests-due.sh gate` reports as due (CUDA in f32 and f64, the full range on CUDA and
-Metal, MPI on two Kathleen nodes, native CPU with AVX-512; ADR-0103), and the recorded pass of each
-one that is not; the MPI tests locally (Open MPI, as in `full`); conformance;
+Metal, MPI on two Kathleen nodes, MPI on CUDA on 2 and 4 ranks, native CPU with AVX-512; ADR-0103,
+ADR-0104), and the recorded pass of each one that is not; the MPI tests on the Mac's CPU (Open MPI,
+as in `full`); conformance;
 `scripts/check-workspace-deps.sh`; `scripts/check-name.sh`; `scripts/check-user-docs.sh`; and the
 nightly set green on the gate's commit, which brings both MPI flavours: the check named `nightly` on
 that commit has passed. It cites the last standing-matrix run instead while only documentation

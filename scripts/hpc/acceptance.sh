@@ -7,12 +7,13 @@
 #               On myriad-cpu: the CPU runtime on a whole D node (--cores 36), no GPU;
 #               on kathleen: the CPU runtime on one whole node, no GPU
 #   nvrtc       env-check with the cuda-cpp feature (NVRTC path), plus the CPU runtime
-#   gpus2       --gpus 2 --ranks 2: mpi_allreduce_of_rank_ids, one GPU per rank
+#   gpus2       --gpus 2 --ranks 2: mpi_allreduce_of_rank_ids, one GPU per rank (locust and a4000
+#               have one GPU, which the two ranks share)
 #   fail        a deliberately failing command: exit status 3 and its error as first failure
 #   max-wait    a --max-wait overrun: deleted, exit status 124
 # then checks that status.sh lists no job, and prints the rows for docs/dev-environment.md.
 # Without steps, all of the target's steps run (myriad-cpu and kathleen: turnaround fail
-# max-wait; nvrtc and gpus2 need GPUs; a4000: no gpus2, it has no MPI). Exit status 0 iff
+# max-wait; nvrtc and gpus2 need GPUs). Exit status 0 iff
 # every step met its expectation.
 #
 # Summaries and the rows: target/hpc/<target>/acceptance-<UTC time>/.
@@ -61,9 +62,7 @@ target_settings() {
             SM=90 CUDA_MAJOR="" FEATURES=cuda,cpu NVRTC_FEATURES=cuda-cpp MPI_GPUS=1 ARCH=aarch64
             ;;
         a4000)
-            # One RTX A4000 and no MPI (ADR-0037): no gpus2 step.
-            SM=86 CUDA_MAJOR=12 FEATURES=cuda,cpu NVRTC_FEATURES=cuda-cpp MPI_GPUS="" ARCH=x86_64
-            STEPS="turnaround nvrtc fail max-wait"
+            SM=86 CUDA_MAJOR=12 FEATURES=cuda,cpu NVRTC_FEATURES=cuda-cpp MPI_GPUS=1 ARCH=x86_64
             ;;
         *) return 1 ;;
     esac

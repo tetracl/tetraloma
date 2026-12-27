@@ -87,6 +87,8 @@ cubecl() {
     git show "$1:Cargo.lock" 2>/dev/null | grep -A 1 '^name = "cubecl' || true
 }
 
+cubecl_changed() { [ "$(cubecl "$base")" = "$(cubecl "$head")" ] || echo "Cargo.toml (CubeCL)"; }
+
 # The crates with kernels or host code that starts launches.
 crates='^(tetraloma|tetraloma-(topology|graph|geometry|function))/src/'
 
@@ -98,7 +100,7 @@ policies='^tetraloma-device/(src/|build\.rs|Cargo\.toml)|^tetraloma[^/]*/(vector
 kernels() {
     paths "$policies|^tetraloma-geometry/src/"
     holding "$crates" '#\[cube|LaunchPlan|launch_unchecked|::launch'
-    [ "$(cubecl "$base")" = "$(cubecl "$head")" ] || echo "Cargo.toml (CubeCL)"
+    cubecl_changed
 }
 launches() {
     kernels
@@ -108,6 +110,12 @@ launches() {
 distributed() {
     paths '^tetraloma-(comm|parallel|partition|io|comm-testing|testing-base)/(src/|build\.rs|Cargo\.toml)|^tetraloma-mpi-tests/|^scripts/mpi-test\.sh$'
     holding '^tetraloma(-function|-geometry|-graph|-topology|-testing)?/src/' 'CommDyn|CommExt|Scatterer|IndexMap|tetraloma_(comm|parallel)'
+}
+# GPU kernels under MPI (ADR-0104): the changes of the distributed run, tetraloma-device and the CubeCL pin.
+cuda_mpi() {
+    distributed
+    paths '^tetraloma-device/(src/|build\.rs|Cargo\.toml|vector-policy\.toml)'
+    cubecl_changed
 }
 # All of tetraloma-geometry counts here too: its native kernels read tables that other files build.
 native() {
@@ -159,6 +167,7 @@ if [ "$when" = gate ]; then
     run "Metal, full range" "$DAYS" kernels
     run "CUDA, gate degrees" 0 launches
     run "MPI on two nodes" 0 distributed
+    run "CUDA, MPI on 2 and 4 ranks" 0 cuda_mpi
     run "Native CPU with AVX-512" 0 native
 fi
 if [ "$unknown" = 1 ]; then

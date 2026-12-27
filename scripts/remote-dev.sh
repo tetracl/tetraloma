@@ -222,7 +222,7 @@ check_feature_list() {
                 ;;
             mpi | ptscotch | parmetis | gpu-aware-cuda | \
             */mpi | */ptscotch | */parmetis | */gpu-aware-cuda)
-                dev_die 2 "MPI/distributed feature '$item' is not allowed in $DEV_PROG (a4000 has no MPI; use hosted CI, local Mac or Kathleen)"
+                dev_die 2 "MPI/distributed feature '$item' is not allowed in $DEV_PROG (no MPI here; use hosted CI, the local Mac or Kathleen, and scripts/hpc/remote-test.sh for MPI on CUDA)"
                 ;;
         esac
     done
@@ -231,7 +231,7 @@ check_feature_list() {
 check_package_name() {
     case $1 in
         tetraloma-bench | tetraloma-mpi-tests)
-            dev_die 2 "package '$1' is not allowed in $DEV_PROG (no CPU benchmarks or MPI on a4000 per ADR-0037/ADR-0093)"
+            dev_die 2 "package '$1' is not allowed in $DEV_PROG (no CPU benchmarks or MPI here, ADR-0037 and ADR-0093; use scripts/hpc/remote-test.sh for MPI on CUDA)"
             ;;
     esac
 }
