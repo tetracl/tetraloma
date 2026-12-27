@@ -18,10 +18,11 @@
 #   full sumfact-f32, full sumfact-f64   every sumfact degree, release.
 # On Metal the f64 tests are left out: Metal has no f64, and they would compare with the CubeCL CPU
 # runtime, which does not run again at p >= 5 (ADR-0103, "Degrees at a gate", item 5).
-# A test named by degree ends in ::p<degree>. The slow ones are split further, so that no test takes
-# more than 10 min on CUDA with an empty driver cache (#440): `<test>::<meshes>_<precision>::p<degree>`
-# for the vector sizes and tiles, `sumfact_<precision>::<quantity>::p<degree>`. A test that loops over
-# degrees itself runs whole, with the gate's workspace or tetraloma part.
+# A test named by degree ends in ::p<degree>. The slow ones are split further, to take at most about
+# 10 min on CUDA with an empty driver cache (#440): `<test>::<meshes>_<precision>::p<degree>` for the
+# vector sizes and tiles, `sumfact_<precision>::<quantity>::p<degree>`. sumfact_f32 at p = 16 takes a
+# little more: most of it is one kernel in NVIDIA's compiler. A test that loops over degrees itself runs
+# whole, with the gate's workspace or tetraloma part.
 #
 # The degree parts run one process per test, because a process compiles its kernels one at a time:
 # TETRALOMA_FULL_TESTS_JOBS at once (default 10 on CUDA, 1 on Metal), the slowest first, and on CUDA only
@@ -64,8 +65,8 @@ skips() {
 
 # Before each test name on stdin: the share of the GPU's memory it needs, in sixteenths, and its rank in
 # the order of starting. Measured on the A4000 with its 16 GB (#440): tests at p = 8 whose meshes hold
-# hexahedra need 1.4 to 6.2 GB, at p = 4 and 5 up to 1.9 GB, the others less than 1 GB. Most of it is the stack
-# of the kernels, which a larger GPU reserves for more threads, so the shares hold there too.
+# hexahedra need 1.4 to 6.2 GB, at p = 4 and 5 up to 1.9 GB, the others less than 1 GB. Most of it is the
+# stack of the kernels, which a larger GPU reserves for more threads, so the shares hold there too.
 shares() {
     awk '{
         match($0, /::p[0-9]+$/)
