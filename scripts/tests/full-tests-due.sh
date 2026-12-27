@@ -51,6 +51,7 @@ guard=$(commit tetraloma-testing-base/src/lib.rs 'fn h() {}')
 cube=$(commit tetraloma-function/src/eval.rs '#[cube(launch)]')
 exec=$(commit tetraloma-graph/src/quality.rs 'native_exec();')
 plain=$(commit tetraloma-function/src/util.rs 'fn u() {}')
+vector=$(commit tetraloma-device/vector-policy.toml '[Gpu]')
 
 # issue <run>=<date>,<commit>...: the record with these rows.
 issue() {
@@ -121,6 +122,8 @@ all 2026-12-01 "$cube"
 check "native code without native in its path" 1 gate "$exec" '^DUE +Native CPU.*quality.rs' '^ok +CUDA, full range'
 all 2026-12-01 "$exec"
 check "neither kernel nor native code" 1 gate "$plain" '^ok +CUDA, full range' '^DUE +CUDA, gate degrees' '^ok +MPI' '^ok +Native CPU' '^ok +CUDA, MPI on 2 and 4 ranks'
+all 2026-12-01 "$plain"
+check "the vector policy" 1 gate "$vector" '^DUE +CUDA, MPI on 2 and 4 ranks: .*vector-policy.toml' '^DUE +CUDA, full range' '^ok +MPI on two nodes'
 
 issue "CUDA, full range=none,none"
 check "no recorded pass" 1 start "$docs" '^DUE +CUDA, full range: no pass'

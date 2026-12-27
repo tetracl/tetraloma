@@ -180,7 +180,8 @@ Project skills (tetraloma's own; not part of the template):
       - Locust (`locust`) is the CUDA platform for every run: after every task that changes
         kernels, at every gate, for the full-range runs, and for benchmarks (ADR-0014). After a
         kernel task CUDA runs once before the pull request is ready, and again only if a later fix
-        reaches a kernel or its launch code (ADR-0103). When Locust is unavailable, use the A4000
+        reaches a kernel or its launch code (ADR-0103). It also takes the MPI run on CUDA on 2 and 4
+        ranks, which share the GPU (ADR-0104). When Locust is unavailable, use the A4000
         workstation; a required CUDA run that neither could take is recorded, not counted as
         missing, except a run that `scripts/full-tests-due.sh` reports at a gate.
       - The A4000 workstation (`a4000`, one RTX A4000, sm_86, Threadripper 3970X 32c/64t, 251 GB

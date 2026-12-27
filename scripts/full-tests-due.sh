@@ -114,7 +114,7 @@ distributed() {
 # GPU kernels under MPI (ADR-0104): the changes of the distributed run, tetraloma-device and the CubeCL pin.
 cuda_mpi() {
     distributed
-    paths '^tetraloma-device/(src/|build\.rs|Cargo\.toml)'
+    paths '^tetraloma-device/(src/|build\.rs|Cargo\.toml|vector-policy\.toml)'
     cubecl_changed
 }
 # All of tetraloma-geometry counts here too: its native kernels read tables that other files build.
