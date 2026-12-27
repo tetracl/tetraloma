@@ -136,7 +136,8 @@ fn device_for(name: &str, gpu: usize) -> Result<tetraloma::Device, DeviceUnavail
         use cubecl::device::WgpuDeviceKind;
         device = device.or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice));
     }
-    #[cfg(feature = "metal-native")]
+    // Also with `metal` alone: another crate of the build may link the native runtime.
+    #[cfg(any(feature = "metal-native", feature = "metal"))]
     {
         use cubecl::device::MetalDevice;
         device = device.or_else(|_| Device::metal(MetalDevice::DefaultDevice));

@@ -229,18 +229,13 @@ mod tests {
     }
 
     /// Without a name, the native Metal runtime comes before Metal through wgpu and the CPU
-    /// runtime, also in a build that links all three.
+    /// runtime in a build that links all three (docs/dev-environment.md, "Test commands").
+    #[cfg(all(target_os = "macos", feature = "metal-native", feature = "metal"))]
     #[test]
     fn native_metal_comes_before_wgpu_metal() {
-        let earlier = Device::cuda(0)
-            .or_else(|_| Device::rocm(0))
-            .or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice));
-        if earlier.is_ok() || Device::metal(MetalDevice::DefaultDevice).is_err() {
-            return;
-        }
+        Device::metal_msl(WgpuDeviceKind::DefaultDevice).expect("Metal through wgpu opens");
         let native = |device| matches!(device, tetraloma::Device::CubeCl(Device::Metal(_)));
         assert!(native(open("", 0).unwrap()));
-        #[cfg(feature = "metal-native")]
         assert!(native(crate::device_for("", 0).unwrap()));
     }
 
