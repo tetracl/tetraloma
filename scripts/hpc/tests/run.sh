@@ -508,6 +508,9 @@ case_cubecl_toml_written() {
     expect_no_grep "$TREE/cubecl.toml" 'not synced' "local cubecl.toml not synced"
     expect_grep "$TREE/results/$id/prologue.txt" '^kernel caches: .*XDG_CACHE_HOME=.*/tetraloma-cache/xdg .*cubecl database=.*/tetraloma-cache/xdg/cubecl' \
         "prologue records the database location"
+    # 4 GiB is the driver's maximum; at its default of 1 GiB it drops kernels of the full runs (#440).
+    expect_grep "$TREE/results/$id/prologue.txt" '^kernel caches: CUDA_CACHE_PATH=.*/tetraloma-cache/nv CUDA_CACHE_MAXSIZE=4294967296 ' \
+        "the job sets the size of the driver's cache"
     commit_file second.txt second
     rt myriad-v100 -- 'test -f cubecl.toml && echo still-there'
     expect_status 0 "second run"

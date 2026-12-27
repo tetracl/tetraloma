@@ -12,7 +12,7 @@
 # (nextest's process per test made the suite five times slower). Shards select modules by name:
 # a libtest filter matches anywhere in a test's path, so `gmsh::` would also match a module
 # `gmsh` nested in another; none is. io_threads' global_mesh_identical tests are one per rank
-# count, and M9h's one per degree (`<test>::p<p>`, `degree_tests!`), so that shards can share them
+# count, and M9h's one per degree (`<test>::p<p>` or `<test>::<part>::p<p>`, `degree_tests!`), so that shards can share them
 # out by their times (docs/plans/M9h.md, T12). .github/workflows/ci.yml groups the shards into jobs.
 #   1-2. io_threads: the global_mesh_identical tests of $gmi;
 #   3, 8, 9, 11. (M9h tests only);
@@ -68,6 +68,24 @@ twice=high_order_invariance::two_runs_are_bitwise_identical
 factors=high_order::factors_match_host_reference
 pull_back=high_order::pull_back_recovers_reference_points
 parallel=parallel_threads::high_order_parallel_invariance
+# The vector sizes and tiles have a test per group of meshes and precision too (#440):
+# `<test>::<part>::p<p>`. The shards take all parts of a degree.
+parts=()
+for g in flat surfaces solids hexahedra large; do parts+=("${g}_f32" "${g}_f64"); done
+# tests_of <test>::p<p>...: the names of these tests, with every part of those that have parts.
+tests_of() {
+    local t part
+    for t in "$@"; do
+        case ${t%::*} in
+        "$sizes" | "$tiles")
+            for part in "${parts[@]}"; do
+                [[ $t == "$tiles"::* && $part == large_* ]] || echo "${t%::*}::$part::${t##*::}"
+            done
+            ;;
+        *) echo "$t" ;;
+        esac
+    done
+}
 ho_tests=("$sizes" "$tiles" "$twice" "$factors" "$pull_back" "$parallel")
 gll_high_order=high_order::gll_simplices_and_prisms
 open_ended=high_order::open_ended_ranges_launch
@@ -97,8 +115,8 @@ run() {
 for k in $shards; do
     # This shard's M9h tests (bash 3.2: no empty arrays under set -u), split into words.
     mine=()
-    # shellcheck disable=SC2206 # the names hold no spaces or glob characters
-    [[ $k != [1-9]* ]] || mine=(${ho[k]:-})
+    # shellcheck disable=SC2086,SC2207 # the names hold no spaces or glob characters
+    [[ $k != [1-9]* ]] || mine=($(tests_of ${ho[k]:-}))
     case $k in
     1 | 2)
         exact=()
@@ -119,7 +137,9 @@ for k in $shards; do
         # Every M9h test but this shard's (none of the nightly tests is in these modules).
         for t in "${ho_tests[@]}"; do
             for p in 1 2 3 4 5 6 7 8; do
-                [[ " ${mine[*]-} " == *" $t::p$p "* ]] || skip+=(--skip "$t::p$p")
+                for name in $(tests_of "$t::p$p"); do
+                    [[ " ${mine[*]-} " == *" $name "* ]] || skip+=(--skip "$name")
+                done
             done
         done
         run "$@" --lib
@@ -142,7 +162,9 @@ for k in $shards; do
         ;;
     h[5-8])
         names=()
-        for t in "${ho_tests[@]}"; do names+=("$t::p${k#h}"); done
+        for t in "${ho_tests[@]}"; do
+            for name in $(tests_of "$t::p${k#h}"); do names+=("$name"); done
+        done
         names+=("$gll_high_order::p${k#h}")
         run "$@" --test integration -- --exact "${names[@]}"
         ;;

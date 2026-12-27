@@ -15,8 +15,10 @@
 #   full sumfact-f32, full sumfact-f64   every sumfact degree, release.
 # On Metal the f64 tests are left out: Metal has no f64, and they would compare with the CubeCL CPU
 # runtime, which does not run again at p >= 5 (ADR-0103, "Degrees at a gate", item 5).
-# A test named by degree ends in ::p<degree>. A test that loops over degrees itself runs whole, with
-# the gate's workspace or tetraloma part.
+# A test named by degree ends in ::p<degree>. The slow ones are split further, so that no test takes
+# more than 10 min on CUDA with an empty driver cache (#440): `<test>::<meshes>_<precision>::p<degree>`
+# for the vector sizes and tiles, `sumfact_<precision>::<quantity>::p<degree>`. A test that loops over
+# degrees itself runs whole, with the gate's workspace or tetraloma part.
 #
 # The degree parts run one process per test, because a process compiles its kernels one at a time:
 # TETRALOMA_FULL_TESTS_JOBS at once (default 5 on CUDA, 3 for sumfact-f64: more ran out of 16 GB; 1 on

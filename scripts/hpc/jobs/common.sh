@@ -236,6 +236,10 @@ tetraloma_job_main() {
         XDG_CACHE_HOME=$TMPDIR/tetraloma-cache/xdg
         export CUDA_CACHE_PATH XDG_CACHE_HOME
     fi
+    # The driver's maximum, 4 GiB. At its default of 1 GiB it dropped kernels between the parts of a
+    # full run: sumfact_f32::p16 took 100 s in one job and 2794 s two hours later (#440).
+    CUDA_CACHE_MAXSIZE=4294967296
+    export CUDA_CACHE_MAXSIZE
     # With a workspace Cargo.toml, CubeCL 0.11 keeps its database in <tree>/target/environment
     # (myriadfs). No environment variable moves it; a cubecl.toml does, and the innermost one
     # on the walk up from the working directory wins. path = "global" puts the database in
@@ -245,7 +249,7 @@ tetraloma_job_main() {
     # shellcheck disable=SC2016 # $XDG_CACHE_HOME is meant literally in the comment line
     printf '%s\n' '# Written by scripts/hpc/jobs/common.sh: CubeCL database in $XDG_CACHE_HOME/cubecl.' \
         '[environment]' 'path = "global"' >"$TETRALOMA_HPC_TREE/cubecl.toml"
-    echo "kernel caches: CUDA_CACHE_PATH=${CUDA_CACHE_PATH:-default} XDG_CACHE_HOME=${XDG_CACHE_HOME:-default}" \
+    echo "kernel caches: CUDA_CACHE_PATH=${CUDA_CACHE_PATH:-default} CUDA_CACHE_MAXSIZE=$CUDA_CACHE_MAXSIZE XDG_CACHE_HOME=${XDG_CACHE_HOME:-default}" \
         "cubecl database=${XDG_CACHE_HOME:-$HOME/.cache}/cubecl (cubecl.toml)" >>"$results/prologue.txt"
     tetraloma_job_prologue >>"$results/prologue.txt" 2>&1 </dev/null
 

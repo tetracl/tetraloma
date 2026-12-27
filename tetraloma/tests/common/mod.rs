@@ -37,6 +37,15 @@ macro_rules! for_each_precision {
     }};
 }
 
+/// Runs `f`, a check in `F`, if the device supports `F`.
+pub fn run_if_supported<F: Real>(f: impl FnOnce()) {
+    if tetraloma_testing::supports::<F>(&client()) {
+        f();
+    } else {
+        eprintln!("{} is not supported on this device; skipped", name::<F>());
+    }
+}
+
 /// The relative tolerance of `F`: 1e-5 for f32, 1e-12 for f64.
 pub fn tol<F: Real>() -> f64 {
     if size_of::<F>() == 4 {
@@ -652,6 +661,11 @@ macro_rules! for_each_strategy {
 /// the enclosing module; p ≥ 5 is ignored in debug builds (release-only, docs/plans/M9h.md,
 /// T0b). One test per degree lets scripts/ci-tetraloma-shard.sh share a test's degrees out over
 /// shards (T12); meshes with pyramids stop at p = 3 (ADR-0041) in `$run`.
+///
+/// `degree_tests!($name, $run; part: F, arg; ...)` makes these tests for every part, each calling
+/// `$run::<F>(p, arg)` where the device supports `F`: `$name::part::p<p>`. The parts run in
+/// processes of their own on CUDA, where a process compiles its kernels one at a time (#440). The
+/// name of an f64 part ends in `_f64`, by which `scripts/full-tests.sh` leaves it out on Metal.
 #[macro_export]
 macro_rules! degree_tests {
     ($name:ident, $run:ident) => {
@@ -659,18 +673,34 @@ macro_rules! degree_tests {
             $crate::degree_tests!(@ $run; p1 1, p2 2, p3 3, p4 4; p5 5, p6 6, p7 7, p8 8);
         }
     };
-    (@ $run:ident; $($low:ident $pl:literal),*; $($high:ident $ph:literal),*) => {
+    ($name:ident, $run:ident; $($part:ident: $f:ty, $arg:expr);* $(;)?) => {
+        mod $name {
+            $(
+                mod $part {
+                    use super::super::*;
+                    fn run(p: u32) {
+                        run_if_supported::<$f>(|| super::super::$run::<$f>(p, $arg));
+                    }
+                    $crate::degree_tests!(@@ run; p1 1, p2 2, p3 3, p4 4; p5 5, p6 6, p7 7, p8 8);
+                }
+            )*
+        }
+    };
+    (@ $run:ident; $($degrees:tt)*) => {
+        $crate::degree_tests!(@@ super::$run; $($degrees)*);
+    };
+    (@@ $run:path; $($low:ident $pl:literal),*; $($high:ident $ph:literal),*) => {
         $(
             #[test]
             fn $low() {
-                super::$run($pl);
+                $run($pl);
             }
         )*
         $(
             #[test]
             #[cfg_attr(debug_assertions, ignore = "p ≥ 5 runs in release builds only")]
             fn $high() {
-                super::$run($ph);
+                $run($ph);
             }
         )*
     };
@@ -777,22 +807,74 @@ pub enum MeshSet {
     Invariance,
 }
 
-/// Calls `v` on every mesh of `set` at degree `p`, in each node family of [`node_families`],
-/// with every (TD, GD) pair, skipping meshes with pyramids above p = 3.
+/// The meshes of [`visit_high_order_meshes`] by the kernels they compile, so that a test can take
+/// one group per process (#440).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeshGroup {
+    /// Intervals, curves, triangles and quadrilaterals in the plane.
+    Flat,
+    /// Surfaces in 3D.
+    Surfaces,
+    /// Tetrahedra, prisms and pyramids.
+    Solids,
+    /// Hexahedra.
+    Hexahedra,
+}
+
+impl MeshGroup {
+    pub const ALL: [MeshGroup; 4] = [Self::Flat, Self::Surfaces, Self::Solids, Self::Hexahedra];
+}
+
+/// Calls `v` on every mesh of `set` at degree `p`: [`visit_mesh_group`] for every group.
 pub fn visit_high_order_meshes<F: Real>(set: MeshSet, p: u32, v: &mut impl MeshVisitor) {
-    use tetraloma_testing::{ball, cube_box, interval_box, mixed_surface, sphere, square_box};
+    for group in MeshGroup::ALL {
+        visit_mesh_group::<F>(set, group, p, v);
+    }
+}
+
+/// Calls `v` on the meshes of `set` in `group` at degree `p`, in each node family of
+/// [`node_families`], with every (TD, GD) pair, skipping meshes with pyramids above p = 3.
+pub fn visit_mesh_group<F: Real>(set: MeshSet, group: MeshGroup, p: u32, v: &mut impl MeshVisitor) {
     let accuracy = set == MeshSet::Accuracy;
-    let named = |what: &str, f: NodeFamily| format!("{what} p={p} {f:?}");
+    match group {
+        MeshGroup::Flat => visit_flat::<F>(accuracy, p, v),
+        MeshGroup::Surfaces => visit_surfaces::<F>(accuracy, p, v),
+        MeshGroup::Solids => {
+            for cell in [Cell3::Tetrahedron, Cell3::Prism, Cell3::Pyramid] {
+                if cell != Cell3::Pyramid || p <= 3 {
+                    visit_cube::<F>(cell, accuracy, p, v);
+                }
+            }
+        }
+        MeshGroup::Hexahedra => {
+            visit_cube::<F>(Cell3::Hexahedron, accuracy, p, v);
+            if accuracy {
+                let base = tetraloma_testing::ball(0, p);
+                for f in node_families(&[CellType::Hexahedron]) {
+                    let h = base.with_node_family(f);
+                    v.common::<F, D3, D3>(&mesh_name("ball", p, f), &h);
+                }
+            }
+        }
+    }
+}
+
+fn mesh_name(what: &str, p: u32, f: NodeFamily) -> String {
+    format!("{what} p={p} {f:?}")
+}
+
+fn visit_flat<F: Real>(accuracy: bool, p: u32, v: &mut impl MeshVisitor) {
+    use tetraloma_testing::{interval_box, square_box};
     let interval = interval_box(if accuracy { 5 } else { 17 }, p).perturbed(0.05);
     for f in node_families(&[CellType::Interval]) {
         let h = interval.with_node_family(f);
-        v.common::<F, D1, D1>(&named("intervals", f), &h);
-        v.facets::<F, D1>(&named("intervals", f), &h);
+        v.common::<F, D1, D1>(&mesh_name("intervals", p, f), &h);
+        v.facets::<F, D1>(&mesh_name("intervals", p, f), &h);
         let curve = lift_curve(&h, 2);
-        v.common::<F, D1, D2>(&named("curve in 2D", f), &curve);
-        v.normals::<F, D1, D2>(&named("curve in 2D", f), &curve);
+        v.common::<F, D1, D2>(&mesh_name("curve in 2D", p, f), &curve);
+        v.normals::<F, D1, D2>(&mesh_name("curve in 2D", p, f), &curve);
         let curve = lift_curve(&h, 3);
-        v.common::<F, D1, D3>(&named("curve in 3D", f), &curve);
+        v.common::<F, D1, D3>(&mesh_name("curve in 3D", p, f), &curve);
     }
     for (cell, n) in [
         (Cell2::Triangle, 3),
@@ -801,51 +883,37 @@ pub fn visit_high_order_meshes<F: Real>(set: MeshSet, p: u32, v: &mut impl MeshV
         let base = square_box(cell, n, p).perturbed(0.05);
         for f in node_families(&[cell.into()]) {
             let h = base.with_node_family(f);
-            let what = named(&format!("{cell:?} box"), f);
+            let what = mesh_name(&format!("{cell:?} box"), p, f);
             v.common::<F, D2, D2>(&what, &h);
             v.facets::<F, D2>(&what, &h);
         }
     }
-    let surfaces = if accuracy {
-        vec![
-            ("sphere", sphere(1, p)),
-            ("mixed surface", mixed_surface(1, p)),
-        ]
-    } else {
-        vec![("mixed surface", mixed_surface(1, p))]
-    };
+}
+
+fn visit_surfaces<F: Real>(accuracy: bool, p: u32, v: &mut impl MeshVisitor) {
+    use tetraloma_testing::{mixed_surface, sphere};
+    let mut surfaces = vec![("mixed surface", mixed_surface(1, p))];
+    if accuracy {
+        surfaces.insert(0, ("sphere", sphere(1, p)));
+    }
     for (what, h) in &surfaces {
-        let what = named(what, NodeFamily::Equispaced);
+        let what = mesh_name(what, p, NodeFamily::Equispaced);
         v.common::<F, D2, D3>(&what, h);
         v.normals::<F, D2, D3>(&what, h);
     }
-    for cell in [
-        Cell3::Tetrahedron,
-        Cell3::Hexahedron,
-        Cell3::Prism,
-        Cell3::Pyramid,
-    ] {
-        if cell == Cell3::Pyramid && p > 3 {
-            continue;
-        }
-        let n = if !accuracy && matches!(cell, Cell3::Hexahedron | Cell3::Prism) {
-            3
-        } else {
-            2
-        };
-        let base = cube_box(cell, n, p).perturbed(0.05);
-        for f in node_families(&[cell.into()]) {
-            let h = base.with_node_family(f);
-            let what = named(&format!("{cell:?} box"), f);
-            v.common::<F, D3, D3>(&what, &h);
-            v.facets::<F, D3>(&what, &h);
-        }
-    }
-    if accuracy {
-        let base = ball(0, p);
-        for f in node_families(&[CellType::Hexahedron]) {
-            let h = base.with_node_family(f);
-            v.common::<F, D3, D3>(&named("ball", f), &h);
-        }
+}
+
+fn visit_cube<F: Real>(cell: Cell3, accuracy: bool, p: u32, v: &mut impl MeshVisitor) {
+    let n = if !accuracy && matches!(cell, Cell3::Hexahedron | Cell3::Prism) {
+        3
+    } else {
+        2
+    };
+    let base = tetraloma_testing::cube_box(cell, n, p).perturbed(0.05);
+    for f in node_families(&[cell.into()]) {
+        let h = base.with_node_family(f);
+        let what = mesh_name(&format!("{cell:?} box"), p, f);
+        v.common::<F, D3, D3>(&what, &h);
+        v.facets::<F, D3>(&what, &h);
     }
 }

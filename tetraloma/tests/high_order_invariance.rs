@@ -19,8 +19,8 @@
 //! check runs under the degree policy and every distinct strategy ([`for_each_strategy!`],
 //! skipping `Fixed(s)` when `Policy` ran `s` uniformly and `Fixed(SumFactorised)` on meshes with
 //! no tensor cell); each run
-//! builds its own E-vector on a copy of the mesh. One test per degree ([`degree_tests!`]); p ≥ 5
-//! runs in release builds only.
+//! builds its own E-vector on a copy of the mesh. One test per degree ([`degree_tests!`]), for the
+//! vector sizes and tiles also per precision and group of meshes; p ≥ 5 runs in release builds only.
 
 use crate::common;
 
@@ -396,23 +396,46 @@ where
     );
 }
 
-fn vector_size_checks<F: Real>(client: &Client, p: u32) {
-    visit_high_order_meshes::<F>(MeshSet::Invariance, p, &mut VectorSizes { client });
-    if p >= 3 {
-        let quads = tetraloma_testing::square_box(Cell2::Quadrilateral, 129, p).perturbed(0.05);
-        large::<F, D2, D2>(client, "large quadrilateral box", &quads, p);
-        if !cfg!(debug_assertions) {
-            let hexes = tetraloma_testing::cube_box(Cell3::Hexahedron, 26, p).perturbed(0.05);
-            large::<F, D3, D3>(client, "large hexahedron box", &hexes, p);
+/// The meshes of one part of `vector_size_invariance`.
+#[derive(Clone, Copy)]
+enum SizeMeshes {
+    /// Rule 8's small cases on one group.
+    Small(MeshGroup),
+    /// Rule 8's large quadrilateral and hexahedron cases, from p = 3.
+    Large,
+}
+
+fn vector_sizes_at<F: Real>(p: u32, meshes: SizeMeshes) {
+    let client = &client();
+    match meshes {
+        SizeMeshes::Small(group) => {
+            visit_mesh_group::<F>(MeshSet::Invariance, group, p, &mut VectorSizes { client });
         }
+        SizeMeshes::Large if p >= 3 => {
+            let quads = tetraloma_testing::square_box(Cell2::Quadrilateral, 129, p).perturbed(0.05);
+            large::<F, D2, D2>(client, "large quadrilateral box", &quads, p);
+            if !cfg!(debug_assertions) {
+                let hexes = tetraloma_testing::cube_box(Cell3::Hexahedron, 26, p).perturbed(0.05);
+                large::<F, D3, D3>(client, "large hexahedron box", &hexes, p);
+            }
+        }
+        SizeMeshes::Large => {}
     }
 }
 
-fn vector_sizes_at(p: u32) {
-    for_each_precision!(client(), vector_size_checks, p);
-}
-
-crate::degree_tests!(vector_size_invariance, vector_sizes_at);
+crate::degree_tests!(
+    vector_size_invariance, vector_sizes_at;
+    flat_f32: f32, SizeMeshes::Small(MeshGroup::Flat);
+    flat_f64: f64, SizeMeshes::Small(MeshGroup::Flat);
+    surfaces_f32: f32, SizeMeshes::Small(MeshGroup::Surfaces);
+    surfaces_f64: f64, SizeMeshes::Small(MeshGroup::Surfaces);
+    solids_f32: f32, SizeMeshes::Small(MeshGroup::Solids);
+    solids_f64: f64, SizeMeshes::Small(MeshGroup::Solids);
+    hexahedra_f32: f32, SizeMeshes::Small(MeshGroup::Hexahedra);
+    hexahedra_f64: f64, SizeMeshes::Small(MeshGroup::Hexahedra);
+    large_f32: f32, SizeMeshes::Large;
+    large_f64: f64, SizeMeshes::Large;
+);
 
 /// Tile widths 1 and 16 give the same results (rule 8).
 struct Tiles<'a> {
@@ -469,15 +492,22 @@ impl MeshVisitor for Tiles<'_> {
     }
 }
 
-fn tiles<F: Real>(client: &Client, p: u32) {
-    visit_high_order_meshes::<F>(MeshSet::Invariance, p, &mut Tiles { client });
+fn tiles_at<F: Real>(p: u32, group: MeshGroup) {
+    let client = &client();
+    visit_mesh_group::<F>(MeshSet::Invariance, group, p, &mut Tiles { client });
 }
 
-fn tiles_at(p: u32) {
-    for_each_precision!(client(), tiles, p);
-}
-
-crate::degree_tests!(tile_invariance, tiles_at);
+crate::degree_tests!(
+    tile_invariance, tiles_at;
+    flat_f32: f32, MeshGroup::Flat;
+    flat_f64: f64, MeshGroup::Flat;
+    surfaces_f32: f32, MeshGroup::Surfaces;
+    surfaces_f64: f64, MeshGroup::Surfaces;
+    solids_f32: f32, MeshGroup::Solids;
+    solids_f64: f64, MeshGroup::Solids;
+    hexahedra_f32: f32, MeshGroup::Hexahedra;
+    hexahedra_f64: f64, MeshGroup::Hexahedra;
+);
 
 /// Two builds and runs give bitwise identical arrays on every device ("Determinism").
 struct Twice<'a> {
