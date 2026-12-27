@@ -8,9 +8,9 @@
 # for one job:
 #   gate workspace   CUDA: every crate but tetraloma, release. Metal: the whole workspace, debug.
 #   gate tetraloma   CUDA only: tetraloma without its tests named by degree, release. Its integration
-#                    tests run in a process per module, six at once, beside the unit and compile-fail
-#                    tests; then native_cpu:: alone, because its CPU runtime starves beside others and
-#                    a test with a time limit fails (#440).
+#                    tests run in a process per module, six at once, beside the compile-fail tests;
+#                    then native_cpu:: and the unit tests alone, because they have tests with a time
+#                    limit on the CPU runtime, which starves beside other processes (#440).
 #   gate degrees     tetraloma's tests named by degree at p = 1, 2, 3, 4, 5 and 8, sumfact at p = 1, 2,
 #                    4, 8, 12, 16 and 20, release. p = 3 is there for the pyramids, which have no tests
 #                    of their own.
@@ -58,10 +58,10 @@ select_tests() {
     '
 }
 
-# The --skip options that leave out the tests named by degree, from the test names on stdin.
-skips() {
-    sed -n 's/\(.*::p\)[0-9][0-9]*$/\1/p' | sort -u | sed 's/^/--skip /'
-}
+# The gate's tetraloma part, from the test names on stdin: `modules` gives its modules (`name::`), and
+# `module_tests <module>` the tests of one, without those named by degree.
+modules() { grep -vE '::p[0-9]+$' | sed 's/::.*/::/' | sort -u; }
+module_tests() { grep "^$1" | grep -vE '::p[0-9]+$'; }
 
 # Before each test name on stdin: the share of the GPU's memory it needs, in sixteenths, and its rank in
 # the order of starting. Measured on the A4000 with its 16 GB (#440): tests at p = 8 whose meshes hold
@@ -89,9 +89,6 @@ shares() {
 
 names() { sed -n 's/: test$//p'; }
 
-# The tests of module $1 (`name::`) that are not named by degree.
-module_tests() { "$TEST_EXE" --list --format terse | names | grep "^$1" | grep -vE '::p[0-9]+$'; }
-
 # Runs the test $1 of the executable $TEST_EXE, or for `<module>::` its tests that are not named by
 # degree, in a process of its own.
 run_one() {
@@ -103,7 +100,7 @@ run_one() {
     case $name in
     *::)
         args=(--test-threads=4)
-        while IFS= read -r t; do args+=("$t"); done < <(module_tests "$name")
+        while IFS= read -r t; do args+=("$t"); done < <("$TEST_EXE" --list --format terse | names | module_tests "$name")
         count=$((${#args[@]} - 1))
         [ "$count" -gt 0 ] || { echo "FAIL  $name has no test"; return 1; }
         ;;
@@ -152,10 +149,16 @@ check() {
     trap "rm -rf '$tmp'" EXIT
     cargo test -p tetraloma --test integration -- --list --format terse | names | sort >"$tmp/all"
     grep -E '::p[0-9]+$' "$tmp/all" >"$tmp/degree"
-    # What runs with the gate's tetraloma part: everything the --skip options leave.
-    # shellcheck disable=SC2046 # words
-    cargo test -p tetraloma --test integration -- --list --format terse $(skips <"$tmp/all") |
-        names | sort >"$tmp/rest"
+    # What the gate's tetraloma part runs: the tests of its modules, and native_cpu:: by name.
+    : >"$tmp/rest"
+    while IFS= read -r t; do
+        case $t in
+        *::) module_tests "$t" <"$tmp/all" >>"$tmp/rest" ;;
+        *) echo "FAIL  outside a module, so the gate's tetraloma part cannot run it: $t"; fail=1 ;;
+        esac
+    done < <(modules <"$tmp/all")
+    sort -o "$tmp/rest" "$tmp/rest"
+    grep -q '^native_cpu::' "$tmp/rest" || { echo "FAIL  the gate's tetraloma part finds no native_cpu::"; fail=1; }
     for set in gate full; do
         : >"$tmp/$set"
         for part in $([ "$set" = gate ] && echo "$GATE_PARTS" || echo "$FULL_PARTS"); do
@@ -256,17 +259,19 @@ export TEST_EXE
 all=$("$TEST_EXE" --list --format terse | names)
 
 if [ "$part" = tetraloma ]; then
-    modules=$(grep -vE '::p[0-9]+$' <<<"$all" | sed 's/::.*/::/' | sort -u)
+    modules=$(modules <<<"$all")
     echo "gate tetraloma on $device: $(grep -cvE '::p[0-9]+$' <<<"$all") integration tests in $(wc -l <<<"$modules" | tr -d ' ') modules"
     status=0
     log=$(mktemp)
-    cargo test --release -p tetraloma "${features[@]}" --no-fail-fast --lib --test compile -- --test-threads=4 >"$log" 2>&1 &
+    # shellcheck disable=SC2064 # expand now
+    trap "rm -f '$log'" EXIT
+    cargo test --release -p tetraloma "${features[@]}" --test compile >"$log" 2>&1 &
     others=$!
     grep -v '^native_cpu::$' <<<"$modules" | sed 's/^/2 1 /' | schedule 6 14 || status=1
     wait "$others" || status=1
     cat "$log"
-    rm -f "$log"
     scripts/full-tests.sh --run-one native_cpu:: || status=1
+    cargo test --release -p tetraloma "${features[@]}" --lib -- --test-threads=4 || status=1
     cargo test --release -p tetraloma "${features[@]}" --doc || status=1
     [ "$status" = 0 ] && echo "PASS  gate tetraloma on $device" || echo "FAIL  gate tetraloma on $device"
     exit "$status"
