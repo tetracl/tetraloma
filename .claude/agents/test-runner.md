@@ -21,12 +21,13 @@ Run exactly the commands the delegating prompt asks for. When it only names a sc
 | CUDA on target T | `scripts/hpc/remote-test.sh T -- cargo test --release --workspace --features tetraloma-testing/cuda` |
 | full run part on target T (ADR-0103) | the row of `docs/dev-environment.md`, "Full test runs"; never edit the issue "Full test runs", report the result |
 | CPU runtime on Locust | `scripts/hpc/remote-test.sh locust -- env TETRALOMA_TEST_DEVICE=cpu cargo test --release --workspace` |
-| MPI | `scripts/mpi-test.sh 1 2 3 4` |
+| MPI on the local Mac's CPU (ADR-0104) | `scripts/mpi-test.sh 1`, and the native targets on 1–4 ranks: the row "MPI on the CPU" of `docs/dev-environment.md`, "Test commands" |
 | AVX-512 correctness, VM first (ADR-0097) | Check the profile per `docs/dev-environment.md`, then `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release -p tetraloma-device --lib --test integration simd::` for M24 A3. For other checks use the plan’s backend and scope, including its full list of gate packages. |
 | Standalone CPU benchmark without prescribed hardware | Follow the idle VM procedure in `docs/dev-environment.md` (ADR-0097). Preserve §8 benchmark platforms. |
 | CPU runtime on Kathleen (oversized, machine-specific or fallback) | `scripts/hpc/remote-test.sh kathleen -- cargo test --release --workspace` (one whole node; ADR-0016) |
 | MPI on two Kathleen nodes (at a gate, when due; ADR-0103) | `scripts/hpc/remote-test.sh kathleen --nodes 2 --ranks 16 -- scripts/mpi-test.sh 2 4 8 16` (never more than two nodes) |
-| MPI on CUDA (Myriad V100) | `scripts/hpc/remote-test.sh myriad-v100 --gpus 2 --ranks 2 -- scripts/mpi-test.sh` |
+| MPI on CUDA, 2 and 4 ranks on one GPU, on target T (ADR-0104) | `scripts/hpc/remote-test.sh T --gpus 1 --ranks 4 --time 02:00:00 -- TETRALOMA_SKIP_PYTHON=1 scripts/mpi-test.sh 2 4` with T = `locust` or `a4000` |
+| MPI on CUDA, one GPU per rank (Myriad V100, only when asked) | `scripts/hpc/remote-test.sh myriad-v100 --gpus 2 --ranks 2 -- scripts/mpi-test.sh` |
 | dependency check | `scripts/check-workspace-deps.sh` |
 | vector sizes | `TETRALOMA_VECTOR_SIZE=scalar scripts/test-cpu.sh` and `TETRALOMA_VECTOR_SIZE=widest scripts/test-cpu.sh` on the local Mac (`cargo test --workspace` on Linux; ADR-0073) |
 | conformance | `cargo test --manifest-path conformance/Cargo.toml` |

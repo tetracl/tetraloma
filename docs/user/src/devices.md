@@ -279,6 +279,10 @@ Start as many ranks per node as the node has GPUs, for example `mpirun -n 4` on 
 GPUs. `local_gpu_index` does not know how many GPUs there are: with more ranks than GPUs,
 `cubecl::Device::cuda` fails on the extra ranks, and the code above falls back to the CPU there.
 
+tetraloma's tests run under MPI on the CPU, on 1 to 4 ranks, and on CUDA, on 2 and 4 ranks that share
+one GPU. Metal is tested without MPI only: MPI programs can open a Metal device, but no regular test
+covers this.
+
 Each rank works on its mesh from one host thread: a [`Mesh`](api/tetraloma/struct.Mesh.html) is not
 `Send`, so the compiler stops you from moving it to another thread. tetraloma does not initialise
 MPI. Your program requests `mpi::initialize_with_threading(mpi::Threading::Funneled)`
