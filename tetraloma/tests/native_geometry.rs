@@ -59,11 +59,6 @@ fn cubecl_reference<F: Real>() -> Client {
     }
 }
 
-/// The highest degree of the sweeps over every cell type.
-fn max_degree() -> u32 {
-    if cfg!(debug_assertions) { 4 } else { 8 }
-}
-
 const LOOPS: StrategyOverride = StrategyOverride::Fixed(Strategy::Loops);
 const SUMFACT: StrategyOverride = StrategyOverride::Fixed(Strategy::SumFactorised);
 
@@ -501,11 +496,19 @@ fn warped_reference(h: &HostMesh, origin: &[f64], points: &[f64]) -> Wanted {
 /// The name of a quantity, its strategy family and its values.
 type Quantity<'a> = (&'a str, StrategyFamily, &'a dyn Fn() -> Vec<f64>);
 
-/// X, J, det J, K and the facet normals of `mesh` with one volume and one facet rule, each
-/// computed through `run`.
+/// The quantities of the `sumfact` sweep. Each has a kernel of its own, which the CUDA driver
+/// compiles for minutes at high degree, so each has its own tests (#440).
+const X: usize = 0;
+const J: usize = 1;
+const DET_J: usize = 2;
+const K: usize = 3;
+const FACET_NORMALS: usize = 4;
+
+/// The quantity `only` of `mesh` with one volume and one facet rule, computed through `run`.
 fn sumfact_values<F: Real, TD: TopoDim + Codim0<TD>>(
     mesh: &Mesh<F, TD, TD>,
     (pts, fps): (&PointSet<F, TD>, &FacetPointSet<F, TD>),
+    only: usize,
     run: impl Fn(&str, StrategyFamily, &dyn Fn() -> Vec<f64>) -> Vec<f64>,
 ) -> Values {
     use StrategyFamily::{FacetNormals, Jacobian, Points};
@@ -526,13 +529,13 @@ fn sumfact_values<F: Real, TD: TopoDim + Codim0<TD>>(
             field_f64(&facet_normals_block(mesh, 0, fps).unwrap()).unwrap()
         }),
     ];
-    let named = |(name, family, f): Quantity| (name.to_owned(), run(name, family, f));
-    quantities.into_iter().map(named).collect()
+    let (name, family, f) = quantities[only];
+    vec![(name.to_owned(), run(name, family, f))]
 }
 
-/// `sumfact` at degree `p` on one tensor cell type, for every tensor volume and facet rule,
-/// against the analytic reference and `sumfact` on CubeCL.
-fn sumfact_at<F: Real, TD: TopoDim + Codim0<TD>>(cell: TD::Cell, p: u32) {
+/// The quantity `only` by `sumfact` at degree `p` on one tensor cell type, for every tensor volume
+/// and facet rule, against the analytic reference and `sumfact` on CubeCL.
+fn sumfact_at<F: Real, TD: TopoDim + Codim0<TD>>(cell: TD::Cell, p: u32, only: usize) {
     let host = warped(cell.into(), p);
     let what = format!("{cell:?} p={p}");
     let mesh = on_native(&what, || build::<F, TD, TD>(&host, &native()));
@@ -552,7 +555,7 @@ fn sumfact_at<F: Real, TD: TopoDim + Codim0<TD>>(cell: TD::Cell, p: u32) {
         let (rule, facet_rule) = rules(mesh.client());
         let pts = rule.get(cell).expect("point set");
         let fps = facet_rule.get(cell).expect("facet points");
-        let got = sumfact_values(&mesh, (pts, fps), |name, family, f| {
+        let got = sumfact_values(&mesh, (pts, fps), only, |name, family, f| {
             let at = format!("{name} of {what}");
             let (got, ran) = record_strategies(|| {
                 strategies(SUMFACT, &[family], true, &at, || on_native(&at, f))
@@ -579,11 +582,12 @@ fn sumfact_at<F: Real, TD: TopoDim + Codim0<TD>>(cell: TD::Cell, p: u32) {
             m.into_iter().map(move |x| x / norm)
         });
         want.push((normals.collect(), scale));
+        let want = vec![want.swap_remove(only)];
         assert_values::<F>(&got, &want, &what);
 
         let (rule, facet_rule) = rules(cubecl.client());
         let sets = (rule.get(cell).unwrap(), facet_rule.get(cell).unwrap());
-        let other = sumfact_values(&cubecl, sets, |_, _, f| with_every_family(SUMFACT, f));
+        let other = sumfact_values(&cubecl, sets, only, |_, _, f| with_every_family(SUMFACT, f));
         for (((name, got), (_, other)), (_, scale)) in got.iter().zip(&other).zip(&want) {
             assert_scaled::<F>(got, other, *scale, &format!("{name} of {what}, CubeCL"));
         }
@@ -603,43 +607,55 @@ fn factors_at<F: Real>(p: u32) {
     }
 }
 
-/// `sumfact` at degree `p` on both tensor cell types.
-fn sumfact_cells_at<F: Real>(p: u32) {
-    sumfact_at::<F, D2>(Cell2::Quadrilateral, p);
-    sumfact_at::<F, D3>(Cell3::Hexahedron, p);
+/// The quantity `only` by `sumfact` at degree `p` on both tensor cell types.
+fn sumfact_cells_at<F: Real>(p: u32, only: usize) {
+    sumfact_at::<F, D2>(Cell2::Quadrilateral, p, only);
+    sumfact_at::<F, D3>(Cell3::Hexahedron, p, only);
 }
 
-/// A1: a test per part, precision and degree, so that a run can spread them over processes. The
-/// kernels of one process are compiled one at a time.
+/// `mod $name` with the check `$run`, a function of the degree, at each degree: the first list in every build, the
+/// second in release only. A run can spread the tests over processes; the kernels of one process are
+/// compiled one at a time.
+macro_rules! degrees {
+    ($name:ident, $run:expr; $($low:ident $pl:literal),*; $($high:ident $ph:literal),*) => {
+        mod $name {
+            use crate::native_geometry::*;
+            $(
+                #[test]
+                fn $low() {
+                    ($run)($pl);
+                }
+            )*
+            $(
+                #[test]
+                #[cfg_attr(debug_assertions, ignore = "runs in release builds only")]
+                fn $high() {
+                    ($run)($ph);
+                }
+            )*
+        }
+    };
+}
+
+/// A1: a test per part, precision and degree, for `sumfact` also per quantity.
 mod native_evector_factors_sumfact_equispaced_and_measure_parity {
-    /// `$run::<$f>` at each degree: the first list in every build, the second in release only.
-    macro_rules! degrees {
-        ($name:ident, $run:ident::<$f:ty>; $($low:ident $pl:literal),*; $($high:ident $ph:literal),*) => {
-            mod $name {
-                $(
-                    #[test]
-                    fn $low() {
-                        super::super::$run::<$f>($pl);
-                    }
-                )*
-                $(
-                    #[test]
-                    #[cfg_attr(debug_assertions, ignore = "runs in release builds only")]
-                    fn $high() {
-                        super::super::$run::<$f>($ph);
-                    }
-                )*
-            }
-        };
-    }
     macro_rules! factors {
         ($name:ident, $f:ty) => {
-            degrees!($name, factors_at::<$f>; p1 1, p2 2, p3 3, p4 4; p5 5, p6 6, p7 7, p8 8);
+            degrees!($name, |p| factors_at::<$f>(p); p1 1, p2 2, p3 3, p4 4; p5 5, p6 6, p7 7, p8 8);
         };
     }
     macro_rules! sumfact {
         ($name:ident, $f:ty) => {
-            degrees!($name, sumfact_cells_at::<$f>;
+            mod $name {
+                sumfact!(x, $f, X);
+                sumfact!(j, $f, J);
+                sumfact!(det_j, $f, DET_J);
+                sumfact!(k, $f, K);
+                sumfact!(facet_normals, $f, FACET_NORMALS);
+            }
+        };
+        ($quantity:ident, $f:ty, $only:ident) => {
+            degrees!($quantity, |p| sumfact_cells_at::<$f>(p, $only);
                 p1 1, p4 4, p8 8, p12 12, p16 16, p20 20;
                 p2 2, p3 3, p5 5, p6 6, p7 7, p9 9, p10 10, p11 11, p13 13, p14 14, p15 15,
                 p17 17, p18 18, p19 19);
@@ -1063,10 +1079,13 @@ where
     assert_scaled::<F>(&xi, &want, scale, &format!("ξ of {at}"));
 }
 
-fn native_pull_backs<F: Real>() {
-    for p in 1..=max_degree() {
-        visit_high_order_meshes::<F>(MeshSet::Accuracy, p, &mut PullBackParity);
-    }
+/// The pull-back and `cell_points_factors` at degree `p` on the M9h meshes.
+fn pull_backs_at<F: Real>(p: u32) {
+    visit_high_order_meshes::<F>(MeshSet::Accuracy, p, &mut PullBackParity);
+}
+
+/// The parts of A2 that do not sweep the degree.
+fn pull_back_cases<F: Real>() {
     check_gather::<F>();
     let client = native();
     for s in [LOOPS, SUMFACT] {
@@ -1090,11 +1109,16 @@ fn native_pull_backs<F: Real>() {
     }
 }
 
-/// A2.
-#[test]
-fn native_basis_eval_pull_back_and_cell_points_factors_parity() {
-    native_pull_backs::<f32>();
-    native_pull_backs::<f64>();
+/// A2: the degree sweep, a test per precision and degree, and the cases without one.
+mod native_basis_eval_pull_back_and_cell_points_factors_parity {
+    degrees!(sweep_f32, pull_backs_at::<f32>; p1 1, p2 2, p3 3, p4 4; p5 5, p6 6, p7 7, p8 8);
+    degrees!(sweep_f64, pull_backs_at::<f64>; p1 1, p2 2, p3 3, p4 4; p5 5, p6 6, p7 7, p8 8);
+
+    #[test]
+    fn gather_and_convergence() {
+        super::pull_back_cases::<f32>();
+        super::pull_back_cases::<f64>();
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
