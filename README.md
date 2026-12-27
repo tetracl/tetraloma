@@ -8,6 +8,8 @@ tetraloma is a GPU-resident mesh library in Rust, built on [CubeCL](https://gith
 - Intervals, triangles, quadrilaterals, tetrahedra, hexahedra, prisms and pyramids, hybrid meshes, and
   geometry of arbitrary polynomial degree.
 - Mesh arrays live on the device: CUDA, HIP, Vulkan, Metal and the CubeCL CPU runtime, in f32 and f64.
+  On a Mac, use CubeCL's native Metal runtime (`metal-native`); Metal through wgpu
+  [can give wrong results](https://tetracl.github.io/tetraloma/devices.html#metal).
 - MPI-distributed meshes with ownership, ghost layers and parallel partitioning (PT-Scotch by default).
 - Gmsh MSH 4.1 import and export; VTK export (VTU, PVTU, VTKHDF) with Lagrange cells.
 

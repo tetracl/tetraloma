@@ -92,8 +92,8 @@ independent of the others, so you can link several and decide at run time which 
 | `cuda` | CUDA, NVIDIA GPUs | `cubecl::Device::cuda(index)` | the CUDA toolkit at build time, the NVIDIA driver at run time |
 | `hip` | HIP, AMD GPUs | `cubecl::Device::rocm(index)` | ROCm |
 | `vulkan` | wgpu with SPIR-V on Vulkan | `cubecl::Device::vulkan(kind)` | a Vulkan driver |
-| `metal` | wgpu with MSL on Apple GPUs | `cubecl::Device::metal_msl(kind)` | macOS |
-| `metal-native` | the native Metal runtime | `cubecl::Device::metal(kind)` | macOS |
+| `metal-native` | the native Metal runtime, Apple GPUs | `cubecl::Device::metal(kind)` | macOS 15 or newer |
+| `metal` | Metal through wgpu: not tested, [can give wrong results](../devices.md#metal) | `cubecl::Device::metal_msl(kind)` | macOS 15 or newer |
 | `wgpu` | wgpu with WGSL (DirectX 12, WebGPU, …) | `cubecl::Device::wgpu(kind)` | a graphics driver |
 
 The CPU runtime needs no GPU and supports `f64`, so it is the natural start and the runtime this

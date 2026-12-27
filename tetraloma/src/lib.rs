@@ -82,10 +82,12 @@
 //! `ptscotch` and `parmetis` add the partitioners `Metis`, `Scotch`, `PtScotch` and `ParMetis`
 //! (`metis` and `parmetis` exclude each other); `gpu-aware-cuda` is reserved and enables
 //! nothing. The devices come from the runtime features of the `cubecl` dependency of your
-//! program, such as `cpu`, `cuda`, `vulkan` or `metal`. [Cargo features] lists the system
-//! libraries each needs.
+//! program, such as `cpu`, `cuda`, `vulkan` or, on a Mac, `metal-native`; Metal through wgpu, the
+//! feature `metal`, [can give wrong results]. [Cargo features] lists the system libraries each
+//! needs.
 //!
 //! [user book]: https://tetracl.github.io/tetraloma/introduction.html
+//! [can give wrong results]: https://tetracl.github.io/tetraloma/devices.html#metal
 //! [Installation]: https://tetracl.github.io/tetraloma/getting-started/installation.html
 //! [A first program]: https://tetracl.github.io/tetraloma/getting-started/first-program.html
 //! [compute devices]: https://tetracl.github.io/tetraloma/devices.html

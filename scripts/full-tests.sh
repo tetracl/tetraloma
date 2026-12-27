@@ -3,8 +3,9 @@
 #        scripts/full-tests.sh gate|full --list <part>   print the part's degree tests, run none
 #        scripts/full-tests.sh --check                   check the parts against the workspace's tests
 # The device tests of a gate and of the full-range runs (ADR-0103, "Degrees at a gate"; design section
-# 25) on TETRALOMA_TEST_DEVICE, cuda (scripts/hpc/remote-test.sh sets it) or metal. Each part is one
-# command, short enough for one job:
+# 25) on TETRALOMA_TEST_DEVICE: cuda (scripts/hpc/remote-test.sh sets it), metal-native for the Metal
+# runs, or metal, the best-effort path through wgpu (ADR-0105). Each part is one command, short enough
+# for one job:
 #   gate workspace   CUDA: every crate but tetraloma, release. Metal: the whole workspace, debug.
 #   gate tetraloma   CUDA only: tetraloma without its tests named by degree, release.
 #   gate degrees     tetraloma's tests named by degree at p = 1, 2, 3, 4, 5 and 8, sumfact at p = 1, 2,
@@ -153,9 +154,9 @@ cuda)
     # The remote machines have no Python oracles.
     export TETRALOMA_SKIP_PYTHON=${TETRALOMA_SKIP_PYTHON:-1}
     ;;
-metal) jobs=1 ;;
+metal-native | metal) jobs=1 ;;
 *)
-    echo "full-tests.sh: TETRALOMA_TEST_DEVICE must be cuda or metal, not '$device'" >&2
+    echo "full-tests.sh: TETRALOMA_TEST_DEVICE must be cuda, metal-native or metal, not '$device'" >&2
     exit 2
     ;;
 esac
@@ -167,12 +168,12 @@ case "$device $set $part" in
 "cuda gate workspace")
     exec cargo test --release --workspace --exclude tetraloma "${features[@]}" --no-fail-fast -- --test-threads=4
     ;;
-"metal gate workspace") exec cargo test --workspace "${features[@]}" --no-fail-fast ;;
-"metal full sumfact-f64")
+"metal-native gate workspace" | "metal gate workspace") exec cargo test --workspace "${features[@]}" --no-fail-fast ;;
+"metal-native full sumfact-f64" | "metal full sumfact-f64")
     echo "full-tests.sh: Metal has no f64" >&2
     exit 2
     ;;
-"metal gate tetraloma")
+"metal-native gate tetraloma" | "metal gate tetraloma")
     echo "full-tests.sh: on Metal, 'gate workspace' runs tetraloma too" >&2
     exit 2
     ;;
@@ -194,7 +195,7 @@ if [ "$part" = tetraloma ]; then
     exec cargo test --release -p tetraloma "${features[@]}" --no-fail-fast -- --test-threads=4 $(skips <<<"$all")
 fi
 tests=$(select_tests "$set" "$part" <<<"$all")
-[ "$device" != metal ] || tests=$(grep -v '_f64::' <<<"$tests" || true)
+[[ $device != metal* ]] || tests=$(grep -v '_f64::' <<<"$tests" || true)
 [ -n "$tests" ] || { echo "full-tests.sh: no test selected" >&2; exit 1; }
 if [ "$list" = true ]; then
     echo "$tests"

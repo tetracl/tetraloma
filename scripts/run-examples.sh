@@ -8,7 +8,7 @@
 #   --mpi                only the MPI examples under mpirun
 #   --example NAME       only the example NAME (serial or MPI)
 #   --ranks N            ranks of the MPI examples: default 2, and 1 with a cuda feature (one GPU)
-#   --features FEATURES  cargo features of tetraloma-examples, for example metal, cuda or hdf5;
+#   --features FEATURES  cargo features of tetraloma-examples, for example metal-native, cuda or hdf5;
 #                        each example opens the first device of Listing B8 the build links
 #
 # Environment:

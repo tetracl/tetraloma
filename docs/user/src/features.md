@@ -31,14 +31,15 @@ program links, and you choose among them at run time.
 cubecl = { version = "=0.11.0", features = ["cpu", "cuda", "vulkan"] }
 ```
 
-The features are `cpu`, `cuda`, `hip` (also called `rocm`), `vulkan`, `metal`, `metal-native` and
-`wgpu`; `cuda-cpp` switches CUDA to CubeCL's NVRTC compiler. Each adds build time and, for the GPU
+The features are `cpu`, `cuda`, `hip` (also called `rocm`), `vulkan`, `metal-native`, `metal` and
+`wgpu`; `cuda-cpp` switches CUDA to CubeCL's NVRTC compiler. `metal-native` is the feature for Apple
+GPUs; `metal` reaches them through wgpu and [can give wrong results](devices.md#metal). Each adds build time and, for the GPU
 backends, a dependency on their drivers, so turn on only the ones you use.
 [Compute devices](devices.md) describes each backend and the versions it needs.
 
 The crate `tetraloma-examples` of the repository, which holds this book's programs, has the
-features `cpu` (the default), `cuda`, `vulkan` and `metal`, which turn on the cubecl features of
-the same names, and `hdf5`, which turns on tetraloma's. Its MPI programs need its feature `mpi`.
+features `cpu` (the default), `cuda`, `vulkan`, `metal-native` and `metal`, which turn on the cubecl
+features of the same names, and `hdf5`, which turns on tetraloma's. Its MPI programs need its feature `mpi`.
 
 ## MPI
 

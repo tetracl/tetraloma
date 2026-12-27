@@ -3,7 +3,7 @@
 //!
 //! ```sh
 //! cargo run --release -p tetraloma-examples --example devices
-//! TETRALOMA_TEST_DEVICE=metal cargo run --release -p tetraloma-examples --features metal --example devices
+//! TETRALOMA_TEST_DEVICE=metal-native cargo run --release -p tetraloma-examples --features metal-native --example devices
 //! ```
 
 use tetraloma::prelude::*;

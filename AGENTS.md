@@ -93,7 +93,7 @@ Project skills (tetraloma's own; not part of the template):
       documentation. Read it before every code task. Section 23 lists the protected paths and
       section 25 the terms (standing matrix, candidate protocol).
     - **Tests.** `cargo test --workspace` must pass on the CPU runtime.
-      GPU runs: `TETRALOMA_TEST_DEVICE=vulkan | metal | cuda`.
+      GPU runs: `TETRALOMA_TEST_DEVICE=vulkan | metal-native | cuda`.
       Every task adds, besides its acceptance tests, the unit tests, property tests and rustdoc
       examples its code needs. At the gate, a test that is skipped or ignored on a required
       backend counts as missing, whatever the reason (an early return, an environment switch, an
@@ -168,9 +168,10 @@ Project skills (tetraloma's own; not part of the template):
     - **Test targets.** Targets and site details are in `docs/dev-environment.md`; the policy is
       in design section 17.
       - This machine is the local Mac (currently the M6 Mac mini, `docs/dev-environment.md`;
-        ADR-0034). Run tests here on Metal (`TETRALOMA_TEST_DEVICE=metal`) on every change; the
-        CPU backend runs as the Checks section says, with hosted CI as the workspace CubeCL CPU
-        run (ADR-0100, ADR-0103) — host-only `full`-tier changes
+        ADR-0034). Run tests here on Metal on every change, through CubeCL's native runtime
+        (`TETRALOMA_TEST_DEVICE=metal-native`; `metal`, through wgpu, is best effort and no run
+        needs it, ADR-0105); the CPU backend runs as the Checks section says, with hosted CI
+        as the workspace CubeCL CPU run (ADR-0100, ADR-0103) — host-only `full`-tier changes
         scoped mechanically via `cargo metadata` when hosted CI runs (ADR-0073), and routine
         `quick`/`full` CPU builds, `clippy` and CPU tests may offload to `a4000` via
         `scripts/remote-dev.sh` when hosted CI runs, keeping `cargo fmt`, Metal, macOS-specific
@@ -304,7 +305,7 @@ green on the head commit. Name those commits in the pull request (ADR-0100).
 | Tier | Command |
 | --- | --- |
 | quick | The verify skill (`.agents/skills/verify/SKILL.md`): format, clippy and CPU tests of the touched crates |
-| full | Hosted CI green on the head commit; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` (on `a4000` when available, ADR-0093); local Mac Metal: `TETRALOMA_TEST_DEVICE=metal cargo test --workspace --features tetraloma-testing/metal`; and the runs that the change reaches (below) |
+| full | Hosted CI green on the head commit; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` (on `a4000` when available, ADR-0093); local Mac Metal: `TETRALOMA_TEST_DEVICE=metal-native cargo test --workspace --features tetraloma-testing/metal-native`; and the runs that the change reaches (below) |
 | milestone | Once, at the gate, within the time and by the reductions of rule 11, Gate time: the standing matrix (design section 25) and the targets of the plan's Verification set (below) |
 
 **Hosted CI (ADR-0103).** Every push to a branch runs the pull request set, plus each nightly part
@@ -365,7 +366,7 @@ requests the maintainer merges.
 - `remote-test.sh` re-quotes its command: put anything beyond a single command into a script file and run that. (M9h)
 - `remote-test.sh` deletes its remote job when it gets SIGTERM, so an agent's background-command time limit kills longer runs: keep `--time` under that limit or split the run. (M9h T8)
 - For runs of hours while work continues, run from a detached worktree pinned at the commit, with `TETRALOMA_TARGETS_ENV` and `TETRALOMA_PYTHON` naming the main worktree's files; do not symlink `.venv` into it; copy `target/hpc/` results back afterwards. (M9h review)
-- Metal test runs need `--features tetraloma-testing/metal` (or `--features tetraloma-testing-base/metal` when running foundation crates alone: `tetraloma-device`, `tetraloma-parallel`, `tetraloma-graph`, `tetraloma-foundation-tests`), or every device test panics at once; `scripts/check-docs.sh` needs `HDF5_DIR` besides the partitioner variables. (M10c T7, E1 review, M18 T7, ADR-0086)
+- Metal test runs need `--features tetraloma-testing/metal-native` (or `--features tetraloma-testing-base/metal-native` when running foundation crates alone: `tetraloma-device`, `tetraloma-parallel`, `tetraloma-graph`, `tetraloma-foundation-tests`), or every device test panics at once; `scripts/check-docs.sh` needs `HDF5_DIR` besides the partitioner variables. (M10c T7, E1 review, M18 T7, ADR-0086, ADR-0105)
 - A Metal "Device is lost" under heavy load (right after local MPI runs) can fail a whole test binary: rerun once before suspecting the code. (M10c)
 - On Macs with three or more performance levels, Open MPI hangs in hwloc: `scripts/mpi-test.sh` handles it; other local MPI commands set `HWLOC_COMPONENTS=-darwin` (and the mpirun flags of `docs/dev-environment.md`) on the command line, never globally. (ADR-0034)
 - Routine `quick` and `full` CPU builds, `clippy`, and CPU tests can offload from the M6 Mac mini to `a4000` via `scripts/remote-dev.sh` when hosted CI runs (isolated under `<A4000_BASE>/.dev` on `~/local_disk`, enforcing `DEV_BUILD_JOBS <= 16` and rejecting GPU backends/features so all CUDA runs stay on `scripts/hpc/remote-test.sh`). (2026-12-13, ADR-0093)

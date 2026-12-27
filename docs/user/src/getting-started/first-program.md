@@ -145,8 +145,8 @@ cargo run --release -p tetraloma-examples --example first_program -- out
 
 It prints the size of the mesh and the device, the data at the first quadrature point and the
 area, and writes `out/rectangle.vtu`. Without an argument it writes to
-`target/tetraloma-examples/first_program`. With `--features metal` on a Mac, or `--features cuda`
-on a machine with an NVIDIA GPU, the same program runs there.
+`target/tetraloma-examples/first_program`. With `--features metal-native` on a Mac, or
+`--features cuda` on a machine with an NVIDIA GPU, the same program runs there.
 
 In a project of your own, call the program's `run` the same way, or copy its body into your
 `main`. This test runs it on the CPU runtime in both precisions:
