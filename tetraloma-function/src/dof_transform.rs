@@ -19,11 +19,12 @@ use tetraloma_topology::{GridError, Result};
 
 use crate::FunctionSpace;
 use crate::kernels::FunctionEVector;
+use crate::native;
 use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose, record_launch};
 use crate::util::{check_parts, fit_u32};
 
-const TET_NUM_EDGES: u32 = 6;
-const TET_NUM_FACES: usize = 4;
+pub(crate) const TET_NUM_EDGES: u32 = 6;
+pub(crate) const TET_NUM_FACES: usize = 4;
 const FACE_ORIENTS: usize = 8;
 const TRI_MAX_ROT: u32 = 3;
 
@@ -778,6 +779,17 @@ fn dispatch_dof_transform_chunks<F: Real>(
             .ok_or(GridError::TooLarge)?;
         let first_cell = fit_u32(ch.first_cell)?;
         let last_cell = fit_u32(ch.first_cell + ch.num_cells - 1)?;
+        if client.is_native_cpu() {
+            let faces = native::evector::FaceTransforms {
+                perm_info,
+                matrices,
+                slots: &cache.face_slots,
+                k_face,
+            };
+            native::evector::transform(client, &faces, ch, width, live)?;
+            record_launch(FunctionStrategyFamily::DofTransform, strategy);
+            continue;
+        }
         let (plan, shared_cap) = match strategy {
             Strategy::Shared => shared_mem::plan(
                 client,
@@ -923,7 +935,7 @@ mod tests {
         apply_dof_transform_chunks,
     };
     use crate::kernels::{FunctionEVector, gather_to_evector};
-    use crate::policy::{FunctionStrategyFamily, hook};
+    use crate::policy::{FunctionStrategyFamily, hook, runs_as};
     use crate::{Continuity, ElementFamily, FunctionSpace};
 
     fn ef(family: Family, degree: u32, variant: Variant) -> ElementFamily {
@@ -1231,7 +1243,10 @@ mod tests {
                                 res.unwrap();
                                 assert_eq!(
                                     ran,
-                                    vec![(FunctionStrategyFamily::DofTransform, want_strat)]
+                                    vec![(
+                                        FunctionStrategyFamily::DofTransform,
+                                        runs_as(client, want_strat)
+                                    )]
                                 );
                                 let got = flatten_chunks(&ev.blocks[0]);
                                 let lbl = format!(
@@ -1650,7 +1665,10 @@ mod tests {
                         let n_chunks = work.iter().filter(|c| c.num_cells > 0).count();
                         assert_eq!(
                             ran,
-                            vec![(FunctionStrategyFamily::DofTransform, strat); n_chunks],
+                            vec![
+                                (FunctionStrategyFamily::DofTransform, runs_as(client, strat));
+                                n_chunks
+                            ],
                             "{what} {strat:?} {dir:?} N={n}"
                         );
                     }
@@ -1945,16 +1963,11 @@ mod tests {
                     })
                 })
             });
-            assert!(
-                matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
-                "{strat:?}: {res:?}"
-            );
-            assert!(
-                !plans.is_empty(),
-                "{strat:?}: expected LaunchPlan before conversion failure"
-            );
-            assert!(ran.is_empty(), "{strat:?}: failed launch recorded {ran:?}");
-            assert_eq!((counts.native, counts.cubecl), (0, 0));
+            res.unwrap();
+            assert!(!plans.is_empty(), "{strat:?}: plans");
+            let family = FunctionStrategyFamily::DofTransform;
+            assert_eq!(ran, [(family, Strategy::Loops)], "{strat:?}");
+            assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
         }
 
         // Invalid launch arguments leave strategy records and backend counts empty.
@@ -2091,7 +2104,7 @@ mod tests {
             }
         }
 
-        // 2. Compatible distinct native clients: empty succeeds without cache write; populated reaches UnsupportedBackend.
+        // 2. Compatible distinct native clients: an empty chunk needs no cache; a populated one is transformed.
         let empty_perm = DeviceBuffer::<u32>::zeros(&native_other, 0).unwrap();
         let mut zero_chunk = vec![QuadChunk {
             first_cell: 0,
@@ -2134,8 +2147,8 @@ mod tests {
                 TransformDirection::Forward,
             )
         });
-        assert!(matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))));
-        assert_eq!((counts.native, counts.cubecl), (0, 0));
+        res.unwrap();
+        assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
 
         // 3. Custom DeviceGrid that swaps `permutation_info(0)` after FunctionSpace construction.
         struct SwappingPermGrid {

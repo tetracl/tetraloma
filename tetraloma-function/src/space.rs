@@ -20,6 +20,7 @@ use crate::dofmap::{
     validate_continuous_inputs,
 };
 use crate::family::{Continuity, ElementFamily, validate_space_args};
+use crate::native::{self, dofs::Numbering};
 use crate::numbering;
 use crate::transpose::{TransposedBlock, WriterBlockInput, build_transposed_block, build_writers};
 use crate::util::{check_parts, fit_u32, scalar_plan};
@@ -62,7 +63,14 @@ fn build_dg_dofs(
     let n = fit_u32(len)?;
     let owned_entries = fit_u32(num_owned.checked_mul(dim).ok_or(GridError::TooLarge)?)?;
     let out = DeviceBuffer::<u32>::uninit(client, len)?;
-    if len > 0 {
+    if len > 0 && client.is_native_cpu() {
+        let entries = Numbering {
+            num_owned: owned_entries,
+            owned_base: owned_offset,
+            ghost_base: ghost_offset,
+        };
+        native::dofs::fill_dg_dofs(client, &out, len, entries)?;
+    } else if len > 0 {
         let plan = scalar_plan(client, len, size_of::<u32>())?;
         debug_assert_bindings(client, 1);
         // SAFETY: `out` holds `len` u32 words (padded to VECTOR_PAD); the kernel writes only
@@ -1002,7 +1010,6 @@ impl<'g, G: DeviceGrid> FunctionSpace<'g, G> {
     ///   native CPU and CubeCL. On a different CubeCL server, point sets give
     ///   [`GridError::SpaceMismatch`] and field chunks give [`GridError::Server`] with
     ///   `ServerError::ForeignHandle`.
-    /// - [`GridError::UnsupportedBackend`] if a required kernel needs CubeCL on a native grid.
     /// - [`GridError::LengthMismatch`] if `values.components()` is neither `block_size * op_val_size`
     ///   nor `2 * block_size * op_val_size`, if `rule` has a non-empty weightless point set, or if
     ///   `values` has mismatched block/cell/point counts or invalid chunk metadata.

@@ -54,6 +54,27 @@ fn cubecl_reference<F: Real>() -> Client {
     }
 }
 
+/// The kernel families of spaces and evaluation.
+const FAMILIES: [FunctionStrategyFamily; 5] = [
+    FunctionStrategyFamily::FunctionGather,
+    FunctionStrategyFamily::DofTransform,
+    FunctionStrategyFamily::FunctionEval,
+    FunctionStrategyFamily::FunctionEvalComplex,
+    FunctionStrategyFamily::FunctionAccumulate,
+];
+
+/// Runs `f` with the strategy `s` for every family of [`FAMILIES`].
+fn with_strategies<R>(s: StrategyOverride, f: impl FnOnce() -> R) -> R {
+    let [gather, transform, real, complex, accumulate] = FAMILIES;
+    with_strategy(gather, s, || {
+        with_strategy(transform, s, || {
+            with_strategy(real, s, || {
+                with_strategy(complex, s, || with_strategy(accumulate, s, f))
+            })
+        })
+    })
+}
+
 /// The element families of the tests, by the names of the tests.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
@@ -409,7 +430,14 @@ mod parity {
             (tables, values)
         };
         let (native_tables, got) = on_native(&case.what, || compute(&native(), true));
-        let (cubecl_tables, want) = compute(&cubecl_reference::<F>(), false);
+        // `loops` compiles few kernels; the other strategies have tests of their own. One test at a
+        // time: launches from several threads oversubscribe CubeCL's CPU runtime.
+        static REFERENCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _alone = REFERENCE.lock().unwrap_or_else(|e| e.into_inner());
+        let (cubecl_tables, want) =
+            with_strategies(StrategyOverride::Fixed(Strategy::Loops), || {
+                compute(&cubecl_reference::<F>(), false)
+            });
         assert_eq!(native_tables, cubecl_tables, "{}", case.what);
         for (got, want) in got.iter().zip(&want) {
             assert_eq!(got.name, want.name);
@@ -538,16 +566,6 @@ mod parity {
     /// A forced GPU strategy falls back to `Loops`, which alone is recorded (ADR-0092, contract 8).
     #[test]
     fn forced_gpu_strategies_run_loops() {
-        use FunctionStrategyFamily::{
-            DofTransform, FunctionAccumulate, FunctionEval, FunctionEvalComplex, FunctionGather,
-        };
-        let families = [
-            FunctionGather,
-            DofTransform,
-            FunctionEval,
-            FunctionEvalComplex,
-            FunctionAccumulate,
-        ];
         let h = cube_box(Cell3::Tetrahedron, 2, 1);
         let mesh = build::<f64, D3, D3>(&h, &native());
         let n1curl = ef(Family::N1curl, 2, Variant::Legendre, None);
@@ -564,21 +582,11 @@ mod parity {
         };
         let under = |s: StrategyOverride| {
             on_native("forced strategies", || {
-                record_strategies(|| {
-                    with_strategy(families[0], s, || {
-                        with_strategy(families[1], s, || {
-                            with_strategy(families[2], s, || {
-                                with_strategy(families[3], s, || {
-                                    with_strategy(families[4], s, compute)
-                                })
-                            })
-                        })
-                    })
-                })
+                record_strategies(|| with_strategies(s, compute))
             })
         };
         let (want, ran) = under(StrategyOverride::Policy);
-        for family in families {
+        for family in FAMILIES {
             assert!(ran.iter().any(|r| r.0 == family), "{family:?}: {ran:?}");
         }
         assert!(ran.iter().all(|r| r.1 == Strategy::Loops), "{ran:?}");
@@ -707,6 +715,12 @@ mod determinism {
             let what = format!("{op:?}, {} parts, {}", T::PARTS, case.what);
             let size = function_eval::op_value_size(map, op, TD::N, GD::N).expect("operator");
             let comps = size * scalars;
+            if run.chunked {
+                // The tabulations, which the rules keep, are larger than the limits below.
+                u.evaluate(&rule, op).expect("evaluate");
+                u.evaluate_facets(&facets, op).expect("evaluate_facets");
+                integrate(space, &rule, op, T::PARTS, |_, f| f());
+            }
             let fields = run.limited::<F, _>(client, CHUNK_CELLS * points.len() * comps, || {
                 u.evaluate(&rule, op).expect("evaluate")
             });
@@ -718,7 +732,8 @@ mod determinism {
             out.push((name, run.field_bits(&fields, &what)));
 
             // Chunks of `CHUNK_CELLS` points for the widest row of the point kernels.
-            let rows = comps.max(element.dim() * scalars).max(TD::N * GD::N).max(9);
+            let coordinates = mesh.geometry_block(0).dofmap.stride as usize * GD::N;
+            let rows = comps.max(element.dim() * scalars).max(coordinates).max(9);
             let values = CHUNK_CELLS * rows;
             let per_chunk = values / comps / 16 * 16;
             let (at, _) = cell_points(mesh, points.points(), 0, 7 * per_chunk - 3);
@@ -757,6 +772,11 @@ mod determinism {
             let mesh = build::<F, TD, GD>(&case.host, client);
             let space = FunctionSpace::new(&mesh, case.family, case.continuity, case.shape);
             let space = space.unwrap_or_else(|e| panic!("{}: {e}", case.what));
+            // The grid keeps its coordinates' chunks: make them under a limit of their own.
+            let coordinates = mesh.geometry_block(0).dofmap.stride as usize * GD::N;
+            run.limited::<F, _>(client, CHUNK_CELLS * coordinates, || {
+                mesh.evector(0).map(|_| ()).expect("coordinates")
+            });
             let mut out = tables(&space);
             out.extend(scalar_bits::<F, F, TD, GD>(&mesh, &space, run, case));
             out.extend(scalar_bits::<F, Complex<F>, TD, GD>(

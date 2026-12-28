@@ -454,14 +454,11 @@ fn distinct_native_clients_are_accepted_for_continuous_space_inputs() {
     assert_eq!(empty.perm_reads.get(), 1);
 
     let populated = ContinuousGrid::with_all_on(Serial, &client, &source, false);
-    let (error, counts) = record_backend_launches(|| {
-        FunctionSpace::new(&populated, p2_lagrange(), Continuity::Continuous, &[]).err()
+    let (space, counts) = record_backend_launches(|| {
+        FunctionSpace::new(&populated, p2_lagrange(), Continuity::Continuous, &[])
     });
-    assert!(
-        matches!(error, Some(GridError::UnsupportedBackend("CubeCL"))),
-        "{error:?}"
-    );
-    assert_eq!((counts.native, counts.cubecl), (0, 0));
+    space.unwrap();
+    assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
     assert_eq!(populated.perm_reads.get(), 1);
 }
 
@@ -476,38 +473,28 @@ fn custom_grid_flags_mismatch_rejected_before_eval_and_integrate_dispatch() {
             // Evaluation (single rank)
             {
                 let (client, other) = client_pair(case);
-                // Native populated spaces cannot be built yet, so exercise native-grid eval/integrate
-                // on empty blocks and CubeCL-grid eval/integrate on both empty and populated blocks.
-                if !(matches!(case, Mismatch::NativeGrid) && !empty) {
-                    let grid = ContinuousGrid::with_swapped(
-                        Serial,
-                        &client,
-                        &other,
-                        empty,
-                        Some(Input::Flags),
-                    );
-                    let space =
-                        FunctionSpace::new(&grid, p1_lagrange(), Continuity::Continuous, &[])
-                            .unwrap();
-                    let u = GridFunction::<_, f32>::zeros(&space).unwrap();
-                    let rule = QuadRule::for_grid(&grid, 1).unwrap();
-                    let (err, counts) =
-                        record_backend_launches(|| u.evaluate(&rule, Op::Value).err());
-                    assert_mismatch_error(case, &err, &format!("eval flags empty={empty}"));
-                    assert_eq!((counts.native, counts.cubecl), (0, 0));
-                }
+                let grid = ContinuousGrid::with_swapped(
+                    Serial,
+                    &client,
+                    &other,
+                    empty,
+                    Some(Input::Flags),
+                );
+                let space =
+                    FunctionSpace::new(&grid, p1_lagrange(), Continuity::Continuous, &[]).unwrap();
+                let u = GridFunction::<_, f32>::zeros(&space).unwrap();
+                let rule = QuadRule::for_grid(&grid, 1).unwrap();
+                let (err, counts) = record_backend_launches(|| u.evaluate(&rule, Op::Value).err());
+                assert_mismatch_error(case, &err, &format!("eval flags empty={empty}"));
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
             }
 
             // Integration (2-rank collective agreement)
-            if !(matches!(case, Mismatch::NativeGrid) && !empty) {
+            {
                 let outcomes = run_thread_ranks(2, |comm| {
                     let rank = comm.rank();
                     let (client, other) = client_pair(case);
-                    let rank_empty = if matches!(case, Mismatch::NativeGrid) {
-                        true
-                    } else {
-                        rank == 1 && empty
-                    };
+                    let rank_empty = rank == 1 && empty;
                     let which = (rank == 1).then_some(Input::Flags);
                     let source = if rank == 1 { &other } else { &client };
                     let grid =
@@ -731,9 +718,6 @@ fn drivers_validate_custom_grid_geometry_and_permutation_upfront() {
             Mismatch::CubeclGrid,
             Mismatch::ForeignServer,
         ] {
-            if matches!(case, Mismatch::NativeGrid) && !empty {
-                continue;
-            }
             let (client, other) = client_pair(case);
             let short_client = foreign_client();
             let faults: &[Fault] = if empty {
@@ -835,11 +819,7 @@ fn drivers_validate_custom_grid_geometry_and_permutation_upfront() {
                     let rank = comm.rank();
                     let (client, other) = client_pair(case);
                     let short_client = foreign_client();
-                    let rank_empty = if matches!(case, Mismatch::NativeGrid) {
-                        true
-                    } else {
-                        rank == 1 && empty
-                    };
+                    let rank_empty = rank == 1 && empty;
                     let grid = TetDriverGrid::new(comm, &client, &other, &short_client, rank_empty);
                     let space =
                         FunctionSpace::new(&grid, n1curl2, Continuity::Continuous, &[]).unwrap();

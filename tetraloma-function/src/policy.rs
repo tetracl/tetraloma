@@ -206,6 +206,10 @@ pub(crate) fn choose(
     elem_bytes: usize,
     table: impl FnOnce() -> Result<Option<usize>>,
 ) -> Result<Strategy> {
+    // The native CPU backend has kernels for `loops` only (docs/plans/M26.md, contract 8).
+    if client.is_native_cpu() {
+        return Ok(Strategy::Loops);
+    }
     let wanted = match hook::get(family)
         .or_else(|| env_override(family))
         .unwrap_or(StrategyOverride::Policy)
@@ -236,6 +240,16 @@ pub(crate) fn choose(
 /// Records an actual kernel launch of `family` using `strategy` for `testing::record_strategies`.
 pub(crate) fn record_launch(family: FunctionStrategyFamily, strategy: Strategy) {
     hook::record(family, strategy);
+}
+
+/// The strategy that a launch forced to `strategy` runs on `client`: a native client runs `Loops`.
+#[cfg(test)]
+pub(crate) fn runs_as(client: &Client, strategy: Strategy) -> Strategy {
+    if client.is_native_cpu() {
+        Strategy::Loops
+    } else {
+        strategy
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -326,7 +340,7 @@ mod hook {
 #[cfg(test)]
 mod tests {
     use tetraloma_device::testing::with_properties;
-    use tetraloma_testing::test_client;
+    use tetraloma_testing::cubecl_reference_client;
 
     use super::*;
 
@@ -460,7 +474,8 @@ mod tests {
     fn with_strategy_and_record_strategies_override_policy() {
         use crate::testing::{record_strategies, with_strategy};
 
-        let client = test_client();
+        // The policy table is for CubeCL clients.
+        let client = cubecl_reference_client();
         let class = DeviceClass::for_client(&client);
         let eval = FunctionStrategyFamily::FunctionEval;
         let eval_cx = FunctionStrategyFamily::FunctionEvalComplex;

@@ -11,6 +11,7 @@ use tetraloma_device::{
 };
 use tetraloma_topology::{GridError, Result};
 
+use crate::native::{self, dofs::Numbering};
 use crate::util::{check_strided, fit_u32, scalar_plan};
 
 /// Mask extracting the local DOF slot index `k` from a packed `TransposedBlock::slots` word.
@@ -240,25 +241,29 @@ pub(crate) fn build_transposed_block(
     let dim_u32 = fit_u32(dim)?;
     let mut keys = SortKeys::uninit(client, num_entries, 1)?;
     let payload = DeviceBuffer::<u32>::uninit(client, num_entries)?;
-    let pack_plan = scalar_plan(client, num_entries, size_of::<u32>())?;
-    debug_assert_bindings(client, 3);
-    // SAFETY: `dofs.data` has at least `num_cells * dofs_stride` elements, `keys.words_mut()`
-    // has `pad_len(num_entries) >= num_entries` elements, and `payload` has `num_entries`
-    // elements. The kernel accesses `i < num_entries`, `c < num_cells`, and `k < dim <= dofs_stride`.
-    unsafe {
-        pack_dof_entries_kernel::launch_unchecked(
-            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-            pack_plan.cube_count,
-            pack_plan.cube_dim,
-            dofs.data.as_cubecl()?.arg(),
-            keys.words_mut().as_cubecl()?.arg(),
-            payload.as_cubecl()?.arg(),
-            num_entries_u32,
-            dim_u32,
-            dofs.stride,
-            pack_plan.items_per_unit,
-        );
-        tetraloma_device::native_exec::record_cubecl_launch();
+    if client.is_native_cpu() {
+        native::dofs::pack_dof_entries(client, dofs, keys.words_mut(), &payload, num_entries, dim)?;
+    } else {
+        let pack_plan = scalar_plan(client, num_entries, size_of::<u32>())?;
+        debug_assert_bindings(client, 3);
+        // SAFETY: `dofs.data` has at least `num_cells * dofs_stride` elements, `keys.words_mut()`
+        // has `pad_len(num_entries) >= num_entries` elements, and `payload` has `num_entries`
+        // elements. The kernel accesses `i < num_entries`, `c < num_cells`, and `k < dim <= dofs_stride`.
+        unsafe {
+            pack_dof_entries_kernel::launch_unchecked(
+                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                pack_plan.cube_count,
+                pack_plan.cube_dim,
+                dofs.data.as_cubecl()?.arg(),
+                keys.words_mut().as_cubecl()?.arg(),
+                payload.as_cubecl()?.arg(),
+                num_entries_u32,
+                dim_u32,
+                dofs.stride,
+                pack_plan.items_per_unit,
+            );
+            tetraloma_device::native_exec::record_cubecl_launch();
+        }
     }
 
     let (_sorted_keys, sorted_entries) = radix_sort(&keys, &payload)?;
@@ -267,21 +272,25 @@ pub(crate) fn build_transposed_block(
         histogram(&dofs.data, num_bins)?
     } else {
         let compact = DeviceBuffer::<u32>::uninit(client, num_entries)?;
-        let copy_plan = scalar_plan(client, num_entries, size_of::<u32>())?;
-        debug_assert_bindings(client, 2);
-        // SAFETY: `keys.words()` has at least `num_entries` elements and `compact` has
-        // `num_entries` elements; the kernel copies `i < num_entries`.
-        unsafe {
-            copy_prefix_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                copy_plan.cube_count,
-                copy_plan.cube_dim,
-                keys.words().as_cubecl()?.arg(),
-                compact.as_cubecl()?.arg(),
-                num_entries_u32,
-                copy_plan.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+        if client.is_native_cpu() {
+            native::dofs::copy_prefix(client, keys.words(), &compact, num_entries)?;
+        } else {
+            let copy_plan = scalar_plan(client, num_entries, size_of::<u32>())?;
+            debug_assert_bindings(client, 2);
+            // SAFETY: `keys.words()` has at least `num_entries` elements and `compact` has
+            // `num_entries` elements; the kernel copies `i < num_entries`.
+            unsafe {
+                copy_prefix_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    copy_plan.cube_count,
+                    copy_plan.cube_dim,
+                    keys.words().as_cubecl()?.arg(),
+                    compact.as_cubecl()?.arg(),
+                    num_entries_u32,
+                    copy_plan.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
         histogram(&compact, num_bins)?
     };
@@ -289,6 +298,22 @@ pub(crate) fn build_transposed_block(
 
     let cells = DeviceBuffer::<u32>::uninit(client, num_entries)?;
     let slots = DeviceBuffer::<u32>::uninit(client, num_entries)?;
+    if client.is_native_cpu() {
+        native::dofs::unpack_transposed(
+            client,
+            &sorted_entries,
+            signs,
+            &cells,
+            &slots,
+            num_entries,
+            dim,
+        )?;
+        return Ok(TransposedBlock {
+            offsets,
+            cells,
+            slots,
+        });
+    }
     let dummy_signs;
     let (signs_buf, signs_stride, has_signs) = match signs {
         Some(s) => (&s.data, s.stride, true),
@@ -416,47 +441,60 @@ pub(crate) fn build_writers(
         let owned_base = fit_u32(owned_offsets[idx])?;
         let ghost_base = fit_u32(total_owned_entries + ghost_offsets[idx])?;
         let ranks = DeviceBuffer::<u32>::uninit(client, num_entries)?;
-        let rank_plan = scalar_plan(client, num_entries, size_of::<u32>())?;
-        debug_assert_bindings(client, 3);
-        // SAFETY: `b.transposed.cells`, `b.transposed.slots` and `ranks` all hold `num_entries`
-        // u32s; the kernel accesses `i < num_entries`, and all writer ranks stay below `u32::MAX`.
-        unsafe {
-            writer_ranks_kernel::launch_unchecked(
-                client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                rank_plan.cube_count,
-                rank_plan.cube_dim,
-                b.transposed.cells.as_cubecl()?.arg(),
-                b.transposed.slots.as_cubecl()?.arg(),
-                ranks.as_cubecl()?.arg(),
-                fit_u32(num_entries)?,
-                fit_u32(b.dim)?,
-                fit_u32(b.num_owned_cells)?,
+        if client.is_native_cpu() {
+            let cells = Numbering {
+                num_owned: fit_u32(b.num_owned_cells)?,
                 owned_base,
                 ghost_base,
-                rank_plan.items_per_unit,
-            );
-            tetraloma_device::native_exec::record_cubecl_launch();
+            };
+            native::dofs::writer_ranks(client, b.transposed, &ranks, num_entries, b.dim, cells)?;
+        } else {
+            let rank_plan = scalar_plan(client, num_entries, size_of::<u32>())?;
+            debug_assert_bindings(client, 3);
+            // SAFETY: `b.transposed.cells`, `b.transposed.slots` and `ranks` all hold `num_entries`
+            // u32s; the kernel accesses `i < num_entries`, and all writer ranks stay below `u32::MAX`.
+            unsafe {
+                writer_ranks_kernel::launch_unchecked(
+                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    rank_plan.cube_count,
+                    rank_plan.cube_dim,
+                    b.transposed.cells.as_cubecl()?.arg(),
+                    b.transposed.slots.as_cubecl()?.arg(),
+                    ranks.as_cubecl()?.arg(),
+                    fit_u32(num_entries)?,
+                    fit_u32(b.dim)?,
+                    fit_u32(b.num_owned_cells)?,
+                    owned_base,
+                    ghost_base,
+                    rank_plan.items_per_unit,
+                );
+                tetraloma_device::native_exec::record_cubecl_launch();
+            }
         }
 
         let block_min = segmented_reduce(&ranks, &b.transposed.offsets, ReduceOp::Min)?;
         match &mut min_writer_rank {
             None => min_writer_rank = Some(block_min),
             Some(acc) => {
-                let min_plan = scalar_plan(client, num_local_dofs, size_of::<u32>())?;
-                debug_assert_bindings(client, 2);
-                // SAFETY: `acc` and `block_min` both hold `num_local_dofs` u32s; the kernel
-                // accesses `i < num_local_dofs`.
-                unsafe {
-                    min_inplace_kernel::launch_unchecked(
-                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                        min_plan.cube_count,
-                        min_plan.cube_dim,
-                        acc.as_cubecl()?.arg(),
-                        block_min.as_cubecl()?.arg(),
-                        num_local_dofs_u32,
-                        min_plan.items_per_unit,
-                    );
-                    tetraloma_device::native_exec::record_cubecl_launch();
+                if client.is_native_cpu() {
+                    native::dofs::min_inplace(client, acc, &block_min, num_local_dofs)?;
+                } else {
+                    let min_plan = scalar_plan(client, num_local_dofs, size_of::<u32>())?;
+                    debug_assert_bindings(client, 2);
+                    // SAFETY: `acc` and `block_min` both hold `num_local_dofs` u32s; the kernel
+                    // accesses `i < num_local_dofs`.
+                    unsafe {
+                        min_inplace_kernel::launch_unchecked(
+                            client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                            min_plan.cube_count,
+                            min_plan.cube_dim,
+                            acc.as_cubecl()?.arg(),
+                            block_min.as_cubecl()?.arg(),
+                            num_local_dofs_u32,
+                            min_plan.items_per_unit,
+                        );
+                        tetraloma_device::native_exec::record_cubecl_launch();
+                    }
                 }
             }
         }
@@ -477,30 +515,48 @@ pub(crate) fn build_writers(
                 .expect("non-empty block implies min_writer_rank was computed");
             let owned_base = fit_u32(owned_offsets[idx])?;
             let ghost_base = fit_u32(total_owned_entries + ghost_offsets[idx])?;
-            let plan = scalar_plan(client, total_words, size_of::<u32>())?;
-            debug_assert_bindings(client, 3);
-            // SAFETY: `out` holds `total_words = num_cells * w_stride` u32s, `b.dofs.data` holds
-            // at least `num_cells * dofs_stride` u32s with `dim <= dofs_stride`, and `min_ranks`
-            // holds `num_local_dofs >= num_owned_dofs` u32s so `dof < num_owned_dofs` is in bounds.
-            unsafe {
-                fill_writers_bitset_kernel::launch_unchecked(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
-                    plan.cube_count,
-                    plan.cube_dim,
-                    b.dofs.data.as_cubecl()?.arg(),
-                    min_ranks.as_cubecl()?.arg(),
-                    out.as_cubecl()?.arg(),
-                    fit_u32(total_words)?,
-                    w_stride,
-                    b.dofs.stride,
-                    fit_u32(b.dim)?,
-                    fit_u32(b.num_owned_cells)?,
-                    num_owned_dofs_u32,
+            if client.is_native_cpu() {
+                let cells = Numbering {
+                    num_owned: fit_u32(b.num_owned_cells)?,
                     owned_base,
                     ghost_base,
-                    plan.items_per_unit,
-                );
-                tetraloma_device::native_exec::record_cubecl_launch();
+                };
+                native::dofs::fill_writers(
+                    client,
+                    b.dofs,
+                    min_ranks,
+                    &out,
+                    total_words,
+                    b.dim,
+                    num_owned_dofs_u32,
+                    cells,
+                )?;
+            } else {
+                let plan = scalar_plan(client, total_words, size_of::<u32>())?;
+                debug_assert_bindings(client, 3);
+                // SAFETY: `out` holds `total_words = num_cells * w_stride` u32s, `b.dofs.data` holds
+                // at least `num_cells * dofs_stride` u32s with `dim <= dofs_stride`, and `min_ranks`
+                // holds `num_local_dofs >= num_owned_dofs` u32s so `dof < num_owned_dofs` is in bounds.
+                unsafe {
+                    fill_writers_bitset_kernel::launch_unchecked(
+                        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                        plan.cube_count,
+                        plan.cube_dim,
+                        b.dofs.data.as_cubecl()?.arg(),
+                        min_ranks.as_cubecl()?.arg(),
+                        out.as_cubecl()?.arg(),
+                        fit_u32(total_words)?,
+                        w_stride,
+                        b.dofs.stride,
+                        fit_u32(b.dim)?,
+                        fit_u32(b.num_owned_cells)?,
+                        num_owned_dofs_u32,
+                        owned_base,
+                        ghost_base,
+                        plan.items_per_unit,
+                    );
+                    tetraloma_device::native_exec::record_cubecl_launch();
+                }
             }
         }
         writers_out.push(DeviceStrided {

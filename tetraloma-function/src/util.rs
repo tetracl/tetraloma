@@ -12,6 +12,8 @@ use tetraloma_device::{
 use tetraloma_parallel::{CommDyn, ReverseOp, Scatterer};
 use tetraloma_topology::{GridError, Result};
 
+use crate::native;
+
 /// Zeroes `values[start .. start + count]` on the device with `+0.0`.
 #[cube(launch_unchecked)]
 fn zero_tail_kernel<F: Float>(values: &mut [F], start: u32, count: u32, items_per_unit: u32) {
@@ -98,6 +100,9 @@ pub(crate) fn zero_ghosts<F: Real>(
     }
     let start_u32 = fit_u32(start)?;
     let count_u32 = fit_u32(count)?;
+    if values.client().is_native_cpu() {
+        return native::dofs::zero_tail(values, start, count);
+    }
     let client = values.client();
     let plan = scalar_plan(client, count, size_of::<F>())?;
     debug_assert_bindings(client, 1);

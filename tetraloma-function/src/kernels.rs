@@ -12,6 +12,7 @@ use tetraloma_geometry::{DeviceGrid, QuadChunk, alloc_chunks, chunk_cells, polic
 use tetraloma_topology::{GridError, Result};
 
 use crate::FunctionSpace;
+use crate::native;
 use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose, record_launch};
 use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
 use crate::util::{check_parts, check_strided, fit_u32};
@@ -720,6 +721,18 @@ fn launch_gather_block<G: DeviceGrid>(
             .checked_next_multiple_of(VECTOR_PAD)
             .ok_or(GridError::TooLarge)?;
         fit_u32(chunk.data.len())?;
+        if client.is_native_cpu() {
+            let dofs = native::evector::Dofs {
+                data: &dm.dofs.data,
+                stride: dm.dofs.stride as usize,
+                signs: has_signs.then_some((signs_buf, signs_stride as usize)),
+                num_cells,
+                dim,
+            };
+            native::evector::gather(client, l_vec, &dofs, last_dof as usize, width, chunk)?;
+            record_launch(FunctionStrategyFamily::FunctionGather, strategy);
+            continue;
+        }
         let plan = LaunchPlan::elementwise(
             client,
             KernelKind::FunctionGather,
@@ -958,6 +971,16 @@ fn launch_accumulate_block<G: DeviceGrid>(
                 .checked_next_multiple_of(VECTOR_PAD)
                 .ok_or(GridError::TooLarge)?,
         )?;
+        if client.is_native_cpu() {
+            let transposed = native::evector::Transposed {
+                offsets: &tb.offsets,
+                cells: &tb.cells,
+                slots: &tb.slots,
+            };
+            native::evector::accumulate(client, ch, &transposed, l_vec, num_local_dofs, width)?;
+            record_launch(FunctionStrategyFamily::FunctionAccumulate, strategy);
+            continue;
+        }
         let multi_chunk = ch.first_cell != 0 || ch.num_cells != num_local_cells;
         let plan = LaunchPlan::elementwise(
             client,
@@ -1161,6 +1184,7 @@ mod tests {
         DeviceGrid, QuadChunk,
         policy::{Strategy, StrategyOverride},
     };
+    use tetraloma_testing::cubecl_reference_client;
     use tetraloma_testing::{
         TOL_F32, TOL_F64, bitwise_device, cube_box, interval_box, mixed_box, mixed_surface,
         square_box, supports, test_client, with_permuted_vertices,
@@ -1168,7 +1192,7 @@ mod tests {
     use tetraloma_topology::GridError;
 
     use super::{FunctionEVector, accumulate_from_evector, gather_to_evector};
-    use crate::policy::{FunctionStrategyFamily, hook};
+    use crate::policy::{FunctionStrategyFamily, hook, runs_as};
     use crate::{Continuity, ElementFamily, FunctionSpace};
 
     fn ef(family: Family, degree: u32, variant: Variant) -> ElementFamily {
@@ -1692,6 +1716,7 @@ mod tests {
             } else {
                 Strategy::Loops
             };
+            let want_strat = runs_as(client, want_strat);
             let mut ref_host: Option<Vec<F>> = None;
             for &n in sizes {
                 let (ev, ran) = hook::recording(|| {
@@ -1899,7 +1924,10 @@ mod tests {
                 assert_eq!(
                     ran,
                     vec![
-                        (FunctionStrategyFamily::FunctionGather, Strategy::Direct);
+                        (
+                            FunctionStrategyFamily::FunctionGather,
+                            runs_as(client, Strategy::Direct)
+                        );
                         ev_d.blocks[0].len()
                     ]
                 );
@@ -2291,7 +2319,7 @@ mod tests {
     /// `0..=65`, duplicate cell indices, chunk-spanning gaps and every vector size `N`.
     #[test]
     fn narrow_segments_matches_partition_point() {
-        let client = test_client();
+        let client = cubecl_reference_client();
         let (mut offsets, mut cells) = (vec![0u32], Vec::<u32>::new());
         let mut push = |seg: &[u32]| {
             cells.extend_from_slice(seg);

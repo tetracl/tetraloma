@@ -14,6 +14,10 @@ use tetraloma_element::{BaseTransformation, Element, Generator};
 use tetraloma_refcell::{num_sub_entities, sub_entity_types, tdim};
 use tetraloma_topology::{EntityBlock, GridError, Result};
 
+use crate::native::{
+    self,
+    dofs::{DofRecord, DofSource, Numbering},
+};
 use crate::numbering::Carrier;
 use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
 use crate::util::{check_strided, fit_u32, scalar_plan};
@@ -679,8 +683,11 @@ pub(crate) fn assemble_continuous_block(
         }
     }
 
-    if num_cells > 0 && dim > 0 {
-        client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
+    let needs_permutations = prepared_dims.iter().any(|p| p.num_active_subs > 0);
+    if num_cells > 0 && needs_permutations && permutation_info.is_none() {
+        return Err(GridError::SpaceMismatch(
+            "missing permutation_info for cell block",
+        ));
     }
 
     let dofs = DeviceBuffer::<u32>::uninit(client, dofs_len)?;
@@ -690,7 +697,72 @@ pub(crate) fn assemble_continuous_block(
         None
     };
 
-    if num_cells > 0 {
+    if client.is_native_cpu() {
+        let mut records = Vec::new();
+        let vertex_numbering = Numbering {
+            num_owned: fit_u32(vertex_carrier.index_map.num_owned())?,
+            owned_base: vertex_carrier.owned_dof_offset,
+            ghost_base: vertex_carrier.ghost_dof_offset,
+        };
+        if k_v > 0 {
+            for (v, slots) in vertex_slots.chunks_exact(k_v).enumerate() {
+                records.push(DofRecord {
+                    source: DofSource::Entity {
+                        table: vertices,
+                        column: v,
+                        offset: 0,
+                        shift: 0,
+                        mask: 0,
+                        permutations: &[],
+                    },
+                    slots,
+                    numbering: vertex_numbering,
+                });
+            }
+        }
+        for prep in &prepared_dims {
+            for meta in prep.sub_meta.as_chunks::<SUB_META_STRIDE>().0 {
+                let at = |field: usize| meta[field] as usize;
+                let k = at(META_K);
+                let rows = (prep.orient_mask as usize + 1) * k;
+                records.push(DofRecord {
+                    source: DofSource::Entity {
+                        table: prep.downward,
+                        column: at(META_LE),
+                        offset: meta[META_EB_OFFSET],
+                        shift: meta[META_BIT_SHIFT],
+                        mask: prep.orient_mask,
+                        permutations: &prep.perm_and_slots[at(META_PERM_BASE)..][..rows],
+                    },
+                    slots: &prep.perm_and_slots[at(META_SLOT_BASE)..][..k],
+                    numbering: Numbering {
+                        num_owned: meta[META_EB_NUM_OWNED],
+                        owned_base: meta[META_OWNED_DOF_OFFSET],
+                        ghost_base: meta[META_GHOST_DOF_OFFSET],
+                    },
+                });
+            }
+        }
+        if k_int > 0 {
+            records.push(DofRecord {
+                source: DofSource::Cell,
+                slots: &interior_slots,
+                numbering: Numbering {
+                    num_owned: fit_u32(num_owned_cells)?,
+                    owned_base: cell_carrier.owned_dof_offset,
+                    ghost_base: cell_carrier.ghost_dof_offset,
+                },
+            });
+        }
+        native::dofs::fill_continuous_dofs(
+            client,
+            &records,
+            permutation_info,
+            (&dofs, dim),
+            signs.as_ref().map(|s| (s, words_per_cell)),
+            num_cells,
+        )?;
+    } else if num_cells > 0 {
         let elem_bytes = dim
             .max(1)
             .checked_mul(size_of::<u32>())
@@ -1099,15 +1171,12 @@ mod tests {
             }
         }
 
-        // Distinct compatible native clients succeed when empty and reach UnsupportedBackend when populated.
+        // Distinct compatible native clients are accepted, empty or populated.
         let (res_empty, counts) = run_case(&native, &native_other, &native_other, &native_other, 0);
         assert!(res_empty.is_ok());
         assert_eq!((counts.native, counts.cubecl), (0, 0));
         let (res_pop, counts) = run_case(&native, &native_other, &native_other, &native_other, 1);
-        assert!(matches!(
-            res_pop,
-            Err(GridError::UnsupportedBackend("CubeCL"))
-        ));
-        assert_eq!((counts.native, counts.cubecl), (0, 0));
+        assert!(res_pop.is_ok());
+        assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
     }
 }

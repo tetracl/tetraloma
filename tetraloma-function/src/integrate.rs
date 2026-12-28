@@ -27,6 +27,7 @@ use crate::eval::{
     validate_eval_chunks, validate_values_chunks,
 };
 use crate::kernels::accumulate_owned_block_into;
+use crate::native::{self, eval::part};
 use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose, record_launch};
 use crate::util::{
     check_parts, fit_u32, reverse_add_agreed, scalar_plan, sync_buffer, zero_ghosts,
@@ -1439,6 +1440,7 @@ pub(crate) fn integrate_block<F: Real>(
     // only direct unit tests that pass `flags: None` fall back to a 1-element placeholder.
     let fallback_flags = match flags {
         Some(fl) if fl.len() > 0 => None,
+        _ if client.is_native_cpu() => None,
         _ => Some(DeviceBuffer::<u32>::uninit(client, 1)?),
     };
 
@@ -1457,6 +1459,45 @@ pub(crate) fn integrate_block<F: Real>(
         i
     });
     let ranges = chunk_pairs_raw(&slices[..n_slices], tile, Some(num_owned));
+
+    if client.is_native_cpu() {
+        for r in &ranges {
+            native::eval::Launch {
+                client,
+                kind: kernel_kind,
+                live: integrate_live_vectors(layout.mode, layout.tdim, layout.gdim),
+                l: layout,
+                dim,
+                num_points,
+                block_size,
+                first_cell: r.first_cell,
+                padded_cells: r.padded_cells,
+                last_cell: num_owned - 1,
+                e: part(e_chunks, &r, 0),
+                e_stride: e_chunks[r.chunks()[0]]
+                    .num_cells
+                    .next_multiple_of(VECTOR_PAD),
+                values: part(values_chunks, &r, 1),
+                tab: w_tab,
+                mat: mat_chunks
+                    .zip(mat_idx)
+                    .map(|(chunks, i)| part(chunks, &r, i)),
+                det: detj_chunks
+                    .zip(detj_idx)
+                    .map(|(chunks, i)| part(chunks, &r, i)),
+                flags: flags.filter(|_| layout.surface_signed()),
+            }
+            .integrate()?;
+            record_launch(family, strategy);
+        }
+        for ch in e_chunks
+            .iter()
+            .filter(|ch| !ch.num_cells.is_multiple_of(VECTOR_PAD))
+        {
+            native::evector::pad_tail(client, ch)?;
+        }
+        return Ok(());
+    }
 
     let dim_u32 = fit_u32(dim)?;
     let nq_u32 = fit_u32(num_points)?;
@@ -2009,6 +2050,7 @@ pub(crate) fn integrate_basis<G: DeviceGrid>(
 #[cfg(test)]
 mod tests {
     use std::f64::consts::PI;
+    use tetraloma_testing::cubecl_reference_client;
 
     use num_complex::Complex;
     use tetraloma::{
@@ -2038,7 +2080,7 @@ mod tests {
     use tetraloma_topology::GridError;
 
     use super::{EvalLayout, EvalMode, integrate_basis_points, integrate_block};
-    use crate::policy::{FunctionStrategyFamily, hook};
+    use crate::policy::{FunctionStrategyFamily, hook, runs_as};
     use crate::{Continuity, ElementFamily, FunctionFields, FunctionSpace, GridFunction, Op};
 
     fn ef(family: Family, degree: u32, variant: Variant, map: Option<MapType>) -> ElementFamily {
@@ -2177,7 +2219,8 @@ mod tests {
             );
             for (_, got) in fam_ran {
                 assert_eq!(
-                    got, strategy,
+                    got,
+                    runs_as(&test_client(), strategy),
                     "expected {family:?} strategy {strategy:?} at N={n}"
                 );
             }
@@ -2456,6 +2499,7 @@ mod tests {
                 (Strategy::Cooperative, want_coop),
                 (Strategy::SumFactorised, Strategy::Loops),
             ] {
+                let expected = runs_as(client, expected);
                 let ov = StrategyOverride::Fixed(forced);
                 let ((hr, hc), ran) = hook::recording(|| {
                     hook::with(FunctionStrategyFamily::FunctionEval, ov, || {
@@ -2524,6 +2568,7 @@ mod tests {
                     ),
                 ];
                 for (limit, expected) in boundary_cases {
+                    let expected = runs_as(client, expected);
                     let mut props = orig.clone();
                     props.hardware.num_cpu_cores = None;
                     props.hardware.max_units_per_cube = cube;
@@ -2588,6 +2633,7 @@ mod tests {
                 (want_bytes - 1, Strategy::Loops),
                 (want_bytes, Strategy::Shared),
             ] {
+                let expected = runs_as(client, expected);
                 let mut props = client.properties().clone();
                 props.hardware.max_shared_memory_size = limit;
                 let ov = StrategyOverride::Fixed(Strategy::Shared);
@@ -2668,7 +2714,10 @@ mod tests {
             assert_eq!(
                 ran4,
                 vec![
-                    (FunctionStrategyFamily::FunctionEval, Strategy::Direct),
+                    (
+                        FunctionStrategyFamily::FunctionEval,
+                        runs_as(client, Strategy::Direct)
+                    ),
                     (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
                 ]
             );
@@ -2791,11 +2840,14 @@ mod tests {
                             assert_eq!(
                                 ran_h,
                                 vec![
-                                    (FunctionStrategyFamily::FunctionEval, Strategy::Direct),
+                                    (
+                                        FunctionStrategyFamily::FunctionEval,
+                                        runs_as(client, Strategy::Direct)
+                                    ),
                                     (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
                                     (
                                         FunctionStrategyFamily::FunctionEvalComplex,
-                                        Strategy::Direct
+                                        runs_as(client, Strategy::Direct)
                                     ),
                                     (FunctionStrategyFamily::FunctionAccumulate, Strategy::Loops),
                                 ]
@@ -4283,7 +4335,7 @@ mod tests {
                 assert_slices_match("integrate multi-slot trailing inactive", &multi_slot, &ref1);
             }
         }
-        let client = test_client();
+        let client = cubecl_reference_client();
         run::<f32>(&client);
         if supports::<f64>(&client) {
             run::<f64>(&client);
@@ -4891,7 +4943,8 @@ mod tests {
             let _ = client.sync();
         }
 
-        let client = test_client();
+        // Native launches are synchronous: only a CubeCL server defers errors.
+        let client = cubecl_reference_client();
         run::<f32>(&client);
         if supports::<f64>(&client) {
             run::<f64>(&client);
@@ -4968,19 +5021,10 @@ mod tests {
                         })
                     })
                 });
-                assert!(
-                    matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
-                    "parts={parts} {strat:?}: {res:?}"
-                );
-                assert!(
-                    !plans.is_empty(),
-                    "parts={parts} {strat:?}: expected LaunchPlan before conversion failure"
-                );
-                assert!(
-                    ran.is_empty(),
-                    "parts={parts} {strat:?}: failed launch recorded {ran:?}"
-                );
-                assert_eq!((counts.native, counts.cubecl), (0, 0));
+                res.unwrap();
+                assert!(!plans.is_empty(), "parts={parts} {strat:?}: plans");
+                assert_eq!(ran, [(family, Strategy::Loops)], "parts={parts} {strat:?}");
+                assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
             }
 
             // Invalid launch arguments leave strategy records and backend counts empty.

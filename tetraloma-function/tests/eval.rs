@@ -22,7 +22,8 @@ use tetraloma_testing::{
 };
 
 use crate::{
-    assert_close, bits, build_with_entities, ef, make_complex_and_parts, make_gf, run_real, widen,
+    assert_close, bits, build_with_entities, ef, make_complex_and_parts, make_gf, run_real,
+    runs_as, widen,
 };
 
 fn check_eval_vs_ref<F, TD, GD>(
@@ -658,6 +659,7 @@ fn check_complex_case<F, TD, GD>(
             })
         })
     });
+    let strategy = runs_as(mesh.client(), strategy);
     assert!(
         ran.contains(&(FunctionStrategyFamily::FunctionEval, strategy)),
         "{ran:?}"
@@ -755,7 +757,8 @@ fn complex_evaluate_matches_real_and_imag_bitwise() {
         }
         // M15 gate G12: check default policy on Prism p = 4, where shipped CPU f32 policy selects
         // `direct` for real `FunctionEval` and `loops` for `FunctionEvalComplex`. Both share the
-        // identical sequential contraction order (`k = 0..dim`), so they agree bitwise on CPU
+        // identical sequential contraction order (`k = 0..dim`), so they agree bitwise on CPU, as
+        // do the `loops` of the native backend
         // (and within §16 tolerance on GPUs).
         let prism = build_with_entities::<F, D3, D3>(cube_box(Cell3::Prism, 1, 1), client);
         let r_prism = QuadRule::for_grid(&prism, 2).unwrap();
@@ -788,9 +791,10 @@ fn complex_evaluate_matches_real_and_imag_bitwise() {
         });
         if DeviceClass::for_client(client) == DeviceClass::Cpu && size_of::<F>() == 4 {
             assert!(
-                ran.contains(&(FunctionStrategyFamily::FunctionEval, Strategy::Direct))
-                    && ran
-                        .contains(&(FunctionStrategyFamily::FunctionEvalComplex, Strategy::Loops)),
+                ran.contains(&(
+                    FunctionStrategyFamily::FunctionEval,
+                    runs_as(client, Strategy::Direct)
+                )) && ran.contains(&(FunctionStrategyFamily::FunctionEvalComplex, Strategy::Loops)),
                 "G12 Prism p=4 CPU f32 must exercise shipped divergent policy (Direct vs Loops), got {ran:?}"
             );
         }

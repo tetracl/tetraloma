@@ -14,7 +14,7 @@ use tetraloma_function::testing::{
 };
 use tetraloma_testing::{bitwise_device, cube_box, function_eval, interval_box, square_box};
 
-use crate::{assert_close, bits, build_with_entities, ef, make_gf, run_real, widen};
+use crate::{assert_close, bits, build_with_entities, ef, make_gf, run_real, runs_as, widen};
 
 const M15_STRATEGIES: [Strategy; 4] = [
     Strategy::Direct,
@@ -110,7 +110,10 @@ fn check_a12_case<F, T>(
             eval_with_strategy(&u, &rule, op, s)
         });
         assert_eq!(f1.block(0).len(), 1, "expected 1 chunk");
-        assert!(ran1.contains(&(eval_fam, s)), "{s:?}: {ran1:?}");
+        assert!(
+            ran1.contains(&(eval_fam, runs_as(client, s))),
+            "{s:?}: {ran1:?}"
+        );
         let (fw, _) = with_vector_size(VectorSizeOverride::Widest, || {
             eval_with_strategy(&u, &rule, op, s)
         });
@@ -120,7 +123,10 @@ fn check_a12_case<F, T>(
             })
         });
         assert_eq!(f7.block(0).len(), 7, "expected 7 chunks for {s:?}");
-        assert!(ran7.contains(&(eval_fam, s)), "7-chunk {s:?}: {ran7:?}");
+        assert!(
+            ran7.contains(&(eval_fam, runs_as(client, s))),
+            "7-chunk {s:?}: {ran7:?}"
+        );
         let (h1, hw, h7) = (
             f1.to_host_cell_major(0).unwrap(),
             fw.to_host_cell_major(0).unwrap(),
@@ -237,6 +243,7 @@ where
                         _ => unreachable!(),
                     };
                     if must_run {
+                        let s = runs_as(mesh.client(), s);
                         assert!(
                             ran_r.contains(&(FunctionStrategyFamily::FunctionEval, s)),
                             "p={p} {family:?} {op:?} {s:?}: {ran_r:?}"
@@ -437,7 +444,7 @@ fn record_strategies_tracks_actual_launches() {
         );
         let want_eval = expected_trace(
             &plans_eval,
-            Strategy::Direct,
+            runs_as(client, Strategy::Direct),
             Strategy::Loops,
             Strategy::Loops,
             Strategy::Loops,
@@ -448,7 +455,7 @@ fn record_strategies_tracks_actual_launches() {
         );
         let n_gather = ran_eval
             .iter()
-            .filter(|&&e| e == (FunctionStrategyFamily::FunctionGather, Strategy::Direct))
+            .filter(|e| e.0 == FunctionStrategyFamily::FunctionGather)
             .count();
         let n_dof = ran_eval
             .iter()
@@ -553,7 +560,7 @@ fn record_strategies_tracks_actual_launches() {
             ran_at_r,
             expected_trace(
                 &plans_at_r,
-                Strategy::Direct,
+                runs_as(client, Strategy::Direct),
                 Strategy::Loops,
                 Strategy::Loops,
                 Strategy::Loops,
@@ -594,7 +601,7 @@ fn record_strategies_tracks_actual_launches() {
             ran_at_c,
             expected_trace(
                 &plans_at_c,
-                Strategy::Direct,
+                runs_as(client, Strategy::Direct),
                 Strategy::Loops,
                 Strategy::Loops,
                 Strategy::Loops,
@@ -631,7 +638,7 @@ fn record_strategies_tracks_actual_launches() {
             ran_mc_r,
             expected_trace(
                 &plans_mc_r,
-                Strategy::Direct,
+                runs_as(client, Strategy::Direct),
                 Strategy::Loops,
                 Strategy::Loops,
                 Strategy::Loops,
@@ -686,7 +693,7 @@ fn record_strategies_tracks_actual_launches() {
             ran_mc_c,
             expected_trace(
                 &plans_mc_c,
-                Strategy::Direct,
+                runs_as(client, Strategy::Direct),
                 Strategy::Loops,
                 Strategy::Loops,
                 Strategy::Loops,
