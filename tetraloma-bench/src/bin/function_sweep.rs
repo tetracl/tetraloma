@@ -5,9 +5,9 @@
 //! ```text
 //! cargo run --release -p tetraloma-bench --bin function_sweep -- [--target NAME] [--run-id ID]
 //!     [--families FunctionGather,...] [--cells Triangle,...] [--degrees 1,4,8]
-//!     [--types f32,f64] [--sizes 1000000,...] [--strategies direct,loops,...]
+//!     [--types f32,f64] [--sizes 1000000,...] [--strategies direct,loops,... | --policy]
 //!     [--skip family:strategy,...] [--launch-only] [--interleave] [--runs R]
-//!     [--fallback-reason TEXT] [--out FILE] [--resume] [--stopped-after S]
+//!     [--fallback-reason TEXT] [--vector-policy FILE] [--out FILE] [--resume] [--stopped-after S]
 //! function_sweep annotate [--node-load RESULTS_DIR] [--commit-from RESULTS_DIR] FILE...
 //! ```
 //!
@@ -19,17 +19,20 @@
 //! - strategies: ADR-0087 §8 per-family, per-class candidate sets (`interleaved` on `Cpu`);
 //! - timed runs: `5` runs of at least `20 ms` each after warm-up accuracy check and calibration.
 //!
+//! `--policy` runs every family once, at the live degree policy's strategy; `--vector-policy`
+//! runs under the `[Cpu]` entries of a file instead of the live vector policy (ADR-0106).
+//!
 //! Committed files are `docs/perf/data/m15-function-<backend>-<target>.json`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use serde_json::Value;
-use tetraloma_bench::families::Machine;
 use tetraloma_bench::families::degree::{CELLS, LAUNCH_SIZE};
 use tetraloma_bench::families::function::{
-    FunctionFamily, FunctionOptions, default_sizes, function_sweep,
+    FunctionFamily, FunctionOptions, POLICY, default_sizes, function_sweep,
 };
+use tetraloma_bench::families::{FilePolicy, Machine};
 use tetraloma_bench::protocol::{CANDIDATE_RUNS, is_cpu};
 use tetraloma_bench::record::{
     FunctionRecord, NodeLoad, STRATEGIES, Scalar, annotate_commit, annotate_node_load, job_commit,
@@ -38,9 +41,9 @@ use tetraloma_bench::record::{
 use tetraloma_dims::CellType;
 
 const USAGE: &str = "usage: function_sweep [--target NAME] [--run-id ID] [--families LIST] \
-    [--cells LIST] [--degrees LIST] [--types LIST] [--sizes LIST] [--strategies LIST] \
+    [--cells LIST] [--degrees LIST] [--types LIST] [--sizes LIST] [--strategies LIST | --policy] \
     [--skip LIST] [--launch-only] [--interleave] [--runs R] [--fallback-reason TEXT] \
-    [--out FILE] [--resume] [--stopped-after S]\n       \
+    [--vector-policy FILE] [--out FILE] [--resume] [--stopped-after S]\n       \
     function_sweep annotate [--node-load RESULTS_DIR] [--commit-from RESULTS_DIR] FILE...";
 
 fn main() -> ExitCode {
@@ -96,6 +99,7 @@ struct Args {
     runs: usize,
     interleave: bool,
     fallback_reason: Option<String>,
+    vector_policy: Option<FilePolicy>,
     out: Option<PathBuf>,
     resume: bool,
     stopped_after: Option<f64>,
@@ -127,6 +131,7 @@ impl Args {
             runs: CANDIDATE_RUNS,
             interleave: false,
             fallback_reason: None,
+            vector_policy: None,
             out: None,
             resume: false,
             stopped_after: None,
@@ -139,6 +144,10 @@ impl Args {
                 }
                 "--resume" => {
                     parsed.resume = true;
+                    continue;
+                }
+                "--policy" => {
+                    parsed.strategies = Some(vec![POLICY.to_owned()]);
                     continue;
                 }
                 "--interleave" => {
@@ -192,6 +201,13 @@ impl Args {
                 }
                 "--runs" => {
                     parsed.runs = positive(&value()?).ok_or("--runs needs a positive integer")?
+                }
+                "--vector-policy" => {
+                    let path = value()?;
+                    let text =
+                        std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+                    let policy = FilePolicy::new(text).map_err(|e| format!("{path}: {e}"))?;
+                    parsed.vector_policy = Some(policy);
                 }
                 "--fallback-reason" => parsed.fallback_reason = Some(value()?),
                 "--out" => parsed.out = Some(PathBuf::from(value()?)),
@@ -267,6 +283,7 @@ fn run(args: Args) -> Result<(), Failure> {
         skip: args.skip,
         launch_only: args.launch_only,
         runs: args.runs,
+        vector_policy: args.vector_policy,
         fallback_reason: args.fallback_reason,
         done,
         stopped_after: args.stopped_after,

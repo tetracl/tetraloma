@@ -7,10 +7,10 @@
 //!     [--node-families equispaced,gll] [--types f32,f64] [--sizes 100000,...]
 //!     [--strategies direct,policy,...] [--skip family:strategy,...] [--launch-only] [--interleave]
 //!     [--vector-sizes both|scalar|policy]
-//!     [--runs R] [--fallback-reason TEXT] [--out FILE] [--resume] [--stopped-after S]
+//!     [--runs R] [--fallback-reason TEXT] [--vector-policy FILE] [--iterations N] [--out FILE] [--resume] [--stopped-after S]
 //! degree_sweep --candidates [--target NAME] [--run-id ID] [--families LIST] [--cells LIST]
 //!     [--degrees LIST] [--types LIST] [--sizes LIST] [--skip LIST] [--interleave] [--runs R]
-//!     [--fallback-reason TEXT] [--out FILE] [--resume] [--stopped-after S]
+//!     [--fallback-reason TEXT] [--vector-policy FILE] [--iterations N] [--out FILE] [--resume] [--stopped-after S]
 //! degree_sweep annotate [--node-load RESULTS_DIR] [--commit-from RESULTS_DIR] FILE...
 //! ```
 //!
@@ -49,6 +49,9 @@
 //! - `--vector-sizes` (launch-only): `both` (default), `scalar` (1 only) or `policy` (the
 //!   policy's only), so that a process compiles one kernel per configuration
 //!   (`scripts/bench/cuda-resources.sh`).
+//! - `--iterations`: only this Newton iteration count of PullBack (default 1 and 9).
+//! - `--vector-policy`: run under the `[Cpu]` entries of this file instead of the live vector
+//!   policy, so that vector and degree records come from one commit (ADR-0106).
 //! - `--out`: rewritten after every record, so an interrupted sweep keeps what it measured;
 //!   default stdout at the end. Committed files are `m9h-baseline-*`, `m9h-degree-*` and
 //!   `m9h-launch-<backend>-<target>.json`.
@@ -74,11 +77,11 @@ use std::process::ExitCode;
 use serde_json::Value;
 use tetraloma::NodeFamily;
 use tetraloma_bench::decide_generic::M10_DEGREES;
-use tetraloma_bench::families::Machine;
 use tetraloma_bench::families::degree::{
     CELLS, DEGREE_SIZES, DegreeFamily, DegreeOptions, LAUNCH_SIZE, LaunchVectorSizes, degree_sweep,
     node_family_named,
 };
+use tetraloma_bench::families::{FilePolicy, Machine};
 use tetraloma_bench::protocol::{CANDIDATE_RUNS, CANDIDATE_SIZES, RUNS, is_cpu};
 use tetraloma_bench::record::{
     DegreeRecord, NodeLoad, STRATEGIES, Scalar, annotate_commit, annotate_node_load, job_commit,
@@ -89,7 +92,7 @@ use tetraloma_dims::CellType;
 const USAGE: &str = "usage: degree_sweep [--target NAME] [--run-id ID] [--families LIST] \
     [--cells LIST] [--degrees LIST] [--node-families LIST] [--types LIST] [--sizes LIST] \
     [--strategies LIST] [--skip LIST] [--launch-only] [--interleave] [--vector-sizes both|scalar|policy] [--runs R] \
-    [--fallback-reason TEXT] [--out FILE] [--resume] [--stopped-after S]\n       \
+    [--fallback-reason TEXT] [--vector-policy FILE] [--iterations N] [--out FILE] [--resume] [--stopped-after S]\n       \
     degree_sweep --candidates [--target NAME] [--run-id ID] [--families LIST] [--cells LIST] \
     [--degrees LIST] [--types LIST] [--sizes LIST] [--skip LIST] [--interleave] [--runs R] \
     [--fallback-reason TEXT] [--out FILE] [--resume] [--stopped-after S]\n       \
@@ -151,6 +154,9 @@ struct Args {
     runs: usize,
     interleave: bool,
     fallback_reason: Option<String>,
+    vector_policy: Option<FilePolicy>,
+    /// The only Newton iteration count of PullBack.
+    iterations: Option<u32>,
     out: Option<PathBuf>,
     resume: bool,
     stopped_after: Option<f64>,
@@ -189,6 +195,8 @@ impl Args {
             runs: RUNS,
             interleave: false,
             fallback_reason: None,
+            vector_policy: None,
+            iterations: None,
             out: None,
             resume: false,
             stopped_after: None,
@@ -268,6 +276,17 @@ impl Args {
                 }
                 "--runs" => {
                     parsed.runs = positive(&value()?).ok_or("--runs needs a positive integer")?
+                }
+                "--iterations" => {
+                    let count = positive(&value()?).and_then(|n| u32::try_from(n).ok());
+                    parsed.iterations = Some(count.ok_or("--iterations needs a positive integer")?)
+                }
+                "--vector-policy" => {
+                    let path = value()?;
+                    let text =
+                        std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+                    let policy = FilePolicy::new(text).map_err(|e| format!("{path}: {e}"))?;
+                    parsed.vector_policy = Some(policy);
                 }
                 "--fallback-reason" => parsed.fallback_reason = Some(value()?),
                 "--out" => parsed.out = Some(PathBuf::from(value()?)),
@@ -385,6 +404,8 @@ fn run(args: Args) -> Result<(), Failure> {
         launch_only: args.launch_only,
         launch_vector_sizes: args.launch_vector_sizes.unwrap_or_default(),
         runs: args.runs,
+        vector_policy: args.vector_policy,
+        iterations: args.iterations,
         fallback_reason: args.fallback_reason,
         done,
         stopped_after: args.stopped_after,

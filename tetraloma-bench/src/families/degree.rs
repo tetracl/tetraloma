@@ -75,6 +75,7 @@ use tetraloma_testing::reference::{
 
 use super::Machine;
 use super::mesh::nearest_side;
+use super::{FilePolicy, under_policy};
 use crate::candidates::degree_candidates;
 use crate::decide_degree::{COMPILE_BOUND_S, policy_family};
 use crate::protocol::{calls_per_run, degree_rule_sizes, is_cpu, median, profile, sync};
@@ -249,6 +250,10 @@ pub struct DegreeOptions {
     pub target: String,
     /// The job or run the records belong to (rule 11's paired runs share it).
     pub run_id: String,
+    /// The vector policy to run under instead of the live one.
+    pub vector_policy: Option<FilePolicy>,
+    /// The only Newton iteration count of PullBack, or every count of [`PULL_BACK_ITERATIONS`].
+    pub iterations: Option<u32>,
     /// The bench families to run.
     pub families: Vec<DegreeFamily>,
     /// The cell types to run.
@@ -558,6 +563,21 @@ impl PointSweep<'_> {
     fn run_family<F: Real>(
         &mut self,
         family: DegreeFamily,
+        strategies: Vec<String>,
+        on_record: &mut dyn FnMut(&DegreeRecord),
+    ) -> (Vec<DegreeRecord>, bool) {
+        let entry = (family.kind(), self.point.scalar.bytes());
+        under_policy(
+            self.options.vector_policy.as_ref(),
+            self.machine,
+            entry,
+            || self.run_strategies::<F>(family, strategies, on_record),
+        )
+    }
+
+    fn run_strategies<F: Real>(
+        &mut self,
+        family: DegreeFamily,
         mut strategies: Vec<String>,
         on_record: &mut dyn FnMut(&DegreeRecord),
     ) -> (Vec<DegreeRecord>, bool) {
@@ -567,8 +587,10 @@ impl PointSweep<'_> {
         {
             let kind = family.kind();
             let bytes = p.scalar.bytes();
-            let policy = VectorPolicy::for_client(self.client);
-            let policy_v = policy.vector_size(kind, bytes);
+            let policy_v = match &options.vector_policy {
+                Some(policy) => policy.config(self.machine, kind, bytes).vector_size,
+                None => VectorPolicy::for_client(self.client).vector_size(kind, bytes),
+            };
             let vector_sizes = match (options.launch_only, options.launch_vector_sizes) {
                 (false, _) | (true, LaunchVectorSizes::Policy) => vec![policy_v],
                 (true, LaunchVectorSizes::Both) if policy_v != 1 => vec![1, policy_v],
@@ -577,6 +599,10 @@ impl PointSweep<'_> {
             let interleave = options.interleave && !options.launch_only;
             let runs = if interleave { 0 } else { options.runs };
             for iterations in family.iterations() {
+                let skipped = |only: u32| iterations.is_some_and(|i| i != only);
+                if options.iterations.is_some_and(skipped) {
+                    continue;
+                }
                 // Built on the first configuration that runs, then shared.
                 let mut work: Option<Result<Work, String>> = None;
                 // With `interleave`: the measured configurations, timed after the loop.
@@ -1785,6 +1811,8 @@ mod tests {
 
     fn options(families: &[DegreeFamily], cells: &[CellType], launch_only: bool) -> DegreeOptions {
         DegreeOptions {
+            vector_policy: None,
+            iterations: None,
             target: "test".to_owned(),
             run_id: "test".to_owned(),
             families: families.to_vec(),

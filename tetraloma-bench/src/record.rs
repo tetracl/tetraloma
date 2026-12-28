@@ -394,6 +394,15 @@ pub const KINDS: [KernelKind; 13] = [
     KernelKind::Scalar,
 ];
 
+/// The function kinds of `[Cpu]`, measured on the native CPU backend from M26 on (ADR-0106).
+pub const FUNCTION_KINDS: [KernelKind; 5] = [
+    KernelKind::FunctionGather,
+    KernelKind::DofTransform,
+    KernelKind::FunctionEval,
+    KernelKind::FunctionEvalComplex,
+    KernelKind::FunctionAccumulate,
+];
+
 /// Every device class, in the order of `vector-policy.toml` (ADR-0058).
 pub const CLASSES: [DeviceClass; 2] = [DeviceClass::Cpu, DeviceClass::Gpu];
 
@@ -462,6 +471,7 @@ fn class_json(class: DeviceClass, legacy: Option<LegacyClass>) -> String {
 pub fn kind_named(name: &str) -> Option<KernelKind> {
     KINDS
         .into_iter()
+        .chain(FUNCTION_KINDS)
         .find(|k| format!("{k:?}").eq_ignore_ascii_case(name))
 }
 

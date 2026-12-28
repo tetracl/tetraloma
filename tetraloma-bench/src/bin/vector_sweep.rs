@@ -10,6 +10,8 @@
 //!     [--runs R] [--fallback-reason TEXT] [--out FILE]
 //! vector_sweep --grid --seed S [--target NAME] [--families LIST] [--types LIST] [--sizes LIST]
 //!     [--rounds R] [--fallback-reason TEXT] [--out FILE]
+//! vector_sweep --policy [--target NAME] [--families LIST] [--types LIST] [--sizes LIST]
+//!     [--runs R] [--out FILE]
 //! vector_sweep annotate --node-load RESULTS_DIR FILE...
 //! ```
 //!
@@ -24,7 +26,10 @@
 //!   timed in `--rounds` (default 5) interleaved rounds in an order shuffled from the seed; the
 //!   records carry the seed and their positions. One process per seed; the job script
 //!   `scripts/bench/cpu-vector-grid.sh` runs seeds 1 and 2. A GPU device is refused;
-//!   `--vector-sizes`, `--blocks`, `--cube-dim` and `--runs` are ignored.
+//!   `--vector-sizes`, `--blocks`, `--cube-dim` and `--runs` are ignored. On the native CPU
+//!   backend it is the grid of ADR-0106: 18 kinds, and tiles 4, 8 and 16.
+//! - `--policy`: every kind of `[Cpu]` at the live policy's configuration, five runs: the
+//!   comparison with CubeCL CPU of ADR-0106 item 5.
 //!
 //! - `--target`: the machine, `m3max` or a target of scripts/hpc/remote-test.sh; default
 //!   `TETRALOMA_HPC_TARGET` (set in runner jobs), else `local`.
@@ -49,7 +54,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::Value;
-use tetraloma_bench::candidates::candidate_kinds;
+use tetraloma_bench::candidates::{candidate_kinds, native_kinds};
 use tetraloma_bench::families::{
     self, BLOCKS, CandidateOptions, GridOptions, Machine, SIZES, SweepOptions,
 };
@@ -64,6 +69,8 @@ const USAGE: &str = "usage: vector_sweep [--target NAME] [--families LIST] [--ty
     [--runs R] [--fallback-reason TEXT] [--out FILE]\n       \
     vector_sweep --grid --seed S [--target NAME] [--families LIST] [--types LIST] [--sizes LIST] \
     [--rounds R] [--fallback-reason TEXT] [--out FILE]\n       \
+    vector_sweep --policy [--target NAME] [--families LIST] [--types LIST] [--sizes LIST] \
+    [--runs R] [--out FILE]\n       \
     vector_sweep annotate --node-load RESULTS_DIR FILE...";
 
 fn main() -> ExitCode {
@@ -118,6 +125,8 @@ enum CubeDims {
 struct Args {
     /// The candidate protocol (`--candidates`).
     candidates: bool,
+    /// The live policy's configurations only (`--policy`).
+    policy: bool,
     /// The M10c grid (`--grid`), with its process seed and rounds.
     grid: Option<(u64, usize)>,
     target: String,
@@ -136,6 +145,7 @@ impl Args {
     fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, Failure> {
         let mut parsed = Args {
             candidates: false,
+            policy: false,
             grid: None,
             target: std::env::var("TETRALOMA_HPC_TARGET")
                 .ok()
@@ -158,6 +168,7 @@ impl Args {
             match flag.as_str() {
                 "--candidates" => parsed.candidates = true,
                 "--grid" => grid = true,
+                "--policy" => parsed.policy = true,
                 "--seed" => {
                     seed = Some(
                         value()?
@@ -204,10 +215,10 @@ impl Args {
                 _ => return Err(format!("unknown option {flag}").into()),
             }
         }
+        if usize::from(grid) + usize::from(parsed.candidates) + usize::from(parsed.policy) > 1 {
+            return Err("--grid, --candidates and --policy exclude each other".into());
+        }
         if grid {
-            if parsed.candidates {
-                return Err("--grid and --candidates exclude each other".into());
-            }
             let seed = seed.ok_or("--grid needs --seed S")?;
             parsed.grid = Some((seed, rounds.unwrap_or(CANDIDATE_RUNS)));
             for flag in sweep_only
@@ -223,7 +234,9 @@ impl Args {
             return Err(format!("{flag} applies to --grid only").into());
         }
         // The kinds each mode measures: the M3s families, or every candidate kind.
-        let measured: Vec<KernelKind> = if parsed.grid.is_some() {
+        let measured: Vec<KernelKind> = if parsed.policy || (parsed.grid.is_some() && native()) {
+            native_kinds().into_iter().map(|(k, _)| k).collect()
+        } else if parsed.grid.is_some() {
             candidate_kinds().into_iter().map(|(k, _)| k).collect()
         } else if parsed.candidates {
             if let Some(flag) = sweep_only {
@@ -242,15 +255,21 @@ impl Args {
             }
             None => measured,
         };
-        let (default_sizes, default_runs) = if parsed.candidates || parsed.grid.is_some() {
-            (CANDIDATE_SIZES.to_vec(), CANDIDATE_RUNS)
-        } else {
-            (SIZES.to_vec(), RUNS)
-        };
+        let (default_sizes, default_runs) =
+            if parsed.candidates || parsed.policy || parsed.grid.is_some() {
+                (CANDIDATE_SIZES.to_vec(), CANDIDATE_RUNS)
+            } else {
+                (SIZES.to_vec(), RUNS)
+            };
         parsed.sizes = sizes.unwrap_or(default_sizes);
         parsed.runs = runs.unwrap_or(default_runs);
         Ok(parsed)
     }
+}
+
+/// Whether the sweep runs on the native CPU backend.
+fn native() -> bool {
+    tetraloma_bench::protocol::backend() == "native-cpu"
 }
 
 /// The comma-separated items of `value`, each parsed by `item`.
@@ -315,7 +334,18 @@ fn run(args: Args) -> Result<(), Failure> {
             write_error = write_records(path, &written).err();
         }
     };
-    let records = if let Some((seed, rounds)) = args.grid {
+    let records = if args.policy {
+        let options = GridOptions {
+            target: args.target,
+            families: args.families,
+            scalars: args.scalars,
+            sizes: args.sizes,
+            rounds: args.runs,
+            seed: 0,
+            fallback_reason: args.fallback_reason,
+        };
+        families::policy_sweep(&client, &machine, &options, &mut on_record)
+    } else if let Some((seed, rounds)) = args.grid {
         let options = GridOptions {
             target: args.target,
             families: args.families,
