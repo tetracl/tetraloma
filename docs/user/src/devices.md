@@ -291,8 +291,8 @@ GPUs. `local_gpu_index` does not know how many GPUs there are: with more ranks t
 
 Ranks can also share a GPU. The results are correct, but the ranks take turns on the GPU and share
 its memory, so do this to test a program, not to make it faster. The error
-`DeviceUnavailable::NoSuchDevice` says how many GPUs are `available`, and the rank opens the GPU
-`gpu % available` instead. The function `open` of the program `devices`
+`DeviceUnavailable::NoSuchDevice` says how many GPUs are `available`. If there is at least one, the
+rank can open the GPU `gpu % available` instead. The function `open` of the program `devices`
 ([Choosing a device at run time](#choosing-a-device-at-run-time)) does this, and so do the
 book's MPI programs.
 
