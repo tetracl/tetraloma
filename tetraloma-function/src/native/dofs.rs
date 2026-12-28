@@ -8,18 +8,55 @@ use tetraloma_topology::Result;
 
 use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
 
-/// `out[i] = f(i)` for `i < len`.
+/// The most inputs of a kernel here: the vertices, edges and faces of the cells and their
+/// permutation words.
+const MAX_INPUTS: usize = 4;
+
+/// Runs `f(x, i, row)` for the rows `i < rows` of `width` words of `out`, where `x[j]` is the
+/// input `inputs[j]`, empty from the last one on. One lock request takes every buffer.
+fn fill_rows(
+    client: &Client,
+    inputs: &[&DeviceBuffer<u32>],
+    out: &DeviceBuffer<u32>,
+    [rows, width]: [usize; 2],
+    f: impl Fn(&[&[u32]; MAX_INPUTS], usize, &mut [u32]) + Sync,
+) -> Result<()> {
+    assert!(inputs.len() <= MAX_INPUTS, "too many inputs");
+    let plan = NativePlan::scalar(client, rows)?;
+    let mut target = out.share();
+    let mut x: [&[u32]; MAX_INPUTS] = [&[]; MAX_INPUTS];
+    let Some(&first) = inputs.first() else {
+        let [mut out] = borrow([Access::write(&mut target)?])?;
+        let out = &mut out.slice_mut::<u32>()[..rows * width];
+        plan.for_each_row(out, width, |i, row| f(&x, i, row));
+        return Ok(());
+    };
+    // The first input stands in for the absent ones.
+    let input = |j: usize| Access::read(inputs.get(j).copied().unwrap_or(first));
+    let [a, b, c, d, mut out] = borrow([
+        input(0)?,
+        input(1)?,
+        input(2)?,
+        input(3)?,
+        Access::write(&mut target)?,
+    ])?;
+    for (x, guard) in x.iter_mut().zip([&a, &b, &c, &d]).take(inputs.len()) {
+        *x = guard.slice::<u32>();
+    }
+    let out = &mut out.slice_mut::<u32>()[..rows * width];
+    plan.for_each_row(out, width, |i, row| f(&x, i, row));
+    Ok(())
+}
+
+/// `out[i] = f(x, i)` for `i < len`, with the inputs `x` as in [`fill_rows`].
 fn fill_with(
     client: &Client,
+    inputs: &[&DeviceBuffer<u32>],
     out: &DeviceBuffer<u32>,
     len: usize,
-    f: impl Fn(usize) -> u32 + Sync,
+    f: impl Fn(&[&[u32]; MAX_INPUTS], usize) -> u32 + Sync,
 ) -> Result<()> {
-    let plan = NativePlan::scalar(client, len)?;
-    let mut out = out.share();
-    let [mut out] = borrow([Access::write(&mut out)?])?;
-    plan.for_each_row(&mut out.slice_mut::<u32>()[..len], 1, |i, x| x[0] = f(i));
-    Ok(())
+    fill_rows(client, inputs, out, [len, 1], |x, i, row| row[0] = f(x, i))
 }
 
 /// The first number of item `i`: owned items first, then ghosts, each with a base of its own.
@@ -48,7 +85,7 @@ pub(crate) fn fill_dg_dofs(
     len: usize,
     entries: Numbering,
 ) -> Result<()> {
-    fill_with(client, out, len, |i| entries.first(i as u32, 1))
+    fill_with(client, &[], out, len, |_, i| entries.first(i as u32, 1))
 }
 
 /// The entity of a cell whose dofs a [`DofRecord`] numbers.
@@ -88,31 +125,27 @@ pub(crate) fn fill_continuous_dofs(
     if num_cells == 0 || dim == 0 {
         return Ok(());
     }
-    // Every input lock at once would need a fixed count, so hold one guard per table.
-    let mut tables = Vec::with_capacity(records.len());
+    // The distinct tables of the records, then the permutation words.
+    let mut inputs: Vec<&DeviceBuffer<u32>> = Vec::new();
+    let mut table_of = Vec::with_capacity(records.len());
     for record in records {
-        tables.push(match &record.source {
+        table_of.push(match &record.source {
             DofSource::Entity { table, .. } => {
-                let [guard] = borrow([Access::read(&table.data)?])?;
-                Some(guard)
+                let known = inputs.iter().position(|t| std::ptr::eq(*t, &table.data));
+                known.unwrap_or_else(|| {
+                    inputs.push(&table.data);
+                    inputs.len() - 1
+                })
             }
-            DofSource::Cell => None,
+            DofSource::Cell => 0,
         });
     }
-    let words = match permutation_info {
-        Some(info) => {
-            let [guard] = borrow([Access::read(info)?])?;
-            Some(guard)
-        }
-        None => None,
-    };
-    let tables: Vec<&[u32]> = tables
-        .iter()
-        .map(|t| t.as_ref().map_or(&[][..], |t| t.slice::<u32>()))
-        .collect();
-    let words = words.as_ref().map(|w| w.slice::<u32>());
+    let words = permutation_info.map(|info| {
+        inputs.push(info);
+        inputs.len() - 1
+    });
     // The entity of the record in cell `c`, and its packed permutation (none: the identity).
-    let entity = |r: usize, c: usize| -> (u32, Option<&[u32]>) {
+    let entity = |x: &[&[u32]; MAX_INPUTS], r: usize, c: usize| -> (u32, Option<&[u32]>) {
         match &records[r].source {
             DofSource::Cell => (c as u32, None),
             DofSource::Entity {
@@ -123,51 +156,37 @@ pub(crate) fn fill_continuous_dofs(
                 mask,
                 permutations,
             } => {
-                let e = tables[r][c * table.stride as usize + column] - offset;
+                let e = x[table_of[r]][c * table.stride as usize + column] - offset;
                 let k = records[r].slots.len();
                 let row = words
                     .filter(|_| !permutations.is_empty())
-                    .map(|w| (w[c] >> shift & mask) as usize * k);
+                    .map(|w| (x[w][c] >> shift & mask) as usize * k);
                 (e, row.map(|row| &permutations[row..row + k]))
             }
         }
     };
 
-    let plan = NativePlan::scalar(client, num_cells)?;
-    let mut out = dofs.0.share();
-    let [mut out] = borrow([Access::write(&mut out)?])?;
-    plan.for_each_row(
-        &mut out.slice_mut::<u32>()[..num_cells * dim],
-        dim,
-        |c, row| {
+    fill_rows(client, &inputs, dofs.0, [num_cells, dim], |x, c, row| {
+        for (r, record) in records.iter().enumerate() {
+            let (e, permutation) = entity(x, r, c);
+            let first = record.numbering.first(e, record.slots.len() as u32);
+            for (i, &slot) in record.slots.iter().enumerate() {
+                let p = permutation.map_or(i as u32, |p| p[i] & SLOT_INDEX_MASK);
+                row[slot as usize] = first + p;
+            }
+        }
+    })?;
+    if let Some((signs, stride)) = signs {
+        fill_rows(client, &inputs, signs, [num_cells, stride], |x, c, row| {
             for (r, record) in records.iter().enumerate() {
-                let (e, permutation) = entity(r, c);
-                let first = record.numbering.first(e, record.slots.len() as u32);
-                for (i, &slot) in record.slots.iter().enumerate() {
-                    let p = permutation.map_or(i as u32, |p| p[i] & SLOT_INDEX_MASK);
-                    row[slot as usize] = first + p;
+                let Some(permutation) = entity(x, r, c).1 else {
+                    continue;
+                };
+                for (&slot, packed) in record.slots.iter().zip(permutation) {
+                    row[slot as usize / 32] |= (packed >> SIGN_BIT_SHIFT) << (slot % 32);
                 }
             }
-        },
-    );
-    if let Some((signs, stride)) = signs {
-        let plan = NativePlan::scalar(client, num_cells)?;
-        let mut out = signs.share();
-        let [mut out] = borrow([Access::write(&mut out)?])?;
-        plan.for_each_row(
-            &mut out.slice_mut::<u32>()[..num_cells * stride],
-            stride,
-            |c, row| {
-                for (r, record) in records.iter().enumerate() {
-                    let Some(permutation) = entity(r, c).1 else {
-                        continue;
-                    };
-                    for (&slot, packed) in record.slots.iter().zip(permutation) {
-                        row[slot as usize / 32] |= (packed >> SIGN_BIT_SHIFT) << (slot % 32);
-                    }
-                }
-            },
-        );
+        })?;
     }
     Ok(())
 }
@@ -182,14 +201,10 @@ pub(crate) fn pack_dof_entries(
     dim: usize,
 ) -> Result<()> {
     let stride = dofs.stride as usize;
-    {
-        let [dofs] = borrow([Access::read(&dofs.data)?])?;
-        let dofs = dofs.slice::<u32>();
-        fill_with(client, keys, num_entries, |i| {
-            dofs[i / dim * stride + i % dim]
-        })?;
-    }
-    fill_with(client, payload, num_entries, |i| i as u32)
+    fill_with(client, &[&dofs.data], keys, num_entries, |x, i| {
+        x[0][i / dim * stride + i % dim]
+    })?;
+    fill_with(client, &[], payload, num_entries, |_, i| i as u32)
 }
 
 /// The first `len` words of `src`.
@@ -199,9 +214,7 @@ pub(crate) fn copy_prefix(
     dst: &DeviceBuffer<u32>,
     len: usize,
 ) -> Result<()> {
-    let [src] = borrow([Access::read(src)?])?;
-    let src = src.slice::<u32>();
-    fill_with(client, dst, len, |i| src[i])
+    fill_with(client, &[src], dst, len, |x, i| x[0][i])
 }
 
 /// Cells and signed slots of the sorted entries.
@@ -214,21 +227,26 @@ pub(crate) fn unpack_transposed(
     num_entries: usize,
     dim: usize,
 ) -> Result<()> {
-    let [entries] = borrow([Access::read(entries)?])?;
-    let entries = entries.slice::<u32>();
-    fill_with(client, cells, num_entries, |i| entries[i] / dim as u32)?;
-    let split = |i: usize| (entries[i] as usize / dim, entries[i] as usize % dim);
+    fill_with(client, &[entries], cells, num_entries, |x, i| {
+        x[0][i] / dim as u32
+    })?;
     match signs {
-        None => fill_with(client, slots, num_entries, |i| split(i).1 as u32),
+        None => fill_with(client, &[entries], slots, num_entries, |x, i| {
+            x[0][i] % dim as u32
+        }),
         Some(signs) => {
             let stride = signs.stride as usize;
-            let [signs] = borrow([Access::read(&signs.data)?])?;
-            let signs = signs.slice::<u32>();
-            fill_with(client, slots, num_entries, |i| {
-                let (c, k) = split(i);
-                let sign = signs[c * stride + k / 32] >> (k % 32) & 1;
-                k as u32 | sign << SIGN_BIT_SHIFT
-            })
+            fill_with(
+                client,
+                &[entries, &signs.data],
+                slots,
+                num_entries,
+                |x, i| {
+                    let (c, k) = (x[0][i] as usize / dim, x[0][i] as usize % dim);
+                    let sign = x[1][c * stride + k / 32] >> (k % 32) & 1;
+                    k as u32 | sign << SIGN_BIT_SHIFT
+                },
+            )
         }
     }
 }
@@ -242,13 +260,9 @@ pub(crate) fn writer_ranks(
     dim: usize,
     cells: Numbering,
 ) -> Result<()> {
-    let [c, k] = borrow([
-        Access::read(&transposed.cells)?,
-        Access::read(&transposed.slots)?,
-    ])?;
-    let (c, k) = (c.slice::<u32>(), k.slice::<u32>());
-    fill_with(client, ranks, num_entries, |i| {
-        cells.first(c[i], dim as u32) + (k[i] & SLOT_INDEX_MASK)
+    let inputs = [&transposed.cells, &transposed.slots];
+    fill_with(client, &inputs, ranks, num_entries, |x, i| {
+        cells.first(x[0][i], dim as u32) + (x[1][i] & SLOT_INDEX_MASK)
     })
 }
 
@@ -282,9 +296,9 @@ pub(crate) fn fill_writers(
     cells: Numbering,
 ) -> Result<()> {
     let (stride, words) = (dofs.stride as usize, dim.div_ceil(32));
-    let [dofs, min_ranks] = borrow([Access::read(&dofs.data)?, Access::read(min_ranks)?])?;
-    let (dofs, min_ranks) = (dofs.slice::<u32>(), min_ranks.slice::<u32>());
-    fill_with(client, out, total_words, |i| {
+    let inputs = [&dofs.data, min_ranks];
+    fill_with(client, &inputs, out, total_words, |x, i| {
+        let (dofs, min_ranks) = (x[0], x[1]);
         let (c, start) = (i / words, i % words * 32);
         let first = cells.first(c as u32, dim as u32);
         let row = &dofs[c * stride..][..dim];

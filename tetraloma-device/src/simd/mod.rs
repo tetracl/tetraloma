@@ -562,6 +562,42 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    /// The sum of a slice through the vectors of [`NativeReal`].
+    struct Sum<'a, F>(&'a [F]);
+
+    impl<F: NativeReal> Chunk for Sum<'_, F> {
+        type Output = F;
+
+        #[inline(always)]
+        fn run<A: SimdArch>(self, arch: A) -> F {
+            let mut sum = F::V::<A>::splat(arch, F::default());
+            for x in self.0.chunks(F::V::<A>::LANES) {
+                sum = sum.add(F::V::<A>::load_masked(arch, x));
+            }
+            let mut lanes = [F::default(); 16];
+            sum.store(&mut lanes);
+            lanes
+                .iter()
+                .fold(F::default(), |s, x| F::narrow(s.widen() + x.widen()))
+        }
+    }
+
+    #[test]
+    fn with_native_real_names_the_scalar_and_its_vectors() {
+        use crate::Real as _;
+        fn check<F: crate::Real>(largest: f64) {
+            let values: Vec<f64> = (1..=37).map(f64::from).collect();
+            let (size, max, sum) = with_native_real!(F, T => {
+                let values: Vec<T> = values.iter().map(|&x| T::narrow(x)).collect();
+                let sum = active_tier().dispatch(Sum::<T>(&values));
+                (size_of::<T>(), T::LARGEST.widen(), sum.widen())
+            });
+            assert_eq!((size, max, sum), (size_of::<F>(), largest, 703.0));
+        }
+        check::<f32>(f64::from(f32::MAX));
+        check::<f64>(f64::MAX);
+    }
+
     struct Probe(SimdTier);
 
     impl Chunk for Probe {

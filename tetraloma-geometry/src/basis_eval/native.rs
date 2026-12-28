@@ -11,7 +11,7 @@ use tetraloma_dims::CellType;
 
 use super::recurrence;
 
-/// X_g at `[g][0]` and ∂X_g/∂ξ_d at `[g][1 + d]`: the layout of [`super::expansion`] by column.
+/// X_g at `[g][0]` and ∂X_g/∂ξ_d at `[g][1 + d]`: the layout of the module's `expansion` by column.
 pub type Map<V> = [[V; 4]; 3];
 
 /// The largest ζ at which the pyramid's set is evaluated: 1 − 2^−10 (ADR-0039, item 15).

@@ -16,39 +16,46 @@ pub(crate) mod evector;
 
 use tetraloma_device::native_exec::NativePlan;
 
-/// The cells or points of one worker block, whole tiles: about the plan's block of `values`
-/// numbers per item, so that costly items are shared out in small blocks.
+/// The items of one block, whole tiles: about the plan's block of `values` numbers per item, so
+/// that costly items are shared out in small blocks.
 fn block_items(plan: &NativePlan, values: usize, tile: usize) -> usize {
     (plan.chunk_size() / values.max(1))
         .next_multiple_of(tile)
         .max(tile)
 }
 
-/// Runs `f(cell, rows)` for blocks of at most `block` cells of the E-vector chunk `out`, whose rows
-/// hold `stride` cells: `rows[r]` holds the block's cells of row `r`, `cell` the first of them.
-/// Only the cells `first..first + cells` are visited.
-fn for_each_cell_block<T: Send>(
+/// The items of one worker job of a launch over `len` items: whole blocks of [`block_items`]. A
+/// launch has at most as many jobs as threads, so a kernel allocates its scratch once per job.
+fn job_items(plan: &NativePlan, len: usize, values: usize, tile: usize) -> usize {
+    plan.job_size_for(len, block_items(plan, values, tile))
+}
+
+/// Runs `f(cell, rows)` once per worker job on the E-vector chunk `out`, whose rows hold `stride`
+/// cells: `rows[r]` holds the job's cells of row `r`, `cell` the first of them. A job is whole
+/// tiles. Only the cells `first..first + cells` are visited.
+fn for_each_cell_job<T: Send>(
     plan: &NativePlan,
     out: &mut [T],
     stride: usize,
     [first, cells]: [usize; 2],
-    block: usize,
+    tile: usize,
     f: impl Fn(usize, &mut [&mut [T]]) + Sync,
 ) {
     let rows = out.len() / stride;
     if rows == 0 || cells == 0 {
         return;
     }
+    let job = job_items(plan, cells, rows, tile);
     let mut parts: Vec<_> = out
         .chunks_exact_mut(stride)
-        .map(|row| row[first..first + cells].chunks_mut(block))
+        .map(|row| row[first..first + cells].chunks_mut(job))
         .collect();
-    let blocks = cells.div_ceil(block);
-    let mut slices = Vec::with_capacity(blocks * rows);
-    for _ in 0..blocks {
+    let jobs = cells.div_ceil(job);
+    let mut slices = Vec::with_capacity(jobs * rows);
+    for _ in 0..jobs {
         slices.extend(parts.iter_mut().filter_map(Iterator::next));
     }
-    plan.for_each_grain_mut(&mut slices, rows, |at, rows_of_block| {
-        f(first + at / rows * block, rows_of_block);
+    plan.for_each_grain_mut(&mut slices, rows, |at, rows_of_job| {
+        f(first + at / rows * job, rows_of_job);
     });
 }

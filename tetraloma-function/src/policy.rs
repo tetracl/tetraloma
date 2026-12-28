@@ -206,10 +206,6 @@ pub(crate) fn choose(
     elem_bytes: usize,
     table: impl FnOnce() -> Result<Option<usize>>,
 ) -> Result<Strategy> {
-    // The native CPU backend has kernels for `loops` only (docs/plans/M26.md, contract 8).
-    if client.is_native_cpu() {
-        return Ok(Strategy::Loops);
-    }
     let wanted = match hook::get(family)
         .or_else(|| env_override(family))
         .unwrap_or(StrategyOverride::Policy)
@@ -228,7 +224,9 @@ pub(crate) fn choose(
         }
         StrategyOverride::Fixed(s) => s,
     };
+    // The native CPU backend has kernels for `loops` only (ADR-0092, contract 8).
     let ok = applies(wanted, family, cell, degree)
+        && (!client.is_native_cpu() || wanted == Strategy::Loops)
         && (wanted != Strategy::Shared
             || table()?
                 .is_some_and(|len| tetraloma_geometry::shared_mem::fits(client, len, elem_bytes)))

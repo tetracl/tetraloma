@@ -7,7 +7,7 @@ use tetraloma_device::{Client, DeviceBuffer, KernelKind, Real, VECTOR_PAD, with_
 use tetraloma_geometry::QuadChunk;
 use tetraloma_topology::Result;
 
-use super::{block_items, for_each_cell_block};
+use super::{block_items, for_each_cell_job};
 use crate::dof_transform::{TET_NUM_EDGES, TET_NUM_FACES};
 use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
 
@@ -59,16 +59,19 @@ pub(crate) fn gather<F: Real>(
     let rows = dofs.dim * width;
     let e = &mut e.slice_mut::<F>()[..rows * padded];
     let block = block_items(&plan, rows, VECTOR_PAD);
-    for_each_cell_block(&plan, e, padded, [0, padded], block, |first, rows| {
-        for (k, rows) in rows.chunks_exact_mut(width).enumerate() {
-            for i in 0..rows[0].len() {
-                let c = (out.first_cell + first + i).min(dofs.num_cells - 1);
-                let dof = (map[c * dofs.stride + k] as usize).min(last_dof);
-                let flip = signs.map_or(0, |(signs, stride)| {
-                    (signs[c * stride + k / 32] >> (k % 32)) & 1
-                });
-                for (row, &x) in rows.iter_mut().zip(&l[dof * width..][..width]) {
-                    row[i] = signed(x, flip);
+    for_each_cell_job(&plan, e, padded, [0, padded], VECTOR_PAD, |first, rows| {
+        let cells = rows[0].len();
+        for start in (0..cells).step_by(block) {
+            for (k, rows) in rows.chunks_exact_mut(width).enumerate() {
+                for i in start..cells.min(start + block) {
+                    let c = (out.first_cell + first + i).min(dofs.num_cells - 1);
+                    let dof = (map[c * dofs.stride + k] as usize).min(last_dof);
+                    let flip = signs.map_or(0, |(signs, stride)| {
+                        (signs[c * stride + k / 32] >> (k % 32)) & 1
+                    });
+                    for (row, &x) in rows.iter_mut().zip(&l[dof * width..][..width]) {
+                        row[i] = signed(x, flip);
+                    }
                 }
             }
         }
@@ -191,8 +194,7 @@ pub(crate) fn transform<F: Real>(
         let (perm, slots) = (perm.slice::<u32>(), slots.slice::<u32>());
         let matrices = matrices.slice::<T>();
         let out = &mut out.slice_mut::<T>()[..e.data.len()];
-        let block = block_items(&plan, out.len() / padded, VECTOR_PAD);
-        for_each_cell_block(&plan, out, padded, [0, padded], block, |first, rows| {
+        for_each_cell_job(&plan, out, padded, [0, padded], VECTOR_PAD, |first, rows| {
             plan.dispatch_simd(Faces::<T> {
                 perm,
                 matrices,
@@ -209,7 +211,7 @@ pub(crate) fn transform<F: Real>(
     Ok(())
 }
 
-/// The faces of one block of cells, from cell `first` of the cell block on.
+/// The faces of one worker job, from cell `first` of the cell block on.
 struct Faces<'a, 'b, F> {
     perm: &'a [u32],
     matrices: &'a [F],
@@ -231,7 +233,7 @@ impl<F: NativeReal> Chunk for Faces<'_, '_, F> {
     fn run<A: SimdArch>(self, arch: A) {
         let k = self.k_face;
         let zero = F::V::<A>::splat(arch, F::default());
-        // One allocation each per worker block, reused by its steps.
+        // One allocation each per worker job, reused by its steps.
         let mut x = vec![zero; k];
         let mut matrix = vec![zero; k * k];
         let lanes = F::V::<A>::LANES.min(self.lanes);

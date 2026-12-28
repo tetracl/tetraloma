@@ -170,7 +170,7 @@ impl NativePlan {
     }
 
     /// Runs `f(i, row)` for every row `i` of `width` entries of `out`, in blocks of
-    /// [`chunk_size`](Self::chunk_size) rows.
+    /// [`chunk_size`](Self::chunk_size) rows. Panics if `out` does not hold whole rows.
     pub fn for_each_row<T: Send>(
         &self,
         out: &mut [T],
@@ -180,7 +180,13 @@ impl NativePlan {
         if out.is_empty() {
             return;
         }
-        self.for_each_grain_mut(out, self.chunk_size() * width, |start, block| {
+        assert!(
+            width > 0 && out.len().is_multiple_of(width),
+            "output of whole rows"
+        );
+        let rows = out.len() / width;
+        let grain = self.chunk_size().min(rows) * width;
+        self.for_each_grain_mut(out, grain, |start, block| {
             for (i, row) in block.chunks_exact_mut(width).enumerate() {
                 f(start / width + i, row);
             }
@@ -433,6 +439,13 @@ mod tests {
         // An empty output has no width to split by.
         let plan = NativePlan::scalar(&Client::cpu().unwrap(), 0).unwrap();
         plan.for_each_row(&mut [0u32; 0], 0, |_, _| unreachable!());
+    }
+
+    #[test]
+    #[should_panic(expected = "output of whole rows")]
+    fn for_each_row_rejects_a_partial_row() {
+        let plan = NativePlan::scalar(&Client::cpu().unwrap(), 2).unwrap();
+        plan.for_each_row(&mut [0u32; 7], 3, |_, _| {});
     }
 
     #[test]

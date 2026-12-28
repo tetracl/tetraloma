@@ -4,13 +4,14 @@
 //! Every test opens `Client::cpu()` whatever `TETRALOMA_TEST_DEVICE` says and does its native work
 //! inside [`on_native`]. The comparisons with the CubeCL reference client (the CPU runtime, or the
 //! GPU the run selects) lie outside that scope. The tests are named by family and precision, so
-//! that none takes long on any backend (ADR-0102); degrees 4 and 5 run in release builds only.
+//! that none takes long on any backend (ADR-0102). Parity runs at degree 2, and in release builds at
+//! degrees 1, 3 and 5 too; determinism runs at degree 2.
 
 use num_complex::Complex;
 use tetraloma::{
     Cell2, Cell3, CellPoints, Continuity, D1, D2, D3, DeviceBuffer, DeviceGrid, Dim, EmbeddedIn,
-    FacetQuadRule, Family, FieldScalar, FunctionFields, FunctionSpace, MapType, Mesh, NodeFamily,
-    Op, QuadRule, QuadratureType, Real, TopoDim, Variant,
+    FacetQuadRule, Family, FieldScalar, FunctionFields, FunctionSpace, GridFunction, MapType, Mesh,
+    NodeFamily, Op, QuadRule, QuadratureType, Real, TopoDim, Variant,
 };
 use tetraloma_device::testing::{
     record_backend_launches, record_plans, with_cpu_block_bytes, with_properties, with_quad_tile,
@@ -446,7 +447,7 @@ mod parity {
                 &at,
                 &widen(&got.values),
                 &widen(&want.values),
-                2.0 * got.tolerance,
+                got.tolerance,
             );
         }
     }
@@ -537,16 +538,13 @@ mod parity {
     fn geometry_view() {
         fn run<F: Real + FieldScalar<Real = F>>() {
             let h = square_box(Cell2::Quadrilateral, 5, 3).perturbed(0.02);
-            let (got, points, tolerance) = on_native("geometry view", || {
+            let (got, points) = on_native("geometry view", || {
                 let mesh = build::<F, D2, D2>(&h, &native());
                 let rule = QuadRule::for_grid(&mesh, 3).unwrap();
                 let space = FunctionSpace::geometry(&mesh).unwrap();
                 let view = tetraloma::GridFunctionRef::geometry(&space).unwrap();
                 let got = view.evaluate(&rule, Op::Value).unwrap();
                 let x = mesh.physical_points(&rule).unwrap();
-                let points = rule.get(Cell2::Quadrilateral).unwrap().points();
-                let tolerance =
-                    function_eval::function_tolerance(&space, 0, points, Op::Value).unwrap();
                 let origin = mesh.origin();
                 let x: Vec<f64> = tetraloma_testing::reference::field_f64(&x.blocks[0])
                     .unwrap()
@@ -555,9 +553,10 @@ mod parity {
                     .iter()
                     .flat_map(|x| [x[0] - origin.as_ref()[0], x[1] - origin.as_ref()[1]])
                     .collect();
-                (got.to_host_cell_major(0).unwrap(), x, tolerance)
+                (got.to_host_cell_major(0).unwrap(), x)
             });
-            assert_close("geometry view", &widen(&got), &points, 2.0 * tolerance);
+            let tolerance = tetraloma_testing::reference::tolerance::<F>(1.0);
+            assert_close("geometry view", &widen(&got), &points, tolerance);
         }
         run::<f32>();
         run::<f64>();
@@ -756,8 +755,84 @@ mod determinism {
                 run.limited::<F, _>(client, CHUNK_CELLS * points.len() * comps, f);
             });
             out.push((format!("integrate_basis {what}"), bits(&integrals)));
+            e_vector_chunks::<F, T, TD, GD>(space, &u, run, op, comps, &what, &mut out);
         }
         out
+    }
+
+    /// `evaluate` and `integrate_basis` with several E-vector chunks if the run is chunked. A rule of
+    /// few points makes the E-vector the largest allocation.
+    fn e_vector_chunks<F, T, TD, GD>(
+        space: &FunctionSpace<'_, Mesh<F, TD, GD>>,
+        u: &GridFunction<'_, Mesh<F, TD, GD>, T>,
+        run: Run,
+        op: Op,
+        comps: usize,
+        what: &str,
+        out: &mut Bits,
+    ) where
+        F: Real + FieldScalar<Real = F>,
+        T: FieldScalar<Real = F>,
+        TD: TopoDim + EmbeddedIn<GD>,
+        GD: Dim,
+    {
+        let mesh = space.grid();
+        let client = mesh.client();
+        let rule = QuadRule::for_grid(mesh, 1).expect("rule");
+        let points = rule.get(mesh.cell_blocks()[0].cell).expect("points");
+        let width = space.block_size() * T::PARTS;
+        let per_cell = space.dofmap(0).element.dim() * width;
+        // A tile of the widest field, and `CHUNK_CELLS` cells of the E-vector.
+        let values = (16 * points.len() * comps.max(9)).max(CHUNK_CELLS * per_cell);
+        let expected = |values: usize| {
+            if run.chunked {
+                CELLS.div_ceil(values / per_cell / 16 * 16)
+            } else {
+                1
+            }
+        };
+        let launches = |plans: &[(KernelKind, tetraloma_device::LaunchPlan)], kind| {
+            plans.iter().filter(|p| p.0 == kind).count()
+        };
+        if run.chunked {
+            // The tabulations, as above.
+            u.evaluate(&rule, op).expect("evaluate");
+            integrate(space, &rule, op, T::PARTS, |_, f| f());
+        }
+        let (fields, plans) = record_plans(|| {
+            run.limited::<F, _>(client, values, || u.evaluate(&rule, op).expect("evaluate"))
+        });
+        let gathers = launches(&plans, KernelKind::FunctionGather);
+        assert_eq!(gathers, expected(values), "{what}: gather launches");
+        let fields = fields.to_host_cell_major(0).expect("fields");
+        out.push((format!("evaluate, E-vector chunks, {what}"), bits(&fields)));
+
+        // The L-vector of the integrals is one padded allocation.
+        let l_vector = (space.index_map().num_local() * width).next_multiple_of(16);
+        let values = values.max(l_vector);
+        let mut fields = FunctionFields::uninit(mesh, &rule, comps).expect("fields");
+        fill(&mut fields, 113);
+        let (integrals, plans) = record_plans(|| {
+            run.limited::<F, _>(client, values, || {
+                space
+                    .integrate_basis(&rule, &fields, op)
+                    .expect("integrate")
+            })
+        });
+        let sums = launches(&plans, KernelKind::FunctionAccumulate);
+        assert_eq!(sums, expected(values), "{what}: accumulate launches");
+        // Cells of a continuous space share DOFs, so the E-vector is longer than the L-vector.
+        if run.chunked && num_entries(space) > space.index_map().num_local() {
+            assert!(sums > 1, "{what}: one E-vector chunk");
+        }
+        let integrals = integrals.to_host().expect("integrals");
+        let name = format!("integrate_basis, E-vector chunks, {what}");
+        out.push((name, bits(&integrals)));
+    }
+
+    /// The entries of the dofmap.
+    fn num_entries<G: DeviceGrid>(space: &FunctionSpace<'_, G>) -> usize {
+        CELLS * space.dofmap(0).element.dim()
     }
 
     fn case_bits<F, TD, GD>(client: &Client, run: Run, case: &Case) -> Bits

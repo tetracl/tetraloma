@@ -9,7 +9,7 @@ use tetraloma_geometry::native_basis::{Map, Recurrences, expansion};
 use tetraloma_topology::Result;
 
 use super::eval::{Factors, Part, Push, Step, component, with_dims};
-use super::{block_items, for_each_cell_block};
+use super::{for_each_cell_job, job_items};
 use crate::eval::{EvalLayout, EvalMode};
 
 /// The arguments of [`coefficients`] besides its buffers.
@@ -51,9 +51,8 @@ pub(crate) fn coefficients<F: Real>(
         let e = &x.slice::<T>()[e.1..];
         let c = &c.slice::<T>()[..o.rows * o.dim];
         let out = &mut out.slice_mut::<T>()[..rows * o.padded_cells];
-        let block = block_items(&plan, rows, o.tile);
         let range = [0, o.padded_cells];
-        for_each_cell_block(&plan, out, o.padded_cells, range, block, |first, rows| {
+        for_each_cell_job(&plan, out, o.padded_cells, range, o.tile, |first, rows| {
             plan.dispatch_simd(Coefficients::<T> {
                 e: &e[first..],
                 c,
@@ -68,7 +67,7 @@ pub(crate) fn coefficients<F: Real>(
 
 /// Whole tiles of cells of the coefficients.
 struct Coefficients<'a, 'b, F> {
-    /// The E-vector from the block's first cell on.
+    /// The E-vector from the job's first cell on.
     e: &'a [F],
     c: &'a [F],
     o: &'a Expand,
@@ -83,7 +82,7 @@ impl<F: NativeReal> Chunk for Coefficients<'_, '_, F> {
     #[inline(always)]
     fn run<A: SimdArch>(self, arch: A) {
         let o = self.o;
-        // One allocation per worker block, reused by its steps.
+        // One allocation per worker job, reused by its steps.
         let mut x = vec![F::V::<A>::splat(arch, F::default()); o.dim];
         for start in (0..self.rows[0].len()).step_by(o.tile) {
             for lanes in tile_steps(o.tile, F::V::<A>::LANES.min(self.lanes), o.tile) {
@@ -173,9 +172,9 @@ impl<F: Real> Launch<'_, F> {
             };
             let comps = task.width * l.mode.op_val_size(l.gdim);
             let out = &mut out.slice_mut::<T>()[self.out.1 * comps..][..padded * comps];
-            let block = block_items(&plan, comps, l.tile);
+            let job = job_items(&plan, padded, comps, l.tile);
             with_dims!(l, TD, GD, C => {
-                plan.for_each_grain_mut(out, block * comps, |start, out| {
+                plan.for_each_grain_mut(out, job * comps, |start, out| {
                     let (task, first) = (&task, start / comps);
                     if l.ref_vs() == 1 {
                         plan.dispatch_simd(Points::<T, TD, GD, 1, C> { task, first, out });
@@ -206,7 +205,7 @@ struct Task<'a, F> {
     lanes: usize,
 }
 
-/// The whole tiles of one worker block, from point `first` on, with `G` reference components of
+/// The whole tiles of one worker job, from point `first` on, with `G` reference components of
 /// the basis functions and `C` of the operator.
 struct Points<'a, F, const TD: usize, const GD: usize, const G: usize, const C: usize> {
     task: &'a Task<'a, F>,
@@ -226,7 +225,7 @@ impl<F: NativeReal, const TD: usize, const GD: usize, const G: usize, const C: u
         let vs = l.mode.op_val_size(GD);
         let comps = t.width * vs;
         let zero = F::V::<A>::splat(arch, F::default());
-        // One allocation each per worker block, reused by its steps.
+        // One allocation each per worker job, reused by its steps.
         let mut a = vec![zero; t.poly_dim * G];
         let mut scratch = vec![[zero; 4]; t.r.scratch_len(t.cell)];
         for (i, out) in self.out.chunks_exact_mut(l.tile * comps).enumerate() {

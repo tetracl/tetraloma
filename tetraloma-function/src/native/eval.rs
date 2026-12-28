@@ -13,7 +13,7 @@ use tetraloma_device::{Client, DeviceBuffer, KernelKind, Real, VECTOR_PAD, with_
 use tetraloma_geometry::{ChunkRange, QuadChunk};
 use tetraloma_topology::Result;
 
-use super::{block_items, for_each_cell_block};
+use super::{for_each_cell_job, job_items};
 use crate::eval::{EvalLayout, EvalMode};
 
 /// `$body` with the constants `$td`, `$gd` and `$c`: the dimensions of the layout `$l` and its
@@ -288,7 +288,7 @@ impl<F: Real> Launch<'_, F> {
             let per_cell = self.num_points * self.comps();
             let out = &mut out.slice_mut::<T>()[self.values.1 * per_cell..]
                 [..self.padded_cells * per_cell];
-            let cells = block_items(&plan, per_cell, self.l.tile);
+            let cells = job_items(&plan, self.padded_cells, per_cell, self.l.tile);
             let e = &e.slice::<T>()[self.e.1..];
             with_dims!(self.l, TD, GD, C => {
                 plan.for_each_grain_mut(out, cells * per_cell, |start, out| {
@@ -340,9 +340,9 @@ impl<F: Real> Launch<'_, F> {
             let out = &mut out.slice_mut::<T>()[..rows * self.e_stride];
             let values = &values.slice::<T>()[self.values.1 * self.num_points * self.comps()..];
             let range = [self.e.1, self.padded_cells];
-            let block = block_items(&plan, rows, self.l.tile);
+            let tile = self.l.tile;
             with_dims!(self.l, TD, GD, C => {
-                for_each_cell_block(&plan, out, self.e_stride, range, block, |cell, rows| {
+                for_each_cell_job(&plan, out, self.e_stride, range, tile, |cell, rows| {
                     plan.dispatch_simd(Integrate::<T, TD, GD, C> {
                         task: &task,
                         values,
@@ -432,7 +432,7 @@ impl<F: NativeReal> Factors<'_, F> {
     }
 }
 
-/// The whole tiles of one worker block, from cell `first` on.
+/// The whole tiles of one worker job, from cell `first` on.
 struct Evaluate<'a, F: Clone, const TD: usize, const GD: usize, const C: usize> {
     task: &'a Task<'a, F>,
     e: &'a [F],
@@ -454,7 +454,7 @@ impl<F: NativeReal, const TD: usize, const GD: usize, const C: usize> Chunk
         let vs = l.mode.op_val_size(GD);
         let comps = t.width * vs;
         let zero = F::V::<A>::splat(arch, F::default());
-        // The coefficients [w][k] of a step's cells. One allocation per worker block.
+        // The coefficients [w][k] of a step's cells. One allocation per worker job.
         let mut x = vec![zero; t.width * t.dim];
         for (i, out) in self.out.chunks_exact_mut(tile * nq * comps).enumerate() {
             let first = self.first + i * tile;
@@ -522,7 +522,7 @@ impl<F: NativeReal, const TD: usize, const GD: usize, const C: usize> Chunk
         let vs = l.mode.op_val_size(GD);
         let comps = t.width * vs;
         let zero = F::V::<A>::splat(arch, F::default());
-        // The integrals [w][k] of a step's cells. One allocation per worker block.
+        // The integrals [w][k] of a step's cells. One allocation per worker job.
         let mut x = vec![zero; t.width * t.dim];
         for start in (0..self.rows[0].len()).step_by(tile) {
             for lanes in tile_steps(tile, F::V::<A>::LANES.min(t.lanes), tile) {
