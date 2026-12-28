@@ -987,9 +987,10 @@ mod tests {
         let policy: toml::Table = text.parse().unwrap();
         assert_eq!(policy["Cpu"]["quad_tile"]["4"].as_integer(), Some(8));
         assert_eq!(policy["Cpu"]["vector_size"].as_table().unwrap().len(), 18);
+        // Every block has the same time: the smallest, 4 KiB.
         assert_eq!(
             policy["Cpu"]["cpu_block"]["Fill"]["4"].as_integer(),
-            Some(4)
+            Some(1)
         );
         assert_eq!(gpu_section(&text), gpu_section(live));
     }
@@ -997,15 +998,12 @@ mod tests {
     /// Without a tile within the bound the smallest worst case is taken, and says so.
     #[test]
     fn tile_falls_back_to_the_smallest_worst_case() {
-        let choice = VectorChoice::new(&grid(|target, kind, _, tile, _| {
-            let slow = match (target, tile) {
-                _ if !TILED_KINDS.contains(&kind) => 1.0,
-                ("m3max", 4) => 2.0,
-                ("locust", 8) => 1.5,
-                ("kathleen", 16) => 1.8,
-                _ => 1.0,
-            };
-            slow
+        let choice = VectorChoice::new(&grid(|target, kind, _, tile, _| match (target, tile) {
+            _ if !TILED_KINDS.contains(&kind) => 1.0,
+            ("m3max", 4) => 2.0,
+            ("locust", 8) => 1.5,
+            ("kathleen", 16) => 1.8,
+            _ => 1.0,
         }))
         .unwrap();
         assert_eq!((choice.tiles[&4].0, choice.tiles[&4].1), (8, true));
