@@ -70,4 +70,15 @@ Each edit carries `(ADR-0106)`.
 
 Option 2 applies as written.
 
-One listed edit is not applied: section 19 keeps the risk of the LLVM download. While applying the edits, the agent found that CubeCL's features `cuda` and `hip` need `cubecl-llvm`, `llvm-sys`, `pliron-llvm` and `tracel-llvm-bundler` as well, so the download stays for CUDA builds. The passages that demand a workspace without these packages under `--all-features` (ADR-0096; design section 18; roadmap M26 and M27) are unchanged and wait for a decision.
+### Correction of the check of ADR-0096
+
+While applying the edits, the agent found that ADR-0096 asks for something CubeCL does not allow. It wants a workspace that contains none of `cubecl-cpu`, `cubecl-llvm`, `llvm-sys`, `pliron-llvm` and `tracel-llvm-bundler` under `--all-features`. In CubeCL 0.11.0, `cubecl-cuda` and `cubecl-hip` depend on `cubecl-llvm`, which brings in the other three, and no feature turns this off. `cargo tree` on tetraloma-testing without its default feature `cpu` shows the four packages with `cuda` and with `hip`, and none of them with `vulkan`, `metal`, `metal-native` or `wgpu`.
+
+The agent proposed this correction, in place of the five packages of ADR-0096:
+
+- `cubecl-cpu` is absent from the workspace dependency graph, `--all-features` included;
+- the four LLVM packages are absent with the default features and with every runtime feature except `cuda` and `hip`.
+
+> Please do, 2026-12-28, said to the agent in a session, in answer to "Shall I add this correction of the LLVM check to ADR-0106 in #454, and update the design, the roadmap, the M26 plan and issue #452 to match?"
+
+It changes design section 18 (dependency rule 4; `CI matrix`, row `cpu`), the roadmap (M26, bullet 4; M27, the bullet on the CubeCL pin) and `docs/plans/M26.md` (A4, T3). The risk of the LLVM download in section 19, which the list above removes, stays and now names `cuda` and `hip`.
