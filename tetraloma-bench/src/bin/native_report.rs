@@ -50,6 +50,9 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
             _ => return Err(format!("unknown argument {flag}\n{USAGE}")),
         }
     }
+    if check && only.is_some() {
+        return Err(USAGE.to_owned());
+    }
     let read =
         |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
     let write = |path: &Path, text: &str| {

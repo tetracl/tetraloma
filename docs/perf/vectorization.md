@@ -804,3 +804,31 @@ Per entry of the four sets and platform of its class: the platform's best config
 | Scalar | Gpu | 8 | – | – | n = 1 | – | not used: no 8-byte type on Gpu | – |
 
 <!-- END GENERATED M10c -->
+
+## M26: the Cpu set of the native backend (ADR-0106)
+
+`[Cpu]` of `vector-policy.toml` now belongs to the native CPU backend (ADR-0092). It is chosen
+from the native backend's own times. M10c's set, for CubeCL's CPU runtime, is kept in
+`tetraloma-bench/history/vector-policy-m10c.toml`. `[Gpu]` is unchanged.
+
+- **What was timed.** The 13 kinds of M10c and the five function kinds. Vector sizes 1, 4, 8 and
+  16, blocks of 4, 16 and 64 KiB, and on the M3 Max all 16 threads or its 12 performance cores.
+  The kinds that read or write tiled quadrature fields (GeomFactors, PullBack, FunctionEval,
+  FunctionEvalComplex) were also timed with tiles of 4, 8 and 16 points. 10^6 and 10^7 items.
+- **How.** Five rounds in a random order, in each of two processes. A vector size wider than the
+  machine's registers runs as a narrower one, so it was timed once under the size that ran.
+- **Items.** Cells for the mesh kinds; quadrature points for the function kinds, on P2 tetrahedra
+  with the rule of degree 4 (`DofTransform`: N1curl of degree 2 on permuted vertices). PullBack is
+  nine Newton iterations and then J, its pseudo-inverse and det J at the points found.
+- **Rule.** M10c's rule chooses each entry. The baseline is vector size 1 with the block and units
+  the kind had before M10, or for the function kinds 16 KiB and all threads. One tile serves all
+  four tiled kinds of a scalar size: the one with the smallest geometric mean of the time over the
+  fastest tile's, among those at most 1.25 times slower everywhere; within 3%, the smaller.
+- **CubeCL CPU** ran every kind at M10c's policy in its own process at the same commit. It has no
+  say in the choice.
+
+The records are `docs/perf/data/m26-cpu-vector-*.json` and `m26-cpu-cubecl-vector-*.json`, written
+by `scripts/bench/m26-cpu.sh`. `cargo run -p tetraloma-bench --bin native_report` writes the tables.
+
+<!-- BEGIN GENERATED M26; do not edit -->
+<!-- END GENERATED M26 -->

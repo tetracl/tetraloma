@@ -99,7 +99,8 @@ fn space<F: Real + FieldScalar<Real = F>>(
         let space = spaces.get(&key)?.downcast_ref::<Space<F>>();
         space.copied()
     };
-    if let Some(space) = SPACES.with_borrow(made) {
+    let ours = |s: &Space<F>| s.grid().client().same_backend_domain(client);
+    if let Some(space) = SPACES.with_borrow(made).filter(ours) {
         return Ok(space);
     }
     let cell = CellType::Tetrahedron;

@@ -8437,3 +8437,30 @@ Cost in ns per quadrature point (`10^6` on Cpu; `10^6 / 10^7` on Gpu) for every 
 | Gpu | FunctionAccumulate | Pyramid | 8 | 3 | locust cuda | – | 0.02 / 0.01 | – | – | loops |
 
 <!-- END M15 GENERATED -->
+
+## M26: strategies of the native CPU backend (ADR-0106)
+
+The native CPU backend has two strategies, `loops` and `sumfact` (sum factorisation, on
+quadrilaterals, hexahedra and prisms). `[Cpu]` of both `degree-policy.toml` files is chosen from its
+own times. The sets for CubeCL's CPU runtime are kept in `tetraloma-bench/history/`
+(`degree-policy-m10c.toml`, `function-degree-policy-m15.toml`). `[Gpu]` is unchanged.
+
+- **What was timed.** `loops` against `sumfact` at p = 1–8 for Points, Jacobian (J, det J and the
+  pseudo-inverse), Normals (quadrilaterals), FacetNormals and PullBack (nine iterations). The runs
+  of the two strategies alternate. Everything else has one strategy and was timed at p = 1, 4 and 8
+  (pyramids 1 and 3, `DofTransform` 2, 4 and 8) for the comparison with CubeCL CPU only.
+- **Size.** 10^6 quadrature points, equispaced nodes, five runs, under the vector policy of
+  [vectorization.md](vectorization.md), M26. FacetNormals on intervals in f32 at p = 8 took 10^5
+  points, because 10^6 exceed the resolution of f32 (ADR-0063).
+- **Rule.** M10c's rule at every degree, with `loops` as the baseline. Consecutive degrees with the
+  same choice form one range.
+- **CubeCL CPU** ran the same families at its M10c and M15 policies in its own process at the same
+  commit. It has no say in the choice.
+
+The records are `docs/perf/data/m26-cpu-{degree,function}-*.json`, `m26-cpu-cubecl-{degree,function}-*.json`
+and `m26-cpu-turnaround-m3max.json`, written by `scripts/bench/m26-cpu.sh` and
+`scripts/bench/m26-turnaround.py`. `cargo run -p tetraloma-bench --bin native_report` writes the
+tables.
+
+<!-- BEGIN GENERATED M26; do not edit -->
+<!-- END GENERATED M26 -->

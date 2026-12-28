@@ -44,7 +44,8 @@ if [[ $stage == annotate ]]; then
     shift
     cargo build --release -p tetraloma-bench --bins
     for file in "$@"; do
-        sweep=${file##*/m26-cpu-}
+        sweep=${file##*/}
+        sweep=${sweep#m26-cpu-}
         sweep=${sweep#cubecl-}
         "$bins/${sweep%%-*}_sweep" annotate --node-load "$results" "$file"
     done

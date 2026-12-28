@@ -1045,9 +1045,12 @@ fn cpu_policies_follow_the_records_and_gpu_sections_are_unchanged() {
                 let n = want.r.len() / TARGETS.len();
                 let r = want.r[i * n..][..n].iter().copied().fold(0.0, f64::max);
                 let row = has_row(&rows, &["Choice", &name, &b, target], "vectorization.md");
-                assert!(
-                    row.contains(&format!("{r:.2}")),
-                    "{name} {b} {target}: r = {r:.2}"
+                let shown: f64 = row[6].parse().expect("a ratio");
+                assert!((shown - r).abs() <= 0.005, "{name} {b} {target}: r = {r}");
+                assert_eq!(
+                    shown > 1.25,
+                    r > 1.25 * (1.0 + 1e-12),
+                    "{name} {b} {target}"
                 );
                 if want.fallback {
                     assert!(
@@ -1118,10 +1121,22 @@ fn cpu_policies_follow_the_records_and_gpu_sections_are_unchanged() {
     // Every function family has one native strategy.
     let policy = table("tetraloma-function/degree-policy.toml");
     let cpu = policy["Cpu"].as_table().unwrap();
-    assert_eq!(cpu.len(), 6, "five function families and Interpolate");
+    let names = FUNCTION_KINDS.map(|k| format!("{k:?}"));
+    let mut want: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    want.insert("Interpolate");
+    assert!(cpu.keys().map(String::as_str).eq(want), "[Cpu]: families");
     for (family, cells) in cpu {
-        for (cell, sizes) in cells.as_table().unwrap() {
-            for (bytes, r) in sizes.as_table().unwrap() {
+        let cells = cells.as_table().unwrap();
+        let mut want: BTreeSet<&str> = CELLS.into();
+        if family == "DofTransform" {
+            want = ["Tetrahedron"].into();
+        }
+        let got: BTreeSet<&str> = cells.keys().map(String::as_str).collect();
+        assert_eq!(got, want, "[Cpu.{family}]: cells");
+        for (cell, sizes) in cells {
+            let sizes = sizes.as_table().unwrap();
+            assert!(sizes.keys().eq(["4", "8"]), "[Cpu.{family}] {cell}: sizes");
+            for (bytes, r) in sizes {
                 let one = vec![(1, "loops".to_owned())];
                 assert_eq!(ranges(r), one, "[Cpu.{family}] {cell} {bytes}");
             }

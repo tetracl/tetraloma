@@ -172,7 +172,8 @@ fn times(
         "{target} {kind:?} {} at {size}, tile {tile:?}",
         scalar.name()
     );
-    let mut seen: BTreeMap<VectorConfig, Vec<f64>> = BTreeMap::new();
+    // By configuration, the median of each process.
+    let mut seen: BTreeMap<VectorConfig, BTreeMap<Option<u64>, f64>> = BTreeMap::new();
     for r in grid.iter().filter(|r| {
         (r.target.as_str(), r.family, r.scalar) == (target, kind, scalar)
             && (r.nominal_n, r.tile) == (size, tile)
@@ -189,7 +190,10 @@ fn times(
                 block_bytes: r.block_bytes,
                 units: Some(units),
             };
-            seen.entry(config).or_default().push(r.median_s);
+            let old = seen.entry(config).or_default().insert(r.seed, r.median_s);
+            if old.is_some() {
+                return Err(format!("{what}: {config:?} measured twice in {:?}", r.seed));
+            }
         }
     }
     let widest = seen.keys().map(|c| c.vector_size).max();
@@ -200,10 +204,13 @@ fn times(
             let mut ran = config;
             ran.vector_size = config.vector_size.min(widest);
             match seen.get(&ran) {
-                Some(t) if t.len() == 2 => Ok((config, geomean(t))),
+                Some(t) if t.keys().eq(&[Some(1), Some(2)]) => {
+                    let both: Vec<f64> = t.values().copied().collect();
+                    Ok((config, geomean(&both)))
+                }
                 t => Err(format!(
                     "{what}: {ran:?} has {} records, want one of each process",
-                    t.map_or(0, Vec::len)
+                    t.map_or(0, BTreeMap::len)
                 )),
             }
         })
@@ -453,12 +460,15 @@ fn degree_time(
         _ => &[family],
     };
     let points = points(family, cell, degree, scalar);
+    let iterations = (family == "PullBack").then_some(9);
     let mut sum = 0.0;
     for part in parts {
         let mut of = records.iter().filter(|r| {
             (r.target.as_str(), r.family.as_str(), r.cell.as_str()) == (target, *part, cell)
                 && (r.degree, r.scalar, r.strategy.as_str()) == (degree, scalar, strategy)
                 && (r.nominal_points, r.status.as_str()) == (points, "ok")
+                && (r.iterations, r.launch_only) == (iterations, false)
+                && (strategy == "policy" || r.strategy_ran == strategy)
         });
         match (of.next(), of.next()) {
             (Some(r), None) => sum += r.median_s,
@@ -690,11 +700,12 @@ pub fn render_vector(
             let best = candidates.min_by(|a, b| mean(a).total_cmp(&mean(b)));
             let _ = writeln!(
                 out,
-                "| Choice | {:?} | {} | {target} | {} | {} | {largest:.2} | {} |",
+                "| Choice | {:?} | {} | {target} | {} | {} | {} | {} |",
                 e.kind,
                 e.bytes,
                 describe(&e.choice()),
                 describe(best.expect("a candidate")),
+                format_r(largest),
                 e.reason()
             );
         }
@@ -713,14 +724,13 @@ pub fn render_vector(
                         .entry(kind, scalar.bytes())
                         .and_then(|e| e.time(t, scalar, s))
                         .ok_or_else(|| format!("{what}: no native time"))?;
-                    let cubecl = records
-                        .cubecl_vector
-                        .iter()
-                        .find(|r| {
-                            (r.target.as_str(), r.family) == (target, kind)
-                                && (r.scalar, r.nominal_n) == (scalar, size)
-                        })
-                        .ok_or_else(|| format!("{what}: no CubeCL record"))?;
+                    let mut of = records.cubecl_vector.iter().filter(|r| {
+                        (r.target.as_str(), r.family) == (target, kind)
+                            && (r.scalar, r.nominal_n) == (scalar, size)
+                    });
+                    let (Some(cubecl), None) = (of.next(), of.next()) else {
+                        return Err(format!("{what}: not one CubeCL record"));
+                    };
                     let _ = writeln!(
                         out,
                         "| CubeCL | {kind:?} | {} | {target} | 10^{} | {} |",
@@ -741,14 +751,19 @@ fn function_time(
     family: &str,
     (cell, degree, scalar): (&str, u32, Scalar),
 ) -> Result<f64, String> {
-    let found = records.iter().find(|r| {
+    let mut found = records.iter().filter(|r| {
         (r.target.as_str(), r.family.as_str(), r.cell.as_str()) == (target, family, cell)
             && (r.degree, r.scalar, r.status.as_str()) == (degree, scalar, "ok")
+            && (r.nominal_points, r.launch_only) == (1_000_000, false)
     });
-    found.map(|r| r.median_s).ok_or_else(|| {
-        let scalar = scalar.name();
-        format!("{target} {family} {cell} p = {degree} {scalar}: no record")
-    })
+    match (found.next(), found.next()) {
+        (Some(r), None) => Ok(r.median_s),
+        (r, _) => Err(format!(
+            "{target} {family} {cell} p = {degree} {}: {} records",
+            scalar.name(),
+            if r.is_some() { "several" } else { "no" }
+        )),
+    }
 }
 
 /// The M26 section of `docs/perf/high-order.md`.
@@ -759,12 +774,17 @@ fn function_time(
 pub fn render_degree(choice: &DegreeChoice, records: &Comparison) -> Result<String, String> {
     let mut out = String::from(
         "### `loops` or `sumfact`\n\n\
-         The platform columns show r of the pick.\n\n\
-         | Row | Family | Cell | Type | p | Pick | m3max | locust | kathleen | Reason |\n\
-         |---|---|---|---|---|---|---|---|---|---|\n",
+         The platform columns show r of the pick; the fastest strategies are in the same order.\n\n\
+         | Row | Family | Cell | Type | p | Pick | m3max | locust | kathleen | Fastest there | \
+         Reason |\n|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for p in &choice.picks {
         let of = |m: usize| p.outcome.r[p.outcome.choice][m][0].map_or("-".to_owned(), format_r);
+        let fastest = [0, 1, 2].map(|m: usize| {
+            let mut all = p.outcome.r.iter();
+            let first = all.find(|(_, r)| r[m][0] == Some(1.0));
+            first.map_or("-", |(s, _)| *s)
+        });
         let reason = if p.outcome.fallback {
             "worst case: neither within the bound"
         } else if p.outcome.waived {
@@ -774,7 +794,7 @@ pub fn render_degree(choice: &DegreeChoice, records: &Comparison) -> Result<Stri
         };
         let _ = writeln!(
             out,
-            "| Strategy | {} | {} | {} | {} | {} | {} | {} | {} | {reason} |",
+            "| Strategy | {} | {} | {} | {} | {} | {} | {} | {} | {} | {reason} |",
             p.family,
             p.cell,
             p.scalar.name(),
@@ -782,7 +802,8 @@ pub fn render_degree(choice: &DegreeChoice, records: &Comparison) -> Result<Stri
             p.outcome.choice,
             of(0),
             of(1),
-            of(2)
+            of(2),
+            fastest.join(", ")
         );
     }
     out.push_str(
