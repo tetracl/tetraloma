@@ -1,6 +1,6 @@
 # ADR-0106: Policies and planning for the native CPU backend
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-28
 Decision issue: #453
 Raised by: the plan of M26 (`docs/plans/M26.md`, Decisions, question 1; T2 and T3)
@@ -66,4 +66,8 @@ Each edit carries `(ADR-0106)`.
 
 ## Decision
 
-> Pending.
+> accept ADR 106 as written, 2026-12-28, said to the agent in a session.
+
+Option 2 applies as written.
+
+One listed edit is not applied: section 19 keeps the risk of the LLVM download. While applying the edits, the agent found that CubeCL's features `cuda` and `hip` need `cubecl-llvm`, `llvm-sys`, `pliron-llvm` and `tracel-llvm-bundler` as well, so the download stays for CUDA builds. The passages that demand a workspace without these packages under `--all-features` (ADR-0096; design section 18; roadmap M26 and M27) are unchanged and wait for a decision.
