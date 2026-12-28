@@ -51,12 +51,13 @@ def first_result(runs):
     return times
 
 
-# Not timed: the tests of the records themselves, which need this measurement, and the examples of a
-# custom CubeCL kernel, which the native backend does not run.
+# Not timed: the tests of the records themselves, which need this measurement, and the tests that
+# launch a custom CubeCL kernel, which the native backend does not run.
 SKIPPED = [
     "records_and_reports_cover_every_platform",
     "cpu_policies_follow_the_records_and_gpu_sections_are_unchanged",
     "custom_kernel_runs",
+    "elementwise_add",
 ]
 
 
