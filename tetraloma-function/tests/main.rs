@@ -11,6 +11,7 @@ mod dofmap;
 mod eval;
 mod eval_parallel;
 mod integrate;
+mod native_function;
 mod parallel;
 mod policy;
 mod space;
