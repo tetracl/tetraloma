@@ -54,32 +54,6 @@ pub(crate) fn plan(client: &Client, len: usize) -> Result<LaunchPlan> {
     )?)
 }
 
-/// [`plan`] on the native CPU backend.
-pub(crate) fn native_plan(client: &Client, len: usize) -> Result<NativePlan> {
-    Ok(NativePlan::elementwise(
-        client,
-        KernelKind::Scalar,
-        len,
-        4,
-        1,
-        1,
-    )?)
-}
-
-/// Runs `f(i, row)` on the workers of `plan` for every row i of `width` entries of `out`.
-pub(crate) fn for_each_row<T: Send>(
-    plan: &NativePlan,
-    out: &mut [T],
-    width: usize,
-    f: impl Fn(usize, &mut [T]) + Sync,
-) {
-    plan.for_each_grain_mut(out, plan.chunk_size() * width, |start, block| {
-        for (i, row) in block.chunks_exact_mut(width).enumerate() {
-            f(start / width + i, row);
-        }
-    });
-}
-
 /// `NonManifold` if any facet has more than two owned cells globally (step 1); one read of
 /// the local maximum, combined by `comm.max` (the agreed error flag, design "Conventions").
 pub(crate) fn manifold_check(comm: &dyn CommDyn, counts: &DeviceBuffer<u32>) -> Result<()> {
@@ -367,7 +341,7 @@ impl<'a> SideExchange<'a> {
             let mut exchanged = DeviceBuffer::<u32>::uninit(client, words)?;
             if n > 0 {
                 if client.is_native_cpu() {
-                    let plan = native_plan(client, n)?;
+                    let plan = NativePlan::scalar(client, n)?;
                     let [counts, sides, values, mut out] = borrow([
                         Access::read(counts)?,
                         Access::read(sides)?,
@@ -378,7 +352,7 @@ impl<'a> SideExchange<'a> {
                     let values = values.slice::<u32>();
                     let (offset, owned) = (block.offset as usize, block.index_map.num_owned());
                     let out = &mut out.slice_mut::<u32>()[..words];
-                    for_each_row(&plan, out, 2 * w, |j, row| {
+                    plan.for_each_row(out, 2 * w, |j, row| {
                         let f = offset + j;
                         row.fill(0);
                         if counts[f] == 2 {
@@ -421,13 +395,13 @@ impl<'a> SideExchange<'a> {
             scatterer.forward(&mut exchanged)?;
             if n > 0 {
                 if client.is_native_cpu() {
-                    let plan = native_plan(client, n)?;
+                    let plan = NativePlan::scalar(client, n)?;
                     let [exchanged, mut out] =
                         borrow([Access::read(&exchanged)?, Access::write(&mut remote)?])?;
                     let exchanged = exchanged.slice::<u32>();
                     let owned = block.index_map.num_owned();
                     let out = &mut out.slice_mut::<u32>()[block.offset as usize * w..][..n * w];
-                    for_each_row(&plan, out, w, |j, row| {
+                    plan.for_each_row(out, w, |j, row| {
                         let half = usize::from(j < owned) * w;
                         row.copy_from_slice(&exchanged[2 * w * j + half..][..w]);
                     });
@@ -518,7 +492,7 @@ pub(crate) fn neighbours<TD: TopoDim>(
         if len > 0 && num_facets > 0 {
             let cell: CellType = block.cell.into();
             if client.is_native_cpu() {
-                let plan = native_plan(client, len)?;
+                let plan = NativePlan::scalar(client, len)?;
                 let [rows, words, offsets, cells, mut out] = borrow([
                     Access::read(&r.data)?,
                     Access::read(perm.unwrap_or(&r.data))?,
@@ -583,7 +557,7 @@ pub(crate) fn neighbours<TD: TopoDim>(
     let mut values = DeviceBuffer::<u32>::uninit(client, 2 * num_facets)?;
     if num_facets > 0 {
         if client.is_native_cpu() {
-            let plan = native_plan(client, 2 * num_facets)?;
+            let plan = NativePlan::scalar(client, 2 * num_facets)?;
             let [sides, mut out] = borrow([Access::read(&sides)?, Access::write(&mut values)?])?;
             let sides = sides.slice::<u32>();
             plan.for_each_mut(
@@ -622,7 +596,7 @@ pub(crate) fn neighbours<TD: TopoDim>(
         let mut data = DeviceBuffer::<u32>::uninit(client, len)?;
         if len > 0 && num_facets > 0 {
             if client.is_native_cpu() {
-                let plan = native_plan(client, len)?;
+                let plan = NativePlan::scalar(client, len)?;
                 let [rows, counts, sides, remote, mut out] = borrow([
                     Access::read(&r.data)?,
                     Access::read(counts)?,

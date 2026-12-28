@@ -12,7 +12,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{DeviceBuffer, Real, debug_assert_bindings};
 use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
 use tetraloma_geometry::{FacetQuadRule, detj_block};
@@ -20,7 +20,7 @@ use tetraloma_parallel::Comm;
 use tetraloma_topology::Result;
 
 use super::topology::ChildTopology;
-use super::{fit, native_plan, plan};
+use super::{fit, plan};
 use crate::Mesh;
 
 /// The comptime table of the flags kernel for one parent cell type: per local facet f, the
@@ -153,7 +153,7 @@ where
                     if client.is_native_cpu() {
                         let begin = cell_begin + chunk.first_cell;
                         fit(begin + chunk.num_cells)?;
-                        let plan = native_plan(client, n)?;
+                        let plan = NativePlan::scalar(client, n)?;
                         let [cells, facets, detj, mut dst] = borrow([
                             Access::read(cells)?,
                             Access::read(facets)?,

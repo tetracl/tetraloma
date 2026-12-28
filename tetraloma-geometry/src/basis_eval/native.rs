@@ -6,28 +6,28 @@
 //! a step needs no division. Products that feed a sum use fused `fma`. Every register width
 //! performs the same operations per lane.
 
-use tetraloma_device::native_simd::{SimdArch, SimdVec};
+use tetraloma_device::native_simd::{NativeReal, SimdArch, SimdVec};
 use tetraloma_dims::CellType;
 
 use super::recurrence;
-use crate::native_factors::NativeReal;
 
 /// X_g at `[g][0]` and ∂X_g/∂ξ_d at `[g][1 + d]`: the layout of [`super::expansion`] by column.
-pub(crate) type Map<V> = [[V; 4]; 3];
+pub type Map<V> = [[V; 4]; 3];
 
 /// The largest ζ at which the pyramid's set is evaluated: 1 − 2^−10 (ADR-0039, item 15).
 const PYRAMID_CLAMP: f64 = 1.0 - 1.0 / 1024.0;
 
 /// The constants of the Jacobi recurrences with b = 0 of a launch at degree p:
 /// Q_{m+1} = (α x + β s) Q_m − γ s² Q_{m−1} for 1 ≤ m < p and a ≤ 2p + 2.
-pub(crate) struct Recurrences<F> {
+pub struct Recurrences<F> {
     degree: usize,
     /// (α, β, −γ) of (a, m) at a · p + m.
     steps: Vec<[F; 3]>,
 }
 
 impl<F: NativeReal> Recurrences<F> {
-    pub(crate) fn new(degree: usize) -> Self {
+    /// The constants for polynomials of at most `degree`.
+    pub fn new(degree: usize) -> Self {
         let steps = (0..=2 * degree + 2)
             .flat_map(|a| (0..degree).map(move |m| (a, m)))
             .map(|(a, m)| {
@@ -43,7 +43,7 @@ impl<F: NativeReal> Recurrences<F> {
     }
 
     /// The vectors [`expansion`] needs as scratch on `cell`.
-    pub(crate) fn scratch_len(&self, cell: CellType) -> usize {
+    pub fn scratch_len(&self, cell: CellType) -> usize {
         let n = self.degree + 1;
         match cell {
             CellType::Prism | CellType::Triangle => n * (n + 1) / 2 + n,
@@ -188,7 +188,7 @@ impl<V: Copy, const G: usize> Sums<'_, V, G> {
 ///
 /// On point cells.
 #[inline(always)]
-pub(crate) fn expansion<F: NativeReal, A: SimdArch, const TD: usize, const G: usize>(
+pub fn expansion<F: NativeReal, A: SimdArch, const TD: usize, const G: usize>(
     arch: A,
     r: &Recurrences<F>,
     cell: CellType,
@@ -374,8 +374,8 @@ pub(crate) fn interpolate<F: tetraloma_device::Real>(
     out: &tetraloma_device::DeviceBuffer<F>,
     live: usize,
 ) -> tetraloma_topology::Result<()> {
-    use crate::native_factors::with_native_real;
     use tetraloma_device::native_exec::{Access, NativePlan, borrow};
+    use tetraloma_device::with_native_real;
     use tetraloma_device::{KernelKind, VECTOR_PAD};
 
     let td = tetraloma_refcell::tdim(cell);

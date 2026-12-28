@@ -21,13 +21,13 @@ use std::sync::atomic::Ordering;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
-use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, atomic_u32_slice, borrow};
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings, exclusive_scan};
 use tetraloma_dims::TopoDim;
 use tetraloma_parallel::{CommDyn, CommExt, IndexMap, Neighbourhood, ReverseOp, owner_hash};
 use tetraloma_topology::{GridError, Result, Topology, VertexSharers, decode_origin_ids};
 
-use super::{fit, for_each_kept, native_plan, plan};
+use super::{fit, for_each_kept, plan};
 
 /// A child vertex used by child cells, some owned here.
 const USED: u32 = 1;
@@ -284,7 +284,7 @@ pub(crate) fn child_items(
             };
             if len > 0 && nv > 0 {
                 if client.is_native_cpu() {
-                    let plan = native_plan(client, len)?;
+                    let plan = NativePlan::scalar(client, len)?;
                     let [rows, mut out] =
                         borrow([Access::read(&r.data)?, Access::write(&mut code)?])?;
                     let rows = rows.slice::<u32>();
@@ -324,7 +324,7 @@ pub(crate) fn child_items(
         let mut x = DeviceBuffer::<u32>::uninit(client, nv)?;
         if nv > 0 {
             if client.is_native_cpu() {
-                let plan = native_plan(client, nv)?;
+                let plan = NativePlan::scalar(client, nv)?;
                 let owned = parent_map.num_owned();
                 let [mut out] = borrow([Access::write(&mut x)?])?;
                 plan.for_each_mut(&mut out.slice_mut::<u32>()[..nv], |start, chunk| {
@@ -362,7 +362,7 @@ pub(crate) fn child_items(
     let mut u = DeviceBuffer::<u32>::uninit(client, nv)?;
     if nv > 0 {
         if client.is_native_cpu() {
-            let plan = native_plan(client, nv)?;
+            let plan = NativePlan::scalar(client, nv)?;
             let [code, words, mut s, mut u] = borrow([
                 Access::read(&code)?,
                 Access::read(shared.as_ref().unwrap_or(&code))?,
@@ -448,7 +448,7 @@ pub(crate) fn child_items(
     {
         fit(shared_rows.len())?;
         if client.is_native_cpu() {
-            let plan = native_plan(client, nv)?;
+            let plan = NativePlan::scalar(client, nv)?;
             let [code, pos_s, pos_u, extra, mut out] = borrow([
                 Access::read(&code)?,
                 Access::read(&pos_s)?,
@@ -514,7 +514,7 @@ pub(crate) fn child_items(
     if num_shared > 0 {
         let place = DeviceBuffer::from_host(client, &decided.places)?;
         if client.is_native_cpu() {
-            let plan = native_plan(client, num_shared)?;
+            let plan = NativePlan::scalar(client, num_shared)?;
             let [rows, place, mut out] = borrow([
                 Access::read(&shared_rows)?,
                 Access::read(&place)?,
@@ -553,7 +553,7 @@ pub(crate) fn child_items(
     let mut to_parent = DeviceBuffer::<u32>::uninit(client, num_local)?;
     if nv > 0 {
         if client.is_native_cpu() {
-            let plan = native_plan(client, nv)?;
+            let plan = NativePlan::scalar(client, nv)?;
             let [code, ghost, mut out] = borrow([
                 Access::read(&code)?,
                 Access::read(&ghost)?,
@@ -586,7 +586,7 @@ pub(crate) fn child_items(
         }
         let pos_o = exclusive_scan(&owned)?;
         if client.is_native_cpu() {
-            let plan = native_plan(client, nv)?;
+            let plan = NativePlan::scalar(client, nv)?;
             let [code, ghost, pos_o, mut child, mut parent] = borrow([
                 Access::read(&code)?,
                 Access::read(&ghost)?,

@@ -106,6 +106,40 @@ pub trait SimdArch: Copy {
     type F64: SimdVec<f64, Arch = Self>;
 }
 
+/// A scalar with SIMD vectors on every instruction set.
+pub trait NativeReal: crate::Real + Default {
+    /// The vectors of `A`.
+    type V<A: SimdArch>: SimdVec<Self, Arch = A>;
+    /// The largest finite value.
+    const LARGEST: Self;
+}
+
+impl NativeReal for f32 {
+    type V<A: SimdArch> = A::F32;
+    const LARGEST: Self = f32::MAX;
+}
+
+impl NativeReal for f64 {
+    type V<A: SimdArch> = A::F64;
+    const LARGEST: Self = f64::MAX;
+}
+
+/// `$body` with `$t` naming the concrete type, `f32` or `f64`, of the `Real` `$f`. Not part of
+/// the stable API.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! with_native_real {
+    ($f:ty, $t:ident => $body:expr) => {
+        if std::any::TypeId::of::<$f>() == std::any::TypeId::of::<f32>() {
+            type $t = f32;
+            $body
+        } else {
+            type $t = f64;
+            $body
+        }
+    };
+}
+
 /// Ranges within one QuadField tile, including a possibly short last step.
 pub fn tile_steps(
     tile: usize,

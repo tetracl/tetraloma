@@ -120,6 +120,15 @@ pub mod policy {
     pub use crate::strategy::{Strategy, StrategyOverride, parse_policy_table, parse_strategy_env};
 }
 
+// Dependency rule 7: workspace helpers shared with tetraloma-function (docs/plans/M26.md, T1).
+#[doc(hidden)]
+pub mod native_basis {
+    //! The basis evaluator of the native CPU backend, shared with `tetraloma-function`.
+    //!
+    //! Not part of the stable API.
+    pub use crate::basis_eval::native::{Map, Recurrences, expansion};
+}
+
 // Dependency rule 7: workspace helpers shared with tetraloma-function (section 10; ADR-0087).
 #[doc(hidden)]
 pub mod shared_mem {

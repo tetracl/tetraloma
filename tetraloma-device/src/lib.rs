@@ -64,7 +64,7 @@ pub use simd::simd_test;
 /// part of the stable API.
 #[doc(hidden)]
 pub mod native_simd {
-    pub use crate::simd::{Chunk, SimdArch, SimdTier, SimdVec, Single, tile_steps};
+    pub use crate::simd::{Chunk, NativeReal, SimdArch, SimdTier, SimdVec, Single, tile_steps};
 }
 
 /// Internal host dispatch and borrowing. Not part of the stable API.

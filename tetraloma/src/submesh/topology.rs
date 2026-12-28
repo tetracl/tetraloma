@@ -4,7 +4,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, SortKeys, debug_assert_bindings, gather, radix_sort,
 };
@@ -15,7 +15,7 @@ use tetraloma_topology::{CellBlock, GridError, Result, Topology};
 use super::numbering::cell_map;
 use super::select::Selected;
 use super::sharers::child_vertices;
-use super::{fit, for_each_row, iota, native_plan, place, plan};
+use super::{fit, iota, place, plan};
 
 /// `out[2i + w] = ids[2 · map[i] + w]` for i < len and w ∈ {0, 1}: interleaved origin ids
 /// through an index map.
@@ -46,14 +46,14 @@ pub(crate) fn gather_pairs(
     if n > 0 {
         fit(out.len())?;
         if client.is_native_cpu() {
-            let plan = native_plan(client, n)?;
+            let plan = NativePlan::scalar(client, n)?;
             let [ids, map, mut dst] = borrow([
                 Access::read(ids)?,
                 Access::read(map)?,
                 Access::write(&mut out)?,
             ])?;
             let (ids, map) = (ids.slice::<u32>(), map.slice::<u32>());
-            for_each_row(&plan, &mut dst.slice_mut::<u32>()[..2 * n], 2, |i, row| {
+            plan.for_each_row(&mut dst.slice_mut::<u32>()[..2 * n], 2, |i, row| {
                 row.copy_from_slice(&ids[2 * map[i] as usize..][..2]);
             });
         } else {

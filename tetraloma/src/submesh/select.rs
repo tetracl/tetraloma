@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, atomic_u32_slice, borrow};
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, ReduceOp, debug_assert_bindings, exclusive_scan, gather,
     histogram, reduce,
@@ -21,7 +21,7 @@ use tetraloma_dims::{CellType, TopoDim};
 use tetraloma_parallel::{CommDyn, CommExt, IndexMap};
 use tetraloma_topology::{FacetCells, GridError, Result, Topology};
 
-use super::{fit, for_each_kept, for_each_row, id_words, native_plan, origin_id, plan};
+use super::{fit, for_each_kept, id_words, origin_id, plan};
 use crate::MeshTags;
 
 /// The child cells of one child block, before the vertex compaction.
@@ -110,7 +110,7 @@ pub(crate) fn tag_counts(
     let mut marks = DeviceBuffer::<u32>::zeros(client, num_entities)?;
     let len = tags.indices.len();
     if len > 0 && num_entities > 0 {
-        let plan = native_plan(client, len)?;
+        let plan = NativePlan::scalar(client, len)?;
         let [indices, mut out] =
             borrow([Access::read(&tags.indices)?, Access::write(&mut marks)?])?;
         let indices = indices.slice::<u32>();
@@ -346,7 +346,7 @@ pub(crate) fn facet_mask(
     let mut status = DeviceBuffer::<u32>::zeros(client, n)?;
     if n > 0 {
         if client.is_native_cpu() {
-            let plan = native_plan(client, n)?;
+            let plan = NativePlan::scalar(client, n)?;
             let [counts, tags, mut mask, mut status] = borrow([
                 Access::read(counts)?,
                 Access::read(tagged.unwrap_or(counts))?,
@@ -454,7 +454,7 @@ pub(crate) fn select(
         } else {
             let mut flags = DeviceBuffer::<u32>::uninit(client, n)?;
             if client.is_native_cpu() {
-                let plan = native_plan(client, n)?;
+                let plan = NativePlan::scalar(client, n)?;
                 let [mask, mut out] = borrow([Access::read(mask)?, Access::write(&mut flags)?])?;
                 let mask = &mask.slice::<u32>()[block.offset..];
                 plan.for_each_mut(&mut out.slice_mut::<u32>()[..n], |start, chunk| {
@@ -513,7 +513,7 @@ pub(crate) fn select(
             let mut parents = DeviceBuffer::<u32>::uninit(client, total)?;
             if total > 0 {
                 if client.is_native_cpu() {
-                    let plan = native_plan(client, n)?;
+                    let plan = NativePlan::scalar(client, n)?;
                     let [pos, mut out] =
                         borrow([Access::read(&pos)?, Access::write(&mut parents)?])?;
                     let offset = block.offset;
@@ -604,7 +604,7 @@ pub(super) fn restrict_rows(
         {
             if client.is_native_cpu() {
                 fit(cell_end)?;
-                let plan = native_plan(client, n)?;
+                let plan = NativePlan::scalar(client, n)?;
                 let [cells, facets, src, mut dst] = borrow([
                     Access::read(cells)?,
                     Access::read(facets)?,
@@ -613,7 +613,7 @@ pub(super) fn restrict_rows(
                 ])?;
                 let (cells, facets) = (cells.slice::<u32>(), facets.slice::<u32>());
                 let (src, stride) = (src.slice::<u32>(), rows.stride as usize);
-                for_each_row(&plan, &mut dst.slice_mut::<u32>()[..n * k], k, |i, row| {
+                plan.for_each_row(&mut dst.slice_mut::<u32>()[..n * k], k, |i, row| {
                     let c = cells[i] as usize;
                     if (cell_begin..cell_end).contains(&c) {
                         let cell = &src[(c - cell_begin) * stride..][..stride];
@@ -747,7 +747,7 @@ pub(crate) fn facet_children<TD: TopoDim>(
         if n > 0 && cell_end > cell_begin {
             if client.is_native_cpu() {
                 fit(cell_end)?;
-                let plan = native_plan(client, n)?;
+                let plan = NativePlan::scalar(client, n)?;
                 let [cells, facets, ids, mut out, mut status] = borrow([
                     Access::read(&cells)?,
                     Access::read(&facets)?,
@@ -758,7 +758,7 @@ pub(crate) fn facet_children<TD: TopoDim>(
                 let (cells, facets) = (cells.slice::<u32>(), facets.slice::<u32>());
                 let ids = ids.slice::<u32>();
                 let status = atomic_u32_slice(&mut status.slice_mut()[..1 + num_blocks]);
-                for_each_row(&plan, &mut out.slice_mut::<u32>()[..2 * n], 2, |i, row| {
+                plan.for_each_row(&mut out.slice_mut::<u32>()[..2 * n], 2, |i, row| {
                     let c = cells[i] as usize;
                     if (cell_begin..cell_end).contains(&c) {
                         let id = origin_id(&ids[2 * (c - cell_begin)..][..2]);

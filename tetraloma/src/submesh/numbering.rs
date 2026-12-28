@@ -9,12 +9,12 @@ use std::sync::atomic::Ordering;
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, atomic_u32_slice, borrow};
 use tetraloma_device::{DeviceBuffer, debug_assert_bindings};
 use tetraloma_parallel::{CommDyn, CommExt, IndexMap};
 use tetraloma_topology::{GridError, Result};
 
-use super::{fit, for_each_row, native_plan, plan};
+use super::{fit, plan};
 
 /// `val[2q] = hi`, `val[2q + 1] = lo` of begin + i, with q = parents[i] − offset, for the
 /// owned children i < len.
@@ -98,7 +98,7 @@ pub(crate) fn cell_map(
     if num_owned > 0 {
         fit(val.len())?;
         if client.is_native_cpu() {
-            let plan = native_plan(client, num_owned)?;
+            let plan = NativePlan::scalar(client, num_owned)?;
             let [parents, mut out] = borrow([Access::read(parents)?, Access::write(&mut val)?])?;
             let parents = parents.slice::<u32>();
             // Every parent has one child.
@@ -144,7 +144,7 @@ pub(crate) fn cell_map(
         )?;
         fit(out.len())?;
         if client.is_native_cpu() {
-            let plan = native_plan(client, num_ghosts)?;
+            let plan = NativePlan::scalar(client, num_ghosts)?;
             let [parents, val, mut dst] = borrow([
                 Access::read(parents)?,
                 Access::read(&val)?,
@@ -153,7 +153,7 @@ pub(crate) fn cell_map(
             let ghosts = &parents.slice::<u32>()[num_owned..];
             let val = val.slice::<u32>();
             let dst = &mut dst.slice_mut::<u32>()[..3 * num_ghosts];
-            for_each_row(&plan, dst, 3, |k, row| {
+            plan.for_each_row(dst, 3, |k, row| {
                 let q = ghosts[k] as usize - offset;
                 row.copy_from_slice(&[q as u32, val[2 * q], val[2 * q + 1]]);
             });
