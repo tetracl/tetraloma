@@ -1382,7 +1382,7 @@ fn cells(line: &str) -> Option<Vec<&str>> {
     Some(inner.split('|').map(str::trim).collect())
 }
 
-/// M10c bullet 2 (ADR-0058, ADR-0065): `vector-policy.toml` holds `[Cpu]` and `[Gpu]` with 4-
+/// M10c bullet 2 (ADR-0058, ADR-0065): `history/vector-policy-m10c.toml` holds `[Cpu]` and `[Gpu]` with 4-
 /// and 8-byte entries only, is what `decide_generic` writes from the committed records under the
 /// M10c rule, and every entry follows that rule, recomputed here: `[Cpu]` entries from the grid
 /// records of two processes (the geometric mean of their medians), `[Gpu]` entries from M10's
@@ -1396,11 +1396,17 @@ fn cells(line: &str) -> Option<Vec<&str>> {
 fn vector_policy_follows_the_generic_rule() {
     let data = m10();
     let history = history_vector_policy();
-    let text = read("tetraloma-device/vector-policy.toml");
+    let text = read("tetraloma-bench/history/vector-policy-m10c.toml");
+    // M26 re-derived the live `[Cpu]` (ADR-0106); the live `[Gpu]` is the archive's.
+    let gpu = &text[text.find("\n[Gpu").expect("[Gpu]")..];
+    assert!(
+        read("tetraloma-device/vector-policy.toml").ends_with(gpu),
+        "the live [Gpu] differs"
+    );
     assert_eq!(
         text,
         decide_vector(&data, GenericRule::M10c).to_toml(),
-        "vector-policy.toml differs from the generic rule: run policy_report"
+        "vector-policy-m10c.toml differs from the generic rule: run policy_report"
     );
     let policy: toml::Table = text.parse().expect("vector-policy.toml parses");
     let classes: BTreeSet<&str> = policy.keys().map(String::as_str).collect();

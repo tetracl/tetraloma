@@ -2,7 +2,8 @@
 //! T11b; ADR-0042, item 12) to the M9h records, for the frozen M9h policy and the M9h tables of
 //! `docs/perf/high-order.md`; and the generic rule (ADR-0058 item 4, ADR-0060 item 3) to M10's
 //! records at p = 1, 4 and 8 with M9h's in between: with M10c's fallback (ADR-0065) for
-//! `tetraloma-geometry/degree-policy.toml` and the M10c tables, and by M10's rule for the M10
+//! `tetraloma-bench/history/degree-policy-m10c.toml` (whose `[Gpu]` is the live one;
+//! `native_report` writes the live `[Cpu]`) and the M10c tables, and by M10's rule for the M10
 //! tables (history; M10's policy is frozen in `tetraloma-bench/history/degree-policy-m10.toml`).
 //!
 //! ```text
@@ -13,7 +14,7 @@
 //! - `--data`: the `m9h-*.json` and `m10-degree-*.json` records, default `docs/perf/data/`;
 //! - `--policy`: default `tetraloma-bench/history/degree-policy-pre-m10.toml`, the M9h policy
 //!   frozen before M10 (ADR-0060 item 2);
-//! - `--degree-policy`: default `tetraloma-geometry/degree-policy.toml`, the generic sets;
+//! - `--degree-policy`: default `tetraloma-bench/history/degree-policy-m10c.toml`, the generic sets;
 //! - `--report`: default `docs/perf/high-order.md`. Only the parts between the
 //!   `BEGIN GENERATED` and `END GENERATED` markers (M9h; appended to a file without them, and a
 //!   missing file is created with a title) and between the M10 and M10c markers (which must
@@ -68,7 +69,7 @@ impl Args {
         let mut parsed = Args {
             data: root.join("docs/perf/data"),
             policy: root.join("tetraloma-bench/history/degree-policy-pre-m10.toml"),
-            degree_policy: root.join("tetraloma-geometry/degree-policy.toml"),
+            degree_policy: root.join("tetraloma-bench/history/degree-policy-m10c.toml"),
             report: root.join("docs/perf/high-order.md"),
             check: false,
         };

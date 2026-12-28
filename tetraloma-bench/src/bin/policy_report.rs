@@ -1,6 +1,7 @@
 //! Writes the vector policy and the generated tables of `docs/perf/vectorization.md`:
 //!
-//! - the four generic sets of `tetraloma-device/vector-policy.toml` and M10c's tables, by the
+//! - the four generic sets of M10c, frozen in `tetraloma-bench/history/vector-policy-m10c.toml`
+//!   (`[Gpu]` is the live one; `native_report` writes the live `[Cpu]`), and M10c's tables, by the
 //!   generic rule with M10c's fallback (ADR-0058 item 4, ADR-0065; `decide_generic`): `[Cpu]`
 //!   from the `m10c-vector-cpu-*.json` grid records, `[Gpu]` from the `m10-vector-*.json`
 //!   records;
@@ -15,7 +16,7 @@
 //! ```
 //!
 //! - `--data`: the records, default `docs/perf/data/`;
-//! - `--vector-policy`: default `tetraloma-device/vector-policy.toml`, the generic sets;
+//! - `--vector-policy`: default `tetraloma-bench/history/vector-policy-m10c.toml`, the generic sets;
 //! - `--policy`: default `tetraloma-bench/history/vector-policy-pre-m10.toml`, the M3s policy
 //!   frozen before M10;
 //! - `--report`: default `docs/perf/vectorization.md`. Only the parts between the
@@ -70,7 +71,7 @@ impl Args {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut parsed = Args {
             data: root.join("docs/perf/data"),
-            vector_policy: root.join("tetraloma-device/vector-policy.toml"),
+            vector_policy: root.join("tetraloma-bench/history/vector-policy-m10c.toml"),
             policy: root.join("tetraloma-bench/history/vector-policy-pre-m10.toml"),
             report: root.join("docs/perf/vectorization.md"),
             check: false,

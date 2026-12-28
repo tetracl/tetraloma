@@ -3,7 +3,7 @@
 //! `docs/perf/data/m9h-*.json`, the M9h degree policy and the report `docs/perf/high-order.md`.
 //! From M10 these are history tests (ADR-0058, ADR-0060 items 2 and 4): the M9h policy is
 //! frozen in `tetraloma-bench/history/degree-policy-pre-m10.toml`, its classes are the
-//! [`LegacyClass`]es, and the M10 tests at the end of the file check the live policy.
+//! [`LegacyClass`]es, and the M10 tests at the end of the file check the policy of M10c.
 //!
 //! The checks are written here independently of tetraloma-bench's decision code: they read the
 //! policy with the `toml` crate and recompute class ratios from the raw records.
@@ -387,11 +387,12 @@ fn sweep_records(data: &HighOrderData) -> Vec<DegreeRecord> {
 /// A policy entry: (class, family, cell, scalar bytes).
 type PolicyKey = (String, String, String, usize);
 
-/// `degree-policy.toml`: each entry's ascending (first degree, strategy).
+/// A degree policy: each entry's ascending (first degree, strategy).
 struct Policy(BTreeMap<PolicyKey, Vec<(u32, String)>>);
 
+/// M10c's generic policy, whose `[Gpu]` is the live one (ADR-0065, ADR-0106).
 fn policy() -> Policy {
-    policy_at("tetraloma-geometry/degree-policy.toml")
+    policy_at("tetraloma-bench/history/degree-policy-m10c.toml")
 }
 
 /// The M9h policy, frozen before M10 (ADR-0060 item 2).
@@ -1571,8 +1572,8 @@ fn high_order_sections_are_what_high_order_report_writes() {
     );
 }
 
-/// Bullet 5 (ADR-0058, ADR-0060 item 3) and M10c bullet 2 (ADR-0065 item 3): `degree-policy.toml`
-/// holds `[Cpu.<family>]` and `[Gpu.<family>]` only, is what `decide_generic` writes under the
+/// Bullet 5 (ADR-0058, ADR-0060 item 3) and M10c bullet 2 (ADR-0065 item 3):
+/// `history/degree-policy-m10c.toml` holds `[Cpu.<family>]` and `[Gpu.<family>]` only, is what `decide_generic` writes under the
 /// M10c rule from M10's records at p = 1, 4 and 8 and M9h's in between, its ranges are maximal
 /// runs starting at p = 1 whose last is not `direct`, and at every degree p = 1–8 (pyramids
 /// 1–3) every entry follows the rule, recomputed here: from the M10 records where a platform of
@@ -1592,11 +1593,17 @@ fn degree_policy_follows_the_generic_rule() {
     let data = m10();
     let records = m10_degree(&data);
     let m9h = self::data();
-    let text = read("tetraloma-geometry/degree-policy.toml");
+    let text = read("tetraloma-bench/history/degree-policy-m10c.toml");
+    // M26 re-derived the live `[Cpu]` (ADR-0106); the live `[Gpu]` is the archive's.
+    let gpu = &text[text.find("\n[Gpu").expect("[Gpu]")..];
+    assert!(
+        read("tetraloma-geometry/degree-policy.toml").ends_with(gpu),
+        "the live [Gpu] differs"
+    );
     assert_eq!(
         text,
         decide_degree(&m9h, &data, GenericRule::M10c).to_toml(),
-        "degree-policy.toml differs from the generic rule: run high_order_report"
+        "degree-policy-m10c.toml differs from the generic rule: run high_order_report"
     );
     let policy = policy();
     let section = m10c_high_order_section();
