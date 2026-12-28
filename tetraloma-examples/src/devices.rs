@@ -6,7 +6,7 @@
 use std::error::Error;
 
 use cubecl::Device;
-use cubecl::device::{MetalDevice, WgpuDeviceKind};
+use cubecl::device::{DeviceUnavailable, MetalDevice, WgpuDeviceKind};
 use cubecl::prelude::CubeElement;
 use tetraloma::Client;
 use tetraloma::prelude::*;
@@ -17,9 +17,9 @@ use tetraloma::prelude::*;
 pub const DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 
 // ANCHOR: open
-/// The device `name` selects; `gpu` is the GPU index of CUDA and HIP. An empty name tries CUDA,
-/// HIP, Vulkan, native Metal, Metal through wgpu and the CPU runtime in turn and takes the first
-/// that opens.
+/// The device `name` selects; `gpu` is the GPU index of CUDA and HIP, counted round again from 0
+/// if the machine has fewer GPUs. An empty name tries CUDA, HIP, Vulkan, native Metal, Metal
+/// through wgpu and the CPU runtime in turn and takes the first that opens.
 ///
 /// # Errors
 ///
@@ -36,8 +36,8 @@ pub const DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 pub fn open(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>> {
     if name.is_empty() {
         // Each constructor returns NotLinked when its runtime is absent.
-        let device = Device::cuda(gpu)
-            .or_else(|_| Device::rocm(gpu))
+        let device = share_gpu(Device::cuda, gpu)
+            .or_else(|_| share_gpu(Device::rocm, gpu))
             .or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice))
             .or_else(|_| Device::metal(MetalDevice::DefaultDevice))
             .or_else(|_| Device::metal_msl(WgpuDeviceKind::DefaultDevice))
@@ -57,12 +57,12 @@ pub fn open(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>>
 pub(super) fn named(
     name: &str,
     gpu: usize,
-) -> Option<Result<tetraloma::Device, cubecl::device::DeviceUnavailable>> {
+) -> Option<Result<tetraloma::Device, DeviceUnavailable>> {
     let device = match name {
         "native-cpu" => return Some(Ok(tetraloma::Device::cpu())),
         "cpu" | "cubecl-cpu" => Device::cpu(),
-        "cuda" => Device::cuda(gpu),
-        "hip" => Device::rocm(gpu),
+        "cuda" => share_gpu(Device::cuda, gpu),
+        "hip" => share_gpu(Device::rocm, gpu),
         "vulkan" => Device::vulkan(WgpuDeviceKind::DefaultDevice),
         "metal" => Device::metal_msl(WgpuDeviceKind::DefaultDevice),
         "metal-native" => Device::metal(MetalDevice::DefaultDevice),
@@ -70,6 +70,20 @@ pub(super) fn named(
         _ => return None,
     };
     Some(device.map(tetraloma::Device::from_cubecl))
+}
+
+// Opens GPU `gpu`, or GPU `gpu % available` on a machine with fewer GPUs, so that MPI ranks share
+// them. `open` is `Device::cuda` or `Device::rocm`.
+pub(super) fn share_gpu<D>(
+    open: impl Fn(usize) -> Result<D, DeviceUnavailable>,
+    gpu: usize,
+) -> Result<D, DeviceUnavailable> {
+    match open(gpu) {
+        Err(DeviceUnavailable::NoSuchDevice { available, .. }) if available > 0 => {
+            open(gpu % available)
+        }
+        result => result,
+    }
 }
 // ANCHOR_END: open
 
@@ -193,6 +207,48 @@ pub fn run<F: Real>(client: &Client) -> tetraloma::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cubecl::device::RuntimeId;
+
+    /// The GPUs that `ranks` ranks open on a machine with `available` CUDA GPUs.
+    fn gpus_of_ranks(ranks: usize, available: usize) -> Vec<Result<usize, DeviceUnavailable>> {
+        let open = |index| {
+            if index < available {
+                Ok(index)
+            } else {
+                Err(DeviceUnavailable::NoSuchDevice {
+                    runtime: RuntimeId::Cuda,
+                    available,
+                })
+            }
+        };
+        (0..ranks).map(|rank| share_gpu(open, rank)).collect()
+    }
+
+    #[test]
+    fn ranks_share_the_gpus_only_when_there_are_too_few() {
+        let opened = |gpus: &[usize]| gpus.iter().copied().map(Ok).collect::<Vec<_>>();
+        // Fewer GPUs than ranks.
+        assert_eq!(gpus_of_ranks(4, 1), opened(&[0, 0, 0, 0]));
+        assert_eq!(gpus_of_ranks(4, 2), opened(&[0, 1, 0, 1]));
+        assert_eq!(gpus_of_ranks(4, 3), opened(&[0, 1, 2, 0]));
+        // As many, and more: every rank has its own.
+        assert_eq!(gpus_of_ranks(4, 4), opened(&[0, 1, 2, 3]));
+        assert_eq!(gpus_of_ranks(2, 4), opened(&[0, 1]));
+    }
+
+    #[test]
+    fn sharing_does_not_hide_a_missing_gpu_or_runtime() {
+        let none = DeviceUnavailable::NoSuchDevice {
+            runtime: RuntimeId::Cuda,
+            available: 0,
+        };
+        assert_eq!(gpus_of_ranks(2, 0), [Err(none), Err(none)]);
+        let not_linked = DeviceUnavailable::NotLinked(RuntimeId::Hip);
+        assert_eq!(
+            share_gpu(|_| Err::<usize, _>(not_linked), 1),
+            Err(not_linked)
+        );
+    }
 
     #[test]
     fn devices_example_on_native_cpu() {

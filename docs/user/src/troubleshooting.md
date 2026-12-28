@@ -111,7 +111,8 @@ link that runtime: turn on the matching feature of the `cubecl` dependency, for 
 `cubecl::Device::cuda` ([Runtime features of CubeCL](getting-started/installation.md#runtime-features-of-cubecl)).
 It returns `DeviceUnavailable::NoSuchDevice` when the runtime is linked but the machine has no
 such device, or fewer than the index you asked for. Under MPI this happens when you start more
-ranks per node than the node has GPUs ([One GPU per MPI rank](devices.md#one-gpu-per-mpi-rank)).
+ranks per node than the node has GPUs; [One GPU per MPI rank](devices.md#one-gpu-per-mpi-rank)
+also shows how ranks can share a GPU.
 [Choosing a device at run time](devices.md#choosing-a-device-at-run-time) shows how to try
 several devices in turn.
 
