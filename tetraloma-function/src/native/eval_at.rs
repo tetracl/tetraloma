@@ -5,7 +5,7 @@ use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::native_simd::{Chunk, NativeReal, SimdArch, SimdVec, tile_steps};
 use tetraloma_device::{Client, DeviceBuffer, KernelKind, Real, with_native_real};
 use tetraloma_dims::CellType;
-use tetraloma_geometry::native_basis::{Map, Recurrences, expansion};
+use tetraloma_geometry::native_basis::{Recurrences, expansion};
 use tetraloma_topology::Result;
 
 use super::eval::{Factors, Part, Push, Step, component, with_dims};
@@ -270,7 +270,7 @@ impl<F: NativeReal, const TD: usize, const GD: usize, const G: usize, const C: u
 #[inline(always)]
 fn reference<F: NativeReal, V: SimdVec<F>, const TD: usize, const C: usize>(
     mode: EvalMode,
-    e: &Map<V>,
+    e: &[[V; 4]; 3],
 ) -> [V; C] {
     std::array::from_fn(|c| match mode {
         EvalMode::IdentityValue

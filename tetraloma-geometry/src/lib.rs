@@ -127,7 +127,8 @@ pub mod native_basis {
     //! The basis evaluator of the native CPU backend, shared with `tetraloma-function`.
     //!
     //! Not part of the stable API.
-    pub use crate::basis_eval::native::{Map, Recurrences, expansion};
+    // Without the alias `Map`: re-exported here, rustdoc renumbers the anchors of the crate page.
+    pub use crate::basis_eval::native::{Recurrences, expansion};
 }
 
 // Dependency rule 7: workspace helpers shared with tetraloma-function (section 10; ADR-0087).
