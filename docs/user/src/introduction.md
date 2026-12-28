@@ -3,8 +3,9 @@
 tetraloma is a Rust library for unstructured meshes on CPUs and GPUs. It provides the mesh
 operations that finite element and boundary element codes need. On the native CPU backend you
 can build topology, exchange halo data, work with graphs and tags, compute the geometry of
-curved cells, orient surfaces and extract submeshes. For function spaces, use a
-[CubeCL](https://github.com/tracel-ai/cubecl) CPU or GPU runtime. This book shows how to build,
+curved cells, orient surfaces, extract submeshes, and evaluate and integrate finite element
+functions. On GPUs the same operations run through
+[CubeCL](https://github.com/tracel-ai/cubecl). This book shows how to build,
 read and write meshes and run computations on one or many devices.
 
 ## What tetraloma is

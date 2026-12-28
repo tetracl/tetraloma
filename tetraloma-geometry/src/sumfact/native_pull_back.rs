@@ -2,11 +2,10 @@
 //! and the coordinate map of [`pull_back`](super::pull_back) for the cells of one register, with
 //! fused `fma`.
 
-use tetraloma_device::native_simd::{SimdArch, SimdVec};
+use tetraloma_device::native_simd::{NativeReal, SimdArch, SimdVec};
 use tetraloma_dims::CellType;
 
 use crate::basis_eval::native::{Map, Recurrences, dubiner, legendre};
-use crate::native_factors::NativeReal;
 
 /// The data of [`pull_back_data`](super::pull_back::pull_back_data), its integers decoded once
 /// per launch.

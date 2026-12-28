@@ -27,6 +27,7 @@ use crate::eval::{
     validate_eval_chunks,
 };
 use crate::kernels::gather_block_to_evector;
+use crate::native;
 use crate::policy::{FunctionStrategyFamily, record_launch};
 use crate::util::{check_parts, fit_u32};
 use crate::{FunctionFields, Op, Source};
@@ -510,6 +511,24 @@ fn eval_at_block<F: Real>(
                 .ok_or(GridError::TooLarge)?;
             fit_u32(buf_len)?;
             let func_a_ch = DeviceBuffer::<F>::uninit(client, buf_len)?;
+            if client.is_native_cpu() {
+                let expand = native::eval_at::Expand {
+                    kind: kernel_kind,
+                    tile,
+                    live: ref_vs + 2,
+                    dim,
+                    rows: poly_dim * ref_vs,
+                    width,
+                    stride: e_stride_cells,
+                    padded_cells: sub_padded,
+                };
+                let e = (&e_ch.data, off);
+                native::eval_at::coefficients(client, e, elem_c, &func_a_ch, &expand)?;
+                record_launch(family, Strategy::Loops);
+                func_a_chunks.push((e_ch.first_cell + off, sub_num, sub_padded, func_a_ch));
+                off += sub_num;
+                continue;
+            }
             let plan = LaunchPlan::elementwise(
                 client,
                 kernel_kind,
@@ -615,6 +634,32 @@ fn eval_at_block<F: Real>(
                 num_cells,
                 a_per_cell,
             )?;
+
+            if client.is_native_cpu() {
+                let before = |ch: &QuadChunk<F>| sub_first - ch.first_cell;
+                native::eval_at::Launch {
+                    client,
+                    kind: kernel_kind,
+                    live,
+                    l: layout,
+                    cell,
+                    degree: superdeg as usize,
+                    poly_dim,
+                    block_size,
+                    first_point: sub_first,
+                    padded_points: sub_padded,
+                    last_point: sub_first + sub_num - 1,
+                    a: &a_pts,
+                    points,
+                    mat: mat_ch.map(|ch| (&ch.data, before(ch))),
+                    det: det_ch.map(|ch| (&ch.data, before(ch))),
+                    out: (&out_ch.data, before(out_ch)),
+                }
+                .evaluate()?;
+                record_launch(family, Strategy::Loops);
+                off += sub_num;
+                continue;
+            }
 
             let (mat_buf, mat_first_tile) = match mat_ch {
                 Some(ch) => (&ch.data, fit_u32((sub_first - ch.first_cell) / tile)?),
@@ -2059,8 +2104,7 @@ mod tests {
                 FunctionStrategyFamily::FunctionEvalComplex
             };
 
-            // Step 2a failed conversion (`element_polyset_coeffs_kernel`): native client fails
-            // after building LaunchPlan, leaving strategy records and backend counts empty.
+            // A native client runs both steps and records each once.
             let native_e = vec![QuadChunk {
                 first_cell: 0,
                 num_cells,
@@ -2074,7 +2118,7 @@ mod tests {
                 num_cells: num_points,
                 data: DeviceBuffer::<f32>::zeros(&native, tile * parts).unwrap(),
             }];
-            let (((res_2a, plans_2a), counts_2a), ran_2a) = hook::recording(|| {
+            let (((res, plans), counts), ran) = hook::recording(|| {
                 record_backend_launches(|| {
                     record_plans(|| {
                         eval_at_block(
@@ -2097,19 +2141,10 @@ mod tests {
                     })
                 })
             });
-            assert!(
-                matches!(res_2a, Err(GridError::UnsupportedBackend("CubeCL"))),
-                "step 2a parts={parts}: {res_2a:?}"
-            );
-            assert!(
-                !plans_2a.is_empty(),
-                "step 2a parts={parts}: expected LaunchPlan before conversion failure"
-            );
-            assert!(
-                ran_2a.is_empty(),
-                "step 2a parts={parts}: failed launch recorded {ran_2a:?}"
-            );
-            assert_eq!((counts_2a.native, counts_2a.cubecl), (0, 0));
+            res.unwrap();
+            assert!(!plans.is_empty(), "parts={parts}: plans");
+            assert_eq!(ran, [(family, Strategy::Loops); 2], "parts={parts}");
+            assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
 
             // Step 2b failed conversion (`eval_at_kernel`): Step 2a launches once and records one
             // strategy; Step 2b builds its plan and then fails `out_ch.data.as_cubecl()?` without
@@ -2384,9 +2419,6 @@ mod tests {
             (&cube, &foreign, true),
         ] {
             for (empty_cells, n_pts) in [(true, 0usize), (false, 0usize), (false, 1usize)] {
-                if client.is_native_cpu() && !empty_cells {
-                    continue;
-                }
                 let n_cells = usize::from(!empty_cells);
                 let grid = SurfaceFlagsGrid::new(
                     client,

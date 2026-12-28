@@ -192,12 +192,8 @@ fn distinct_native_clients_share_geometry_dofmaps() {
     // A custom grid need not return the same view on successive calls.
     assert_eq!(empty.reads.get(), 1);
 
-    // A nonempty native block gets past validation to the unported transpose.
     let populated = Grid::new(Serial, &client, &source, false);
-    let (error, counts) = record_backend_launches(|| FunctionSpace::geometry(&populated).err());
-    assert!(
-        matches!(error, Some(GridError::UnsupportedBackend("CubeCL"))),
-        "{error:?}"
-    );
-    assert_eq!((counts.native, counts.cubecl), (0, 0));
+    let (space, counts) = record_backend_launches(|| FunctionSpace::geometry(&populated));
+    space.unwrap();
+    assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
 }

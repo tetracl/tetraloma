@@ -340,7 +340,6 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     ///   native CPU and CubeCL. On a different CubeCL server, point sets give
     ///   [`GridError::SpaceMismatch`] and coefficients give [`GridError::Server`] with
     ///   `ServerError::ForeignHandle`.
-    /// - [`GridError::UnsupportedBackend`] if a required kernel needs CubeCL on a native grid.
     /// - [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
     ///   [`coefficients_mut`](Self::coefficients_mut).
     /// - Allocation, overflow (`TooLarge`) or device errors.
@@ -397,7 +396,6 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     ///   native CPU and CubeCL. On a different CubeCL server, point sets give
     ///   [`GridError::SpaceMismatch`] and coefficients give [`GridError::Server`] with
     ///   `ServerError::ForeignHandle`.
-    /// - [`GridError::UnsupportedBackend`] if a required kernel needs CubeCL on a native grid.
     /// - [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
     ///   [`coefficients_mut`](Self::coefficients_mut).
     /// - Allocation, overflow (`TooLarge`) or device errors.
@@ -459,7 +457,6 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunction<'a, G, T> {
     /// - [`GridError::BackendMismatch`] if the cell indices, coordinates or coefficients mix
     ///   native CPU and CubeCL with the grid, or [`GridError::Server`] with
     ///   `ServerError::ForeignHandle` for a different CubeCL server, even for empty inputs.
-    /// - [`GridError::UnsupportedBackend`] if evaluation requires a CubeCL kernel on a native grid.
     /// - [`GridError::LengthMismatch`] if the coefficient buffer length was changed via
     ///   [`coefficients_mut`](Self::coefficients_mut).
     /// - Allocation, overflow (`TooLarge`) or device errors.
@@ -672,7 +669,6 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunctionRef<'a, G, T> {
     ///   native CPU and CubeCL. On a different CubeCL server, point sets give
     ///   [`GridError::SpaceMismatch`] and coefficients give [`GridError::Server`] with
     ///   `ServerError::ForeignHandle`.
-    /// - [`GridError::UnsupportedBackend`] if a required kernel needs CubeCL on a native grid.
     /// - [`GridError::LengthMismatch`] if the borrowed buffer length does not match the space.
     /// - Allocation, overflow (`TooLarge`) or device errors.
     ///
@@ -721,7 +717,6 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunctionRef<'a, G, T> {
     ///   native CPU and CubeCL. On a different CubeCL server, point sets give
     ///   [`GridError::SpaceMismatch`] and coefficients give [`GridError::Server`] with
     ///   `ServerError::ForeignHandle`.
-    /// - [`GridError::UnsupportedBackend`] if a required kernel needs CubeCL on a native grid.
     /// - [`GridError::LengthMismatch`] if the borrowed buffer length does not match the space.
     /// - Allocation, overflow (`TooLarge`) or device errors.
     ///
@@ -773,7 +768,6 @@ impl<'a, G: DeviceGrid, T: FieldScalar<Real = G::F>> GridFunctionRef<'a, G, T> {
     /// - [`GridError::BackendMismatch`] if the cell indices, coordinates or coefficients mix
     ///   native CPU and CubeCL with the grid, or [`GridError::Server`] with
     ///   `ServerError::ForeignHandle` for a different CubeCL server, even for empty inputs.
-    /// - [`GridError::UnsupportedBackend`] if evaluation requires a CubeCL kernel on a native grid.
     /// - [`GridError::LengthMismatch`] if the borrowed buffer length does not match the space.
     /// - Allocation, overflow (`TooLarge`) or device errors.
     ///

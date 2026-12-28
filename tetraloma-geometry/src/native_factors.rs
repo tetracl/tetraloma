@@ -11,46 +11,14 @@
 use std::ops::Range;
 
 use tetraloma_device::native_exec::{Access, NativePlan, borrow};
-use tetraloma_device::native_simd::{Chunk, SimdArch, SimdVec, tile_steps};
-use tetraloma_device::{Client, DeviceBuffer, KernelKind, Real, VECTOR_PAD};
+use tetraloma_device::native_simd::{Chunk, NativeReal, SimdArch, SimdVec, tile_steps};
+use tetraloma_device::{Client, DeviceBuffer, KernelKind, Real, VECTOR_PAD, with_native_real};
 use tetraloma_topology::Result;
 
 use crate::GeomLayout;
 use crate::field::ChunkPair;
 use crate::layout::Factor;
 use crate::sumfact::native::{Tensor, block_2d, block_3d, block_prism};
-
-/// A scalar with SIMD vectors on every instruction set.
-pub(crate) trait NativeReal: Real + Default {
-    /// The vectors of `A`.
-    type V<A: SimdArch>: SimdVec<Self, Arch = A>;
-    /// The largest finite value.
-    const LARGEST: Self;
-}
-
-impl NativeReal for f32 {
-    type V<A: SimdArch> = A::F32;
-    const LARGEST: Self = f32::MAX;
-}
-
-impl NativeReal for f64 {
-    type V<A: SimdArch> = A::F64;
-    const LARGEST: Self = f64::MAX;
-}
-
-/// `$body` with `$t` naming the concrete type, `f32` or `f64`, of the `Real` `$f`.
-macro_rules! with_native_real {
-    ($f:ty, $t:ident => $body:expr) => {
-        if std::any::TypeId::of::<$f>() == std::any::TypeId::of::<f32>() {
-            type $t = f32;
-            $body
-        } else {
-            type $t = f64;
-            $body
-        }
-    };
-}
-pub(crate) use with_native_real;
 
 /// The buffers of a factor launch besides the chunk pair, as for `layout::factor_kernel`.
 pub(crate) struct Inputs<'a, F: Real> {

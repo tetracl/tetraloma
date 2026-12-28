@@ -6,7 +6,8 @@
 # test of tetraloma-function once (lib, integration, doc), with
 # `--features bench` enabled to match `cargo test --workspace` feature unification via
 # `tetraloma-bench`:
-#   1. --lib, --doc, and integration modules: policy::, dofmap::, space::, strategies::
+#   1. --lib, --doc, and integration modules: policy::, dofmap::, space::, strategies::,
+#      native_function::
 #   2. integration modules: eval::, eval_parallel::
 #   3. integration modules: integrate::, parallel::
 #   n. the tests that scripts/ci-nightly-tests.txt lists, which shards 2 and 3 leave out
@@ -22,12 +23,12 @@ SCRIPT_PATH=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 cd "$(dirname "$SCRIPT_PATH")/.."
 
 usage() {
-    sed -n '2,16p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,17p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-    sed -n '2,16p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'
+    sed -n '2,17p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'
     exit 0
 fi
 
@@ -106,7 +107,8 @@ for k in $shards; do
     1)
         run_target "$@" --lib
         run_doc "$@" --doc
-        run_target "$@" --test integration -- policy:: dofmap:: space:: strategies::
+        run_target "$@" --test integration -- policy:: dofmap:: space:: strategies:: \
+            native_function::
         ;;
     2)
         run_target "$@" --test integration -- eval:: eval_parallel:: "${skip_nightly[@]}"

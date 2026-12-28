@@ -9,13 +9,13 @@
 //! results are bitwise equal across register widths, tiles, chunks and thread counts.
 
 use tetraloma_device::native_exec::{Access, NativePlan, borrow};
-use tetraloma_device::native_simd::{Chunk, SimdArch, SimdVec, tile_steps};
-use tetraloma_device::{Client, DeviceBuffer, KernelKind, Real, VECTOR_PAD};
+use tetraloma_device::native_simd::{Chunk, NativeReal, SimdArch, SimdVec, tile_steps};
+use tetraloma_device::{Client, DeviceBuffer, KernelKind, Real, VECTOR_PAD, with_native_real};
 use tetraloma_dims::CellType;
 use tetraloma_topology::Result;
 
 use crate::basis_eval::native::{Map, Recurrences, expansion};
-use crate::native_factors::{Matrix, NativeReal, detj, pinv, with_native_real};
+use crate::native_factors::{Matrix, detj, pinv};
 use crate::pull_back::{BOX, CellPointFactor, centroid};
 use crate::sumfact::native_pull_back::{TensorSetUp, tensor_map};
 use crate::{GeomLayout, QuadChunk};

@@ -20,6 +20,7 @@ use crate::dof_transform::{
     TransformDirection, apply_dof_transform_with_perms, validate_perm_info,
 };
 use crate::kernels::gather_to_evector;
+use crate::native::{self, eval::part};
 use crate::policy::{DIRECT_MAX_DEGREE, FunctionStrategyFamily, choose, record_launch};
 use crate::util::{check_parts, fit_u32};
 use crate::{FunctionFields, FunctionSpace, Op, Source};
@@ -137,7 +138,7 @@ impl EvalLayout {
     }
 
     /// Reference components reduced per `(q, w)` in the forward `cooperative` strategy.
-    const fn ref_sum_comps(self) -> usize {
+    pub(crate) const fn ref_sum_comps(self) -> usize {
         match self.mode {
             EvalMode::IdentityValue
             | EvalMode::L2PiolaValue
@@ -1638,6 +1639,7 @@ pub(crate) fn eval_block<F: Real>(
     // only direct unit tests that pass `flags: None` fall back to a 1-element placeholder.
     let fallback_flags = match flags {
         Some(fl) if fl.len() > 0 => None,
+        _ if client.is_native_cpu() => None,
         _ => Some(DeviceBuffer::<u32>::uninit(client, 1)?),
     };
 
@@ -1656,6 +1658,39 @@ pub(crate) fn eval_block<F: Real>(
         i
     });
     let ranges = chunk_pairs_raw(&slices[..n_slices], tile, None);
+
+    if client.is_native_cpu() {
+        for r in &ranges {
+            native::eval::Launch {
+                client,
+                kind: kernel_kind,
+                live: layout.mode.live_vectors(layout.tdim, layout.gdim),
+                l: layout,
+                dim,
+                num_points,
+                block_size,
+                first_cell: r.first_cell,
+                padded_cells: r.padded_cells,
+                last_cell: num_cells - 1,
+                e: part(e_chunks, &r, 0),
+                e_stride: e_chunks[r.chunks()[0]]
+                    .num_cells
+                    .next_multiple_of(VECTOR_PAD),
+                values: part(out_chunks, &r, 1),
+                tab,
+                mat: mat_chunks
+                    .zip(mat_idx)
+                    .map(|(chunks, i)| part(chunks, &r, i)),
+                det: detj_chunks
+                    .zip(detj_idx)
+                    .map(|(chunks, i)| part(chunks, &r, i)),
+                flags: flags.filter(|_| layout.surface_signed()),
+            }
+            .evaluate()?;
+            record_launch(family, strategy);
+        }
+        return Ok(());
+    }
 
     let dim_u32 = fit_u32(dim)?;
     let nq_u32 = fit_u32(num_points)?;
@@ -2099,6 +2134,7 @@ mod tests {
         QuadChunk, alloc_chunks, chunk_cells, coop,
         policy::{Strategy, StrategyOverride},
     };
+    use tetraloma_testing::cubecl_reference_client;
     use tetraloma_testing::{
         TOL_F32, TOL_F64, bitwise_device, cube_box, interval_box, mixed_surface, sphere,
         square_box, supports, test_client,
@@ -2106,7 +2142,7 @@ mod tests {
     use tetraloma_topology::GridError;
 
     use super::{EvalLayout, EvalMode, eval_block, evaluate_source_points};
-    use crate::policy::{FunctionStrategyFamily, hook};
+    use crate::policy::{FunctionStrategyFamily, hook, runs_as};
     use crate::{Continuity, ElementFamily, FunctionSpace, GridFunction, Op};
 
     fn ef(family: Family, degree: u32, variant: Variant, map: Option<MapType>) -> ElementFamily {
@@ -2513,6 +2549,7 @@ mod tests {
                 (Strategy::Cooperative, want_coop),
                 (Strategy::SumFactorised, Strategy::Loops),
             ] {
+                let expected = runs_as(client, expected);
                 let ov = StrategyOverride::Fixed(forced);
                 let ((hr, hc), ran) = hook::recording(|| {
                     hook::with(FunctionStrategyFamily::FunctionEval, ov, || {
@@ -2589,6 +2626,7 @@ mod tests {
                     ),
                 ];
                 for (limit, expected) in boundary_cases {
+                    let expected = runs_as(client, expected);
                     let mut props = orig.clone();
                     props.hardware.num_cpu_cores = None;
                     props.hardware.max_units_per_cube = cube;
@@ -2655,6 +2693,7 @@ mod tests {
                 (want_bytes - 1, Strategy::Loops),
                 (want_bytes, Strategy::Shared),
             ] {
+                let expected = runs_as(client, expected);
                 let mut props = client.properties().clone();
                 props.hardware.max_shared_memory_size = limit;
                 let ov = StrategyOverride::Fixed(Strategy::Shared);
@@ -2743,7 +2782,10 @@ mod tests {
                 )
             });
             assert!(
-                ran4.contains(&(FunctionStrategyFamily::FunctionEval, Strategy::Direct)),
+                ran4.contains(&(
+                    FunctionStrategyFamily::FunctionEval,
+                    runs_as(client, Strategy::Direct)
+                )),
                 "p=4 direct: {ran4:?}"
             );
             assert_slices_match("eval p=4 direct vs loops", &r4_dir, &r4_loops);
@@ -2868,11 +2910,11 @@ mod tests {
                             });
                             assert!(ran_h.contains(&(
                                 FunctionStrategyFamily::FunctionEval,
-                                Strategy::Direct
+                                runs_as(client, Strategy::Direct)
                             )));
                             assert!(ran_h.contains(&(
                                 FunctionStrategyFamily::FunctionEvalComplex,
-                                Strategy::Direct
+                                runs_as(client, Strategy::Direct)
                             )));
                             assert_slices_match(
                                 "eval hex N1curl p=4 direct real vs loops",
@@ -2947,7 +2989,7 @@ mod tests {
 
     #[test]
     fn foreign_rule_is_rejected_before_value_dispatch_even_on_empty_blocks() {
-        let client = test_client();
+        let client = cubecl_reference_client();
         let other = tetraloma_device::testing::foreign_client();
         // The dummy server accepts uploads but advertises no arithmetic types.
         let rule = with_properties(client.properties().clone(), || {
@@ -3031,7 +3073,8 @@ mod tests {
             );
             for (_, got) in fam_ran {
                 assert_eq!(
-                    got, strategy,
+                    got,
+                    runs_as(&test_client(), strategy),
                     "expected {family:?} strategy {strategy:?} at N={n}"
                 );
             }
@@ -4009,7 +4052,7 @@ mod tests {
                 assert_slices_match("eval multi-slot trailing inactive", &multi_slot, &ref1);
             }
         }
-        let client = test_client();
+        let client = cubecl_reference_client();
         run::<f32>(&client);
         if supports::<f64>(&client) {
             run::<f64>(&client);
@@ -4096,7 +4139,7 @@ mod tests {
                 data: DeviceBuffer::<f32>::zeros(&native, tile * num_points * parts).unwrap(),
             }];
 
-            // Failed CubeCL conversion after planning: a plan alone is not a launch.
+            // Whatever strategy is forced, a native client runs and records `Loops`.
             for strat in [
                 Strategy::Direct,
                 Strategy::Loops,
@@ -4127,18 +4170,57 @@ mod tests {
                         })
                     })
                 });
+                res.unwrap();
+                assert!(!plans.is_empty(), "parts={parts} {strat:?}: plans");
+                assert_eq!(ran, [(family, Strategy::Loops)], "parts={parts} {strat:?}");
+                assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
+            }
+
+            // Native chunks under a CubeCL client: the conversion after the plan fails, and nothing is
+            // recorded.
+            let cubecl = cubecl_reference_client();
+            let cubecl_e = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&cubecl, VECTOR_PAD * dim * parts).unwrap(),
+            }];
+            let cubecl_tab = DeviceBuffer::<f32>::zeros(&cubecl, num_points * dim).unwrap();
+            for strat in [
+                Strategy::Direct,
+                Strategy::Loops,
+                Strategy::Shared,
+                Strategy::Cooperative,
+            ] {
+                let (((res, plans), counts), ran) = hook::recording(|| {
+                    record_backend_launches(|| {
+                        record_plans(|| {
+                            hook::with(family, StrategyOverride::Fixed(strat), || {
+                                eval_block(
+                                    &cubecl,
+                                    CellType::Triangle,
+                                    1,
+                                    dim,
+                                    layout,
+                                    1,
+                                    num_cells,
+                                    num_points,
+                                    &cubecl_e,
+                                    &cubecl_tab,
+                                    None,
+                                    None,
+                                    None,
+                                    &mut out_chunks,
+                                )
+                            })
+                        })
+                    })
+                });
                 assert!(
                     matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
                     "parts={parts} {strat:?}: {res:?}"
                 );
-                assert!(
-                    !plans.is_empty(),
-                    "parts={parts} {strat:?}: expected LaunchPlan before conversion failure"
-                );
-                assert!(
-                    ran.is_empty(),
-                    "parts={parts} {strat:?}: failed launch recorded {ran:?}"
-                );
+                assert!(!plans.is_empty(), "parts={parts} {strat:?}: plans");
+                assert!(ran.is_empty(), "parts={parts} {strat:?}: recorded {ran:?}");
                 assert_eq!((counts.native, counts.cubecl), (0, 0));
             }
 

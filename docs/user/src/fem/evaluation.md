@@ -61,6 +61,7 @@ Both [`GridFunction`](../api/tetraloma/struct.GridFunction.html) and `GridFuncti
 the sealed trait [`Source`](../api/tetraloma/trait.Source.html), giving generic code uniform
 read-only access to `space()` and `coefficients()`.
 
+Evaluation and integration run on the native CPU backend and on every CubeCL runtime.
 Use the grid client for coefficients, point sets and field chunks. Mixing native CPU and
 CubeCL storage gives `GridError::BackendMismatch`. For a different CubeCL server,
 `FunctionFields::uninit`, quadrature evaluation and `FunctionSpace::integrate_basis` report

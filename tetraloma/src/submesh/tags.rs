@@ -8,13 +8,13 @@
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{
     DeviceBuffer, ReduceOp, debug_assert_bindings, exclusive_scan, fill, reduce, scatter,
 };
 use tetraloma_topology::Result;
 
-use super::{fit, for_each_kept, native_plan, plan};
+use super::{fit, for_each_kept, plan};
 use crate::{EntityMap, MeshTags, TagRegistry};
 
 /// `keep[i] = 1` where `child[indices[i]]` is a child cell (not `u32::MAX`), for i < len;
@@ -108,7 +108,7 @@ fn restrict(
     let mut keep = DeviceBuffer::<u32>::zeros(client, len)?;
     if len > 0 {
         if client.is_native_cpu() {
-            let plan = native_plan(client, len)?;
+            let plan = NativePlan::scalar(client, len)?;
             let [indices, map, mut out] = borrow([
                 Access::read(&tags.indices)?,
                 Access::read(child)?,
@@ -153,7 +153,7 @@ fn restrict(
     let mut out_values = DeviceBuffer::<i32>::uninit(client, total)?;
     if total > 0 {
         if client.is_native_cpu() {
-            let plan = native_plan(client, len)?;
+            let plan = NativePlan::scalar(client, len)?;
             let [parents, values, map, pos, mut out, mut out_values] = borrow([
                 Access::read(&tags.indices)?,
                 Access::read(&tags.values)?,
@@ -199,7 +199,7 @@ fn restrict(
         let n = if total > 0 {
             let mut flags = DeviceBuffer::<u32>::uninit(client, len)?;
             if client.is_native_cpu() {
-                let plan = native_plan(client, len)?;
+                let plan = NativePlan::scalar(client, len)?;
                 let [keep, values, mut out] = borrow([
                     Access::read(&keep)?,
                     Access::read(&tags.values)?,

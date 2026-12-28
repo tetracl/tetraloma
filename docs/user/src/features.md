@@ -1,9 +1,9 @@
 # Cargo features
 
-tetraloma's default build is serial and includes the native CPU backend with its geometry,
-orientation and submesh kernels. For function spaces, enable a runtime on the CubeCL
-dependency. See
-[Compute devices](devices.md#the-cpu-runtime) for the operations available on each CPU backend.
+tetraloma's default build is serial and includes the native CPU backend, which runs every
+operation of the library: topology, geometry, orientation, submeshes and function spaces. For a
+GPU, or for kernels of your own, enable a runtime on the CubeCL dependency. See
+[Compute devices](devices.md#the-cpu-runtime) for the two CPU backends.
 tetraloma's own features add MPI, VTKHDF output and external partitioners.
 
 | Feature of `tetraloma` | Adds | Implies | Needs |

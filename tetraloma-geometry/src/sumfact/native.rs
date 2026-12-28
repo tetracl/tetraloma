@@ -2,10 +2,10 @@
 //! contractions of [`tensor`](super::tensor) and [`prism`](super::prism), in the same order, with
 //! fused `fma`.
 
-use tetraloma_device::native_simd::{SimdArch, SimdVec};
+use tetraloma_device::native_simd::{NativeReal, SimdArch, SimdVec};
 
 use super::LEVEL_LEN;
-use crate::native_factors::{Matrix, NativeReal, Nodes, Sink};
+use crate::native_factors::{Matrix, Nodes, Sink};
 
 /// The table of [`TensorFactors::table`](super::TensorFactors::table), its integers decoded once
 /// per launch.

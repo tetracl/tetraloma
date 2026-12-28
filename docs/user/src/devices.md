@@ -10,7 +10,7 @@ The table summarises the backends. The cubecl feature is the one you turn on in 
 
 | Backend | cubecl feature | Device | f64 | Tested |
 | --- | --- | --- | --- | --- |
-| Native CPU (device primitives, halo exchange, topology, graphs, tags, geometry, orientation and submeshes) | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
+| Native CPU | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
 | CubeCL CPU runtime | `cpu` | `cubecl::Device::cpu()` | yes | on every change (macOS, Linux) |
 | CUDA | `cuda` | `cubecl::Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
 | HIP | `hip` | `cubecl::Device::rocm(index)` | yes | by hand |
@@ -48,7 +48,12 @@ the results do not depend on the register width or the number of threads.
 
 [Manifold orientation](concepts/orientation.md#manifold-orientation) (`Mesh::orient`) and
 [submeshes](tutorials/tags-submeshes.md) run on the native CPU as well, and so do reading and
-writing meshes. Use a CubeCL client for function spaces.
+writing meshes.
+
+[Function spaces](fem/function-spaces.md) run on the native CPU too: their numbering, and the
+[evaluation and integration](fem/evaluation.md) of real and complex functions at quadrature points
+and at points inside cells. The results do not depend on the register width or the number of
+threads. Kernels that you write with CubeCL need a CubeCL client.
 
 ```rust
 use tetraloma::{Client, DeviceBuffer};

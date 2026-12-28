@@ -30,13 +30,13 @@ use std::sync::atomic::Ordering;
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, atomic_u32_slice, borrow};
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings, fill};
 use tetraloma_dims::TopoDim;
 use tetraloma_parallel::{CommDyn, CommExt, Scatterer};
 use tetraloma_topology::{CellBlock, GridError, Result};
 
-use super::parity::{NONE, Neighbours, SideExchange, fit, for_each_row, native_plan, plan};
+use super::parity::{NONE, Neighbours, SideExchange, fit, plan};
 
 /// Words per state record: label hi, label lo, sign | relation << 1, pointer.
 pub(crate) const STATE: usize = 4;
@@ -269,7 +269,7 @@ impl Refresh<'_> {
         let mut values = DeviceBuffer::<u32>::uninit(client, 2 * SIDE * num_facets)?;
         if num_facets > 0 {
             if client.is_native_cpu() {
-                let plan = native_plan(client, 2 * num_facets)?;
+                let plan = NativePlan::scalar(client, 2 * num_facets)?;
                 let [sides, state, mut out] = borrow([
                     Access::read(&neighbours.sides)?,
                     Access::read(state)?,
@@ -277,7 +277,7 @@ impl Refresh<'_> {
                 ])?;
                 let (sides, state) = (sides.slice::<u32>(), state.slice::<u32>());
                 let out = &mut out.slice_mut::<u32>()[..2 * SIDE * num_facets];
-                for_each_row(&plan, out, SIDE, |i, row| {
+                plan.for_each_row(out, SIDE, |i, row| {
                     row.copy_from_slice(&match sides[i] {
                         NONE => [0; SIDE],
                         side => {
@@ -312,12 +312,12 @@ impl Refresh<'_> {
         let remote = self.exchange.remote(counts, &neighbours.sides, &values)?;
         if num_facets > 0 {
             if client.is_native_cpu() {
-                let plan = native_plan(client, num_facets)?;
+                let plan = NativePlan::scalar(client, num_facets)?;
                 let [remote, mut out] = borrow([Access::read(&remote)?, Access::write(state)?])?;
                 let remote = remote.slice::<u32>();
                 let first = neighbours.num_cells;
                 let out = &mut out.slice_mut::<u32>()[STATE * first..][..STATE * num_facets];
-                for_each_row(&plan, out, STATE, |f, row| {
+                plan.for_each_row(out, STATE, |f, row| {
                     let slot = (first + f) as u32;
                     row.copy_from_slice(&match remote[SIDE * f..][..SIDE] {
                         [_, _, 0] => [u32::MAX, u32::MAX, 0, slot],
@@ -357,12 +357,12 @@ impl Refresh<'_> {
             let mut words = DeviceBuffer::<u32>::uninit(client, SIDE * n)?;
             if owned > 0 {
                 if client.is_native_cpu() {
-                    let plan = native_plan(client, owned)?;
+                    let plan = NativePlan::scalar(client, owned)?;
                     let [state, mut out] =
                         borrow([Access::read(state)?, Access::write(&mut words)?])?;
                     let state = state.slice::<u32>();
                     let out = &mut out.slice_mut::<u32>()[..SIDE * owned];
-                    for_each_row(&plan, out, SIDE, |c, row| {
+                    plan.for_each_row(out, SIDE, |c, row| {
                         let cell = &state[STATE * (offset + c)..][..STATE];
                         row.copy_from_slice(&[cell[0], cell[1], cell[2] & 1]);
                     });
@@ -391,12 +391,12 @@ impl Refresh<'_> {
             if n > owned {
                 if client.is_native_cpu() {
                     let ghosts = n - owned;
-                    let plan = native_plan(client, ghosts)?;
+                    let plan = NativePlan::scalar(client, ghosts)?;
                     let [words, mut out] = borrow([Access::read(&words)?, Access::write(state)?])?;
                     let words = words.slice::<u32>();
                     let first = offset + owned;
                     let out = &mut out.slice_mut::<u32>()[STATE * first..][..STATE * ghosts];
-                    for_each_row(&plan, out, STATE, |j, row| {
+                    plan.for_each_row(out, STATE, |j, row| {
                         let cell = &words[SIDE * (owned + j)..][..SIDE];
                         row.copy_from_slice(&[cell[0], cell[1], cell[2], (first + j) as u32]);
                     });
@@ -470,12 +470,12 @@ pub(crate) fn propagate<TD: TopoDim>(
         let n = block.index_map.num_local();
         if n > 0 {
             if client.is_native_cpu() {
-                let plan = native_plan(client, n)?;
+                let plan = NativePlan::scalar(client, n)?;
                 let [ids, mut out] =
                     borrow([Access::read(&block.origin_ids)?, Access::write(&mut old)?])?;
                 let ids = ids.slice::<u32>();
                 let out = &mut out.slice_mut::<u32>()[STATE * offset..][..STATE * n];
-                for_each_row(&plan, out, STATE, |c, row| {
+                plan.for_each_row(out, STATE, |c, row| {
                     row.copy_from_slice(&[ids[2 * c], ids[2 * c + 1], 0, (offset + c) as u32]);
                 });
             } else {
@@ -580,7 +580,7 @@ fn native_round(
     offset: usize,
 ) -> Result<()> {
     let k = table.stride.max(1) as usize;
-    let plan = native_plan(client, n)?;
+    let plan = NativePlan::scalar(client, n)?;
     let [old, table, mut new, mut status] = borrow([
         Access::read(old)?,
         Access::read(&table.data)?,
@@ -595,7 +595,7 @@ fn native_round(
         ((s[0], s[1]), s[2], s[3])
     };
     let new = &mut new.slice_mut::<u32>()[STATE * offset..][..STATE * n];
-    for_each_row(&plan, new, STATE, |i, row| {
+    plan.for_each_row(new, STATE, |i, row| {
         let (label, word, pointer) = state(offset + i);
         let (sign, relation) = (word & 1, (word >> 1) & 1);
         // Jump: the pointer's pointer, and its label if smaller.

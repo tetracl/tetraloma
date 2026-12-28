@@ -69,6 +69,11 @@ impl NativePlan {
         })
     }
 
+    /// The plan of an integer kernel: `len` items of 4 bytes, one at a time.
+    pub fn scalar(client: &Client, len: usize) -> Result<Self> {
+        Self::elementwise(client, KernelKind::Scalar, len, 4, 1, 1)
+    }
+
     /// Logical elements in a vector.
     pub fn vector_size(&self) -> usize {
         self.launch.vector_size
@@ -162,6 +167,30 @@ impl NativePlan {
     ) {
         assert!(grain > 0, "grain must be positive");
         dispatch_mut(&self.pool, self.threads(), data, grain, f)
+    }
+
+    /// Runs `f(i, row)` for every row `i` of `width` entries of `out`, in blocks of
+    /// [`chunk_size`](Self::chunk_size) rows. Panics if `out` does not hold whole rows.
+    pub fn for_each_row<T: Send>(
+        &self,
+        out: &mut [T],
+        width: usize,
+        f: impl Fn(usize, &mut [T]) + Sync,
+    ) {
+        if out.is_empty() {
+            return;
+        }
+        assert!(
+            width > 0 && out.len().is_multiple_of(width),
+            "output of whole rows"
+        );
+        let rows = out.len() / width;
+        let grain = self.chunk_size().min(rows) * width;
+        self.for_each_grain_mut(out, grain, |start, block| {
+            for (i, row) in block.chunks_exact_mut(width).enumerate() {
+                f(start / width + i, row);
+            }
+        });
     }
 
     /// Dispatch `N` equal-length output slices split at the same
@@ -390,6 +419,33 @@ mod tests {
         });
         assert_eq!(&dst.slice::<f64>()[..17], &[5.; 17]);
         assert_eq!(&dst.slice::<f64>()[17..], &[0.; 15]);
+    }
+
+    #[test]
+    fn scalar_plan_and_for_each_row_visit_every_row_once() {
+        for (threads, rows) in [(1, 5), (3, 4097), (4, 0)] {
+            let c = Client::cpu_with_threads(threads).unwrap();
+            let plan = NativePlan::scalar(&c, rows).unwrap();
+            assert_eq!(plan.vector_size(), 1);
+            let mut out = vec![0u32; 3 * rows];
+            plan.for_each_row(&mut out, 3, |i, row| {
+                assert_eq!(row.len(), 3);
+                for (k, x) in row.iter_mut().enumerate() {
+                    *x += (3 * i + k + 1) as u32;
+                }
+            });
+            assert!(out.iter().enumerate().all(|(i, &x)| x == i as u32 + 1));
+        }
+        // An empty output has no width to split by.
+        let plan = NativePlan::scalar(&Client::cpu().unwrap(), 0).unwrap();
+        plan.for_each_row(&mut [0u32; 0], 0, |_, _| unreachable!());
+    }
+
+    #[test]
+    #[should_panic(expected = "output of whole rows")]
+    fn for_each_row_rejects_a_partial_row() {
+        let plan = NativePlan::scalar(&Client::cpu().unwrap(), 2).unwrap();
+        plan.for_each_row(&mut [0u32; 7], 3, |_, _| {});
     }
 
     #[test]

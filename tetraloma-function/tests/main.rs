@@ -4,6 +4,7 @@ use num_complex::Complex;
 use tetraloma::{DeviceBuffer, DeviceGrid, Dim, EmbeddedIn, FieldScalar, Mesh, Real, TopoDim};
 use tetraloma_device::Client;
 use tetraloma_element::{Family, MapType, Variant};
+use tetraloma_function::testing::Strategy;
 use tetraloma_function::{ElementFamily, FunctionSpace, GridFunction};
 use tetraloma_testing::{HostMesh, reference};
 
@@ -11,6 +12,7 @@ mod dofmap;
 mod eval;
 mod eval_parallel;
 mod integrate;
+mod native_function;
 mod parallel;
 mod policy;
 mod space;
@@ -93,6 +95,15 @@ pub(crate) fn build_with_entities<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim
         mesh.create_entities(d).unwrap();
     }
     mesh
+}
+
+/// The strategy that a launch forced to `strategy` runs on `client`: a native client runs `Loops`.
+pub(crate) fn runs_as(client: &Client, strategy: Strategy) -> Strategy {
+    if client.is_native_cpu() {
+        Strategy::Loops
+    } else {
+        strategy
+    }
 }
 
 pub(crate) fn assert_close(label: &str, got: &[f64], want: &[f64], tol: f64) {

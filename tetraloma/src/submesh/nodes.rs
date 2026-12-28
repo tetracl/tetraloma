@@ -14,14 +14,14 @@ use std::sync::atomic::Ordering;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
-use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, atomic_u32_slice, borrow};
 use tetraloma_device::{DeviceBuffer, DeviceStrided, debug_assert_bindings};
 use tetraloma_dims::TopoDim;
 use tetraloma_parallel::{CommDyn, IndexMap};
 use tetraloma_topology::{GridError, Result, Topology, VertexSharers};
 
 use super::sharers::{ChildItems, Decided, Shared, Sharing, child_items, hashed_owner, number};
-use super::{fit, native_plan, plan};
+use super::{fit, plan};
 
 /// `corner[2 · nodes[c · k + j]] = vertices[c · nvc + j] + 1` for the corners i = c · nvc + j <
 /// len, with u32 atomic stores (cells share corners, all with the same value).
@@ -86,7 +86,7 @@ pub(crate) fn child_nodes<TD: TopoDim>(
                 continue;
             }
             if client.is_native_cpu() {
-                let plan = native_plan(client, len)?;
+                let plan = NativePlan::scalar(client, len)?;
                 let [vertices, nodes, mut out] = borrow([
                     Access::read(&b.vertices.data)?,
                     Access::read(&b.dofmap.data)?,

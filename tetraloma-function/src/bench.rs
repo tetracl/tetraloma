@@ -7,8 +7,8 @@
 //! pre-allocate meshes, spaces, E-vectors, tabulations and geometric factors outside the timed
 //! loop.
 //!
-//! Mixing native CPU and CubeCL inputs or outputs gives `BackendMismatch`. A kernel that
-//! requires CubeCL gives `UnsupportedBackend` on native CPU. For different CubeCL servers,
+//! The hooks run on the native CPU backend too, where every family runs `Loops`. Mixing native CPU
+//! and CubeCL inputs or outputs gives `BackendMismatch`. For different CubeCL servers,
 //! [`gather`] and [`gather_into`] report `SpaceMismatch` for coefficients or output chunks.
 //! [`dof_transform`] and [`accumulate_into`] check the supplied buffers against the grid
 //! client and report `GridError::Server` with `ServerError::ForeignHandle`.

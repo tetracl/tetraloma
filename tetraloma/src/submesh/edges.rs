@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering;
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, atomic_u32_slice, borrow};
 use tetraloma_device::{DeviceBuffer, DeviceCsr, DeviceStrided, Real, debug_assert_bindings, fill};
 use tetraloma_dims::{CellType, D3};
 use tetraloma_geometry::NodeFamily;
@@ -27,10 +27,7 @@ use tetraloma_topology::{
 
 use super::select::{self, ParentBlock, RowSource, Selected};
 use super::topology::{self, ChildTopology};
-use super::{
-    ChildBlock, closure, fit, for_each_row, gather_rows, geometry, id_words, native_plan,
-    origin_id, plan,
-};
+use super::{ChildBlock, closure, fit, gather_rows, geometry, id_words, origin_id, plan};
 use crate::{Mesh, MeshTags};
 
 /// The running minimum of v = 12 · id(c) + e over the cells c of each edge's row that lie in
@@ -373,7 +370,7 @@ fn native_edge_ids(
 ) -> Result<()> {
     let cells = cell_begin..cell_begin + block.index_map.num_local();
     fit(cells.end)?;
-    let plan = native_plan(client, n)?;
+    let plan = NativePlan::scalar(client, n)?;
     let [offsets, indices, rows, ids, mut out, mut bad] = borrow([
         Access::read(&up.offsets)?,
         Access::read(&up.indices)?,
@@ -386,7 +383,7 @@ fn native_edge_ids(
     let (rows, ne) = (rows.slice::<u32>(), down.stride as usize);
     let ids = ids.slice::<u32>();
     let bad = atomic_u32_slice(&mut bad.slice_mut()[..n]);
-    for_each_row(&plan, &mut out.slice_mut::<u32>()[..2 * n], 2, |i, best| {
+    plan.for_each_row(&mut out.slice_mut::<u32>()[..2 * n], 2, |i, best| {
         for &c in &indices[offsets[i] as usize..offsets[i + 1] as usize] {
             let c = c as usize;
             if !cells.contains(&c) {
@@ -418,7 +415,7 @@ fn native_pair_stage(
     n: usize,
     stage: u32,
 ) -> Result<()> {
-    let plan = native_plan(client, n)?;
+    let plan = NativePlan::scalar(client, n)?;
     let [mut pairs, mut hi, mut lo] = borrow([
         Access::write(pairs)?,
         Access::write(hi)?,
@@ -442,7 +439,7 @@ fn native_pair_stage(
                 };
             }
         }),
-        _ => for_each_row(&plan, pairs, 2, |i, pair| {
+        _ => plan.for_each_row(pairs, 2, |i, pair| {
             pair.copy_from_slice(&[hi[i], lo[i]]);
         }),
     }
@@ -488,7 +485,7 @@ fn children(
             if cell_end > cell_begin {
                 if client.is_native_cpu() {
                     fit(cell_end)?;
-                    let plan = native_plan(client, n)?;
+                    let plan = NativePlan::scalar(client, n)?;
                     let [parents, offsets, indices, rows, mut first, mut code] = borrow([
                         Access::read(&parents)?,
                         Access::read(&up.offsets)?,
@@ -559,7 +556,7 @@ fn children(
                     .collect();
                 if client.is_native_cpu() {
                     fit(cell_end)?;
-                    let plan = native_plan(client, n)?;
+                    let plan = NativePlan::scalar(client, n)?;
                     let [first, vertices, rows, mut code, mut status] = borrow([
                         Access::read(&first)?,
                         Access::read(&block.vertices.data)?,
@@ -614,7 +611,7 @@ fn children(
             cell_begin = cell_end;
         }
         if client.is_native_cpu() {
-            let plan = native_plan(client, n)?;
+            let plan = NativePlan::scalar(client, n)?;
             let [parents, bad, mut status] = borrow([
                 Access::read(&parents)?,
                 Access::read(bad)?,

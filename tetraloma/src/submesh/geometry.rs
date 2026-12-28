@@ -4,7 +4,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{DeviceBuffer, DeviceStrided, Real, debug_assert_bindings, gather};
 use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
 use tetraloma_geometry::{CoordinateElement, Geometry, GeometryBlock, NodeFamily};
@@ -12,7 +12,7 @@ use tetraloma_parallel::{CommDyn, CommExt};
 use tetraloma_topology::{GridError, Result};
 
 use super::sharers::ChildItems;
-use super::{fit, for_each_row, native_plan, plan};
+use super::{fit, plan};
 use crate::builder::cell_name;
 
 /// `out[i · gd + g] = nodes[map[i] · gd + g]` for i < len and g < gd.
@@ -120,14 +120,14 @@ where
     if n > 0 {
         fit(child_nodes.len())?;
         if client.is_native_cpu() {
-            let plan = native_plan(client, n)?;
+            let plan = NativePlan::scalar(client, n)?;
             let [nodes, map, mut out] = borrow([
                 Access::read(nodes)?,
                 Access::read(&node_to_parent)?,
                 Access::write(&mut child_nodes)?,
             ])?;
             let (nodes, map) = (nodes.slice::<F>(), map.slice::<u32>());
-            for_each_row(&plan, &mut out.slice_mut::<F>()[..n * gd], gd, |i, x| {
+            plan.for_each_row(&mut out.slice_mut::<F>()[..n * gd], gd, |i, x| {
                 x.copy_from_slice(&nodes[map[i] as usize * gd..][..gd]);
             });
         } else {

@@ -18,7 +18,7 @@ use tetraloma_refcell::{num_sub_entities, sub_entity_types};
 use crate::parallel::{self, ClientKey, SerialCache, client_key, decode_ids, entity_rows};
 use crate::{HostMesh, TOL_F32, TOL_F64, cube_box, mixed_box, mixed_surface, square_box, supports};
 
-type DofEntityKey = (u8, Vec<i64>, u32);
+pub(crate) type DofEntityKey = (u8, Vec<i64>, u32);
 type StridedHost = (usize, Vec<u32>);
 
 const SHARED_MODES: [GhostMode; 2] = [
@@ -32,7 +32,7 @@ fn dl(s: &DeviceStrided<u32>) -> StridedHost {
     (s.stride as usize, s.data.to_host().unwrap())
 }
 
-struct MeshMeta {
+pub(crate) struct MeshMeta {
     vert_ids: Vec<i64>,
     ent_rows: Vec<Vec<Vec<i64>>>,
     down: Vec<Vec<StridedHost>>,
@@ -41,7 +41,9 @@ struct MeshMeta {
 }
 
 impl MeshMeta {
-    fn of<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(m: &Mesh<F, TD, GD, C>) -> Self {
+    pub(crate) fn of<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
+        m: &Mesh<F, TD, GD, C>,
+    ) -> Self {
         let down = (1..TD::N)
             .map(|d| {
                 let k = ConnKey {
@@ -66,7 +68,7 @@ impl MeshMeta {
     }
 }
 
-fn ef(family: Family, degree: u32, variant: Variant) -> ElementFamily {
+pub(crate) fn ef(family: Family, degree: u32, variant: Variant) -> ElementFamily {
     ElementFamily {
         family,
         degree,
@@ -94,7 +96,7 @@ fn space_cases(has_vec: bool) -> Vec<(ElementFamily, Continuity)> {
         .collect()
 }
 
-fn build_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
+pub(crate) fn build_mesh<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
     comm: &C,
     client: &Client,
     host: &HostMesh,
@@ -333,7 +335,7 @@ pub fn check_count_invariance<C: Comm>(comm: &C, client: &Client) {
     run_all_meshes!(comm, client, check_count_invariance_mesh);
 }
 
-fn collect_dof_entities<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
+pub(crate) fn collect_dof_entities<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim, C: Comm>(
     mesh: &Mesh<F, TD, GD, C>,
     sp: &FunctionSpace<'_, Mesh<F, TD, GD, C>>,
     cont: Continuity,

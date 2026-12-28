@@ -24,7 +24,7 @@ use tetraloma_device::DeviceError::UnsupportedBackend;
 
 use cubecl::prelude::*;
 use tetraloma_device::Client;
-use tetraloma_device::native_exec::{Access, atomic_u32_slice, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, atomic_u32_slice, borrow};
 use tetraloma_device::{
     DeviceBuffer, Real, ReduceOp, SortKeys, debug_assert_bindings, gather, pad_len, radix_sort,
     segmented_reduce, unique_by_key_runs,
@@ -34,7 +34,7 @@ use tetraloma_parallel::{CommDyn, CommExt, agree, owner_hash};
 use tetraloma_topology::{CellBlock, GridError, Result, decode_origin_ids};
 
 use super::OrientationRule;
-use super::parity::{NONE, Neighbours, fit, for_each_row, native_plan, plan};
+use super::parity::{NONE, Neighbours, fit, plan};
 use super::propagate::{OrientationComponents, STATE};
 use crate::layout::{Factor, launch_factor};
 use crate::{DeviceGrid, FieldShape, JacShape, PointSet, QuadField, QuadRule, VecShape};
@@ -331,7 +331,7 @@ where
         // The flip decisions back (design "Conventions", copy list).
         let flips = DeviceBuffer::from_host(client, &flips)?;
         if client.is_native_cpu() {
-            let plan = native_plan(client, owned)?;
+            let plan = NativePlan::scalar(client, owned)?;
             let [slots, group, flips, state, mut out] = borrow([
                 Access::read(&sorted.slots)?,
                 Access::read(&sorted.group)?,
@@ -383,7 +383,7 @@ where
         let mut flags = DeviceBuffer::<u32>::zeros(client, n)?;
         if num_owned > 0 {
             if client.is_native_cpu() {
-                let plan = native_plan(client, num_owned)?;
+                let plan = NativePlan::scalar(client, num_owned)?;
                 let [flat, mut out] = borrow([Access::read(&flat)?, Access::write(&mut flags)?])?;
                 let flat = &flat.slice::<u32>()[offset..];
                 plan.for_each_mut(&mut out.slice_mut::<u32>()[..num_owned], |start, chunk| {
@@ -554,7 +554,7 @@ fn native_parts<F: Real, TD: TopoDim>(
     gdim: usize,
 ) -> Result<()> {
     let (num_points, width, j_len) = (points.len(), gdim + 1, (gdim - 1) * gdim);
-    let plan = native_plan(client, r.cells)?;
+    let plan = NativePlan::scalar(client, r.cells)?;
     let [x, j, weights, state, mut out] = borrow([
         Access::read(r.x)?,
         Access::read(r.j)?,
@@ -568,7 +568,7 @@ fn native_parts<F: Real, TD: TopoDim>(
     let state = &state.slice::<u32>()[STATE * first..];
     let out = &mut out.slice_mut::<F>()[width * first..][..width * r.cells];
     let zero = F::from_int(0);
-    for_each_row(&plan, out, width, |c, row| {
+    plan.for_each_row(out, width, |c, row| {
         // The first entry of the cell in a tiled field with `len` entries per point.
         let base = |c: usize, len: usize| c / tile * num_points * len * tile + c % tile;
         let x = &x[base(r.x_first + c, gdim)..];
@@ -625,7 +625,7 @@ fn per_label<F: Real, TD: TopoDim>(
         if n > 0 {
             let k = table.stride.max(1);
             if client.is_native_cpu() {
-                let plan = native_plan(client, n)?;
+                let plan = NativePlan::scalar(client, n)?;
                 let [state, table, mut words, mut slots, mut open] = borrow([
                     Access::read(state)?,
                     Access::read(&table.data)?,
@@ -690,7 +690,7 @@ fn per_label<F: Real, TD: TopoDim>(
     let num_labels = unique.first.len();
     let mut sums = DeviceBuffer::<F>::uninit(client, num_labels * width)?;
     if client.is_native_cpu() {
-        let plan = native_plan(client, num_labels)?;
+        let plan = NativePlan::scalar(client, num_labels)?;
         let [parts, slots, offsets, mut out] = borrow([
             Access::read(parts)?,
             Access::read(&slots)?,
@@ -701,7 +701,7 @@ fn per_label<F: Real, TD: TopoDim>(
         let offsets = offsets.slice::<u32>();
         let part = |slot: u32| &parts[width * slot as usize..][..width];
         let out = &mut out.slice_mut::<F>()[..num_labels * width];
-        for_each_row(&plan, out, width, |r, row| {
+        plan.for_each_row(out, width, |r, row| {
             // In sorted order, whatever the workers.
             let cells = &slots[offsets[r] as usize..offsets[r + 1] as usize];
             row.copy_from_slice(part(cells[0]));

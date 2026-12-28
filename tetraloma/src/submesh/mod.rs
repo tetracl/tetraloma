@@ -56,32 +56,6 @@ pub(super) fn plan(client: &Client, len: usize) -> Result<LaunchPlan> {
     )?)
 }
 
-/// [`plan`] on the native CPU backend.
-pub(super) fn native_plan(client: &Client, len: usize) -> Result<NativePlan> {
-    Ok(NativePlan::elementwise(
-        client,
-        KernelKind::Scalar,
-        len,
-        4,
-        1,
-        1,
-    )?)
-}
-
-/// Runs `f(i, row)` on the workers of `plan` for every row i of `width` entries of `out`.
-pub(super) fn for_each_row<T: Send>(
-    plan: &NativePlan,
-    out: &mut [T],
-    width: usize,
-    f: impl Fn(usize, &mut [T]) + Sync,
-) {
-    plan.for_each_grain_mut(out, plan.chunk_size() * width, |start, block| {
-        for (i, row) in block.chunks_exact_mut(width).enumerate() {
-            f(start / width + i, row);
-        }
-    });
-}
-
 /// Compacts items on the workers of `plan`: `pos` is the exclusive scan of the items' 0/1 flags,
 /// with the total at its end, and `f(i, row)` writes row `pos[i]`, of `width` entries of `out`,
 /// for every flagged item i.
@@ -191,7 +165,7 @@ pub(super) fn place(
     }
     let client = &dst.client().clone();
     if client.is_native_cpu() {
-        let plan = native_plan(client, len)?;
+        let plan = NativePlan::scalar(client, len)?;
         let [src, mut dst] = borrow([Access::read(src)?, Access::write(dst)?])?;
         let src = src.slice::<u32>();
         plan.for_each_mut(
@@ -246,14 +220,14 @@ pub(super) fn gather_rows(
     if n > 0 {
         fit(out.len())?;
         if client.is_native_cpu() {
-            let plan = native_plan(client, n)?;
+            let plan = NativePlan::scalar(client, n)?;
             let [src, parents, mut dst] = borrow([
                 Access::read(src)?,
                 Access::read(parents)?,
                 Access::write(&mut out)?,
             ])?;
             let (src, parents) = (src.slice::<u32>(), parents.slice::<u32>());
-            for_each_row(&plan, &mut dst.slice_mut::<u32>()[..n * k], k, |i, row| {
+            plan.for_each_row(&mut dst.slice_mut::<u32>()[..n * k], k, |i, row| {
                 row.copy_from_slice(&src[(parents[i] as usize - offset) * k..][..k]);
             });
         } else {
@@ -288,7 +262,7 @@ pub(super) fn iota(client: &Client, len: usize) -> Result<DeviceBuffer<u32>> {
     if len > 0 {
         fit(len)?;
         if client.is_native_cpu() {
-            let plan = native_plan(client, len)?;
+            let plan = NativePlan::scalar(client, len)?;
             let [mut dst] = borrow([Access::write(&mut out)?])?;
             plan.for_each_mut(&mut dst.slice_mut::<u32>()[..len], |start, chunk| {
                 for (i, x) in chunk.iter_mut().enumerate() {
@@ -694,7 +668,7 @@ mod tests {
                 }
                 let mut out = vec![u32::MAX; 2 * kept.len()];
                 let plan = tetraloma_device::testing::with_cpu_block_bytes(4096, || {
-                    super::native_plan(&client, len).unwrap()
+                    super::NativePlan::scalar(&client, len).unwrap()
                 });
                 super::for_each_kept(&plan, &pos, &mut out, 2, |i, row| {
                     row.copy_from_slice(&[i as u32, 7]);
