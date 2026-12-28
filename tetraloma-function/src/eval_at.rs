@@ -2419,9 +2419,6 @@ mod tests {
             (&cube, &foreign, true),
         ] {
             for (empty_cells, n_pts) in [(true, 0usize), (false, 0usize), (false, 1usize)] {
-                if client.is_native_cpu() && !empty_cells {
-                    continue;
-                }
                 let n_cells = usize::from(!empty_cells);
                 let grid = SurfaceFlagsGrid::new(
                     client,

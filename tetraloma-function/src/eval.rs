@@ -4176,6 +4176,54 @@ mod tests {
                 assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
             }
 
+            // Native chunks under a CubeCL client: the conversion after the plan fails, and nothing is
+            // recorded.
+            let cubecl = cubecl_reference_client();
+            let cubecl_e = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&cubecl, VECTOR_PAD * dim * parts).unwrap(),
+            }];
+            let cubecl_tab = DeviceBuffer::<f32>::zeros(&cubecl, num_points * dim).unwrap();
+            for strat in [
+                Strategy::Direct,
+                Strategy::Loops,
+                Strategy::Shared,
+                Strategy::Cooperative,
+            ] {
+                let (((res, plans), counts), ran) = hook::recording(|| {
+                    record_backend_launches(|| {
+                        record_plans(|| {
+                            hook::with(family, StrategyOverride::Fixed(strat), || {
+                                eval_block(
+                                    &cubecl,
+                                    CellType::Triangle,
+                                    1,
+                                    dim,
+                                    layout,
+                                    1,
+                                    num_cells,
+                                    num_points,
+                                    &cubecl_e,
+                                    &cubecl_tab,
+                                    None,
+                                    None,
+                                    None,
+                                    &mut out_chunks,
+                                )
+                            })
+                        })
+                    })
+                });
+                assert!(
+                    matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
+                    "parts={parts} {strat:?}: {res:?}"
+                );
+                assert!(!plans.is_empty(), "parts={parts} {strat:?}: plans");
+                assert!(ran.is_empty(), "parts={parts} {strat:?}: recorded {ran:?}");
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
+            }
+
             // Invalid launch arguments leave strategy records and backend counts empty.
             let bad_tile = EvalLayout { tile: 3, ..layout };
             let short_tab = DeviceBuffer::<f32>::zeros(&native, 1).unwrap();

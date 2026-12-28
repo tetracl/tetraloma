@@ -5027,6 +5027,60 @@ mod tests {
                 assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
             }
 
+            // Native chunks under a CubeCL client: the conversion after the plan fails, and nothing is
+            // recorded.
+            let cubecl = cubecl_reference_client();
+            let cubecl_values = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&cubecl, tile * num_points * parts).unwrap(),
+            }];
+            let cubecl_detj = vec![QuadChunk {
+                first_cell: 0,
+                num_cells,
+                data: DeviceBuffer::<f32>::zeros(&cubecl, tile * num_points).unwrap(),
+            }];
+            let cubecl_tab = DeviceBuffer::<f32>::zeros(&cubecl, num_points * dim).unwrap();
+            for strat in [
+                Strategy::Direct,
+                Strategy::Loops,
+                Strategy::Shared,
+                Strategy::Cooperative,
+            ] {
+                let (((res, plans), counts), ran) = hook::recording(|| {
+                    record_backend_launches(|| {
+                        record_plans(|| {
+                            hook::with(family, StrategyOverride::Fixed(strat), || {
+                                integrate_block(
+                                    &cubecl,
+                                    CellType::Triangle,
+                                    1,
+                                    dim,
+                                    layout,
+                                    1,
+                                    num_cells,
+                                    num_cells,
+                                    num_points,
+                                    &cubecl_values,
+                                    &cubecl_tab,
+                                    None,
+                                    Some(&cubecl_detj),
+                                    None,
+                                    &mut e_chunks,
+                                )
+                            })
+                        })
+                    })
+                });
+                assert!(
+                    matches!(res, Err(GridError::UnsupportedBackend("CubeCL"))),
+                    "parts={parts} {strat:?}: {res:?}"
+                );
+                assert!(!plans.is_empty(), "parts={parts} {strat:?}: plans");
+                assert!(ran.is_empty(), "parts={parts} {strat:?}: recorded {ran:?}");
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
+            }
+
             // Invalid launch arguments leave strategy records and backend counts empty.
             let ((res_owned, counts_owned), ran_owned) = hook::recording(|| {
                 record_backend_launches(|| {

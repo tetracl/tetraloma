@@ -170,7 +170,7 @@ fn compare_case<F, T, TD, GD, C>(
     GD: Dim,
     C: Comm,
 {
-    let (want_cells, want_dofs, tolerance) = compute::<F, T, TD, GD, _>(one_rank, case, at);
+    let (want_cells, want_dofs, tolerances) = compute::<F, T, TD, GD, _>(one_rank, case, at);
     let (cells, dofs, _) = compute::<F, T, TD, GD, C>(mesh, case, at);
     for (key, got) in &cells {
         assert_eq!(Some(got), want_cells.get(key), "{at}: {key:?}");
@@ -185,7 +185,7 @@ fn compare_case<F, T, TD, GD, C>(
             "{at}: DOFs"
         );
     }
-    for op in case.ops {
+    for (op, tolerance) in case.ops.iter().zip(tolerances) {
         let op = format!("{op:?}");
         let of_op = |(key, want): (&(String, DofEntityKey), &Vec<f64>)| {
             (key.0 == op).then(|| want.iter().fold(0f64, |m, x| m.max(x.abs())))
@@ -214,12 +214,12 @@ fn hashed(key: impl IntoIterator<Item = i64>) -> f64 {
     (h >> 11) as f64 / (1u64 << 52) as f64 - 1.0
 }
 
-/// Everything `case` computes on `mesh`, and the tolerance of section 16.
+/// Everything `case` computes on `mesh`, and the tolerance of section 16 for each operator.
 fn compute<F, T, TD, GD, C>(
     mesh: &Mesh<F, TD, GD, C>,
     case: &Case,
     at: &str,
-) -> (CellBits, Integrals, f64)
+) -> (CellBits, Integrals, Vec<f64>)
 where
     F: Real + FieldScalar<Real = F>,
     T: FieldScalar<Real = F>,
@@ -256,8 +256,9 @@ where
 
     let mut cells = CellBits::new();
     let mut dofs = Integrals::new();
-    let mut tolerance = reference::tolerance::<F>(1.0);
+    let mut tolerances = Vec::new();
     for op in case.ops {
+        let mut tolerance = reference::tolerance::<F>(1.0);
         let volume = u.evaluate(&rule, op).expect("evaluate");
         let on_facets = u.evaluate_facets(&facets, op).expect("evaluate_facets");
         for (b, &cell) in types.iter().enumerate() {
@@ -289,6 +290,7 @@ where
             let block = function_eval::function_tolerance(&space, b, points, op);
             tolerance = tolerance.max(block.expect("tolerance"));
         }
+        tolerances.push(tolerance);
 
         let mut fields = FunctionFields::uninit(mesh, &rule, volume.components()).expect("fields");
         let (comps, tile) = (fields.components(), fields.tile());
@@ -322,5 +324,5 @@ where
             "{at}: the ghosts of integrate_basis are not zero"
         );
     }
-    (cells, dofs, tolerance)
+    (cells, dofs, tolerances)
 }
