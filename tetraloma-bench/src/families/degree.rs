@@ -1843,6 +1843,12 @@ mod tests {
         let _guard = crate::device_test_lock();
         let client = tetraloma_testing::test_client();
         let machine = Machine::new(&client);
+        // The native CPU backend runs `loops` for every strategy it does not have.
+        let ran = if client.is_native_cpu() {
+            "loops"
+        } else {
+            "direct"
+        };
         let o = options(&DegreeFamily::ALL, &CELLS, true);
         let mut seen = 0;
         let records = degree_sweep(&client, &machine, &o, &mut |_| seen += 1).unwrap();
@@ -1874,7 +1880,7 @@ mod tests {
                     assert!(r.launch_only && r.times_s.is_empty(), "{r:?}");
                     assert_eq!(
                         (r.strategy.as_str(), r.strategy_ran.as_str()),
-                        ("direct", "direct")
+                        ("direct", ran)
                     );
                     assert!(
                         r.vector_size_ran >= 1 && r.vector_size_ran <= r.vector_size,
@@ -2082,13 +2088,19 @@ mod tests {
             .iter()
             .map(|r| (r.strategy.as_str(), r.strategy_ran.as_str()))
             .collect();
+        // The native CPU backend runs `loops` for every strategy it does not have.
+        let [direct, cooperative] = if client.is_native_cpu() {
+            ["loops"; 2]
+        } else {
+            ["direct", "cooperative"]
+        };
         assert_eq!(
             ran,
             [
-                ("policy", "direct"),
-                ("direct", "direct"),
+                ("policy", direct),
+                ("direct", direct),
                 ("loops", "loops"),
-                ("cooperative", "cooperative")
+                ("cooperative", cooperative)
             ]
         );
         assert!(records.iter().all(|r| r.status == "ok"), "{records:?}");

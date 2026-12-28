@@ -70,7 +70,7 @@ const USAGE: &str = "usage: vector_sweep [--target NAME] [--families LIST] [--ty
     vector_sweep --grid --seed S [--target NAME] [--families LIST] [--types LIST] [--sizes LIST] \
     [--rounds R] [--fallback-reason TEXT] [--out FILE]\n       \
     vector_sweep --policy [--target NAME] [--families LIST] [--types LIST] [--sizes LIST] \
-    [--runs R] [--out FILE]\n       \
+    [--runs R] [--fallback-reason TEXT] [--out FILE]\n       \
     vector_sweep annotate --node-load RESULTS_DIR FILE...";
 
 fn main() -> ExitCode {
@@ -79,7 +79,7 @@ fn main() -> ExitCode {
         args.next();
         annotate(args)
     } else {
-        Args::parse(args).and_then(run)
+        Args::parse(args, native()).and_then(run)
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -142,7 +142,8 @@ struct Args {
 }
 
 impl Args {
-    fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, Failure> {
+    /// `native`: the grid is that of the native CPU backend.
+    fn parse(mut args: impl Iterator<Item = String>, native: bool) -> Result<Args, Failure> {
         let mut parsed = Args {
             candidates: false,
             policy: false,
@@ -234,7 +235,10 @@ impl Args {
             return Err(format!("{flag} applies to --grid only").into());
         }
         // The kinds each mode measures: the M3s families, or every candidate kind.
-        let measured: Vec<KernelKind> = if parsed.policy || (parsed.grid.is_some() && native()) {
+        let measured: Vec<KernelKind> = if parsed.policy || (parsed.grid.is_some() && native) {
+            if let (true, Some(flag)) = (parsed.policy, sweep_only) {
+                return Err(format!("{flag} does not apply to --policy").into());
+            }
             native_kinds().into_iter().map(|(k, _)| k).collect()
         } else if parsed.grid.is_some() {
             candidate_kinds().into_iter().map(|(k, _)| k).collect()
@@ -446,7 +450,7 @@ mod tests {
     use super::*;
 
     fn args(list: &[&str]) -> Result<Args, Failure> {
-        Args::parse(list.iter().map(|s| s.to_string()))
+        Args::parse(list.iter().map(|s| s.to_string()), false)
     }
 
     #[test]
@@ -491,6 +495,9 @@ mod tests {
         assert_eq!(parsed.grid, Some((2, CANDIDATE_RUNS)));
         assert_eq!(parsed.sizes, CANDIDATE_SIZES);
         assert_eq!(parsed.families.len(), 13);
+        let grid = ["--grid", "--seed", "2"].map(str::to_owned);
+        let parsed = Args::parse(grid.into_iter(), true).ok().unwrap();
+        assert_eq!(parsed.families.len(), 18);
         let parsed = args(&[
             "--grid",
             "--seed",
@@ -516,6 +523,7 @@ mod tests {
             &["--grid", "--seed", "1", "--candidates"],
             &["--seed", "1"],
             &["--candidates", "--rounds", "3"],
+            &["--policy", "--blocks", "4"],
         ] {
             assert!(matches!(args(list), Err(Failure::Usage(_))), "{list:?}");
         }

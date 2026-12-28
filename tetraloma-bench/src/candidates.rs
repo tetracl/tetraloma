@@ -63,6 +63,23 @@ pub struct VectorConfig {
     pub units: Option<CpuUnits>,
 }
 
+/// The order of simplicity: vector size, tile, block, then all threads before performance cores.
+impl Ord for VectorConfig {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let key = |c: &Self| {
+            let performance = c.units.map(|u| u == CpuUnits::Performance);
+            (c.vector_size, c.tile, c.block_bytes, performance)
+        };
+        key(self).cmp(&key(other))
+    }
+}
+
+impl PartialOrd for VectorConfig {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// A configuration as an ordered key, in the generic rule's simplicity order (ADR-0058 item 4):
 /// the smallest vector size, then tile, then block; ties in units go to all hardware threads.
 pub type ConfigKey = (usize, Option<usize>, Option<usize>, bool);

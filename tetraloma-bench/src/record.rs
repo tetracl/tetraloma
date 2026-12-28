@@ -1614,9 +1614,7 @@ impl FunctionRecord {
             scalar: o.parsed("scalar", |s| {
                 Scalar::named(s).filter(|&sc| sc != Scalar::U32)
             })?,
-            strategy: o.parsed("strategy", |s| {
-                STRATEGIES.contains(&s).then(|| s.to_owned())
-            })?,
+            strategy: o.parsed("strategy", strategy_named)?,
             strategy_ran: o.parsed("strategy_ran", |s| {
                 STRATEGIES.contains(&s).then(|| s.to_owned())
             })?,
@@ -2267,6 +2265,9 @@ mod tests {
         let r = function_rec();
         assert_eq!(FunctionRecord::from_json(&r.to_json()).unwrap(), r);
         assert_eq!(r.time_per_point(), 0.014 / (8_000.0 * 125.0));
+        let mut live = r.clone();
+        live.strategy = "policy".to_owned();
+        assert_eq!(FunctionRecord::from_json(&live.to_json()).unwrap(), live);
 
         for (key, value, err) in [
             (
@@ -2282,8 +2283,8 @@ mod tests {
             ),
             (
                 "strategy",
-                json!("policy"),
-                "field strategy: unknown value 'policy'",
+                json!("fastest"),
+                "field strategy: unknown value 'fastest'",
             ),
             (
                 "strategy_ran",

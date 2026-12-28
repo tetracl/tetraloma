@@ -496,7 +496,7 @@ pub(crate) fn gather<F: Real>(
     Ok(())
 }
 
-/// The buffers of [`factor`] besides its output.
+/// The buffers of [`factors`] besides its outputs.
 pub(crate) struct PointInputs<'a, F: Real> {
     /// The gathered coefficients, `[column][point]` with `points.padded` points per row.
     pub(crate) a: &'a DeviceBuffer<F>,

@@ -137,6 +137,9 @@ impl Args {
             stopped_after: None,
         };
         while let Some(flag) = args.next() {
+            if matches!(flag.as_str(), "--policy" | "--strategies") && parsed.strategies.is_some() {
+                return Err("--policy and --strategies exclude each other".into());
+            }
             match flag.as_str() {
                 "--launch-only" => {
                     parsed.launch_only = true;

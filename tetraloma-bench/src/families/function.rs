@@ -227,22 +227,21 @@ pub struct FunctionOptions {
 pub const POLICY: &str = "policy";
 
 /// Runs `f` with `family` forced to `name` (one of `STRATEGIES`) and returns the strategy
-/// actually observed by `record_strategies` for `family` (`policy` forces nothing), or an error if no launch of `family`
-/// was recorded or launches disagreed on strategy.
+/// actually observed by `record_strategies` for `family`, or an error if no launch of `family`
+/// was recorded or launches disagreed on strategy. `policy` is the live policy, whatever the
+/// environment sets.
 fn under_strategy<R>(
     family: FunctionStrategyFamily,
     name: &str,
     f: impl FnOnce() -> R,
 ) -> (R, Result<&'static str, String>) {
-    let (result, ran) = if name == POLICY {
-        record_strategies(f)
+    let strategy = if name == POLICY {
+        StrategyOverride::Policy
     } else {
-        let forced = Strategy::ALL
-            .into_iter()
-            .find(|s| s.name() == name)
-            .unwrap_or_else(|| panic!("unknown strategy {name}"));
-        record_strategies(|| with_strategy(family, StrategyOverride::Fixed(forced), f))
+        let forced = Strategy::ALL.into_iter().find(|s| s.name() == name);
+        StrategyOverride::Fixed(forced.unwrap_or_else(|| panic!("unknown strategy {name}")))
     };
+    let (result, ran) = record_strategies(|| with_strategy(family, strategy, f));
     let mut observed: Option<Strategy> = None;
     for (fam, strat) in ran {
         if fam != family {
@@ -1776,7 +1775,11 @@ mod tests {
                     assert_eq!(r.times_s.len(), 2);
                     assert_eq!(r.interleaved, is_cpu(machine.class));
                     assert!(r.median_s > 0.0);
-                    assert_eq!(r.strategy_ran, r.strategy);
+                    if client.is_native_cpu() {
+                        assert_eq!(r.strategy_ran, "loops");
+                    } else {
+                        assert_eq!(r.strategy_ran, r.strategy);
+                    }
                 }
             }
         }
@@ -1826,7 +1829,12 @@ mod tests {
             assert_eq!(r.family, "DofTransform");
             assert_eq!(r.cell, "Tetrahedron");
             assert_eq!(r.degree, 2);
-            assert_eq!(r.strategy_ran, r.strategy);
+            let ran = if client.is_native_cpu() {
+                "loops"
+            } else {
+                r.strategy.as_str()
+            };
+            assert_eq!(r.strategy_ran, ran);
         }
     }
 
@@ -1992,7 +2000,10 @@ mod tests {
         let (ev, obs_g) = under_strategy(FunctionStrategyFamily::FunctionGather, "direct", || {
             gather(&space, &coeffs, 1).unwrap()
         });
-        assert_eq!(obs_g.as_deref(), Ok("direct"));
+        // The native CPU backend has one strategy, `loops`.
+        let native = client.is_native_cpu();
+        let direct = if native { "loops" } else { "direct" };
+        assert_eq!(obs_g.as_deref(), Ok(direct));
         let mut out = DeviceBuffer::<f32>::zeros(&client, space.index_map().num_local()).unwrap();
         let ((), obs_a) =
             under_strategy(FunctionStrategyFamily::FunctionAccumulate, "direct", || {
@@ -2014,11 +2025,15 @@ mod tests {
                 },
             );
         });
-        assert!(
-            err_mix
-                .as_ref()
-                .is_err_and(|m| m.contains("inconsistent recorded strategies")),
-            "expected inconsistent strategy error, got {err_mix:?}"
-        );
+        if native {
+            assert_eq!(err_mix.as_deref(), Ok("loops"));
+        } else {
+            assert!(
+                err_mix
+                    .as_ref()
+                    .is_err_and(|m| m.contains("inconsistent recorded strategies")),
+                "expected inconsistent strategy error, got {err_mix:?}"
+            );
+        }
     }
 }

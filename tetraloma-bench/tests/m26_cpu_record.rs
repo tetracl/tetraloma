@@ -175,13 +175,17 @@ fn check_run(r: Run<'_>, commits: &mut BTreeSet<String>) {
         _ => 16,
     };
     assert_eq!(r.cores.threads, threads, "{what}: threads");
+    if r.target == "m3max" {
+        let complete = r.cores.performance.is_some() && !r.cores.levels.is_empty();
+        assert!(complete, "{what}: no performance levels");
+    }
     if r.target == "locust" {
         let load = r
             .load
             .as_ref()
             .unwrap_or_else(|| panic!("{what}: no node load"));
         for l in [&load.before, &load.after] {
-            assert!(l.contains("idle"), "{what}: the node was not idle: {l}");
+            assert_eq!(l, "idle", "{what}: the node was not idle");
         }
     }
     assert_eq!(r.times.len(), 5, "{what}: five timed runs");
@@ -218,6 +222,10 @@ fn check_sweep(r: &SweepRecord, backend: &str, commits: &mut BTreeSet<String>) {
     check_run(run, commits);
 }
 
+fn accurate(error: Option<f64>, tolerance: Option<f64>) -> bool {
+    matches!((error, tolerance), (Some(e), Some(t)) if e <= t)
+}
+
 fn check_degree(r: &DegreeRecord, backend: &str, commits: &mut BTreeSet<String>) {
     let what = format!(
         "{} {} {} {} p={} {} {}",
@@ -230,7 +238,13 @@ fn check_degree(r: &DegreeRecord, backend: &str, commits: &mut BTreeSet<String>)
         r.strategy
     );
     assert_eq!(r.status, "ok", "{what}");
-    assert!(r.check_error <= r.check_tolerance, "{what}: accuracy");
+    let ok = accurate(r.check_error, r.check_tolerance);
+    assert!(ok && !r.launch_only, "{what}: accuracy");
+    // ADR-0063: more points on an interval exceed the resolution of f32.
+    let coarse = (r.family.as_str(), r.cell.as_str()) == ("FacetNormals", "Interval")
+        && (r.degree, r.scalar) == (8, Scalar::F32);
+    let points = if coarse { 100_000 } else { 1_000_000 };
+    assert_eq!(r.nominal_points, points, "{what}: points");
     let run = Run {
         what,
         target: &r.target,
@@ -260,7 +274,9 @@ fn check_function(r: &FunctionRecord, backend: &str, commits: &mut BTreeSet<Stri
         r.strategy
     );
     assert_eq!(r.status, "ok", "{what}");
-    assert!(r.check_error <= r.check_tolerance, "{what}: accuracy");
+    let ok = accurate(r.check_error, r.check_tolerance);
+    assert!(ok && !r.launch_only, "{what}: accuracy");
+    assert_eq!(r.nominal_points, 1_000_000, "{what}: points");
     let run = Run {
         what,
         target: &r.target,

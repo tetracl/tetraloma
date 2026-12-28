@@ -278,8 +278,8 @@ impl Args {
                     parsed.runs = positive(&value()?).ok_or("--runs needs a positive integer")?
                 }
                 "--iterations" => {
-                    let count = positive(&value()?).and_then(|n| u32::try_from(n).ok());
-                    parsed.iterations = Some(count.ok_or("--iterations needs a positive integer")?)
+                    let count = positive(&value()?).filter(|n| [1, 9].contains(n));
+                    parsed.iterations = Some(count.ok_or("--iterations needs 1 or 9")? as u32)
                 }
                 "--vector-policy" => {
                     let path = value()?;

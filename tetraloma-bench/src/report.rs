@@ -944,7 +944,12 @@ pub fn splice_m10c(text: &str, generated: &str) -> Result<String, String> {
     splice_between(text, M10C_BEGIN_MARKER, M10C_END_MARKER, "M10c", generated)
 }
 
-fn splice_between(
+/// `text` with `generated` between `begin_marker` and `end_marker`, the markers of `what`.
+///
+/// # Errors
+///
+/// If `text` lacks either marker, or has them out of order.
+pub fn splice_between(
     text: &str,
     begin_marker: &str,
     end_marker: &str,

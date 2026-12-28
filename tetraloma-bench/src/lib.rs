@@ -22,6 +22,7 @@
 //!   and f64);
 //! - [`decide_function`]: the M15 function-evaluation decision rule, which writes
 //!   `tetraloma-function/degree-policy.toml` and the M15 tables of `docs/perf/high-order.md`;
+//! - [`native`]: the `[Cpu]` policies of the native CPU backend and their report sections;
 //! - [`report`]: the generated tables of the vectorisation and high-order performance
 //!   reports.
 //!
@@ -34,6 +35,7 @@ pub mod decide_degree;
 pub mod decide_function;
 pub mod decide_generic;
 pub mod families;
+pub mod native;
 pub mod protocol;
 pub mod record;
 pub mod report;

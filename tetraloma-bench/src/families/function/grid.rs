@@ -3,6 +3,8 @@
 //! degree 2 with permuted vertices for the DOF transformation. The items are quadrature points of
 //! the rule of degree 4, as in `function_sweep`.
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::protocol::Workload;
 
@@ -14,6 +16,8 @@ type Step = Box<dyn FnMut() -> Result<(), String>>;
 /// One kind at one size and scalar type.
 struct FunctionWork {
     items: usize,
+    /// Makes the outputs of the last configuration wrong for the next check.
+    reset: Step,
     prepare: Step,
     run: Step,
     check: Box<dyn FnMut() -> Result<Check, String>>,
@@ -26,6 +30,10 @@ impl Workload for FunctionWork {
 
     fn bytes(&self) -> Option<usize> {
         None
+    }
+
+    fn reset(&mut self) -> Result<(), String> {
+        (self.reset)()
     }
 
     fn prepare(&mut self) -> Result<(), String> {
@@ -69,15 +77,34 @@ pub fn workload(
     Some(work.map(|w| Box::new(w) as Box<dyn Workload>))
 }
 
-fn work<F>(client: &Client, kind: KernelKind, n: usize) -> Result<FunctionWork, String>
-where
-    F: Real + FieldScalar<Real = F>,
-    Complex<F>: FieldScalar<Real = F>,
-{
+type Space<F> = &'static FunctionSpace<'static, Mesh<F, D3, D3>>;
+
+/// Spaces of any real type by (bytes of the real, N1curl, cells asked for).
+type Spaces = BTreeMap<(usize, bool, usize), Box<dyn Any>>;
+
+thread_local! {
+    /// The spaces of this process: the entries and tiles of a sweep share them.
+    static SPACES: RefCell<Spaces> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// The space on a box of about `cells` tetrahedra: N1curl of degree 2 with permuted vertices, or
+/// P2 Lagrange.
+fn space<F: Real + FieldScalar<Real = F>>(
+    client: &Client,
+    n1curl: bool,
+    cells: usize,
+) -> Result<Space<F>, String> {
+    let key = (size_of::<F>(), n1curl, cells);
+    let made = |spaces: &Spaces| {
+        let space = spaces.get(&key)?.downcast_ref::<Space<F>>();
+        space.copied()
+    };
+    if let Some(space) = SPACES.with_borrow(made) {
+        return Ok(space);
+    }
     let cell = CellType::Tetrahedron;
-    let q = points_per_cell(cell, P);
-    let side = nearest_side((n / q).max(1), |s| box_cells(cell, s));
-    let (host, element) = if kind == KernelKind::DofTransform {
+    let side = nearest_side(cells, |s| box_cells(cell, s));
+    let (host, element) = if n1curl {
         let host = cube_box(Cell3::Tetrahedron, side, 1);
         let element = ElementFamily {
             family: Family::N1curl,
@@ -95,11 +122,22 @@ where
     let mut mesh: Mesh<F, D3, D3> = host.build(client).map_err(err_str)?;
     mesh.create_entities_for(&element, Continuity::Continuous)
         .map_err(err_str)?;
-    // A space borrows its mesh, and the workload both. A sweep makes each of them once, so they
-    // live as long as its process.
+    // A space borrows its mesh, and the workload both, so they live as long as the process.
     let mesh: &'static Mesh<F, D3, D3> = Box::leak(Box::new(mesh));
     let space = FunctionSpace::new(mesh, element, Continuity::Continuous, &[]).map_err(err_str)?;
     let space: &'static FunctionSpace<'static, Mesh<F, D3, D3>> = Box::leak(Box::new(space));
+    SPACES.with_borrow_mut(|spaces| spaces.insert(key, Box::new(space)));
+    Ok(space)
+}
+
+fn work<F>(client: &Client, kind: KernelKind, n: usize) -> Result<FunctionWork, String>
+where
+    F: Real + FieldScalar<Real = F>,
+    Complex<F>: FieldScalar<Real = F>,
+{
+    let q = points_per_cell(CellType::Tetrahedron, P);
+    let space = space::<F>(client, kind == KernelKind::DofTransform, (n / q).max(1))?;
+    let mesh = space.grid();
     let cells = mesh.cell_blocks()[0].index_map.num_local();
     let items = cells * q;
     match kind {
@@ -110,8 +148,6 @@ where
         _ => accumulate_work(space, items),
     }
 }
-
-type Space<F> = &'static FunctionSpace<'static, Mesh<F, D3, D3>>;
 
 /// The first local-to-global map of `space` and the signs that go with it, on the host.
 type HostDofs = (Vec<u32>, Option<(usize, Vec<u32>)>);
@@ -132,6 +168,9 @@ fn gather_work<F: Real>(
 ) -> Result<FunctionWork, String> {
     let host = deterministic_coeffs(space.index_map().num_local(), 1);
     let coefficients = upload_coeffs::<F>(space.grid().client(), &host)?;
+    // The values that `reset` changes, so that a stale output never passes the check.
+    let input = Rc::new(RefCell::new((host, coefficients)));
+    let (rotated, of_run) = (input.clone(), input.clone());
     let out = Rc::new(RefCell::new(
         BenchEVector::uninit(space, 1).map_err(err_str)?,
     ));
@@ -140,9 +179,15 @@ fn gather_work<F: Real>(
     let into = out.clone();
     Ok(FunctionWork {
         items,
+        reset: Box::new(move || {
+            let mut input = rotated.borrow_mut();
+            input.0.iter_mut().for_each(|v| *v += 0.125);
+            input.1 = upload_coeffs::<F>(space.grid().client(), &input.0)?;
+            Ok(())
+        }),
         prepare: Box::new(|| Ok(())),
         run: Box::new(move || {
-            gather_into(space, &coefficients, &mut into.borrow_mut()).map_err(err_str)
+            gather_into(space, &of_run.borrow().1, &mut into.borrow_mut()).map_err(err_str)
         }),
         check: Box::new(move || {
             let sampled = sample(cells);
@@ -152,7 +197,7 @@ fn gather_work<F: Real>(
                 dim,
                 &dofs,
                 signs.as_ref(),
-                &host,
+                &input.borrow().0,
             )
         }),
     })
@@ -168,6 +213,8 @@ where
     let coefficients = upload_coeffs::<F>(space.grid().client(), &host)?;
     let bench =
         EvalBench::new(space, &coefficients, T::PARTS, &rule, Op::Value).map_err(err_str)?;
+    let bench = Rc::new(bench);
+    let blank = bench.clone();
     let out = Rc::new(RefCell::new(bench.alloc_zeroed_output().map_err(err_str)?));
     let points = rule
         .get(Cell3::Tetrahedron)
@@ -176,9 +223,13 @@ where
         .to_vec();
     let bound = function_tolerance(space, 0, &points, Op::Value).map_err(err_str)?;
     let (dofs, signs) = host_dofs(space)?;
-    let into = out.clone();
+    let (zeroed, into) = (out.clone(), out.clone());
     Ok(FunctionWork {
         items,
+        reset: Box::new(move || {
+            zeroed.replace(blank.alloc_zeroed_output().map_err(err_str)?);
+            Ok(())
+        }),
         prepare: Box::new(|| Ok(())),
         run: Box::new(move || bench.run_into(&mut into.borrow_mut()).map_err(err_str)),
         check: Box::new(move || {
@@ -212,6 +263,8 @@ fn accumulate_work<F: Real>(space: Space<F>, items: usize) -> Result<FunctionWor
     let (fresh, into) = (out.clone(), out.clone());
     Ok(FunctionWork {
         items,
+        // `prepare` makes a new output for every call.
+        reset: Box::new(|| Ok(())),
         prepare: Box::new(move || {
             fresh.replace(None);
             fresh.replace(Some(
@@ -268,6 +321,8 @@ fn transform_work<F: Real>(
     let (fresh, into) = (out.clone(), out.clone());
     Ok(FunctionWork {
         items,
+        // `prepare` makes a new output for every call.
+        reset: Box::new(|| Ok(())),
         prepare: Box::new(move || {
             fresh.replace(None);
             fresh.replace(Some(base.deep_clone().map_err(err_str)?));

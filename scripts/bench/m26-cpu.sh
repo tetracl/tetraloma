@@ -3,8 +3,8 @@
 # `m26-cpu-*-<target>*.json` into the output directory.
 #
 # Usage: scripts/bench/m26-cpu.sh STAGE --target NAME [--out-dir DIR] [--policy FILE]
-#            [-- SWEEP_OPTIONS...]
-#        scripts/bench/m26-cpu.sh annotate RESULTS_DIR DIR TARGET
+#            [--seeds LIST] [-- SWEEP_OPTIONS...]
+#        scripts/bench/m26-cpu.sh annotate RESULTS_DIR FILE...
 #   STAGE:
 #     vector           the native vector grid, two processes (seeds 1 and 2)
 #     cubecl-vector    every kind on CubeCL CPU at its own policy
@@ -16,9 +16,10 @@
 #   --target: m3max, locust, kathleen, or avx512-vm for trials.
 #   --out-dir: default the job's results directory in a scripts/hpc job, else target/m26.
 #   --policy: the vector policy decided from the vector records, for the native stages.
+#   --seeds: the processes of the vector stage, default "1 2"; one job may run one of them.
 #   After `--`: further options of the sweep (a filter for a trial run).
 #   annotate: after a scripts/hpc job has been fetched, adds the runner's node-load snapshots of
-#       RESULTS_DIR to the records of TARGET in DIR.
+#       its RESULTS_DIR to the records in the FILEs that this job wrote.
 #
 # On Kathleen every process is bound to one socket (ADR-0020). In a scripts/hpc job on a clean
 # tree the records carry the job's commit. A sweep resumes an existing file, except the vector
@@ -38,12 +39,14 @@ shift
 bins=${CARGO_TARGET_DIR:-target}/release
 
 if [[ $stage == annotate ]]; then
-    [[ $# -eq 3 ]] || die "usage: annotate RESULTS_DIR DIR TARGET"
+    [[ $# -ge 2 ]] || die "usage: annotate RESULTS_DIR FILE..."
+    results=$1
+    shift
     cargo build --release -p tetraloma-bench --bins
-    for sweep in vector degree function; do
-        for file in "$2"/m26-cpu-"$sweep"-"$3"*.json "$2"/m26-cpu-cubecl-"$sweep"-"$3".json; do
-            [[ ! -e "$file" ]] || "$bins/${sweep}_sweep" annotate --node-load "$1" "$file"
-        done
+    for file in "$@"; do
+        sweep=${file##*/m26-cpu-}
+        sweep=${sweep#cubecl-}
+        "$bins/${sweep%%-*}_sweep" annotate --node-load "$results" "$file"
     done
     exit 0
 fi
@@ -51,18 +54,20 @@ fi
 target=""
 out_dir=""
 policy=""
+seeds="1 2"
 while [[ $# -gt 0 ]]; do
     case $1 in
         --)
             shift
             break
             ;;
-        --target | --out-dir | --policy)
+        --target | --out-dir | --policy | --seeds)
             [[ $# -ge 2 ]] || die "$1 needs a value"
             case $1 in
                 --target) target=$2 ;;
                 --out-dir) out_dir=$2 ;;
                 --policy) policy=$2 ;;
+                --seeds) seeds=$2 ;;
             esac
             shift 2
             ;;
@@ -115,14 +120,29 @@ run() {
 }
 
 families=EVector,Points,Jacobian,DetJ,Pinv,Normals,FacetNormals,PullBack
-flat=Interval,Triangle,Quadrilateral
-solid=Tetrahedron,Hexahedron,Prism
 degree=(--node-families equispaced --sizes 1000000 --runs 5 --iterations 9 --resume
     --out "$file.json" ${under[@]+"${under[@]}"})
 
+# alone STRATEGY OPTIONS...: every degree family with one strategy. FacetNormals on intervals in
+# f32 at p = 8 takes 10^5 points: 10^6 exceed the resolution of f32 (ADR-0063).
+alone() {
+    local strategy=$1
+    shift
+    run degree_sweep "${degree[@]}" --strategies "$strategy" --degrees 1,4,8 \
+        --cells Triangle,Quadrilateral,Tetrahedron,Hexahedron,Prism --families "$families" "$@"
+    run degree_sweep "${degree[@]}" --strategies "$strategy" --degrees 1,3 --cells Pyramid \
+        --families "$families" "$@"
+    run degree_sweep "${degree[@]}" --strategies "$strategy" --degrees 1,4,8 --cells Interval \
+        --families "${families/FacetNormals,/}" "$@"
+    local facets=(--strategies "$strategy" --cells Interval --families FacetNormals)
+    run degree_sweep "${degree[@]}" "${facets[@]}" --degrees 1,4 "$@"
+    run degree_sweep "${degree[@]}" "${facets[@]}" --degrees 8 --types f64 "$@"
+    run degree_sweep "${degree[@]}" "${facets[@]}" --degrees 8 --types f32 --sizes 100000 "$@"
+}
+
 case $stage in
     vector)
-        for seed in 1 2; do
+        for seed in $seeds; do
             run vector_sweep --grid --seed "$seed" --out "$file-s$seed.json" "$@"
         done
         ;;
@@ -135,17 +155,9 @@ case $stage in
             --families Points,Jacobian,DetJ,Pinv,Normals,FacetNormals,PullBack "$@"
         run degree_sweep "${degree[@]}" "${both[@]}" --cells Hexahedron,Prism \
             --families Points,Jacobian,DetJ,Pinv,FacetNormals,PullBack "$@"
-        run degree_sweep "${degree[@]}" --strategies loops --degrees 1,4,8 \
-            --cells "$flat,$solid" --families "$families" "$@"
-        run degree_sweep "${degree[@]}" --strategies loops --degrees 1,3 --cells Pyramid \
-            --families "$families" "$@"
+        alone loops "$@"
         ;;
-    cubecl-degree)
-        run degree_sweep "${degree[@]}" --strategies policy --degrees 1,4,8 \
-            --cells "$flat,$solid" --families "$families" "$@"
-        run degree_sweep "${degree[@]}" --strategies policy --degrees 1,3 --cells Pyramid \
-            --families "$families" "$@"
-        ;;
+    cubecl-degree) alone policy "$@" ;;
     function)
         run function_sweep --strategies loops --sizes 1000000 --runs 5 --resume \
             --out "$file.json" "${under[@]}" "$@"

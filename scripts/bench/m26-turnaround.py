@@ -51,11 +51,23 @@ def first_result(runs):
     return times
 
 
+# Not timed: the tests of the records themselves, which need this measurement, and the examples of a
+# custom CubeCL kernel, which the native backend does not run.
+SKIPPED = [
+    "records_and_reports_cover_every_platform",
+    "cpu_policies_follow_the_records_and_gpu_sections_are_unchanged",
+    "custom_kernel_runs",
+]
+
+
 def test_suite():
     # Both backends run the same test binaries; build them outside the timing.
-    subprocess.run(["cargo", "test", "--workspace", "--no-run"], cwd=ROOT, check=True)
+    suite = ["scripts/test-cpu.sh"]
+    env = dict(os.environ, TETRALOMA_TEST_DEVICE="cpu")
+    subprocess.run(suite + ["--no-run"], cwd=ROOT, env=env, check=True)
+    suite += ["--"] + [word for name in SKIPPED for word in ("--skip", name)]
     quiet = {"stdout": subprocess.DEVNULL}
-    return {b: [timed(["scripts/test-cpu.sh"], b, **quiet)] for b in BACKENDS}
+    return {b: [timed(suite, b, **quiet)] for b in BACKENDS}
 
 
 def main():
