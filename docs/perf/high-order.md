@@ -8462,5 +8462,1424 @@ and `m26-cpu-turnaround-m3max.json`, written by `scripts/bench/m26-cpu.sh` and
 `scripts/bench/m26-turnaround.py`. `cargo run -p tetraloma-bench --bin native_report` writes the
 tables.
 
+### Conditions (M26)
+
+The machines, the commit (`5589e2f`) and the conditions are those of
+[vectorization.md](vectorization.md), M26.
+
+| Target | Geometry, native | Functions, native | Geometry, CubeCL CPU | Functions, CubeCL CPU |
+| --- | --- | --- | --- | --- |
+| m3max | 367 s | 34 s | 266 s | 89 s |
+| locust | 492 s | 48 s | 335 s | 89 s |
+| kathleen | 618 s | 94 s | 457 s | 175 s |
+
+The native runs started before the second grid process on Kathleen had finished, under the policy of
+the five processes that had. The final vector policy differs from it only in the blocks of `Copy`
+and `Reduce` for 4-byte types. No kernel timed here uses either, so the records hold.
+
+### Observations (M26)
+
+- **`sumfact` wins from low degrees.** It is chosen from p = 2 to 4 on, depending on the family and
+  the cell. At p = 1 the choice is always `loops`.
+- **One exception: PullBack on prisms in f32 at p = 8.** On Kathleen `sumfact` takes 418 ms there and
+  `loops` 67 ms. On the M3 Max and Locust `sumfact` is the faster one. The rule falls back to the
+  smallest worst case, `loops`, which is 1.43 times slower than `sumfact` on Locust. Two more
+  runs on another node gave 418 ms again. p = 7 and f64 are normal, and the accuracy is as good as
+  elsewhere. f64 at vector size 8 moves as many bytes and is not affected, which points to the values
+  and not to the memory. Subnormal numbers, which are slow on Intel processors, would explain it; that
+  is not proven.
+- **Against CubeCL CPU the picture is split.** The native backend is slower in 679 of the 1,152
+  comparisons, and more than twice as slow in 379.
+  - The evaluation of functions is faster from p = 3 on: at p = 8 by 9 to 35 times in the geometric
+    mean over cells and types. PullBack is faster from p = 4 on, at p = 8 by 4 to 10 times.
+  - Points, Jacobians and normals are slower on every machine at every degree timed: CubeCL CPU needs
+    12% to 55% of the native time in the geometric mean. FacetNormals are slower too.
+- **Turnaround.** A new process gives its first result in 0.06 s, against 0.21 s with CubeCL CPU
+  (medians of five). The very first native start took 1.2 s.
+
 <!-- BEGIN GENERATED M26; do not edit -->
+
+### `loops` or `sumfact`
+
+The platform columns show r of the pick; the fastest strategies are in the same order.
+
+| Row | Family | Cell | Type | p | Pick | m3max | locust | kathleen | Fastest there | Reason |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Strategy | Points | Quadrilateral | f32 | 1 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | Points | Quadrilateral | f32 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f64 | 1 | loops | 1.00 | 1.03 | 1.00 | loops, sumfact, loops | within the bound |
+| Strategy | Points | Quadrilateral | f64 | 2 | sumfact | 1.00 | 1.00 | 1.01 | sumfact, sumfact, loops | within the bound |
+| Strategy | Points | Quadrilateral | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Quadrilateral | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f32 | 1 | loops | 1.06 | 1.00 | 1.05 | sumfact, loops, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f32 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f64 | 1 | loops | 1.06 | 1.02 | 1.02 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f64 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Hexahedron | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f32 | 1 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | Points | Prism | f32 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f64 | 1 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | Points | Prism | f64 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Points | Prism | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f32 | 1 | loops | 1.00 | 1.01 | 1.00 | loops, sumfact, loops | within the bound |
+| Strategy | Jacobian | Quadrilateral | f32 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f64 | 1 | loops | 1.05 | 1.00 | 1.00 | sumfact, loops, loops | within the bound |
+| Strategy | Jacobian | Quadrilateral | f64 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Quadrilateral | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f32 | 1 | loops | 1.00 | 1.00 | 1.03 | loops, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f32 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f64 | 1 | loops | 1.00 | 1.00 | 1.05 | loops, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f64 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Hexahedron | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f32 | 1 | loops | 1.00 | 1.01 | 1.00 | loops, sumfact, loops | within the bound |
+| Strategy | Jacobian | Prism | f32 | 2 | loops | 1.00 | 1.17 | 1.09 | loops, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f64 | 1 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | Jacobian | Prism | f64 | 2 | loops | 1.06 | 1.12 | 1.01 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Jacobian | Prism | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f32 | 1 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | Normals | Quadrilateral | f32 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f64 | 1 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | Normals | Quadrilateral | f64 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | Normals | Quadrilateral | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f32 | 1 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f32 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f64 | 1 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f64 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Quadrilateral | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f32 | 1 | loops | 1.00 | 1.04 | 1.00 | loops, sumfact, loops | within the bound |
+| Strategy | FacetNormals | Hexahedron | f32 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f64 | 1 | loops | 1.00 | 1.05 | 1.00 | loops, sumfact, loops | within the bound |
+| Strategy | FacetNormals | Hexahedron | f64 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Hexahedron | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Prism | f32 | 1 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | FacetNormals | Prism | f32 | 2 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | FacetNormals | Prism | f32 | 3 | loops | 1.00 | 1.00 | 1.00 | loops, sumfact, loops | within the bound |
+| Strategy | FacetNormals | Prism | f32 | 4 | sumfact | 1.00 | 1.00 | 1.01 | sumfact, sumfact, loops | within the bound |
+| Strategy | FacetNormals | Prism | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Prism | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Prism | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Prism | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Prism | f64 | 1 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | FacetNormals | Prism | f64 | 2 | loops | 1.00 | 1.00 | 1.00 | loops, loops, loops | within the bound |
+| Strategy | FacetNormals | Prism | f64 | 3 | loops | 1.00 | 1.04 | 1.00 | loops, sumfact, loops | within the bound |
+| Strategy | FacetNormals | Prism | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Prism | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Prism | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Prism | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | FacetNormals | Prism | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f32 | 1 | loops | 1.01 | 1.01 | 1.00 | sumfact, sumfact, loops | within the bound |
+| Strategy | PullBack | Quadrilateral | f32 | 2 | loops | 1.11 | 1.06 | 1.00 | sumfact, sumfact, loops | within the bound |
+| Strategy | PullBack | Quadrilateral | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f64 | 1 | loops | 1.02 | 1.02 | 1.00 | sumfact, sumfact, loops | within the bound |
+| Strategy | PullBack | Quadrilateral | f64 | 2 | loops | 1.14 | 1.03 | 1.00 | sumfact, sumfact, loops | within the bound |
+| Strategy | PullBack | Quadrilateral | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Quadrilateral | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f32 | 1 | loops | 1.03 | 1.00 | 1.00 | sumfact, loops, loops | within the bound |
+| Strategy | PullBack | Hexahedron | f32 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f32 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f64 | 1 | loops | 1.02 | 1.00 | 1.00 | sumfact, loops, loops | within the bound |
+| Strategy | PullBack | Hexahedron | f64 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Hexahedron | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f32 | 1 | loops | 1.03 | 1.03 | 1.00 | sumfact, sumfact, loops | within the bound |
+| Strategy | PullBack | Prism | f32 | 2 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f32 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f32 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f32 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f32 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f32 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f32 | 8 | loops | 1.27 | 1.43 | 1.00 | sumfact, sumfact, loops | worst case: neither within the bound |
+| Strategy | PullBack | Prism | f64 | 1 | loops | 1.03 | 1.05 | 1.00 | sumfact, sumfact, loops | within the bound |
+| Strategy | PullBack | Prism | f64 | 2 | loops | 1.08 | 1.11 | 1.10 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f64 | 3 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f64 | 4 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f64 | 5 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f64 | 6 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f64 | 7 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+| Strategy | PullBack | Prism | f64 | 8 | sumfact | 1.00 | 1.00 | 1.00 | sumfact, sumfact, sumfact | within the bound |
+
+### Against CubeCL CPU at its M10c and M15 policies
+
+10^6 points; FacetNormals on intervals in f32 at p = 8: 10^5 (ADR-0063).
+
+| Row | Family | Cell | p | Type | Platform | Native (ms) | CubeCL (ms) | CubeCL / native |
+|---|---|---|---|---|---|---|---|---|
+| CubeCL | EVector | Interval | 1 | f32 | m3max | 0.193 | 0.129 | 0.67 |
+| CubeCL | EVector | Interval | 1 | f32 | locust | 0.252 | 0.284 | 1.13 |
+| CubeCL | EVector | Interval | 1 | f32 | kathleen | 0.496 | 0.386 | 0.78 |
+| CubeCL | EVector | Interval | 1 | f64 | m3max | 0.253 | 0.171 | 0.68 |
+| CubeCL | EVector | Interval | 1 | f64 | locust | 0.385 | 0.057 | 0.15 |
+| CubeCL | EVector | Interval | 1 | f64 | kathleen | 0.868 | 0.449 | 0.52 |
+| CubeCL | EVector | Interval | 4 | f32 | m3max | 0.257 | 0.132 | 0.51 |
+| CubeCL | EVector | Interval | 4 | f32 | locust | 0.308 | 0.055 | 0.18 |
+| CubeCL | EVector | Interval | 4 | f32 | kathleen | 0.467 | 0.144 | 0.31 |
+| CubeCL | EVector | Interval | 4 | f64 | m3max | 0.375 | 0.186 | 0.50 |
+| CubeCL | EVector | Interval | 4 | f64 | locust | 0.436 | 0.061 | 0.14 |
+| CubeCL | EVector | Interval | 4 | f64 | kathleen | 0.835 | 0.181 | 0.22 |
+| CubeCL | EVector | Interval | 8 | f32 | m3max | 0.269 | 0.169 | 0.63 |
+| CubeCL | EVector | Interval | 8 | f32 | locust | 0.322 | 0.238 | 0.74 |
+| CubeCL | EVector | Interval | 8 | f32 | kathleen | 0.507 | 0.169 | 0.33 |
+| CubeCL | EVector | Interval | 8 | f64 | m3max | 0.412 | 0.191 | 0.46 |
+| CubeCL | EVector | Interval | 8 | f64 | locust | 0.427 | 0.056 | 0.13 |
+| CubeCL | EVector | Interval | 8 | f64 | kathleen | 0.930 | 0.174 | 0.19 |
+| CubeCL | EVector | Triangle | 1 | f32 | m3max | 0.234 | 0.173 | 0.74 |
+| CubeCL | EVector | Triangle | 1 | f32 | locust | 0.433 | 0.059 | 0.14 |
+| CubeCL | EVector | Triangle | 1 | f32 | kathleen | 0.558 | 0.117 | 0.21 |
+| CubeCL | EVector | Triangle | 1 | f64 | m3max | 0.314 | 0.176 | 0.56 |
+| CubeCL | EVector | Triangle | 1 | f64 | locust | 0.494 | 0.061 | 0.12 |
+| CubeCL | EVector | Triangle | 1 | f64 | kathleen | 1.063 | 0.166 | 0.16 |
+| CubeCL | EVector | Triangle | 4 | f32 | m3max | 0.321 | 0.207 | 0.65 |
+| CubeCL | EVector | Triangle | 4 | f32 | locust | 0.396 | 0.199 | 0.50 |
+| CubeCL | EVector | Triangle | 4 | f32 | kathleen | 0.648 | 0.450 | 0.69 |
+| CubeCL | EVector | Triangle | 4 | f64 | m3max | 0.415 | 0.214 | 0.52 |
+| CubeCL | EVector | Triangle | 4 | f64 | locust | 0.502 | 0.147 | 0.29 |
+| CubeCL | EVector | Triangle | 4 | f64 | kathleen | 1.078 | 0.239 | 0.22 |
+| CubeCL | EVector | Triangle | 8 | f32 | m3max | 0.378 | 0.382 | 1.01 |
+| CubeCL | EVector | Triangle | 8 | f32 | locust | 0.383 | 0.367 | 0.96 |
+| CubeCL | EVector | Triangle | 8 | f32 | kathleen | 0.925 | 1.107 | 1.20 |
+| CubeCL | EVector | Triangle | 8 | f64 | m3max | 0.448 | 0.326 | 0.73 |
+| CubeCL | EVector | Triangle | 8 | f64 | locust | 0.494 | 0.260 | 0.53 |
+| CubeCL | EVector | Triangle | 8 | f64 | kathleen | 1.132 | 1.036 | 0.91 |
+| CubeCL | EVector | Quadrilateral | 1 | f32 | m3max | 0.305 | 0.167 | 0.55 |
+| CubeCL | EVector | Quadrilateral | 1 | f32 | locust | 0.471 | 0.061 | 0.13 |
+| CubeCL | EVector | Quadrilateral | 1 | f32 | kathleen | 1.049 | 0.172 | 0.16 |
+| CubeCL | EVector | Quadrilateral | 1 | f64 | m3max | 0.419 | 0.237 | 0.57 |
+| CubeCL | EVector | Quadrilateral | 1 | f64 | locust | 0.541 | 0.065 | 0.12 |
+| CubeCL | EVector | Quadrilateral | 1 | f64 | kathleen | 2.356 | 0.223 | 0.09 |
+| CubeCL | EVector | Quadrilateral | 4 | f32 | m3max | 0.546 | 0.349 | 0.64 |
+| CubeCL | EVector | Quadrilateral | 4 | f32 | locust | 0.538 | 0.378 | 0.70 |
+| CubeCL | EVector | Quadrilateral | 4 | f32 | kathleen | 1.430 | 0.974 | 0.68 |
+| CubeCL | EVector | Quadrilateral | 4 | f64 | m3max | 0.688 | 0.316 | 0.46 |
+| CubeCL | EVector | Quadrilateral | 4 | f64 | locust | 0.607 | 0.147 | 0.24 |
+| CubeCL | EVector | Quadrilateral | 4 | f64 | kathleen | 3.098 | 0.882 | 0.28 |
+| CubeCL | EVector | Quadrilateral | 8 | f32 | m3max | 0.541 | 0.724 | 1.34 |
+| CubeCL | EVector | Quadrilateral | 8 | f32 | locust | 0.519 | 0.800 | 1.54 |
+| CubeCL | EVector | Quadrilateral | 8 | f32 | kathleen | 1.473 | 2.558 | 1.74 |
+| CubeCL | EVector | Quadrilateral | 8 | f64 | m3max | 0.659 | 0.631 | 0.96 |
+| CubeCL | EVector | Quadrilateral | 8 | f64 | locust | 0.562 | 0.476 | 0.85 |
+| CubeCL | EVector | Quadrilateral | 8 | f64 | kathleen | 3.050 | 2.860 | 0.94 |
+| CubeCL | EVector | Tetrahedron | 1 | f32 | m3max | 0.242 | 0.167 | 0.69 |
+| CubeCL | EVector | Tetrahedron | 1 | f32 | locust | 0.389 | 0.065 | 0.17 |
+| CubeCL | EVector | Tetrahedron | 1 | f32 | kathleen | 0.596 | 0.161 | 0.27 |
+| CubeCL | EVector | Tetrahedron | 1 | f64 | m3max | 0.305 | 0.179 | 0.59 |
+| CubeCL | EVector | Tetrahedron | 1 | f64 | locust | 0.529 | 0.148 | 0.28 |
+| CubeCL | EVector | Tetrahedron | 1 | f64 | kathleen | 0.960 | 0.109 | 0.11 |
+| CubeCL | EVector | Tetrahedron | 4 | f32 | m3max | 0.266 | 0.272 | 1.02 |
+| CubeCL | EVector | Tetrahedron | 4 | f32 | locust | 0.299 | 0.257 | 0.86 |
+| CubeCL | EVector | Tetrahedron | 4 | f32 | kathleen | 0.601 | 0.853 | 1.42 |
+| CubeCL | EVector | Tetrahedron | 4 | f64 | m3max | 0.311 | 0.320 | 1.03 |
+| CubeCL | EVector | Tetrahedron | 4 | f64 | locust | 0.425 | 0.243 | 0.57 |
+| CubeCL | EVector | Tetrahedron | 4 | f64 | kathleen | 0.811 | 0.954 | 1.18 |
+| CubeCL | EVector | Tetrahedron | 8 | f32 | m3max | 0.238 | 0.273 | 1.15 |
+| CubeCL | EVector | Tetrahedron | 8 | f32 | locust | 0.198 | 0.202 | 1.02 |
+| CubeCL | EVector | Tetrahedron | 8 | f32 | kathleen | 0.352 | 0.607 | 1.72 |
+| CubeCL | EVector | Tetrahedron | 8 | f64 | m3max | 0.270 | 0.246 | 0.91 |
+| CubeCL | EVector | Tetrahedron | 8 | f64 | locust | 0.334 | 0.362 | 1.09 |
+| CubeCL | EVector | Tetrahedron | 8 | f64 | kathleen | 0.562 | 0.705 | 1.25 |
+| CubeCL | EVector | Hexahedron | 1 | f32 | m3max | 0.383 | 0.244 | 0.64 |
+| CubeCL | EVector | Hexahedron | 1 | f32 | locust | 0.547 | 0.173 | 0.32 |
+| CubeCL | EVector | Hexahedron | 1 | f32 | kathleen | 1.532 | 0.310 | 0.20 |
+| CubeCL | EVector | Hexahedron | 1 | f64 | m3max | 0.533 | 0.276 | 0.52 |
+| CubeCL | EVector | Hexahedron | 1 | f64 | locust | 0.645 | 0.161 | 0.25 |
+| CubeCL | EVector | Hexahedron | 1 | f64 | kathleen | 3.715 | 0.308 | 0.08 |
+| CubeCL | EVector | Hexahedron | 4 | f32 | m3max | 0.697 | 1.188 | 1.71 |
+| CubeCL | EVector | Hexahedron | 4 | f32 | locust | 0.553 | 1.232 | 2.23 |
+| CubeCL | EVector | Hexahedron | 4 | f32 | kathleen | 1.721 | 3.574 | 2.08 |
+| CubeCL | EVector | Hexahedron | 4 | f64 | m3max | 0.798 | 1.594 | 2.00 |
+| CubeCL | EVector | Hexahedron | 4 | f64 | locust | 0.621 | 1.224 | 1.97 |
+| CubeCL | EVector | Hexahedron | 4 | f64 | kathleen | 4.589 | 7.142 | 1.56 |
+| CubeCL | EVector | Hexahedron | 8 | f32 | m3max | 0.692 | 1.129 | 1.63 |
+| CubeCL | EVector | Hexahedron | 8 | f32 | locust | 0.551 | 0.958 | 1.74 |
+| CubeCL | EVector | Hexahedron | 8 | f32 | kathleen | 1.073 | 3.705 | 3.45 |
+| CubeCL | EVector | Hexahedron | 8 | f64 | m3max | 0.861 | 1.588 | 1.84 |
+| CubeCL | EVector | Hexahedron | 8 | f64 | locust | 0.597 | 1.034 | 1.73 |
+| CubeCL | EVector | Hexahedron | 8 | f64 | kathleen | 4.063 | 6.520 | 1.60 |
+| CubeCL | EVector | Prism | 1 | f32 | m3max | 0.335 | 0.202 | 0.60 |
+| CubeCL | EVector | Prism | 1 | f32 | locust | 0.498 | 0.212 | 0.42 |
+| CubeCL | EVector | Prism | 1 | f32 | kathleen | 0.990 | 0.220 | 0.22 |
+| CubeCL | EVector | Prism | 1 | f64 | m3max | 0.457 | 0.265 | 0.58 |
+| CubeCL | EVector | Prism | 1 | f64 | locust | 0.592 | 0.152 | 0.26 |
+| CubeCL | EVector | Prism | 1 | f64 | kathleen | 1.896 | 0.149 | 0.08 |
+| CubeCL | EVector | Prism | 4 | f32 | m3max | 0.443 | 1.402 | 3.17 |
+| CubeCL | EVector | Prism | 4 | f32 | locust | 0.481 | 0.647 | 1.35 |
+| CubeCL | EVector | Prism | 4 | f32 | kathleen | 0.996 | 1.982 | 1.99 |
+| CubeCL | EVector | Prism | 4 | f64 | m3max | 0.558 | 2.512 | 4.50 |
+| CubeCL | EVector | Prism | 4 | f64 | locust | 0.525 | 1.194 | 2.27 |
+| CubeCL | EVector | Prism | 4 | f64 | kathleen | 1.690 | 2.797 | 1.65 |
+| CubeCL | EVector | Prism | 8 | f32 | m3max | 0.483 | 0.671 | 1.39 |
+| CubeCL | EVector | Prism | 8 | f32 | locust | 0.438 | 0.590 | 1.35 |
+| CubeCL | EVector | Prism | 8 | f32 | kathleen | 0.748 | 1.542 | 2.06 |
+| CubeCL | EVector | Prism | 8 | f64 | m3max | 0.551 | 0.880 | 1.60 |
+| CubeCL | EVector | Prism | 8 | f64 | locust | 0.536 | 0.617 | 1.15 |
+| CubeCL | EVector | Prism | 8 | f64 | kathleen | 1.321 | 3.407 | 2.58 |
+| CubeCL | EVector | Pyramid | 1 | f32 | m3max | 0.285 | 0.194 | 0.68 |
+| CubeCL | EVector | Pyramid | 1 | f32 | locust | 0.433 | 0.083 | 0.19 |
+| CubeCL | EVector | Pyramid | 1 | f32 | kathleen | 0.767 | 0.173 | 0.23 |
+| CubeCL | EVector | Pyramid | 1 | f64 | m3max | 0.352 | 0.232 | 0.66 |
+| CubeCL | EVector | Pyramid | 1 | f64 | locust | 0.500 | 0.156 | 0.31 |
+| CubeCL | EVector | Pyramid | 1 | f64 | kathleen | 1.377 | 0.131 | 0.10 |
+| CubeCL | EVector | Pyramid | 3 | f32 | m3max | 0.387 | 0.457 | 1.18 |
+| CubeCL | EVector | Pyramid | 3 | f32 | locust | 0.431 | 0.424 | 0.99 |
+| CubeCL | EVector | Pyramid | 3 | f32 | kathleen | 0.936 | 1.498 | 1.60 |
+| CubeCL | EVector | Pyramid | 3 | f64 | m3max | 0.456 | 0.345 | 0.76 |
+| CubeCL | EVector | Pyramid | 3 | f64 | locust | 0.459 | 0.205 | 0.45 |
+| CubeCL | EVector | Pyramid | 3 | f64 | kathleen | 1.368 | 0.866 | 0.63 |
+| CubeCL | Points | Interval | 1 | f32 | m3max | 0.395 | 0.066 | 0.17 |
+| CubeCL | Points | Interval | 1 | f32 | locust | 0.309 | 0.051 | 0.16 |
+| CubeCL | Points | Interval | 1 | f32 | kathleen | 0.521 | 0.133 | 0.25 |
+| CubeCL | Points | Interval | 1 | f64 | m3max | 0.619 | 0.136 | 0.22 |
+| CubeCL | Points | Interval | 1 | f64 | locust | 0.496 | 0.051 | 0.10 |
+| CubeCL | Points | Interval | 1 | f64 | kathleen | 0.926 | 0.120 | 0.13 |
+| CubeCL | Points | Interval | 4 | f32 | m3max | 0.383 | 0.088 | 0.23 |
+| CubeCL | Points | Interval | 4 | f32 | locust | 0.309 | 0.044 | 0.14 |
+| CubeCL | Points | Interval | 4 | f32 | kathleen | 0.465 | 0.084 | 0.18 |
+| CubeCL | Points | Interval | 4 | f64 | m3max | 0.601 | 0.139 | 0.23 |
+| CubeCL | Points | Interval | 4 | f64 | locust | 0.484 | 0.117 | 0.24 |
+| CubeCL | Points | Interval | 4 | f64 | kathleen | 0.910 | 0.103 | 0.11 |
+| CubeCL | Points | Interval | 8 | f32 | m3max | 0.440 | 0.112 | 0.25 |
+| CubeCL | Points | Interval | 8 | f32 | locust | 0.346 | 0.109 | 0.32 |
+| CubeCL | Points | Interval | 8 | f32 | kathleen | 0.481 | 0.104 | 0.22 |
+| CubeCL | Points | Interval | 8 | f64 | m3max | 0.697 | 0.164 | 0.23 |
+| CubeCL | Points | Interval | 8 | f64 | locust | 0.511 | 0.070 | 0.14 |
+| CubeCL | Points | Interval | 8 | f64 | kathleen | 0.917 | 0.113 | 0.12 |
+| CubeCL | Points | Triangle | 1 | f32 | m3max | 0.532 | 0.101 | 0.19 |
+| CubeCL | Points | Triangle | 1 | f32 | locust | 0.447 | 0.047 | 0.10 |
+| CubeCL | Points | Triangle | 1 | f32 | kathleen | 0.930 | 0.132 | 0.14 |
+| CubeCL | Points | Triangle | 1 | f64 | m3max | 0.843 | 0.266 | 0.32 |
+| CubeCL | Points | Triangle | 1 | f64 | locust | 0.679 | 0.075 | 0.11 |
+| CubeCL | Points | Triangle | 1 | f64 | kathleen | 1.590 | 0.131 | 0.08 |
+| CubeCL | Points | Triangle | 4 | f32 | m3max | 1.057 | 0.263 | 0.25 |
+| CubeCL | Points | Triangle | 4 | f32 | locust | 0.704 | 0.493 | 0.70 |
+| CubeCL | Points | Triangle | 4 | f32 | kathleen | 1.086 | 0.325 | 0.30 |
+| CubeCL | Points | Triangle | 4 | f64 | m3max | 1.835 | 0.499 | 0.27 |
+| CubeCL | Points | Triangle | 4 | f64 | locust | 1.017 | 0.136 | 0.13 |
+| CubeCL | Points | Triangle | 4 | f64 | kathleen | 2.039 | 0.418 | 0.21 |
+| CubeCL | Points | Triangle | 8 | f32 | m3max | 2.562 | 1.701 | 0.66 |
+| CubeCL | Points | Triangle | 8 | f32 | locust | 2.943 | 1.805 | 0.61 |
+| CubeCL | Points | Triangle | 8 | f32 | kathleen | 2.216 | 4.006 | 1.81 |
+| CubeCL | Points | Triangle | 8 | f64 | m3max | 5.465 | 0.914 | 0.17 |
+| CubeCL | Points | Triangle | 8 | f64 | locust | 3.481 | 0.373 | 0.11 |
+| CubeCL | Points | Triangle | 8 | f64 | kathleen | 4.090 | 1.095 | 0.27 |
+| CubeCL | Points | Quadrilateral | 1 | f32 | m3max | 0.572 | 0.111 | 0.19 |
+| CubeCL | Points | Quadrilateral | 1 | f32 | locust | 0.461 | 0.046 | 0.10 |
+| CubeCL | Points | Quadrilateral | 1 | f32 | kathleen | 0.921 | 0.093 | 0.10 |
+| CubeCL | Points | Quadrilateral | 1 | f64 | m3max | 0.917 | 0.310 | 0.34 |
+| CubeCL | Points | Quadrilateral | 1 | f64 | locust | 0.698 | 0.145 | 0.21 |
+| CubeCL | Points | Quadrilateral | 1 | f64 | kathleen | 1.570 | 0.179 | 0.11 |
+| CubeCL | Points | Quadrilateral | 4 | f32 | m3max | 0.751 | 0.249 | 0.33 |
+| CubeCL | Points | Quadrilateral | 4 | f32 | locust | 0.521 | 0.185 | 0.35 |
+| CubeCL | Points | Quadrilateral | 4 | f32 | kathleen | 1.051 | 0.657 | 0.62 |
+| CubeCL | Points | Quadrilateral | 4 | f64 | m3max | 1.307 | 0.422 | 0.32 |
+| CubeCL | Points | Quadrilateral | 4 | f64 | locust | 0.737 | 0.119 | 0.16 |
+| CubeCL | Points | Quadrilateral | 4 | f64 | kathleen | 1.976 | 0.679 | 0.34 |
+| CubeCL | Points | Quadrilateral | 8 | f32 | m3max | 0.848 | 0.668 | 0.79 |
+| CubeCL | Points | Quadrilateral | 8 | f32 | locust | 1.011 | 0.891 | 0.88 |
+| CubeCL | Points | Quadrilateral | 8 | f32 | kathleen | 1.414 | 1.679 | 1.19 |
+| CubeCL | Points | Quadrilateral | 8 | f64 | m3max | 1.598 | 0.507 | 0.32 |
+| CubeCL | Points | Quadrilateral | 8 | f64 | locust | 1.261 | 0.190 | 0.15 |
+| CubeCL | Points | Quadrilateral | 8 | f64 | kathleen | 2.705 | 0.665 | 0.25 |
+| CubeCL | Points | Tetrahedron | 1 | f32 | m3max | 0.691 | 0.188 | 0.27 |
+| CubeCL | Points | Tetrahedron | 1 | f32 | locust | 0.588 | 0.054 | 0.09 |
+| CubeCL | Points | Tetrahedron | 1 | f32 | kathleen | 1.316 | 0.205 | 0.16 |
+| CubeCL | Points | Tetrahedron | 1 | f64 | m3max | 1.173 | 0.359 | 0.31 |
+| CubeCL | Points | Tetrahedron | 1 | f64 | locust | 0.983 | 0.121 | 0.12 |
+| CubeCL | Points | Tetrahedron | 1 | f64 | kathleen | 2.298 | 0.302 | 0.13 |
+| CubeCL | Points | Tetrahedron | 4 | f32 | m3max | 2.354 | 3.823 | 1.62 |
+| CubeCL | Points | Tetrahedron | 4 | f32 | locust | 2.815 | 4.282 | 1.52 |
+| CubeCL | Points | Tetrahedron | 4 | f32 | kathleen | 3.225 | 4.628 | 1.43 |
+| CubeCL | Points | Tetrahedron | 4 | f64 | m3max | 3.862 | 1.572 | 0.41 |
+| CubeCL | Points | Tetrahedron | 4 | f64 | locust | 3.102 | 0.848 | 0.27 |
+| CubeCL | Points | Tetrahedron | 4 | f64 | kathleen | 4.403 | 1.724 | 0.39 |
+| CubeCL | Points | Tetrahedron | 8 | f32 | m3max | 54.726 | 29.942 | 0.55 |
+| CubeCL | Points | Tetrahedron | 8 | f32 | locust | 67.098 | 25.075 | 0.37 |
+| CubeCL | Points | Tetrahedron | 8 | f32 | kathleen | 48.748 | 43.526 | 0.89 |
+| CubeCL | Points | Tetrahedron | 8 | f64 | m3max | 60.328 | 22.261 | 0.37 |
+| CubeCL | Points | Tetrahedron | 8 | f64 | locust | 66.383 | 18.157 | 0.27 |
+| CubeCL | Points | Tetrahedron | 8 | f64 | kathleen | 53.784 | 23.419 | 0.44 |
+| CubeCL | Points | Hexahedron | 1 | f32 | m3max | 0.867 | 0.213 | 0.25 |
+| CubeCL | Points | Hexahedron | 1 | f32 | locust | 0.583 | 0.112 | 0.19 |
+| CubeCL | Points | Hexahedron | 1 | f32 | kathleen | 1.226 | 0.248 | 0.20 |
+| CubeCL | Points | Hexahedron | 1 | f64 | m3max | 1.531 | 0.438 | 0.29 |
+| CubeCL | Points | Hexahedron | 1 | f64 | locust | 0.886 | 0.106 | 0.12 |
+| CubeCL | Points | Hexahedron | 1 | f64 | kathleen | 2.668 | 0.511 | 0.19 |
+| CubeCL | Points | Hexahedron | 4 | f32 | m3max | 1.379 | 1.441 | 1.05 |
+| CubeCL | Points | Hexahedron | 4 | f32 | locust | 1.769 | 1.900 | 1.07 |
+| CubeCL | Points | Hexahedron | 4 | f32 | kathleen | 1.870 | 2.921 | 1.56 |
+| CubeCL | Points | Hexahedron | 4 | f64 | m3max | 2.536 | 0.868 | 0.34 |
+| CubeCL | Points | Hexahedron | 4 | f64 | locust | 2.112 | 0.413 | 0.20 |
+| CubeCL | Points | Hexahedron | 4 | f64 | kathleen | 3.700 | 0.660 | 0.18 |
+| CubeCL | Points | Hexahedron | 8 | f32 | m3max | 11.199 | 4.898 | 0.44 |
+| CubeCL | Points | Hexahedron | 8 | f32 | locust | 15.404 | 7.025 | 0.46 |
+| CubeCL | Points | Hexahedron | 8 | f32 | kathleen | 8.796 | 9.342 | 1.06 |
+| CubeCL | Points | Hexahedron | 8 | f64 | m3max | 12.011 | 3.503 | 0.29 |
+| CubeCL | Points | Hexahedron | 8 | f64 | locust | 15.966 | 4.473 | 0.28 |
+| CubeCL | Points | Hexahedron | 8 | f64 | kathleen | 15.767 | 7.990 | 0.51 |
+| CubeCL | Points | Prism | 1 | f32 | m3max | 0.756 | 0.255 | 0.34 |
+| CubeCL | Points | Prism | 1 | f32 | locust | 0.613 | 0.113 | 0.18 |
+| CubeCL | Points | Prism | 1 | f32 | kathleen | 1.238 | 0.319 | 0.26 |
+| CubeCL | Points | Prism | 1 | f64 | m3max | 1.534 | 0.473 | 0.31 |
+| CubeCL | Points | Prism | 1 | f64 | locust | 0.801 | 0.111 | 0.14 |
+| CubeCL | Points | Prism | 1 | f64 | kathleen | 2.501 | 0.460 | 0.18 |
+| CubeCL | Points | Prism | 4 | f32 | m3max | 4.865 | 6.091 | 1.25 |
+| CubeCL | Points | Prism | 4 | f32 | locust | 3.299 | 7.554 | 2.29 |
+| CubeCL | Points | Prism | 4 | f32 | kathleen | 4.787 | 18.907 | 3.95 |
+| CubeCL | Points | Prism | 4 | f64 | m3max | 7.681 | 2.864 | 0.37 |
+| CubeCL | Points | Prism | 4 | f64 | locust | 3.536 | 1.083 | 0.31 |
+| CubeCL | Points | Prism | 4 | f64 | kathleen | 7.675 | 3.319 | 0.43 |
+| CubeCL | Points | Prism | 8 | f32 | m3max | 33.434 | 19.571 | 0.59 |
+| CubeCL | Points | Prism | 8 | f32 | locust | 44.451 | 25.405 | 0.57 |
+| CubeCL | Points | Prism | 8 | f32 | kathleen | 21.846 | 28.104 | 1.29 |
+| CubeCL | Points | Prism | 8 | f64 | m3max | 35.777 | 10.928 | 0.31 |
+| CubeCL | Points | Prism | 8 | f64 | locust | 45.278 | 13.009 | 0.29 |
+| CubeCL | Points | Prism | 8 | f64 | kathleen | 24.907 | 11.861 | 0.48 |
+| CubeCL | Points | Pyramid | 1 | f32 | m3max | 0.731 | 0.195 | 0.27 |
+| CubeCL | Points | Pyramid | 1 | f32 | locust | 0.677 | 0.064 | 0.09 |
+| CubeCL | Points | Pyramid | 1 | f32 | kathleen | 1.319 | 0.256 | 0.19 |
+| CubeCL | Points | Pyramid | 1 | f64 | m3max | 1.288 | 0.354 | 0.27 |
+| CubeCL | Points | Pyramid | 1 | f64 | locust | 1.162 | 0.115 | 0.10 |
+| CubeCL | Points | Pyramid | 1 | f64 | kathleen | 2.485 | 0.342 | 0.14 |
+| CubeCL | Points | Pyramid | 3 | f32 | m3max | 2.184 | 1.212 | 0.56 |
+| CubeCL | Points | Pyramid | 3 | f32 | locust | 1.824 | 1.270 | 0.70 |
+| CubeCL | Points | Pyramid | 3 | f32 | kathleen | 2.191 | 2.322 | 1.06 |
+| CubeCL | Points | Pyramid | 3 | f64 | m3max | 3.482 | 1.200 | 0.34 |
+| CubeCL | Points | Pyramid | 3 | f64 | locust | 2.008 | 0.345 | 0.17 |
+| CubeCL | Points | Pyramid | 3 | f64 | kathleen | 4.347 | 0.950 | 0.22 |
+| CubeCL | Jacobian | Interval | 1 | f32 | m3max | 0.990 | 0.195 | 0.20 |
+| CubeCL | Jacobian | Interval | 1 | f32 | locust | 0.912 | 0.149 | 0.16 |
+| CubeCL | Jacobian | Interval | 1 | f32 | kathleen | 1.446 | 0.243 | 0.17 |
+| CubeCL | Jacobian | Interval | 1 | f64 | m3max | 1.665 | 0.405 | 0.24 |
+| CubeCL | Jacobian | Interval | 1 | f64 | locust | 1.533 | 0.162 | 0.11 |
+| CubeCL | Jacobian | Interval | 1 | f64 | kathleen | 2.737 | 0.276 | 0.10 |
+| CubeCL | Jacobian | Interval | 4 | f32 | m3max | 0.965 | 0.245 | 0.25 |
+| CubeCL | Jacobian | Interval | 4 | f32 | locust | 0.902 | 0.140 | 0.16 |
+| CubeCL | Jacobian | Interval | 4 | f32 | kathleen | 1.451 | 0.277 | 0.19 |
+| CubeCL | Jacobian | Interval | 4 | f64 | m3max | 1.688 | 0.391 | 0.23 |
+| CubeCL | Jacobian | Interval | 4 | f64 | locust | 1.403 | 0.369 | 0.26 |
+| CubeCL | Jacobian | Interval | 4 | f64 | kathleen | 2.731 | 0.372 | 0.14 |
+| CubeCL | Jacobian | Interval | 8 | f32 | m3max | 1.201 | 0.332 | 0.28 |
+| CubeCL | Jacobian | Interval | 8 | f32 | locust | 1.027 | 0.207 | 0.20 |
+| CubeCL | Jacobian | Interval | 8 | f32 | kathleen | 1.456 | 0.319 | 0.22 |
+| CubeCL | Jacobian | Interval | 8 | f64 | m3max | 1.920 | 0.484 | 0.25 |
+| CubeCL | Jacobian | Interval | 8 | f64 | locust | 1.453 | 0.215 | 0.15 |
+| CubeCL | Jacobian | Interval | 8 | f64 | kathleen | 2.706 | 0.329 | 0.12 |
+| CubeCL | Jacobian | Triangle | 1 | f32 | m3max | 1.897 | 0.349 | 0.18 |
+| CubeCL | Jacobian | Triangle | 1 | f32 | locust | 1.688 | 0.143 | 0.08 |
+| CubeCL | Jacobian | Triangle | 1 | f32 | kathleen | 3.650 | 0.404 | 0.11 |
+| CubeCL | Jacobian | Triangle | 1 | f64 | m3max | 3.174 | 1.020 | 0.32 |
+| CubeCL | Jacobian | Triangle | 1 | f64 | locust | 2.633 | 0.304 | 0.12 |
+| CubeCL | Jacobian | Triangle | 1 | f64 | kathleen | 6.919 | 0.809 | 0.12 |
+| CubeCL | Jacobian | Triangle | 4 | f32 | m3max | 4.286 | 0.962 | 0.22 |
+| CubeCL | Jacobian | Triangle | 4 | f32 | locust | 2.245 | 0.897 | 0.40 |
+| CubeCL | Jacobian | Triangle | 4 | f32 | kathleen | 4.636 | 1.425 | 0.31 |
+| CubeCL | Jacobian | Triangle | 4 | f64 | m3max | 8.177 | 1.588 | 0.19 |
+| CubeCL | Jacobian | Triangle | 4 | f64 | locust | 3.714 | 0.438 | 0.12 |
+| CubeCL | Jacobian | Triangle | 4 | f64 | kathleen | 8.719 | 1.501 | 0.17 |
+| CubeCL | Jacobian | Triangle | 8 | f32 | m3max | 8.751 | 7.225 | 0.83 |
+| CubeCL | Jacobian | Triangle | 8 | f32 | locust | 9.693 | 7.468 | 0.77 |
+| CubeCL | Jacobian | Triangle | 8 | f32 | kathleen | 9.485 | 13.564 | 1.43 |
+| CubeCL | Jacobian | Triangle | 8 | f64 | m3max | 17.709 | 3.244 | 0.18 |
+| CubeCL | Jacobian | Triangle | 8 | f64 | locust | 10.969 | 1.432 | 0.13 |
+| CubeCL | Jacobian | Triangle | 8 | f64 | kathleen | 20.063 | 5.708 | 0.28 |
+| CubeCL | Jacobian | Quadrilateral | 1 | f32 | m3max | 2.083 | 0.396 | 0.19 |
+| CubeCL | Jacobian | Quadrilateral | 1 | f32 | locust | 1.732 | 0.215 | 0.12 |
+| CubeCL | Jacobian | Quadrilateral | 1 | f32 | kathleen | 3.738 | 0.572 | 0.15 |
+| CubeCL | Jacobian | Quadrilateral | 1 | f64 | m3max | 3.593 | 1.186 | 0.33 |
+| CubeCL | Jacobian | Quadrilateral | 1 | f64 | locust | 2.401 | 0.280 | 0.12 |
+| CubeCL | Jacobian | Quadrilateral | 1 | f64 | kathleen | 7.103 | 0.953 | 0.13 |
+| CubeCL | Jacobian | Quadrilateral | 4 | f32 | m3max | 2.915 | 0.939 | 0.32 |
+| CubeCL | Jacobian | Quadrilateral | 4 | f32 | locust | 1.770 | 0.758 | 0.43 |
+| CubeCL | Jacobian | Quadrilateral | 4 | f32 | kathleen | 4.170 | 1.496 | 0.36 |
+| CubeCL | Jacobian | Quadrilateral | 4 | f64 | m3max | 5.068 | 1.737 | 0.34 |
+| CubeCL | Jacobian | Quadrilateral | 4 | f64 | locust | 2.732 | 0.437 | 0.16 |
+| CubeCL | Jacobian | Quadrilateral | 4 | f64 | kathleen | 8.165 | 2.026 | 0.25 |
+| CubeCL | Jacobian | Quadrilateral | 8 | f32 | m3max | 4.134 | 2.734 | 0.66 |
+| CubeCL | Jacobian | Quadrilateral | 8 | f32 | locust | 3.974 | 3.700 | 0.93 |
+| CubeCL | Jacobian | Quadrilateral | 8 | f32 | kathleen | 4.890 | 7.548 | 1.54 |
+| CubeCL | Jacobian | Quadrilateral | 8 | f64 | m3max | 6.615 | 2.050 | 0.31 |
+| CubeCL | Jacobian | Quadrilateral | 8 | f64 | locust | 4.908 | 0.948 | 0.19 |
+| CubeCL | Jacobian | Quadrilateral | 8 | f64 | kathleen | 11.499 | 2.859 | 0.25 |
+| CubeCL | Jacobian | Tetrahedron | 1 | f32 | m3max | 2.892 | 1.055 | 0.36 |
+| CubeCL | Jacobian | Tetrahedron | 1 | f32 | locust | 2.819 | 0.226 | 0.08 |
+| CubeCL | Jacobian | Tetrahedron | 1 | f32 | kathleen | 8.235 | 1.037 | 0.13 |
+| CubeCL | Jacobian | Tetrahedron | 1 | f64 | m3max | 4.967 | 2.053 | 0.41 |
+| CubeCL | Jacobian | Tetrahedron | 1 | f64 | locust | 3.830 | 0.352 | 0.09 |
+| CubeCL | Jacobian | Tetrahedron | 1 | f64 | kathleen | 25.067 | 2.998 | 0.12 |
+| CubeCL | Jacobian | Tetrahedron | 4 | f32 | m3max | 12.089 | 14.072 | 1.16 |
+| CubeCL | Jacobian | Tetrahedron | 4 | f32 | locust | 15.240 | 17.449 | 1.14 |
+| CubeCL | Jacobian | Tetrahedron | 4 | f32 | kathleen | 17.923 | 22.778 | 1.27 |
+| CubeCL | Jacobian | Tetrahedron | 4 | f64 | m3max | 19.929 | 5.400 | 0.27 |
+| CubeCL | Jacobian | Tetrahedron | 4 | f64 | locust | 17.032 | 3.226 | 0.19 |
+| CubeCL | Jacobian | Tetrahedron | 4 | f64 | kathleen | 31.878 | 7.132 | 0.22 |
+| CubeCL | Jacobian | Tetrahedron | 8 | f32 | m3max | 302.492 | 119.371 | 0.39 |
+| CubeCL | Jacobian | Tetrahedron | 8 | f32 | locust | 361.459 | 153.453 | 0.42 |
+| CubeCL | Jacobian | Tetrahedron | 8 | f32 | kathleen | 222.725 | 173.826 | 0.78 |
+| CubeCL | Jacobian | Tetrahedron | 8 | f64 | m3max | 323.639 | 77.580 | 0.24 |
+| CubeCL | Jacobian | Tetrahedron | 8 | f64 | locust | 384.286 | 82.293 | 0.21 |
+| CubeCL | Jacobian | Tetrahedron | 8 | f64 | kathleen | 233.446 | 98.636 | 0.42 |
+| CubeCL | Jacobian | Hexahedron | 1 | f32 | m3max | 3.781 | 1.358 | 0.36 |
+| CubeCL | Jacobian | Hexahedron | 1 | f32 | locust | 1.697 | 0.333 | 0.20 |
+| CubeCL | Jacobian | Hexahedron | 1 | f32 | kathleen | 3.601 | 1.673 | 0.46 |
+| CubeCL | Jacobian | Hexahedron | 1 | f64 | m3max | 6.854 | 2.490 | 0.36 |
+| CubeCL | Jacobian | Hexahedron | 1 | f64 | locust | 2.580 | 0.539 | 0.21 |
+| CubeCL | Jacobian | Hexahedron | 1 | f64 | kathleen | 6.566 | 3.759 | 0.57 |
+| CubeCL | Jacobian | Hexahedron | 4 | f32 | m3max | 7.438 | 8.205 | 1.10 |
+| CubeCL | Jacobian | Hexahedron | 4 | f32 | locust | 8.476 | 12.206 | 1.44 |
+| CubeCL | Jacobian | Hexahedron | 4 | f32 | kathleen | 13.719 | 19.509 | 1.42 |
+| CubeCL | Jacobian | Hexahedron | 4 | f64 | m3max | 12.412 | 4.765 | 0.38 |
+| CubeCL | Jacobian | Hexahedron | 4 | f64 | locust | 8.933 | 2.644 | 0.30 |
+| CubeCL | Jacobian | Hexahedron | 4 | f64 | kathleen | 10.332 | 4.596 | 0.44 |
+| CubeCL | Jacobian | Hexahedron | 8 | f32 | m3max | 55.244 | 30.090 | 0.54 |
+| CubeCL | Jacobian | Hexahedron | 8 | f32 | locust | 73.347 | 42.237 | 0.58 |
+| CubeCL | Jacobian | Hexahedron | 8 | f32 | kathleen | 54.322 | 59.512 | 1.10 |
+| CubeCL | Jacobian | Hexahedron | 8 | f64 | m3max | 58.638 | 22.711 | 0.39 |
+| CubeCL | Jacobian | Hexahedron | 8 | f64 | locust | 75.909 | 26.653 | 0.35 |
+| CubeCL | Jacobian | Hexahedron | 8 | f64 | kathleen | 77.971 | 38.954 | 0.50 |
+| CubeCL | Jacobian | Prism | 1 | f32 | m3max | 3.279 | 1.295 | 0.39 |
+| CubeCL | Jacobian | Prism | 1 | f32 | locust | 2.575 | 0.305 | 0.12 |
+| CubeCL | Jacobian | Prism | 1 | f32 | kathleen | 8.982 | 1.626 | 0.18 |
+| CubeCL | Jacobian | Prism | 1 | f64 | m3max | 8.039 | 2.693 | 0.33 |
+| CubeCL | Jacobian | Prism | 1 | f64 | locust | 2.417 | 0.460 | 0.19 |
+| CubeCL | Jacobian | Prism | 1 | f64 | kathleen | 24.792 | 3.647 | 0.15 |
+| CubeCL | Jacobian | Prism | 4 | f32 | m3max | 14.326 | 18.022 | 1.26 |
+| CubeCL | Jacobian | Prism | 4 | f32 | locust | 14.654 | 26.306 | 1.80 |
+| CubeCL | Jacobian | Prism | 4 | f32 | kathleen | 27.549 | 62.828 | 2.28 |
+| CubeCL | Jacobian | Prism | 4 | f64 | m3max | 27.801 | 9.924 | 0.36 |
+| CubeCL | Jacobian | Prism | 4 | f64 | locust | 13.879 | 4.117 | 0.30 |
+| CubeCL | Jacobian | Prism | 4 | f64 | kathleen | 47.024 | 13.913 | 0.30 |
+| CubeCL | Jacobian | Prism | 8 | f32 | m3max | 192.392 | 66.173 | 0.34 |
+| CubeCL | Jacobian | Prism | 8 | f32 | locust | 200.915 | 95.573 | 0.48 |
+| CubeCL | Jacobian | Prism | 8 | f32 | kathleen | 88.646 | 149.612 | 1.69 |
+| CubeCL | Jacobian | Prism | 8 | f64 | m3max | 200.794 | 40.834 | 0.20 |
+| CubeCL | Jacobian | Prism | 8 | f64 | locust | 203.043 | 58.079 | 0.29 |
+| CubeCL | Jacobian | Prism | 8 | f64 | kathleen | 111.633 | 63.298 | 0.57 |
+| CubeCL | Jacobian | Pyramid | 1 | f32 | m3max | 3.078 | 1.261 | 0.41 |
+| CubeCL | Jacobian | Pyramid | 1 | f32 | locust | 1.731 | 0.259 | 0.15 |
+| CubeCL | Jacobian | Pyramid | 1 | f32 | kathleen | 3.217 | 1.427 | 0.44 |
+| CubeCL | Jacobian | Pyramid | 1 | f64 | m3max | 5.477 | 2.147 | 0.39 |
+| CubeCL | Jacobian | Pyramid | 1 | f64 | locust | 2.400 | 0.364 | 0.15 |
+| CubeCL | Jacobian | Pyramid | 1 | f64 | kathleen | 5.953 | 3.437 | 0.58 |
+| CubeCL | Jacobian | Pyramid | 3 | f32 | m3max | 10.984 | 6.172 | 0.56 |
+| CubeCL | Jacobian | Pyramid | 3 | f32 | locust | 8.100 | 7.152 | 0.88 |
+| CubeCL | Jacobian | Pyramid | 3 | f32 | kathleen | 13.218 | 10.967 | 0.83 |
+| CubeCL | Jacobian | Pyramid | 3 | f64 | m3max | 18.102 | 6.909 | 0.38 |
+| CubeCL | Jacobian | Pyramid | 3 | f64 | locust | 8.143 | 1.872 | 0.23 |
+| CubeCL | Jacobian | Pyramid | 3 | f64 | kathleen | 13.484 | 4.901 | 0.36 |
+| CubeCL | Normals | Interval | 1 | f32 | m3max | 0.509 | 0.124 | 0.24 |
+| CubeCL | Normals | Interval | 1 | f32 | locust | 0.498 | 0.072 | 0.15 |
+| CubeCL | Normals | Interval | 1 | f32 | kathleen | 0.921 | 0.167 | 0.18 |
+| CubeCL | Normals | Interval | 1 | f64 | m3max | 0.795 | 0.294 | 0.37 |
+| CubeCL | Normals | Interval | 1 | f64 | locust | 0.886 | 0.145 | 0.16 |
+| CubeCL | Normals | Interval | 1 | f64 | kathleen | 1.647 | 0.227 | 0.14 |
+| CubeCL | Normals | Interval | 4 | f32 | m3max | 0.496 | 0.172 | 0.35 |
+| CubeCL | Normals | Interval | 4 | f32 | locust | 0.544 | 0.114 | 0.21 |
+| CubeCL | Normals | Interval | 4 | f32 | kathleen | 0.913 | 0.201 | 0.22 |
+| CubeCL | Normals | Interval | 4 | f64 | m3max | 0.779 | 0.304 | 0.39 |
+| CubeCL | Normals | Interval | 4 | f64 | locust | 0.713 | 0.115 | 0.16 |
+| CubeCL | Normals | Interval | 4 | f64 | kathleen | 1.490 | 0.215 | 0.14 |
+| CubeCL | Normals | Interval | 8 | f32 | m3max | 0.546 | 0.237 | 0.43 |
+| CubeCL | Normals | Interval | 8 | f32 | locust | 0.475 | 0.084 | 0.18 |
+| CubeCL | Normals | Interval | 8 | f32 | kathleen | 0.901 | 0.298 | 0.33 |
+| CubeCL | Normals | Interval | 8 | f64 | m3max | 0.906 | 0.371 | 0.41 |
+| CubeCL | Normals | Interval | 8 | f64 | locust | 0.767 | 0.116 | 0.15 |
+| CubeCL | Normals | Interval | 8 | f64 | kathleen | 1.476 | 0.302 | 0.20 |
+| CubeCL | Normals | Triangle | 1 | f32 | m3max | 0.793 | 0.239 | 0.30 |
+| CubeCL | Normals | Triangle | 1 | f32 | locust | 0.593 | 0.115 | 0.19 |
+| CubeCL | Normals | Triangle | 1 | f32 | kathleen | 1.301 | 0.352 | 0.27 |
+| CubeCL | Normals | Triangle | 1 | f64 | m3max | 1.340 | 0.414 | 0.31 |
+| CubeCL | Normals | Triangle | 1 | f64 | locust | 0.870 | 0.111 | 0.13 |
+| CubeCL | Normals | Triangle | 1 | f64 | kathleen | 2.614 | 0.342 | 0.13 |
+| CubeCL | Normals | Triangle | 4 | f32 | m3max | 1.876 | 0.456 | 0.24 |
+| CubeCL | Normals | Triangle | 4 | f32 | locust | 0.866 | 0.543 | 0.63 |
+| CubeCL | Normals | Triangle | 4 | f32 | kathleen | 1.832 | 0.906 | 0.49 |
+| CubeCL | Normals | Triangle | 4 | f64 | m3max | 3.322 | 0.798 | 0.24 |
+| CubeCL | Normals | Triangle | 4 | f64 | locust | 1.506 | 0.284 | 0.19 |
+| CubeCL | Normals | Triangle | 4 | f64 | kathleen | 3.895 | 0.943 | 0.24 |
+| CubeCL | Normals | Triangle | 8 | f32 | m3max | 3.856 | 3.578 | 0.93 |
+| CubeCL | Normals | Triangle | 8 | f32 | locust | 4.313 | 3.431 | 0.80 |
+| CubeCL | Normals | Triangle | 8 | f32 | kathleen | 4.192 | 5.720 | 1.36 |
+| CubeCL | Normals | Triangle | 8 | f64 | m3max | 7.373 | 1.492 | 0.20 |
+| CubeCL | Normals | Triangle | 8 | f64 | locust | 4.796 | 0.807 | 0.17 |
+| CubeCL | Normals | Triangle | 8 | f64 | kathleen | 9.041 | 2.384 | 0.26 |
+| CubeCL | Normals | Quadrilateral | 1 | f32 | m3max | 0.888 | 0.289 | 0.33 |
+| CubeCL | Normals | Quadrilateral | 1 | f32 | locust | 0.580 | 0.077 | 0.13 |
+| CubeCL | Normals | Quadrilateral | 1 | f32 | kathleen | 1.286 | 0.595 | 0.46 |
+| CubeCL | Normals | Quadrilateral | 1 | f64 | m3max | 1.555 | 0.485 | 0.31 |
+| CubeCL | Normals | Quadrilateral | 1 | f64 | locust | 0.874 | 0.123 | 0.14 |
+| CubeCL | Normals | Quadrilateral | 1 | f64 | kathleen | 2.731 | 0.529 | 0.19 |
+| CubeCL | Normals | Quadrilateral | 4 | f32 | m3max | 1.426 | 0.436 | 0.31 |
+| CubeCL | Normals | Quadrilateral | 4 | f32 | locust | 0.717 | 0.774 | 1.08 |
+| CubeCL | Normals | Quadrilateral | 4 | f32 | kathleen | 1.514 | 0.902 | 0.60 |
+| CubeCL | Normals | Quadrilateral | 4 | f64 | m3max | 2.474 | 0.834 | 0.34 |
+| CubeCL | Normals | Quadrilateral | 4 | f64 | locust | 1.174 | 0.265 | 0.23 |
+| CubeCL | Normals | Quadrilateral | 4 | f64 | kathleen | 3.343 | 0.924 | 0.28 |
+| CubeCL | Normals | Quadrilateral | 8 | f32 | m3max | 1.668 | 1.893 | 1.13 |
+| CubeCL | Normals | Quadrilateral | 8 | f32 | locust | 1.958 | 2.411 | 1.23 |
+| CubeCL | Normals | Quadrilateral | 8 | f32 | kathleen | 2.176 | 4.219 | 1.94 |
+| CubeCL | Normals | Quadrilateral | 8 | f64 | m3max | 3.184 | 1.111 | 0.35 |
+| CubeCL | Normals | Quadrilateral | 8 | f64 | locust | 2.279 | 0.658 | 0.29 |
+| CubeCL | Normals | Quadrilateral | 8 | f64 | kathleen | 4.892 | 1.603 | 0.33 |
+| CubeCL | FacetNormals | Interval | 1 | f32 | m3max | 0.412 | 0.097 | 0.24 |
+| CubeCL | FacetNormals | Interval | 1 | f32 | locust | 0.267 | 0.117 | 0.44 |
+| CubeCL | FacetNormals | Interval | 1 | f32 | kathleen | 0.543 | 0.074 | 0.14 |
+| CubeCL | FacetNormals | Interval | 1 | f64 | m3max | 0.644 | 0.183 | 0.28 |
+| CubeCL | FacetNormals | Interval | 1 | f64 | locust | 0.482 | 0.106 | 0.22 |
+| CubeCL | FacetNormals | Interval | 1 | f64 | kathleen | 1.016 | 0.184 | 0.18 |
+| CubeCL | FacetNormals | Interval | 4 | f32 | m3max | 0.448 | 0.114 | 0.26 |
+| CubeCL | FacetNormals | Interval | 4 | f32 | locust | 0.265 | 0.116 | 0.44 |
+| CubeCL | FacetNormals | Interval | 4 | f32 | kathleen | 0.546 | 0.119 | 0.22 |
+| CubeCL | FacetNormals | Interval | 4 | f64 | m3max | 0.725 | 0.309 | 0.43 |
+| CubeCL | FacetNormals | Interval | 4 | f64 | locust | 0.457 | 0.107 | 0.23 |
+| CubeCL | FacetNormals | Interval | 4 | f64 | kathleen | 0.887 | 0.186 | 0.21 |
+| CubeCL | FacetNormals | Interval | 8 | f32 | m3max | 0.109 | 0.052 | 0.48 |
+| CubeCL | FacetNormals | Interval | 8 | f32 | locust | 0.052 | 0.050 | 0.95 |
+| CubeCL | FacetNormals | Interval | 8 | f32 | kathleen | 0.100 | 0.083 | 0.83 |
+| CubeCL | FacetNormals | Interval | 8 | f64 | m3max | 0.862 | 0.458 | 0.53 |
+| CubeCL | FacetNormals | Interval | 8 | f64 | locust | 0.408 | 0.118 | 0.29 |
+| CubeCL | FacetNormals | Interval | 8 | f64 | kathleen | 0.896 | 0.279 | 0.31 |
+| CubeCL | FacetNormals | Triangle | 1 | f32 | m3max | 0.642 | 0.213 | 0.33 |
+| CubeCL | FacetNormals | Triangle | 1 | f32 | locust | 0.490 | 0.065 | 0.13 |
+| CubeCL | FacetNormals | Triangle | 1 | f32 | kathleen | 0.951 | 0.199 | 0.21 |
+| CubeCL | FacetNormals | Triangle | 1 | f64 | m3max | 1.146 | 0.372 | 0.32 |
+| CubeCL | FacetNormals | Triangle | 1 | f64 | locust | 0.830 | 0.125 | 0.15 |
+| CubeCL | FacetNormals | Triangle | 1 | f64 | kathleen | 1.700 | 0.321 | 0.19 |
+| CubeCL | FacetNormals | Triangle | 4 | f32 | m3max | 1.483 | 0.469 | 0.32 |
+| CubeCL | FacetNormals | Triangle | 4 | f32 | locust | 0.606 | 0.436 | 0.72 |
+| CubeCL | FacetNormals | Triangle | 4 | f32 | kathleen | 1.328 | 0.525 | 0.40 |
+| CubeCL | FacetNormals | Triangle | 4 | f64 | m3max | 2.822 | 0.717 | 0.25 |
+| CubeCL | FacetNormals | Triangle | 4 | f64 | locust | 1.075 | 0.214 | 0.20 |
+| CubeCL | FacetNormals | Triangle | 4 | f64 | kathleen | 2.522 | 0.990 | 0.39 |
+| CubeCL | FacetNormals | Triangle | 8 | f32 | m3max | 2.794 | 1.022 | 0.37 |
+| CubeCL | FacetNormals | Triangle | 8 | f32 | locust | 1.402 | 1.330 | 0.95 |
+| CubeCL | FacetNormals | Triangle | 8 | f32 | kathleen | 2.263 | 2.297 | 1.01 |
+| CubeCL | FacetNormals | Triangle | 8 | f64 | m3max | 6.993 | 1.602 | 0.23 |
+| CubeCL | FacetNormals | Triangle | 8 | f64 | locust | 2.882 | 0.573 | 0.20 |
+| CubeCL | FacetNormals | Triangle | 8 | f64 | kathleen | 4.820 | 1.985 | 0.41 |
+| CubeCL | FacetNormals | Quadrilateral | 1 | f32 | m3max | 0.718 | 0.218 | 0.30 |
+| CubeCL | FacetNormals | Quadrilateral | 1 | f32 | locust | 0.484 | 0.081 | 0.17 |
+| CubeCL | FacetNormals | Quadrilateral | 1 | f32 | kathleen | 0.977 | 0.189 | 0.19 |
+| CubeCL | FacetNormals | Quadrilateral | 1 | f64 | m3max | 1.305 | 0.398 | 0.30 |
+| CubeCL | FacetNormals | Quadrilateral | 1 | f64 | locust | 0.765 | 0.104 | 0.14 |
+| CubeCL | FacetNormals | Quadrilateral | 1 | f64 | kathleen | 1.782 | 0.379 | 0.21 |
+| CubeCL | FacetNormals | Quadrilateral | 4 | f32 | m3max | 1.039 | 0.546 | 0.53 |
+| CubeCL | FacetNormals | Quadrilateral | 4 | f32 | locust | 0.527 | 0.707 | 1.34 |
+| CubeCL | FacetNormals | Quadrilateral | 4 | f32 | kathleen | 1.154 | 0.668 | 0.58 |
+| CubeCL | FacetNormals | Quadrilateral | 4 | f64 | m3max | 2.250 | 0.897 | 0.40 |
+| CubeCL | FacetNormals | Quadrilateral | 4 | f64 | locust | 0.888 | 0.201 | 0.23 |
+| CubeCL | FacetNormals | Quadrilateral | 4 | f64 | kathleen | 2.082 | 0.757 | 0.36 |
+| CubeCL | FacetNormals | Quadrilateral | 8 | f32 | m3max | 1.707 | 0.677 | 0.40 |
+| CubeCL | FacetNormals | Quadrilateral | 8 | f32 | locust | 0.891 | 0.993 | 1.11 |
+| CubeCL | FacetNormals | Quadrilateral | 8 | f32 | kathleen | 1.470 | 1.707 | 1.16 |
+| CubeCL | FacetNormals | Quadrilateral | 8 | f64 | m3max | 3.400 | 1.853 | 0.55 |
+| CubeCL | FacetNormals | Quadrilateral | 8 | f64 | locust | 1.128 | 0.425 | 0.38 |
+| CubeCL | FacetNormals | Quadrilateral | 8 | f64 | kathleen | 3.421 | 1.068 | 0.31 |
+| CubeCL | FacetNormals | Tetrahedron | 1 | f32 | m3max | 0.886 | 0.455 | 0.51 |
+| CubeCL | FacetNormals | Tetrahedron | 1 | f32 | locust | 0.666 | 0.270 | 0.41 |
+| CubeCL | FacetNormals | Tetrahedron | 1 | f32 | kathleen | 1.500 | 0.433 | 0.29 |
+| CubeCL | FacetNormals | Tetrahedron | 1 | f64 | m3max | 1.601 | 0.651 | 0.41 |
+| CubeCL | FacetNormals | Tetrahedron | 1 | f64 | locust | 1.055 | 0.202 | 0.19 |
+| CubeCL | FacetNormals | Tetrahedron | 1 | f64 | kathleen | 2.647 | 0.758 | 0.29 |
+| CubeCL | FacetNormals | Tetrahedron | 4 | f32 | m3max | 3.377 | 4.636 | 1.37 |
+| CubeCL | FacetNormals | Tetrahedron | 4 | f32 | locust | 4.185 | 6.154 | 1.47 |
+| CubeCL | FacetNormals | Tetrahedron | 4 | f32 | kathleen | 4.126 | 9.750 | 2.36 |
+| CubeCL | FacetNormals | Tetrahedron | 4 | f64 | m3max | 6.839 | 1.987 | 0.29 |
+| CubeCL | FacetNormals | Tetrahedron | 4 | f64 | locust | 5.174 | 1.485 | 0.29 |
+| CubeCL | FacetNormals | Tetrahedron | 4 | f64 | kathleen | 7.736 | 2.624 | 0.34 |
+| CubeCL | FacetNormals | Tetrahedron | 8 | f32 | m3max | 71.035 | 99.697 | 1.40 |
+| CubeCL | FacetNormals | Tetrahedron | 8 | f32 | locust | 68.295 | 153.567 | 2.25 |
+| CubeCL | FacetNormals | Tetrahedron | 8 | f32 | kathleen | 67.056 | 388.441 | 5.79 |
+| CubeCL | FacetNormals | Tetrahedron | 8 | f64 | m3max | 125.302 | 45.625 | 0.36 |
+| CubeCL | FacetNormals | Tetrahedron | 8 | f64 | locust | 70.704 | 28.839 | 0.41 |
+| CubeCL | FacetNormals | Tetrahedron | 8 | f64 | kathleen | 76.260 | 70.344 | 0.92 |
+| CubeCL | FacetNormals | Hexahedron | 1 | f32 | m3max | 1.253 | 0.447 | 0.36 |
+| CubeCL | FacetNormals | Hexahedron | 1 | f32 | locust | 0.836 | 0.523 | 0.63 |
+| CubeCL | FacetNormals | Hexahedron | 1 | f32 | kathleen | 1.746 | 0.875 | 0.50 |
+| CubeCL | FacetNormals | Hexahedron | 1 | f64 | m3max | 2.433 | 0.881 | 0.36 |
+| CubeCL | FacetNormals | Hexahedron | 1 | f64 | locust | 1.255 | 0.273 | 0.22 |
+| CubeCL | FacetNormals | Hexahedron | 1 | f64 | kathleen | 3.221 | 0.715 | 0.22 |
+| CubeCL | FacetNormals | Hexahedron | 4 | f32 | m3max | 2.705 | 4.463 | 1.65 |
+| CubeCL | FacetNormals | Hexahedron | 4 | f32 | locust | 3.373 | 6.242 | 1.85 |
+| CubeCL | FacetNormals | Hexahedron | 4 | f32 | kathleen | 3.124 | 8.379 | 2.68 |
+| CubeCL | FacetNormals | Hexahedron | 4 | f64 | m3max | 4.195 | 1.877 | 0.45 |
+| CubeCL | FacetNormals | Hexahedron | 4 | f64 | locust | 3.860 | 1.528 | 0.40 |
+| CubeCL | FacetNormals | Hexahedron | 4 | f64 | kathleen | 5.337 | 1.798 | 0.34 |
+| CubeCL | FacetNormals | Hexahedron | 8 | f32 | m3max | 13.482 | 13.586 | 1.01 |
+| CubeCL | FacetNormals | Hexahedron | 8 | f32 | locust | 18.004 | 19.947 | 1.11 |
+| CubeCL | FacetNormals | Hexahedron | 8 | f32 | kathleen | 13.734 | 26.849 | 1.95 |
+| CubeCL | FacetNormals | Hexahedron | 8 | f64 | m3max | 14.290 | 5.978 | 0.42 |
+| CubeCL | FacetNormals | Hexahedron | 8 | f64 | locust | 19.009 | 7.836 | 0.41 |
+| CubeCL | FacetNormals | Hexahedron | 8 | f64 | kathleen | 15.631 | 8.060 | 0.52 |
+| CubeCL | FacetNormals | Prism | 1 | f32 | m3max | 0.979 | 0.403 | 0.41 |
+| CubeCL | FacetNormals | Prism | 1 | f32 | locust | 0.649 | 0.376 | 0.58 |
+| CubeCL | FacetNormals | Prism | 1 | f32 | kathleen | 1.512 | 0.603 | 0.40 |
+| CubeCL | FacetNormals | Prism | 1 | f64 | m3max | 1.829 | 0.756 | 0.41 |
+| CubeCL | FacetNormals | Prism | 1 | f64 | locust | 1.062 | 0.416 | 0.39 |
+| CubeCL | FacetNormals | Prism | 1 | f64 | kathleen | 2.743 | 0.736 | 0.27 |
+| CubeCL | FacetNormals | Prism | 4 | f32 | m3max | 11.239 | 14.563 | 1.30 |
+| CubeCL | FacetNormals | Prism | 4 | f32 | locust | 10.671 | 22.106 | 2.07 |
+| CubeCL | FacetNormals | Prism | 4 | f32 | kathleen | 12.976 | 51.289 | 3.95 |
+| CubeCL | FacetNormals | Prism | 4 | f64 | m3max | 20.684 | 7.795 | 0.38 |
+| CubeCL | FacetNormals | Prism | 4 | f64 | locust | 10.979 | 3.347 | 0.30 |
+| CubeCL | FacetNormals | Prism | 4 | f64 | kathleen | 17.740 | 8.379 | 0.47 |
+| CubeCL | FacetNormals | Prism | 8 | f32 | m3max | 119.712 | 65.499 | 0.55 |
+| CubeCL | FacetNormals | Prism | 8 | f32 | locust | 134.507 | 99.127 | 0.74 |
+| CubeCL | FacetNormals | Prism | 8 | f32 | kathleen | 57.833 | 199.817 | 3.46 |
+| CubeCL | FacetNormals | Prism | 8 | f64 | m3max | 149.049 | 26.843 | 0.18 |
+| CubeCL | FacetNormals | Prism | 8 | f64 | locust | 140.485 | 40.099 | 0.29 |
+| CubeCL | FacetNormals | Prism | 8 | f64 | kathleen | 67.563 | 40.910 | 0.61 |
+| CubeCL | FacetNormals | Pyramid | 1 | f32 | m3max | 0.909 | 0.379 | 0.42 |
+| CubeCL | FacetNormals | Pyramid | 1 | f32 | locust | 0.719 | 0.357 | 0.50 |
+| CubeCL | FacetNormals | Pyramid | 1 | f32 | kathleen | 1.466 | 0.608 | 0.41 |
+| CubeCL | FacetNormals | Pyramid | 1 | f64 | m3max | 1.689 | 0.662 | 0.39 |
+| CubeCL | FacetNormals | Pyramid | 1 | f64 | locust | 1.300 | 0.261 | 0.20 |
+| CubeCL | FacetNormals | Pyramid | 1 | f64 | kathleen | 2.571 | 0.600 | 0.23 |
+| CubeCL | FacetNormals | Pyramid | 3 | f32 | m3max | 3.402 | 3.159 | 0.93 |
+| CubeCL | FacetNormals | Pyramid | 3 | f32 | locust | 3.090 | 4.435 | 1.44 |
+| CubeCL | FacetNormals | Pyramid | 3 | f32 | kathleen | 3.383 | 7.276 | 2.15 |
+| CubeCL | FacetNormals | Pyramid | 3 | f64 | m3max | 6.574 | 1.777 | 0.27 |
+| CubeCL | FacetNormals | Pyramid | 3 | f64 | locust | 3.880 | 1.028 | 0.26 |
+| CubeCL | FacetNormals | Pyramid | 3 | f64 | kathleen | 6.316 | 2.389 | 0.38 |
+| CubeCL | PullBack | Interval | 1 | f32 | m3max | 2.059 | 1.311 | 0.64 |
+| CubeCL | PullBack | Interval | 1 | f32 | locust | 0.900 | 0.519 | 0.58 |
+| CubeCL | PullBack | Interval | 1 | f32 | kathleen | 1.533 | 1.318 | 0.86 |
+| CubeCL | PullBack | Interval | 1 | f64 | m3max | 4.196 | 1.977 | 0.47 |
+| CubeCL | PullBack | Interval | 1 | f64 | locust | 1.679 | 0.614 | 0.37 |
+| CubeCL | PullBack | Interval | 1 | f64 | kathleen | 3.251 | 1.346 | 0.41 |
+| CubeCL | PullBack | Interval | 4 | f32 | m3max | 3.677 | 5.414 | 1.47 |
+| CubeCL | PullBack | Interval | 4 | f32 | locust | 1.203 | 0.984 | 0.82 |
+| CubeCL | PullBack | Interval | 4 | f32 | kathleen | 2.002 | 4.535 | 2.27 |
+| CubeCL | PullBack | Interval | 4 | f64 | m3max | 7.603 | 7.057 | 0.93 |
+| CubeCL | PullBack | Interval | 4 | f64 | locust | 2.241 | 1.317 | 0.59 |
+| CubeCL | PullBack | Interval | 4 | f64 | kathleen | 4.191 | 6.105 | 1.46 |
+| CubeCL | PullBack | Interval | 8 | f32 | m3max | 5.212 | 10.942 | 2.10 |
+| CubeCL | PullBack | Interval | 8 | f32 | locust | 1.560 | 2.113 | 1.35 |
+| CubeCL | PullBack | Interval | 8 | f32 | kathleen | 2.535 | 9.685 | 3.82 |
+| CubeCL | PullBack | Interval | 8 | f64 | m3max | 10.471 | 13.447 | 1.28 |
+| CubeCL | PullBack | Interval | 8 | f64 | locust | 2.887 | 2.817 | 0.98 |
+| CubeCL | PullBack | Interval | 8 | f64 | kathleen | 5.110 | 16.960 | 3.32 |
+| CubeCL | PullBack | Triangle | 1 | f32 | m3max | 4.613 | 4.077 | 0.88 |
+| CubeCL | PullBack | Triangle | 1 | f32 | locust | 1.291 | 0.789 | 0.61 |
+| CubeCL | PullBack | Triangle | 1 | f32 | kathleen | 2.486 | 3.225 | 1.30 |
+| CubeCL | PullBack | Triangle | 1 | f64 | m3max | 9.479 | 5.477 | 0.58 |
+| CubeCL | PullBack | Triangle | 1 | f64 | locust | 2.481 | 0.925 | 0.37 |
+| CubeCL | PullBack | Triangle | 1 | f64 | kathleen | 5.358 | 3.921 | 0.73 |
+| CubeCL | PullBack | Triangle | 4 | f32 | m3max | 9.047 | 11.796 | 1.30 |
+| CubeCL | PullBack | Triangle | 4 | f32 | locust | 2.679 | 3.467 | 1.29 |
+| CubeCL | PullBack | Triangle | 4 | f32 | kathleen | 5.388 | 10.460 | 1.94 |
+| CubeCL | PullBack | Triangle | 4 | f64 | m3max | 17.925 | 17.162 | 0.96 |
+| CubeCL | PullBack | Triangle | 4 | f64 | locust | 5.460 | 7.136 | 1.31 |
+| CubeCL | PullBack | Triangle | 4 | f64 | kathleen | 10.852 | 16.159 | 1.49 |
+| CubeCL | PullBack | Triangle | 8 | f32 | m3max | 23.058 | 26.755 | 1.16 |
+| CubeCL | PullBack | Triangle | 8 | f32 | locust | 6.412 | 33.741 | 5.26 |
+| CubeCL | PullBack | Triangle | 8 | f32 | kathleen | 11.768 | 47.380 | 4.03 |
+| CubeCL | PullBack | Triangle | 8 | f64 | m3max | 49.578 | 51.211 | 1.03 |
+| CubeCL | PullBack | Triangle | 8 | f64 | locust | 13.090 | 35.373 | 2.70 |
+| CubeCL | PullBack | Triangle | 8 | f64 | kathleen | 25.635 | 55.309 | 2.16 |
+| CubeCL | PullBack | Quadrilateral | 1 | f32 | m3max | 4.141 | 4.301 | 1.04 |
+| CubeCL | PullBack | Quadrilateral | 1 | f32 | locust | 1.248 | 0.913 | 0.73 |
+| CubeCL | PullBack | Quadrilateral | 1 | f32 | kathleen | 2.396 | 3.681 | 1.54 |
+| CubeCL | PullBack | Quadrilateral | 1 | f64 | m3max | 8.357 | 5.353 | 0.64 |
+| CubeCL | PullBack | Quadrilateral | 1 | f64 | locust | 2.328 | 1.095 | 0.47 |
+| CubeCL | PullBack | Quadrilateral | 1 | f64 | kathleen | 5.198 | 4.130 | 0.79 |
+| CubeCL | PullBack | Quadrilateral | 4 | f32 | m3max | 6.982 | 13.438 | 1.92 |
+| CubeCL | PullBack | Quadrilateral | 4 | f32 | locust | 2.076 | 3.183 | 1.53 |
+| CubeCL | PullBack | Quadrilateral | 4 | f32 | kathleen | 4.271 | 10.558 | 2.47 |
+| CubeCL | PullBack | Quadrilateral | 4 | f64 | m3max | 14.164 | 17.438 | 1.23 |
+| CubeCL | PullBack | Quadrilateral | 4 | f64 | locust | 3.985 | 5.778 | 1.45 |
+| CubeCL | PullBack | Quadrilateral | 4 | f64 | kathleen | 8.929 | 14.360 | 1.61 |
+| CubeCL | PullBack | Quadrilateral | 8 | f32 | m3max | 14.245 | 27.520 | 1.93 |
+| CubeCL | PullBack | Quadrilateral | 8 | f32 | locust | 4.039 | 29.115 | 7.21 |
+| CubeCL | PullBack | Quadrilateral | 8 | f32 | kathleen | 7.894 | 44.289 | 5.61 |
+| CubeCL | PullBack | Quadrilateral | 8 | f64 | m3max | 28.748 | 50.649 | 1.76 |
+| CubeCL | PullBack | Quadrilateral | 8 | f64 | locust | 7.799 | 25.620 | 3.29 |
+| CubeCL | PullBack | Quadrilateral | 8 | f64 | kathleen | 16.126 | 45.935 | 2.85 |
+| CubeCL | PullBack | Tetrahedron | 1 | f32 | m3max | 7.455 | 6.579 | 0.88 |
+| CubeCL | PullBack | Tetrahedron | 1 | f32 | locust | 1.954 | 1.112 | 0.57 |
+| CubeCL | PullBack | Tetrahedron | 1 | f32 | kathleen | 4.623 | 5.213 | 1.13 |
+| CubeCL | PullBack | Tetrahedron | 1 | f64 | m3max | 15.031 | 9.743 | 0.65 |
+| CubeCL | PullBack | Tetrahedron | 1 | f64 | locust | 3.724 | 1.816 | 0.49 |
+| CubeCL | PullBack | Tetrahedron | 1 | f64 | kathleen | 9.532 | 6.380 | 0.67 |
+| CubeCL | PullBack | Tetrahedron | 4 | f32 | m3max | 26.006 | 29.328 | 1.13 |
+| CubeCL | PullBack | Tetrahedron | 4 | f32 | locust | 7.293 | 44.280 | 6.07 |
+| CubeCL | PullBack | Tetrahedron | 4 | f32 | kathleen | 13.741 | 57.322 | 4.17 |
+| CubeCL | PullBack | Tetrahedron | 4 | f64 | m3max | 54.087 | 43.784 | 0.81 |
+| CubeCL | PullBack | Tetrahedron | 4 | f64 | locust | 15.112 | 50.026 | 3.31 |
+| CubeCL | PullBack | Tetrahedron | 4 | f64 | kathleen | 27.820 | 38.322 | 1.38 |
+| CubeCL | PullBack | Tetrahedron | 8 | f32 | m3max | 89.495 | 1183.277 | 13.22 |
+| CubeCL | PullBack | Tetrahedron | 8 | f32 | locust | 40.301 | 1918.048 | 47.59 |
+| CubeCL | PullBack | Tetrahedron | 8 | f32 | kathleen | 49.740 | 2656.652 | 53.41 |
+| CubeCL | PullBack | Tetrahedron | 8 | f64 | m3max | 193.591 | 1192.690 | 6.16 |
+| CubeCL | PullBack | Tetrahedron | 8 | f64 | locust | 62.294 | 2088.820 | 33.53 |
+| CubeCL | PullBack | Tetrahedron | 8 | f64 | kathleen | 96.568 | 1625.282 | 16.83 |
+| CubeCL | PullBack | Hexahedron | 1 | f32 | m3max | 6.698 | 6.181 | 0.92 |
+| CubeCL | PullBack | Hexahedron | 1 | f32 | locust | 1.752 | 1.289 | 0.74 |
+| CubeCL | PullBack | Hexahedron | 1 | f32 | kathleen | 4.261 | 7.408 | 1.74 |
+| CubeCL | PullBack | Hexahedron | 1 | f64 | m3max | 13.480 | 11.392 | 0.85 |
+| CubeCL | PullBack | Hexahedron | 1 | f64 | locust | 3.292 | 2.261 | 0.69 |
+| CubeCL | PullBack | Hexahedron | 1 | f64 | kathleen | 9.116 | 7.566 | 0.83 |
+| CubeCL | PullBack | Hexahedron | 4 | f32 | m3max | 26.059 | 65.877 | 2.53 |
+| CubeCL | PullBack | Hexahedron | 4 | f32 | locust | 8.065 | 83.015 | 10.29 |
+| CubeCL | PullBack | Hexahedron | 4 | f32 | kathleen | 14.938 | 108.050 | 7.23 |
+| CubeCL | PullBack | Hexahedron | 4 | f64 | m3max | 55.428 | 84.480 | 1.52 |
+| CubeCL | PullBack | Hexahedron | 4 | f64 | locust | 14.458 | 71.427 | 4.94 |
+| CubeCL | PullBack | Hexahedron | 4 | f64 | kathleen | 30.456 | 76.530 | 2.51 |
+| CubeCL | PullBack | Hexahedron | 8 | f32 | m3max | 102.547 | 2024.873 | 19.75 |
+| CubeCL | PullBack | Hexahedron | 8 | f32 | locust | 35.058 | 1732.430 | 49.42 |
+| CubeCL | PullBack | Hexahedron | 8 | f32 | kathleen | 66.688 | 2174.445 | 32.61 |
+| CubeCL | PullBack | Hexahedron | 8 | f64 | m3max | 215.327 | 1300.516 | 6.04 |
+| CubeCL | PullBack | Hexahedron | 8 | f64 | locust | 54.642 | 1445.933 | 26.46 |
+| CubeCL | PullBack | Hexahedron | 8 | f64 | kathleen | 133.667 | 1248.229 | 9.34 |
+| CubeCL | PullBack | Prism | 1 | f32 | m3max | 6.810 | 6.288 | 0.92 |
+| CubeCL | PullBack | Prism | 1 | f32 | locust | 1.784 | 1.187 | 0.67 |
+| CubeCL | PullBack | Prism | 1 | f32 | kathleen | 4.171 | 5.704 | 1.37 |
+| CubeCL | PullBack | Prism | 1 | f64 | m3max | 13.756 | 9.702 | 0.71 |
+| CubeCL | PullBack | Prism | 1 | f64 | locust | 3.311 | 2.036 | 0.62 |
+| CubeCL | PullBack | Prism | 1 | f64 | kathleen | 9.373 | 6.900 | 0.74 |
+| CubeCL | PullBack | Prism | 4 | f32 | m3max | 25.953 | 47.430 | 1.83 |
+| CubeCL | PullBack | Prism | 4 | f32 | locust | 7.059 | 65.759 | 9.32 |
+| CubeCL | PullBack | Prism | 4 | f32 | kathleen | 12.176 | 89.898 | 7.38 |
+| CubeCL | PullBack | Prism | 4 | f64 | m3max | 53.198 | 74.511 | 1.40 |
+| CubeCL | PullBack | Prism | 4 | f64 | locust | 12.709 | 67.992 | 5.35 |
+| CubeCL | PullBack | Prism | 4 | f64 | kathleen | 25.295 | 56.852 | 2.25 |
+| CubeCL | PullBack | Prism | 8 | f32 | m3max | 131.400 | 1099.157 | 8.36 |
+| CubeCL | PullBack | Prism | 8 | f32 | locust | 43.666 | 1271.803 | 29.13 |
+| CubeCL | PullBack | Prism | 8 | f32 | kathleen | 67.231 | 5764.781 | 85.75 |
+| CubeCL | PullBack | Prism | 8 | f64 | m3max | 215.732 | 1053.058 | 4.88 |
+| CubeCL | PullBack | Prism | 8 | f64 | locust | 46.727 | 1190.668 | 25.48 |
+| CubeCL | PullBack | Prism | 8 | f64 | kathleen | 112.149 | 1156.276 | 10.31 |
+| CubeCL | PullBack | Pyramid | 1 | f32 | m3max | 8.117 | 7.427 | 0.91 |
+| CubeCL | PullBack | Pyramid | 1 | f32 | locust | 2.570 | 1.303 | 0.51 |
+| CubeCL | PullBack | Pyramid | 1 | f32 | kathleen | 5.167 | 6.456 | 1.25 |
+| CubeCL | PullBack | Pyramid | 1 | f64 | m3max | 16.417 | 11.261 | 0.69 |
+| CubeCL | PullBack | Pyramid | 1 | f64 | locust | 4.953 | 2.301 | 0.46 |
+| CubeCL | PullBack | Pyramid | 1 | f64 | kathleen | 10.810 | 7.169 | 0.66 |
+| CubeCL | PullBack | Pyramid | 3 | f32 | m3max | 25.581 | 19.150 | 0.75 |
+| CubeCL | PullBack | Pyramid | 3 | f32 | locust | 7.401 | 17.305 | 2.34 |
+| CubeCL | PullBack | Pyramid | 3 | f32 | kathleen | 14.049 | 28.262 | 2.01 |
+| CubeCL | PullBack | Pyramid | 3 | f64 | m3max | 55.732 | 44.533 | 0.80 |
+| CubeCL | PullBack | Pyramid | 3 | f64 | locust | 14.497 | 19.636 | 1.35 |
+| CubeCL | PullBack | Pyramid | 3 | f64 | kathleen | 29.526 | 28.887 | 0.98 |
+| CubeCL | FunctionGather | Interval | 1 | f32 | m3max | 0.237 | 0.168 | 0.71 |
+| CubeCL | FunctionGather | Interval | 1 | f32 | locust | 0.075 | 0.051 | 0.68 |
+| CubeCL | FunctionGather | Interval | 1 | f32 | kathleen | 0.276 | 0.273 | 0.99 |
+| CubeCL | FunctionGather | Interval | 1 | f64 | m3max | 0.236 | 0.170 | 0.72 |
+| CubeCL | FunctionGather | Interval | 1 | f64 | locust | 0.075 | 0.055 | 0.74 |
+| CubeCL | FunctionGather | Interval | 1 | f64 | kathleen | 0.230 | 0.188 | 0.81 |
+| CubeCL | FunctionGather | Interval | 4 | f32 | m3max | 0.242 | 0.164 | 0.68 |
+| CubeCL | FunctionGather | Interval | 4 | f32 | locust | 0.075 | 0.116 | 1.55 |
+| CubeCL | FunctionGather | Interval | 4 | f32 | kathleen | 0.282 | 0.181 | 0.64 |
+| CubeCL | FunctionGather | Interval | 4 | f64 | m3max | 0.241 | 0.163 | 0.68 |
+| CubeCL | FunctionGather | Interval | 4 | f64 | locust | 0.075 | 0.051 | 0.68 |
+| CubeCL | FunctionGather | Interval | 4 | f64 | kathleen | 0.241 | 0.141 | 0.59 |
+| CubeCL | FunctionGather | Interval | 8 | f32 | m3max | 0.240 | 0.144 | 0.60 |
+| CubeCL | FunctionGather | Interval | 8 | f32 | locust | 0.079 | 0.101 | 1.27 |
+| CubeCL | FunctionGather | Interval | 8 | f32 | kathleen | 0.282 | 0.303 | 1.07 |
+| CubeCL | FunctionGather | Interval | 8 | f64 | m3max | 0.247 | 0.146 | 0.59 |
+| CubeCL | FunctionGather | Interval | 8 | f64 | locust | 0.079 | 0.050 | 0.64 |
+| CubeCL | FunctionGather | Interval | 8 | f64 | kathleen | 0.240 | 0.168 | 0.70 |
+| CubeCL | FunctionGather | Triangle | 1 | f32 | m3max | 0.199 | 0.136 | 0.68 |
+| CubeCL | FunctionGather | Triangle | 1 | f32 | locust | 0.067 | 0.043 | 0.65 |
+| CubeCL | FunctionGather | Triangle | 1 | f32 | kathleen | 0.214 | 0.169 | 0.79 |
+| CubeCL | FunctionGather | Triangle | 1 | f64 | m3max | 0.197 | 0.122 | 0.62 |
+| CubeCL | FunctionGather | Triangle | 1 | f64 | locust | 0.068 | 0.115 | 1.70 |
+| CubeCL | FunctionGather | Triangle | 1 | f64 | kathleen | 0.180 | 0.124 | 0.69 |
+| CubeCL | FunctionGather | Triangle | 4 | f32 | m3max | 0.179 | 0.116 | 0.65 |
+| CubeCL | FunctionGather | Triangle | 4 | f32 | locust | 0.068 | 0.067 | 0.99 |
+| CubeCL | FunctionGather | Triangle | 4 | f32 | kathleen | 0.174 | 0.116 | 0.67 |
+| CubeCL | FunctionGather | Triangle | 4 | f64 | m3max | 0.176 | 0.104 | 0.59 |
+| CubeCL | FunctionGather | Triangle | 4 | f64 | locust | 0.068 | 0.045 | 0.65 |
+| CubeCL | FunctionGather | Triangle | 4 | f64 | kathleen | 0.154 | 0.060 | 0.39 |
+| CubeCL | FunctionGather | Triangle | 8 | f32 | m3max | 0.169 | 0.171 | 1.02 |
+| CubeCL | FunctionGather | Triangle | 8 | f32 | locust | 0.075 | 0.150 | 2.01 |
+| CubeCL | FunctionGather | Triangle | 8 | f32 | kathleen | 0.180 | 0.378 | 2.10 |
+| CubeCL | FunctionGather | Triangle | 8 | f64 | m3max | 0.169 | 0.139 | 0.82 |
+| CubeCL | FunctionGather | Triangle | 8 | f64 | locust | 0.077 | 0.081 | 1.04 |
+| CubeCL | FunctionGather | Triangle | 8 | f64 | kathleen | 0.175 | 0.179 | 1.02 |
+| CubeCL | FunctionGather | Quadrilateral | 1 | f32 | m3max | 0.233 | 0.159 | 0.68 |
+| CubeCL | FunctionGather | Quadrilateral | 1 | f32 | locust | 0.075 | 0.065 | 0.86 |
+| CubeCL | FunctionGather | Quadrilateral | 1 | f32 | kathleen | 0.273 | 0.153 | 0.56 |
+| CubeCL | FunctionGather | Quadrilateral | 1 | f64 | m3max | 0.291 | 0.150 | 0.52 |
+| CubeCL | FunctionGather | Quadrilateral | 1 | f64 | locust | 0.073 | 0.052 | 0.70 |
+| CubeCL | FunctionGather | Quadrilateral | 1 | f64 | kathleen | 0.232 | 0.158 | 0.68 |
+| CubeCL | FunctionGather | Quadrilateral | 4 | f32 | m3max | 0.240 | 0.162 | 0.67 |
+| CubeCL | FunctionGather | Quadrilateral | 4 | f32 | locust | 0.083 | 0.118 | 1.42 |
+| CubeCL | FunctionGather | Quadrilateral | 4 | f32 | kathleen | 0.290 | 0.171 | 0.59 |
+| CubeCL | FunctionGather | Quadrilateral | 4 | f64 | m3max | 0.246 | 0.157 | 0.64 |
+| CubeCL | FunctionGather | Quadrilateral | 4 | f64 | locust | 0.080 | 0.056 | 0.69 |
+| CubeCL | FunctionGather | Quadrilateral | 4 | f64 | kathleen | 0.248 | 0.134 | 0.54 |
+| CubeCL | FunctionGather | Quadrilateral | 8 | f32 | m3max | 0.245 | 0.240 | 0.98 |
+| CubeCL | FunctionGather | Quadrilateral | 8 | f32 | locust | 0.100 | 0.257 | 2.57 |
+| CubeCL | FunctionGather | Quadrilateral | 8 | f32 | kathleen | 0.316 | 0.662 | 2.09 |
+| CubeCL | FunctionGather | Quadrilateral | 8 | f64 | m3max | 0.259 | 0.197 | 0.76 |
+| CubeCL | FunctionGather | Quadrilateral | 8 | f64 | locust | 0.103 | 0.199 | 1.93 |
+| CubeCL | FunctionGather | Quadrilateral | 8 | f64 | kathleen | 0.300 | 0.278 | 0.93 |
+| CubeCL | FunctionGather | Tetrahedron | 1 | f32 | m3max | 0.161 | 0.098 | 0.60 |
+| CubeCL | FunctionGather | Tetrahedron | 1 | f32 | locust | 0.057 | 0.057 | 1.00 |
+| CubeCL | FunctionGather | Tetrahedron | 1 | f32 | kathleen | 0.158 | 0.093 | 0.59 |
+| CubeCL | FunctionGather | Tetrahedron | 1 | f64 | m3max | 0.161 | 0.093 | 0.58 |
+| CubeCL | FunctionGather | Tetrahedron | 1 | f64 | locust | 0.059 | 0.082 | 1.39 |
+| CubeCL | FunctionGather | Tetrahedron | 1 | f64 | kathleen | 0.131 | 0.076 | 0.58 |
+| CubeCL | FunctionGather | Tetrahedron | 4 | f32 | m3max | 0.120 | 0.118 | 0.98 |
+| CubeCL | FunctionGather | Tetrahedron | 4 | f32 | locust | 0.057 | 0.116 | 2.04 |
+| CubeCL | FunctionGather | Tetrahedron | 4 | f32 | kathleen | 0.098 | 0.304 | 3.12 |
+| CubeCL | FunctionGather | Tetrahedron | 4 | f64 | m3max | 0.124 | 0.107 | 0.86 |
+| CubeCL | FunctionGather | Tetrahedron | 4 | f64 | locust | 0.060 | 0.060 | 1.00 |
+| CubeCL | FunctionGather | Tetrahedron | 4 | f64 | kathleen | 0.089 | 0.116 | 1.30 |
+| CubeCL | FunctionGather | Tetrahedron | 8 | f32 | m3max | 0.108 | 0.155 | 1.44 |
+| CubeCL | FunctionGather | Tetrahedron | 8 | f32 | locust | 0.132 | 0.156 | 1.18 |
+| CubeCL | FunctionGather | Tetrahedron | 8 | f32 | kathleen | 0.102 | 0.405 | 3.97 |
+| CubeCL | FunctionGather | Tetrahedron | 8 | f64 | m3max | 0.106 | 0.153 | 1.45 |
+| CubeCL | FunctionGather | Tetrahedron | 8 | f64 | locust | 0.144 | 0.169 | 1.17 |
+| CubeCL | FunctionGather | Tetrahedron | 8 | f64 | kathleen | 0.102 | 0.326 | 3.20 |
+| CubeCL | FunctionGather | Hexahedron | 1 | f32 | m3max | 0.237 | 0.131 | 0.55 |
+| CubeCL | FunctionGather | Hexahedron | 1 | f32 | locust | 0.076 | 0.111 | 1.46 |
+| CubeCL | FunctionGather | Hexahedron | 1 | f32 | kathleen | 0.275 | 0.127 | 0.46 |
+| CubeCL | FunctionGather | Hexahedron | 1 | f64 | m3max | 0.234 | 0.132 | 0.56 |
+| CubeCL | FunctionGather | Hexahedron | 1 | f64 | locust | 0.075 | 0.111 | 1.47 |
+| CubeCL | FunctionGather | Hexahedron | 1 | f64 | kathleen | 0.232 | 0.135 | 0.58 |
+| CubeCL | FunctionGather | Hexahedron | 4 | f32 | m3max | 0.244 | 0.299 | 1.23 |
+| CubeCL | FunctionGather | Hexahedron | 4 | f32 | locust | 0.110 | 0.395 | 3.60 |
+| CubeCL | FunctionGather | Hexahedron | 4 | f32 | kathleen | 0.315 | 0.923 | 2.93 |
+| CubeCL | FunctionGather | Hexahedron | 4 | f64 | m3max | 0.256 | 0.426 | 1.66 |
+| CubeCL | FunctionGather | Hexahedron | 4 | f64 | locust | 0.109 | 0.229 | 2.10 |
+| CubeCL | FunctionGather | Hexahedron | 4 | f64 | kathleen | 0.293 | 0.635 | 2.16 |
+| CubeCL | FunctionGather | Hexahedron | 8 | f32 | m3max | 0.264 | 0.928 | 3.51 |
+| CubeCL | FunctionGather | Hexahedron | 8 | f32 | locust | 0.328 | 0.988 | 3.01 |
+| CubeCL | FunctionGather | Hexahedron | 8 | f32 | kathleen | 0.436 | 1.980 | 4.54 |
+| CubeCL | FunctionGather | Hexahedron | 8 | f64 | m3max | 0.291 | 2.050 | 7.05 |
+| CubeCL | FunctionGather | Hexahedron | 8 | f64 | locust | 0.331 | 1.120 | 3.38 |
+| CubeCL | FunctionGather | Hexahedron | 8 | f64 | kathleen | 0.430 | 2.651 | 6.16 |
+| CubeCL | FunctionGather | Prism | 1 | f32 | m3max | 0.200 | 0.107 | 0.53 |
+| CubeCL | FunctionGather | Prism | 1 | f32 | locust | 0.068 | 0.047 | 0.69 |
+| CubeCL | FunctionGather | Prism | 1 | f32 | kathleen | 0.222 | 0.133 | 0.60 |
+| CubeCL | FunctionGather | Prism | 1 | f64 | m3max | 0.205 | 0.113 | 0.55 |
+| CubeCL | FunctionGather | Prism | 1 | f64 | locust | 0.070 | 0.114 | 1.64 |
+| CubeCL | FunctionGather | Prism | 1 | f64 | kathleen | 0.179 | 0.105 | 0.59 |
+| CubeCL | FunctionGather | Prism | 4 | f32 | m3max | 0.182 | 1.526 | 8.40 |
+| CubeCL | FunctionGather | Prism | 4 | f32 | locust | 0.083 | 0.454 | 5.48 |
+| CubeCL | FunctionGather | Prism | 4 | f32 | kathleen | 0.201 | 1.618 | 8.06 |
+| CubeCL | FunctionGather | Prism | 4 | f64 | m3max | 0.185 | 0.843 | 4.56 |
+| CubeCL | FunctionGather | Prism | 4 | f64 | locust | 0.086 | 0.258 | 3.01 |
+| CubeCL | FunctionGather | Prism | 4 | f64 | kathleen | 0.191 | 0.835 | 4.36 |
+| CubeCL | FunctionGather | Prism | 8 | f32 | m3max | 0.190 | 0.380 | 2.00 |
+| CubeCL | FunctionGather | Prism | 8 | f32 | locust | 0.215 | 0.554 | 2.58 |
+| CubeCL | FunctionGather | Prism | 8 | f32 | kathleen | 0.253 | 1.250 | 4.94 |
+| CubeCL | FunctionGather | Prism | 8 | f64 | m3max | 0.197 | 1.171 | 5.96 |
+| CubeCL | FunctionGather | Prism | 8 | f64 | locust | 0.233 | 0.663 | 2.84 |
+| CubeCL | FunctionGather | Prism | 8 | f64 | kathleen | 0.254 | 1.523 | 6.00 |
+| CubeCL | FunctionGather | Pyramid | 1 | f32 | m3max | 0.183 | 0.106 | 0.58 |
+| CubeCL | FunctionGather | Pyramid | 1 | f32 | locust | 0.066 | 0.072 | 1.10 |
+| CubeCL | FunctionGather | Pyramid | 1 | f32 | kathleen | 0.192 | 0.110 | 0.57 |
+| CubeCL | FunctionGather | Pyramid | 1 | f64 | m3max | 0.191 | 0.102 | 0.53 |
+| CubeCL | FunctionGather | Pyramid | 1 | f64 | locust | 0.063 | 0.047 | 0.74 |
+| CubeCL | FunctionGather | Pyramid | 1 | f64 | kathleen | 0.154 | 0.088 | 0.57 |
+| CubeCL | FunctionGather | Pyramid | 3 | f32 | m3max | 0.198 | 0.103 | 0.52 |
+| CubeCL | FunctionGather | Pyramid | 3 | f32 | locust | 0.069 | 0.095 | 1.37 |
+| CubeCL | FunctionGather | Pyramid | 3 | f32 | kathleen | 0.162 | 0.194 | 1.20 |
+| CubeCL | FunctionGather | Pyramid | 3 | f64 | m3max | 0.185 | 0.121 | 0.65 |
+| CubeCL | FunctionGather | Pyramid | 3 | f64 | locust | 0.067 | 0.059 | 0.88 |
+| CubeCL | FunctionGather | Pyramid | 3 | f64 | kathleen | 0.145 | 0.113 | 0.78 |
+| CubeCL | DofTransform | Tetrahedron | 2 | f32 | m3max | 0.176 | 0.090 | 0.51 |
+| CubeCL | DofTransform | Tetrahedron | 2 | f32 | locust | 0.086 | 0.104 | 1.21 |
+| CubeCL | DofTransform | Tetrahedron | 2 | f32 | kathleen | 0.089 | 0.119 | 1.34 |
+| CubeCL | DofTransform | Tetrahedron | 2 | f64 | m3max | 0.270 | 0.079 | 0.29 |
+| CubeCL | DofTransform | Tetrahedron | 2 | f64 | locust | 0.080 | 0.121 | 1.52 |
+| CubeCL | DofTransform | Tetrahedron | 2 | f64 | kathleen | 0.150 | 0.084 | 0.56 |
+| CubeCL | DofTransform | Tetrahedron | 4 | f32 | m3max | 0.320 | 1.136 | 3.55 |
+| CubeCL | DofTransform | Tetrahedron | 4 | f32 | locust | 0.236 | 1.078 | 4.57 |
+| CubeCL | DofTransform | Tetrahedron | 4 | f32 | kathleen | 0.303 | 2.482 | 8.20 |
+| CubeCL | DofTransform | Tetrahedron | 4 | f64 | m3max | 0.578 | 0.617 | 1.07 |
+| CubeCL | DofTransform | Tetrahedron | 4 | f64 | locust | 0.191 | 0.572 | 2.99 |
+| CubeCL | DofTransform | Tetrahedron | 4 | f64 | kathleen | 0.446 | 1.335 | 3.00 |
+| CubeCL | DofTransform | Tetrahedron | 8 | f32 | m3max | 0.817 | 9.407 | 11.51 |
+| CubeCL | DofTransform | Tetrahedron | 8 | f32 | locust | 0.835 | 7.663 | 9.18 |
+| CubeCL | DofTransform | Tetrahedron | 8 | f32 | kathleen | 1.227 | 13.840 | 11.28 |
+| CubeCL | DofTransform | Tetrahedron | 8 | f64 | m3max | 1.842 | 10.669 | 5.79 |
+| CubeCL | DofTransform | Tetrahedron | 8 | f64 | locust | 0.761 | 7.827 | 10.29 |
+| CubeCL | DofTransform | Tetrahedron | 8 | f64 | kathleen | 1.791 | 13.451 | 7.51 |
+| CubeCL | FunctionEval | Interval | 1 | f32 | m3max | 0.356 | 0.234 | 0.66 |
+| CubeCL | FunctionEval | Interval | 1 | f32 | locust | 0.091 | 0.110 | 1.21 |
+| CubeCL | FunctionEval | Interval | 1 | f32 | kathleen | 0.146 | 0.308 | 2.11 |
+| CubeCL | FunctionEval | Interval | 1 | f64 | m3max | 0.586 | 0.229 | 0.39 |
+| CubeCL | FunctionEval | Interval | 1 | f64 | locust | 0.129 | 0.106 | 0.82 |
+| CubeCL | FunctionEval | Interval | 1 | f64 | kathleen | 0.266 | 0.305 | 1.14 |
+| CubeCL | FunctionEval | Interval | 4 | f32 | m3max | 0.416 | 0.367 | 0.88 |
+| CubeCL | FunctionEval | Interval | 4 | f32 | locust | 0.087 | 0.103 | 1.18 |
+| CubeCL | FunctionEval | Interval | 4 | f32 | kathleen | 0.136 | 0.452 | 3.33 |
+| CubeCL | FunctionEval | Interval | 4 | f64 | m3max | 0.751 | 0.382 | 0.51 |
+| CubeCL | FunctionEval | Interval | 4 | f64 | locust | 0.112 | 0.115 | 1.03 |
+| CubeCL | FunctionEval | Interval | 4 | f64 | kathleen | 0.242 | 0.394 | 1.63 |
+| CubeCL | FunctionEval | Interval | 8 | f32 | m3max | 0.441 | 0.534 | 1.21 |
+| CubeCL | FunctionEval | Interval | 8 | f32 | locust | 0.100 | 0.167 | 1.67 |
+| CubeCL | FunctionEval | Interval | 8 | f32 | kathleen | 0.135 | 0.638 | 4.74 |
+| CubeCL | FunctionEval | Interval | 8 | f64 | m3max | 0.787 | 0.566 | 0.72 |
+| CubeCL | FunctionEval | Interval | 8 | f64 | locust | 0.119 | 0.123 | 1.03 |
+| CubeCL | FunctionEval | Interval | 8 | f64 | kathleen | 0.265 | 0.629 | 2.38 |
+| CubeCL | FunctionEval | Triangle | 1 | f32 | m3max | 0.376 | 0.235 | 0.63 |
+| CubeCL | FunctionEval | Triangle | 1 | f32 | locust | 0.087 | 0.114 | 1.31 |
+| CubeCL | FunctionEval | Triangle | 1 | f32 | kathleen | 0.132 | 0.313 | 2.38 |
+| CubeCL | FunctionEval | Triangle | 1 | f64 | m3max | 0.616 | 0.234 | 0.38 |
+| CubeCL | FunctionEval | Triangle | 1 | f64 | locust | 0.110 | 0.115 | 1.04 |
+| CubeCL | FunctionEval | Triangle | 1 | f64 | kathleen | 0.248 | 0.308 | 1.24 |
+| CubeCL | FunctionEval | Triangle | 4 | f32 | m3max | 0.406 | 0.634 | 1.56 |
+| CubeCL | FunctionEval | Triangle | 4 | f32 | locust | 0.139 | 0.918 | 6.62 |
+| CubeCL | FunctionEval | Triangle | 4 | f32 | kathleen | 0.178 | 1.438 | 8.08 |
+| CubeCL | FunctionEval | Triangle | 4 | f64 | m3max | 0.649 | 0.720 | 1.11 |
+| CubeCL | FunctionEval | Triangle | 4 | f64 | locust | 0.165 | 0.352 | 2.14 |
+| CubeCL | FunctionEval | Triangle | 4 | f64 | kathleen | 0.290 | 0.705 | 2.44 |
+| CubeCL | FunctionEval | Triangle | 8 | f32 | m3max | 0.807 | 7.457 | 9.24 |
+| CubeCL | FunctionEval | Triangle | 8 | f32 | locust | 0.191 | 6.565 | 34.30 |
+| CubeCL | FunctionEval | Triangle | 8 | f32 | kathleen | 0.346 | 13.886 | 40.09 |
+| CubeCL | FunctionEval | Triangle | 8 | f64 | m3max | 1.582 | 4.258 | 2.69 |
+| CubeCL | FunctionEval | Triangle | 8 | f64 | locust | 0.292 | 3.325 | 11.39 |
+| CubeCL | FunctionEval | Triangle | 8 | f64 | kathleen | 0.659 | 6.992 | 10.61 |
+| CubeCL | FunctionEval | Quadrilateral | 1 | f32 | m3max | 0.368 | 0.351 | 0.95 |
+| CubeCL | FunctionEval | Quadrilateral | 1 | f32 | locust | 0.086 | 0.112 | 1.30 |
+| CubeCL | FunctionEval | Quadrilateral | 1 | f32 | kathleen | 0.142 | 0.371 | 2.61 |
+| CubeCL | FunctionEval | Quadrilateral | 1 | f64 | m3max | 0.638 | 0.355 | 0.56 |
+| CubeCL | FunctionEval | Quadrilateral | 1 | f64 | locust | 0.119 | 0.119 | 1.00 |
+| CubeCL | FunctionEval | Quadrilateral | 1 | f64 | kathleen | 0.224 | 0.383 | 1.71 |
+| CubeCL | FunctionEval | Quadrilateral | 4 | f32 | m3max | 0.522 | 1.103 | 2.11 |
+| CubeCL | FunctionEval | Quadrilateral | 4 | f32 | locust | 0.170 | 1.097 | 6.46 |
+| CubeCL | FunctionEval | Quadrilateral | 4 | f32 | kathleen | 0.241 | 2.417 | 10.03 |
+| CubeCL | FunctionEval | Quadrilateral | 4 | f64 | m3max | 0.916 | 1.223 | 1.33 |
+| CubeCL | FunctionEval | Quadrilateral | 4 | f64 | locust | 0.210 | 0.554 | 2.64 |
+| CubeCL | FunctionEval | Quadrilateral | 4 | f64 | kathleen | 0.423 | 1.565 | 3.70 |
+| CubeCL | FunctionEval | Quadrilateral | 8 | f32 | m3max | 1.525 | 15.743 | 10.32 |
+| CubeCL | FunctionEval | Quadrilateral | 8 | f32 | locust | 0.295 | 12.623 | 42.76 |
+| CubeCL | FunctionEval | Quadrilateral | 8 | f32 | kathleen | 0.626 | 26.391 | 42.16 |
+| CubeCL | FunctionEval | Quadrilateral | 8 | f64 | m3max | 2.980 | 9.032 | 3.03 |
+| CubeCL | FunctionEval | Quadrilateral | 8 | f64 | locust | 0.466 | 6.324 | 13.57 |
+| CubeCL | FunctionEval | Quadrilateral | 8 | f64 | kathleen | 1.201 | 13.347 | 11.12 |
+| CubeCL | FunctionEval | Tetrahedron | 1 | f32 | m3max | 0.352 | 0.360 | 1.02 |
+| CubeCL | FunctionEval | Tetrahedron | 1 | f32 | locust | 0.083 | 0.075 | 0.91 |
+| CubeCL | FunctionEval | Tetrahedron | 1 | f32 | kathleen | 0.139 | 0.253 | 1.82 |
+| CubeCL | FunctionEval | Tetrahedron | 1 | f64 | m3max | 0.596 | 0.357 | 0.60 |
+| CubeCL | FunctionEval | Tetrahedron | 1 | f64 | locust | 0.108 | 0.111 | 1.03 |
+| CubeCL | FunctionEval | Tetrahedron | 1 | f64 | kathleen | 0.231 | 0.335 | 1.45 |
+| CubeCL | FunctionEval | Tetrahedron | 4 | f32 | m3max | 0.629 | 8.231 | 13.08 |
+| CubeCL | FunctionEval | Tetrahedron | 4 | f32 | locust | 0.174 | 7.679 | 44.18 |
+| CubeCL | FunctionEval | Tetrahedron | 4 | f32 | kathleen | 0.348 | 14.721 | 42.27 |
+| CubeCL | FunctionEval | Tetrahedron | 4 | f64 | m3max | 1.248 | 4.630 | 3.71 |
+| CubeCL | FunctionEval | Tetrahedron | 4 | f64 | locust | 0.258 | 3.850 | 14.93 |
+| CubeCL | FunctionEval | Tetrahedron | 4 | f64 | kathleen | 0.626 | 7.790 | 12.44 |
+| CubeCL | FunctionEval | Tetrahedron | 8 | f32 | m3max | 3.023 | 110.840 | 36.66 |
+| CubeCL | FunctionEval | Tetrahedron | 8 | f32 | locust | 0.822 | 80.346 | 97.72 |
+| CubeCL | FunctionEval | Tetrahedron | 8 | f32 | kathleen | 1.346 | 159.825 | 118.73 |
+| CubeCL | FunctionEval | Tetrahedron | 8 | f64 | m3max | 6.555 | 127.244 | 19.41 |
+| CubeCL | FunctionEval | Tetrahedron | 8 | f64 | locust | 1.243 | 85.399 | 68.70 |
+| CubeCL | FunctionEval | Tetrahedron | 8 | f64 | kathleen | 2.331 | 159.750 | 68.54 |
+| CubeCL | FunctionEval | Hexahedron | 1 | f32 | m3max | 0.352 | 0.455 | 1.29 |
+| CubeCL | FunctionEval | Hexahedron | 1 | f32 | locust | 0.092 | 0.115 | 1.25 |
+| CubeCL | FunctionEval | Hexahedron | 1 | f32 | kathleen | 0.163 | 0.592 | 3.64 |
+| CubeCL | FunctionEval | Hexahedron | 1 | f64 | m3max | 0.589 | 0.464 | 0.79 |
+| CubeCL | FunctionEval | Hexahedron | 1 | f64 | locust | 0.130 | 0.101 | 0.78 |
+| CubeCL | FunctionEval | Hexahedron | 1 | f64 | kathleen | 0.258 | 0.702 | 2.73 |
+| CubeCL | FunctionEval | Hexahedron | 4 | f32 | m3max | 2.264 | 41.645 | 18.39 |
+| CubeCL | FunctionEval | Hexahedron | 4 | f32 | locust | 0.449 | 31.332 | 69.78 |
+| CubeCL | FunctionEval | Hexahedron | 4 | f32 | kathleen | 0.990 | 68.360 | 69.06 |
+| CubeCL | FunctionEval | Hexahedron | 4 | f64 | m3max | 5.484 | 24.279 | 4.43 |
+| CubeCL | FunctionEval | Hexahedron | 4 | f64 | locust | 1.099 | 15.690 | 14.28 |
+| CubeCL | FunctionEval | Hexahedron | 4 | f64 | kathleen | 1.710 | 33.771 | 19.75 |
+| CubeCL | FunctionEval | Hexahedron | 8 | f32 | m3max | 14.055 | 630.887 | 44.89 |
+| CubeCL | FunctionEval | Hexahedron | 8 | f32 | locust | 3.352 | 469.272 | 140.00 |
+| CubeCL | FunctionEval | Hexahedron | 8 | f32 | kathleen | 5.359 | 761.708 | 142.13 |
+| CubeCL | FunctionEval | Hexahedron | 8 | f64 | m3max | 32.382 | 731.871 | 22.60 |
+| CubeCL | FunctionEval | Hexahedron | 8 | f64 | locust | 5.039 | 525.468 | 104.28 |
+| CubeCL | FunctionEval | Hexahedron | 8 | f64 | kathleen | 9.546 | 762.537 | 79.88 |
+| CubeCL | FunctionEval | Prism | 1 | f32 | m3max | 0.342 | 0.439 | 1.28 |
+| CubeCL | FunctionEval | Prism | 1 | f32 | locust | 0.085 | 0.094 | 1.10 |
+| CubeCL | FunctionEval | Prism | 1 | f32 | kathleen | 0.148 | 0.430 | 2.91 |
+| CubeCL | FunctionEval | Prism | 1 | f64 | m3max | 0.795 | 0.403 | 0.51 |
+| CubeCL | FunctionEval | Prism | 1 | f64 | locust | 0.117 | 0.152 | 1.30 |
+| CubeCL | FunctionEval | Prism | 1 | f64 | kathleen | 0.240 | 0.638 | 2.66 |
+| CubeCL | FunctionEval | Prism | 4 | f32 | m3max | 1.415 | 63.750 | 45.06 |
+| CubeCL | FunctionEval | Prism | 4 | f32 | locust | 0.284 | 52.969 | 186.39 |
+| CubeCL | FunctionEval | Prism | 4 | f32 | kathleen | 0.599 | 133.630 | 222.91 |
+| CubeCL | FunctionEval | Prism | 4 | f64 | m3max | 2.870 | 36.084 | 12.57 |
+| CubeCL | FunctionEval | Prism | 4 | f64 | locust | 0.501 | 26.829 | 53.57 |
+| CubeCL | FunctionEval | Prism | 4 | f64 | kathleen | 1.156 | 69.371 | 60.03 |
+| CubeCL | FunctionEval | Prism | 8 | f32 | m3max | 8.801 | 362.746 | 41.22 |
+| CubeCL | FunctionEval | Prism | 8 | f32 | locust | 2.051 | 259.808 | 126.65 |
+| CubeCL | FunctionEval | Prism | 8 | f32 | kathleen | 3.033 | 459.800 | 151.58 |
+| CubeCL | FunctionEval | Prism | 8 | f64 | m3max | 20.038 | 420.598 | 20.99 |
+| CubeCL | FunctionEval | Prism | 8 | f64 | locust | 2.838 | 292.784 | 103.15 |
+| CubeCL | FunctionEval | Prism | 8 | f64 | kathleen | 5.982 | 459.807 | 76.86 |
+| CubeCL | FunctionEval | Pyramid | 1 | f32 | m3max | 0.360 | 0.369 | 1.02 |
+| CubeCL | FunctionEval | Pyramid | 1 | f32 | locust | 0.085 | 0.085 | 1.01 |
+| CubeCL | FunctionEval | Pyramid | 1 | f32 | kathleen | 0.143 | 0.331 | 2.31 |
+| CubeCL | FunctionEval | Pyramid | 1 | f64 | m3max | 0.711 | 0.370 | 0.52 |
+| CubeCL | FunctionEval | Pyramid | 1 | f64 | locust | 0.109 | 0.104 | 0.95 |
+| CubeCL | FunctionEval | Pyramid | 1 | f64 | kathleen | 0.238 | 0.495 | 2.08 |
+| CubeCL | FunctionEval | Pyramid | 3 | f32 | m3max | 0.718 | 3.530 | 4.92 |
+| CubeCL | FunctionEval | Pyramid | 3 | f32 | locust | 0.158 | 3.359 | 21.22 |
+| CubeCL | FunctionEval | Pyramid | 3 | f32 | kathleen | 0.263 | 6.733 | 25.56 |
+| CubeCL | FunctionEval | Pyramid | 3 | f64 | m3max | 1.132 | 2.042 | 1.80 |
+| CubeCL | FunctionEval | Pyramid | 3 | f64 | locust | 0.233 | 1.716 | 7.37 |
+| CubeCL | FunctionEval | Pyramid | 3 | f64 | kathleen | 0.489 | 3.529 | 7.22 |
+| CubeCL | FunctionEvalComplex | Interval | 1 | f32 | m3max | 0.487 | 0.386 | 0.79 |
+| CubeCL | FunctionEvalComplex | Interval | 1 | f32 | locust | 0.093 | 0.104 | 1.11 |
+| CubeCL | FunctionEvalComplex | Interval | 1 | f32 | kathleen | 0.190 | 0.404 | 2.12 |
+| CubeCL | FunctionEvalComplex | Interval | 1 | f64 | m3max | 0.855 | 0.407 | 0.48 |
+| CubeCL | FunctionEvalComplex | Interval | 1 | f64 | locust | 0.155 | 0.155 | 1.00 |
+| CubeCL | FunctionEvalComplex | Interval | 1 | f64 | kathleen | 0.366 | 0.393 | 1.07 |
+| CubeCL | FunctionEvalComplex | Interval | 4 | f32 | m3max | 0.599 | 0.524 | 0.87 |
+| CubeCL | FunctionEvalComplex | Interval | 4 | f32 | locust | 0.104 | 0.105 | 1.00 |
+| CubeCL | FunctionEvalComplex | Interval | 4 | f32 | kathleen | 0.195 | 0.775 | 3.98 |
+| CubeCL | FunctionEvalComplex | Interval | 4 | f64 | m3max | 1.089 | 0.525 | 0.48 |
+| CubeCL | FunctionEvalComplex | Interval | 4 | f64 | locust | 0.165 | 0.103 | 0.63 |
+| CubeCL | FunctionEvalComplex | Interval | 4 | f64 | kathleen | 0.375 | 0.743 | 1.98 |
+| CubeCL | FunctionEvalComplex | Interval | 8 | f32 | m3max | 0.544 | 0.891 | 1.64 |
+| CubeCL | FunctionEvalComplex | Interval | 8 | f32 | locust | 0.131 | 0.327 | 2.49 |
+| CubeCL | FunctionEvalComplex | Interval | 8 | f32 | kathleen | 0.221 | 1.383 | 6.27 |
+| CubeCL | FunctionEvalComplex | Interval | 8 | f64 | m3max | 1.082 | 0.942 | 0.87 |
+| CubeCL | FunctionEvalComplex | Interval | 8 | f64 | locust | 0.205 | 0.190 | 0.93 |
+| CubeCL | FunctionEvalComplex | Interval | 8 | f64 | kathleen | 0.424 | 1.200 | 2.83 |
+| CubeCL | FunctionEvalComplex | Triangle | 1 | f32 | m3max | 0.543 | 0.382 | 0.70 |
+| CubeCL | FunctionEvalComplex | Triangle | 1 | f32 | locust | 0.093 | 0.103 | 1.11 |
+| CubeCL | FunctionEvalComplex | Triangle | 1 | f32 | kathleen | 0.180 | 0.486 | 2.70 |
+| CubeCL | FunctionEvalComplex | Triangle | 1 | f64 | m3max | 0.972 | 0.392 | 0.40 |
+| CubeCL | FunctionEvalComplex | Triangle | 1 | f64 | locust | 0.155 | 0.162 | 1.05 |
+| CubeCL | FunctionEvalComplex | Triangle | 1 | f64 | kathleen | 0.309 | 0.528 | 1.71 |
+| CubeCL | FunctionEvalComplex | Triangle | 4 | f32 | m3max | 0.677 | 1.272 | 1.88 |
+| CubeCL | FunctionEvalComplex | Triangle | 4 | f32 | locust | 0.158 | 1.350 | 8.56 |
+| CubeCL | FunctionEvalComplex | Triangle | 4 | f32 | kathleen | 0.271 | 2.712 | 10.01 |
+| CubeCL | FunctionEvalComplex | Triangle | 4 | f64 | m3max | 1.187 | 1.354 | 1.14 |
+| CubeCL | FunctionEvalComplex | Triangle | 4 | f64 | locust | 0.243 | 0.684 | 2.82 |
+| CubeCL | FunctionEvalComplex | Triangle | 4 | f64 | kathleen | 0.509 | 1.407 | 2.77 |
+| CubeCL | FunctionEvalComplex | Triangle | 8 | f32 | m3max | 1.559 | 15.392 | 9.87 |
+| CubeCL | FunctionEvalComplex | Triangle | 8 | f32 | locust | 0.330 | 13.484 | 40.90 |
+| CubeCL | FunctionEvalComplex | Triangle | 8 | f32 | kathleen | 0.678 | 25.498 | 37.63 |
+| CubeCL | FunctionEvalComplex | Triangle | 8 | f64 | m3max | 3.274 | 8.803 | 2.69 |
+| CubeCL | FunctionEvalComplex | Triangle | 8 | f64 | locust | 0.517 | 6.771 | 13.10 |
+| CubeCL | FunctionEvalComplex | Triangle | 8 | f64 | kathleen | 1.382 | 12.899 | 9.33 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 1 | f32 | m3max | 0.413 | 0.477 | 1.15 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 1 | f32 | locust | 0.102 | 0.098 | 0.96 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 1 | f32 | kathleen | 0.190 | 0.737 | 3.88 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 1 | f64 | m3max | 0.674 | 0.438 | 0.65 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 1 | f64 | locust | 0.158 | 0.091 | 0.57 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 1 | f64 | kathleen | 0.341 | 0.775 | 2.27 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 4 | f32 | m3max | 0.916 | 2.383 | 2.60 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 4 | f32 | locust | 0.205 | 2.212 | 10.77 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 4 | f32 | kathleen | 0.396 | 4.495 | 11.34 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 4 | f64 | m3max | 1.691 | 2.506 | 1.48 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 4 | f64 | locust | 0.350 | 1.127 | 3.22 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 4 | f64 | kathleen | 0.772 | 2.478 | 3.21 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 8 | f32 | m3max | 2.905 | 33.883 | 11.67 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 8 | f32 | locust | 0.555 | 25.693 | 46.33 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 8 | f32 | kathleen | 1.267 | 53.189 | 42.00 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 8 | f64 | m3max | 6.016 | 19.731 | 3.28 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 8 | f64 | locust | 0.857 | 13.468 | 15.72 |
+| CubeCL | FunctionEvalComplex | Quadrilateral | 8 | f64 | kathleen | 2.429 | 27.152 | 11.18 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 1 | f32 | m3max | 0.420 | 0.472 | 1.13 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 1 | f32 | locust | 0.105 | 0.131 | 1.26 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 1 | f32 | kathleen | 0.189 | 0.533 | 2.82 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 1 | f64 | m3max | 0.733 | 0.470 | 0.64 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 1 | f64 | locust | 0.164 | 0.154 | 0.94 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 1 | f64 | kathleen | 0.344 | 0.733 | 2.13 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 4 | f32 | m3max | 1.131 | 16.953 | 14.99 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 4 | f32 | locust | 0.255 | 15.967 | 62.71 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 4 | f32 | kathleen | 0.552 | 29.654 | 53.72 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 4 | f64 | m3max | 3.017 | 9.588 | 3.18 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 4 | f64 | locust | 0.470 | 7.895 | 16.79 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 4 | f64 | kathleen | 1.064 | 16.103 | 15.14 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 8 | f32 | m3max | 5.837 | 225.179 | 38.58 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 8 | f32 | locust | 1.633 | 161.116 | 98.68 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 8 | f32 | kathleen | 2.628 | 324.131 | 123.33 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 8 | f64 | m3max | 12.963 | 260.149 | 20.07 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 8 | f64 | locust | 2.415 | 168.201 | 69.65 |
+| CubeCL | FunctionEvalComplex | Tetrahedron | 8 | f64 | kathleen | 4.581 | 332.784 | 72.64 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 1 | f32 | m3max | 0.529 | 0.630 | 1.19 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 1 | f32 | locust | 0.116 | 0.167 | 1.44 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 1 | f32 | kathleen | 0.237 | 1.078 | 4.56 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 1 | f64 | m3max | 0.984 | 0.668 | 0.68 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 1 | f64 | locust | 0.199 | 0.125 | 0.63 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 1 | f64 | kathleen | 0.427 | 1.286 | 3.01 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 4 | f32 | m3max | 4.421 | 88.099 | 19.93 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 4 | f32 | locust | 0.782 | 63.596 | 81.37 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 4 | f32 | kathleen | 1.792 | 138.605 | 77.35 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 4 | f64 | m3max | 9.691 | 51.886 | 5.35 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 4 | f64 | locust | 1.835 | 39.098 | 21.31 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 4 | f64 | kathleen | 3.418 | 69.967 | 20.47 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 8 | f32 | m3max | 28.018 | 1268.521 | 45.28 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 8 | f32 | locust | 6.648 | 990.210 | 148.95 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 8 | f32 | kathleen | 10.624 | 1533.951 | 144.38 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 8 | f64 | m3max | 64.614 | 1474.780 | 22.82 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 8 | f64 | locust | 9.909 | 1083.783 | 109.37 |
+| CubeCL | FunctionEvalComplex | Hexahedron | 8 | f64 | kathleen | 18.776 | 1530.908 | 81.53 |
+| CubeCL | FunctionEvalComplex | Prism | 1 | f32 | m3max | 0.527 | 0.591 | 1.12 |
+| CubeCL | FunctionEvalComplex | Prism | 1 | f32 | locust | 0.113 | 0.174 | 1.54 |
+| CubeCL | FunctionEvalComplex | Prism | 1 | f32 | kathleen | 0.206 | 0.898 | 4.36 |
+| CubeCL | FunctionEvalComplex | Prism | 1 | f64 | m3max | 0.937 | 0.608 | 0.65 |
+| CubeCL | FunctionEvalComplex | Prism | 1 | f64 | locust | 0.177 | 0.106 | 0.60 |
+| CubeCL | FunctionEvalComplex | Prism | 1 | f64 | kathleen | 0.371 | 1.205 | 3.25 |
+| CubeCL | FunctionEvalComplex | Prism | 4 | f32 | m3max | 2.687 | 64.022 | 23.82 |
+| CubeCL | FunctionEvalComplex | Prism | 4 | f32 | locust | 0.530 | 93.537 | 176.51 |
+| CubeCL | FunctionEvalComplex | Prism | 4 | f32 | kathleen | 1.191 | 240.525 | 201.99 |
+| CubeCL | FunctionEvalComplex | Prism | 4 | f64 | m3max | 5.688 | 59.973 | 10.54 |
+| CubeCL | FunctionEvalComplex | Prism | 4 | f64 | locust | 1.232 | 50.323 | 40.83 |
+| CubeCL | FunctionEvalComplex | Prism | 4 | f64 | kathleen | 2.318 | 129.709 | 55.95 |
+| CubeCL | FunctionEvalComplex | Prism | 8 | f32 | m3max | 17.457 | 749.968 | 42.96 |
+| CubeCL | FunctionEvalComplex | Prism | 8 | f32 | locust | 4.140 | 567.894 | 137.18 |
+| CubeCL | FunctionEvalComplex | Prism | 8 | f32 | kathleen | 6.032 | 920.798 | 152.65 |
+| CubeCL | FunctionEvalComplex | Prism | 8 | f64 | m3max | 39.960 | 847.894 | 21.22 |
+| CubeCL | FunctionEvalComplex | Prism | 8 | f64 | locust | 5.584 | 638.352 | 114.32 |
+| CubeCL | FunctionEvalComplex | Prism | 8 | f64 | kathleen | 11.896 | 931.406 | 78.30 |
+| CubeCL | FunctionEvalComplex | Pyramid | 1 | f32 | m3max | 0.601 | 0.521 | 0.87 |
+| CubeCL | FunctionEvalComplex | Pyramid | 1 | f32 | locust | 0.107 | 0.128 | 1.19 |
+| CubeCL | FunctionEvalComplex | Pyramid | 1 | f32 | kathleen | 0.203 | 0.685 | 3.38 |
+| CubeCL | FunctionEvalComplex | Pyramid | 1 | f64 | m3max | 1.052 | 0.516 | 0.49 |
+| CubeCL | FunctionEvalComplex | Pyramid | 1 | f64 | locust | 0.164 | 0.104 | 0.63 |
+| CubeCL | FunctionEvalComplex | Pyramid | 1 | f64 | kathleen | 0.364 | 0.894 | 2.45 |
+| CubeCL | FunctionEvalComplex | Pyramid | 3 | f32 | m3max | 1.067 | 7.516 | 7.04 |
+| CubeCL | FunctionEvalComplex | Pyramid | 3 | f32 | locust | 0.254 | 6.809 | 26.81 |
+| CubeCL | FunctionEvalComplex | Pyramid | 3 | f32 | kathleen | 0.471 | 13.206 | 28.06 |
+| CubeCL | FunctionEvalComplex | Pyramid | 3 | f64 | m3max | 2.119 | 4.235 | 2.00 |
+| CubeCL | FunctionEvalComplex | Pyramid | 3 | f64 | locust | 0.437 | 3.616 | 8.27 |
+| CubeCL | FunctionEvalComplex | Pyramid | 3 | f64 | kathleen | 0.914 | 6.897 | 7.55 |
+| CubeCL | FunctionAccumulate | Interval | 1 | f32 | m3max | 0.400 | 0.293 | 0.73 |
+| CubeCL | FunctionAccumulate | Interval | 1 | f32 | locust | 0.089 | 0.195 | 2.19 |
+| CubeCL | FunctionAccumulate | Interval | 1 | f32 | kathleen | 0.402 | 0.261 | 0.65 |
+| CubeCL | FunctionAccumulate | Interval | 1 | f64 | m3max | 0.411 | 0.321 | 0.78 |
+| CubeCL | FunctionAccumulate | Interval | 1 | f64 | locust | 0.098 | 0.130 | 1.32 |
+| CubeCL | FunctionAccumulate | Interval | 1 | f64 | kathleen | 0.398 | 0.269 | 0.68 |
+| CubeCL | FunctionAccumulate | Interval | 4 | f32 | m3max | 0.419 | 0.362 | 0.86 |
+| CubeCL | FunctionAccumulate | Interval | 4 | f32 | locust | 0.104 | 0.162 | 1.57 |
+| CubeCL | FunctionAccumulate | Interval | 4 | f32 | kathleen | 0.613 | 0.310 | 0.51 |
+| CubeCL | FunctionAccumulate | Interval | 4 | f64 | m3max | 0.384 | 0.362 | 0.94 |
+| CubeCL | FunctionAccumulate | Interval | 4 | f64 | locust | 0.096 | 0.134 | 1.40 |
+| CubeCL | FunctionAccumulate | Interval | 4 | f64 | kathleen | 0.613 | 0.312 | 0.51 |
+| CubeCL | FunctionAccumulate | Interval | 8 | f32 | m3max | 0.405 | 0.356 | 0.88 |
+| CubeCL | FunctionAccumulate | Interval | 8 | f32 | locust | 0.108 | 0.203 | 1.88 |
+| CubeCL | FunctionAccumulate | Interval | 8 | f32 | kathleen | 0.663 | 0.304 | 0.46 |
+| CubeCL | FunctionAccumulate | Interval | 8 | f64 | m3max | 0.416 | 0.373 | 0.90 |
+| CubeCL | FunctionAccumulate | Interval | 8 | f64 | locust | 0.095 | 0.166 | 1.74 |
+| CubeCL | FunctionAccumulate | Interval | 8 | f64 | kathleen | 0.661 | 0.328 | 0.50 |
+| CubeCL | FunctionAccumulate | Triangle | 1 | f32 | m3max | 0.282 | 0.165 | 0.58 |
+| CubeCL | FunctionAccumulate | Triangle | 1 | f32 | locust | 0.075 | 0.057 | 0.77 |
+| CubeCL | FunctionAccumulate | Triangle | 1 | f32 | kathleen | 0.235 | 0.179 | 0.76 |
+| CubeCL | FunctionAccumulate | Triangle | 1 | f64 | m3max | 0.281 | 0.175 | 0.62 |
+| CubeCL | FunctionAccumulate | Triangle | 1 | f64 | locust | 0.074 | 0.052 | 0.71 |
+| CubeCL | FunctionAccumulate | Triangle | 1 | f64 | kathleen | 0.220 | 0.175 | 0.79 |
+| CubeCL | FunctionAccumulate | Triangle | 4 | f32 | m3max | 0.257 | 0.167 | 0.65 |
+| CubeCL | FunctionAccumulate | Triangle | 4 | f32 | locust | 0.094 | 0.059 | 0.62 |
+| CubeCL | FunctionAccumulate | Triangle | 4 | f32 | kathleen | 0.480 | 0.188 | 0.39 |
+| CubeCL | FunctionAccumulate | Triangle | 4 | f64 | m3max | 0.258 | 0.171 | 0.66 |
+| CubeCL | FunctionAccumulate | Triangle | 4 | f64 | locust | 0.087 | 0.056 | 0.64 |
+| CubeCL | FunctionAccumulate | Triangle | 4 | f64 | kathleen | 0.483 | 0.187 | 0.39 |
+| CubeCL | FunctionAccumulate | Triangle | 8 | f32 | m3max | 0.259 | 0.205 | 0.79 |
+| CubeCL | FunctionAccumulate | Triangle | 8 | f32 | locust | 0.093 | 0.180 | 1.93 |
+| CubeCL | FunctionAccumulate | Triangle | 8 | f32 | kathleen | 0.395 | 0.196 | 0.50 |
+| CubeCL | FunctionAccumulate | Triangle | 8 | f64 | m3max | 0.280 | 0.200 | 0.71 |
+| CubeCL | FunctionAccumulate | Triangle | 8 | f64 | locust | 0.089 | 0.144 | 1.62 |
+| CubeCL | FunctionAccumulate | Triangle | 8 | f64 | kathleen | 0.395 | 0.198 | 0.50 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 1 | f32 | m3max | 0.393 | 0.259 | 0.66 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 1 | f32 | locust | 0.093 | 0.098 | 1.05 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 1 | f32 | kathleen | 0.312 | 0.240 | 0.77 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 1 | f64 | m3max | 0.381 | 0.267 | 0.70 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 1 | f64 | locust | 0.085 | 0.173 | 2.04 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 1 | f64 | kathleen | 0.310 | 0.228 | 0.73 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 4 | f32 | m3max | 0.353 | 0.331 | 0.94 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 4 | f32 | locust | 0.108 | 0.123 | 1.13 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 4 | f32 | kathleen | 0.711 | 0.276 | 0.39 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 4 | f64 | m3max | 0.342 | 0.350 | 1.03 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 4 | f64 | locust | 0.107 | 0.192 | 1.80 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 4 | f64 | kathleen | 0.692 | 0.286 | 0.41 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 8 | f32 | m3max | 0.381 | 0.360 | 0.94 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 8 | f32 | locust | 0.114 | 0.229 | 2.01 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 8 | f32 | kathleen | 0.666 | 0.311 | 0.47 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 8 | f64 | m3max | 0.401 | 0.389 | 0.97 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 8 | f64 | locust | 0.110 | 0.169 | 1.53 |
+| CubeCL | FunctionAccumulate | Quadrilateral | 8 | f64 | kathleen | 0.671 | 0.338 | 0.50 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 1 | f32 | m3max | 0.198 | 0.172 | 0.87 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 1 | f32 | locust | 0.169 | 0.140 | 0.83 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 1 | f32 | kathleen | 0.216 | 0.287 | 1.33 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 1 | f64 | m3max | 0.197 | 0.138 | 0.70 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 1 | f64 | locust | 0.080 | 0.071 | 0.89 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 1 | f64 | kathleen | 0.164 | 0.178 | 1.09 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 4 | f32 | m3max | 0.153 | 0.121 | 0.79 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 4 | f32 | locust | 0.085 | 0.066 | 0.78 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 4 | f32 | kathleen | 0.214 | 0.174 | 0.81 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 4 | f64 | m3max | 0.156 | 0.114 | 0.73 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 4 | f64 | locust | 0.071 | 0.053 | 0.74 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 4 | f64 | kathleen | 0.204 | 0.149 | 0.73 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 8 | f32 | m3max | 0.126 | 0.106 | 0.84 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 8 | f32 | locust | 0.052 | 0.090 | 1.74 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 8 | f32 | kathleen | 0.167 | 0.121 | 0.72 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 8 | f64 | m3max | 0.128 | 0.091 | 0.71 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 8 | f64 | locust | 0.055 | 0.046 | 0.83 |
+| CubeCL | FunctionAccumulate | Tetrahedron | 8 | f64 | kathleen | 0.177 | 0.106 | 0.60 |
+| CubeCL | FunctionAccumulate | Hexahedron | 1 | f32 | m3max | 0.308 | 0.217 | 0.70 |
+| CubeCL | FunctionAccumulate | Hexahedron | 1 | f32 | locust | 0.077 | 0.066 | 0.87 |
+| CubeCL | FunctionAccumulate | Hexahedron | 1 | f32 | kathleen | 0.277 | 0.220 | 0.79 |
+| CubeCL | FunctionAccumulate | Hexahedron | 1 | f64 | m3max | 0.335 | 0.238 | 0.71 |
+| CubeCL | FunctionAccumulate | Hexahedron | 1 | f64 | locust | 0.082 | 0.057 | 0.69 |
+| CubeCL | FunctionAccumulate | Hexahedron | 1 | f64 | kathleen | 0.261 | 0.222 | 0.85 |
+| CubeCL | FunctionAccumulate | Hexahedron | 4 | f32 | m3max | 0.339 | 0.306 | 0.90 |
+| CubeCL | FunctionAccumulate | Hexahedron | 4 | f32 | locust | 0.146 | 0.169 | 1.16 |
+| CubeCL | FunctionAccumulate | Hexahedron | 4 | f32 | kathleen | 0.670 | 0.297 | 0.44 |
+| CubeCL | FunctionAccumulate | Hexahedron | 4 | f64 | m3max | 0.339 | 0.360 | 1.06 |
+| CubeCL | FunctionAccumulate | Hexahedron | 4 | f64 | locust | 0.127 | 0.172 | 1.35 |
+| CubeCL | FunctionAccumulate | Hexahedron | 4 | f64 | kathleen | 0.696 | 0.292 | 0.42 |
+| CubeCL | FunctionAccumulate | Hexahedron | 8 | f32 | m3max | 0.376 | 0.353 | 0.94 |
+| CubeCL | FunctionAccumulate | Hexahedron | 8 | f32 | locust | 0.118 | 0.167 | 1.42 |
+| CubeCL | FunctionAccumulate | Hexahedron | 8 | f32 | kathleen | 0.774 | 0.311 | 0.40 |
+| CubeCL | FunctionAccumulate | Hexahedron | 8 | f64 | m3max | 0.393 | 0.398 | 1.01 |
+| CubeCL | FunctionAccumulate | Hexahedron | 8 | f64 | locust | 0.122 | 0.167 | 1.37 |
+| CubeCL | FunctionAccumulate | Hexahedron | 8 | f64 | kathleen | 0.795 | 0.333 | 0.42 |
+| CubeCL | FunctionAccumulate | Prism | 1 | f32 | m3max | 0.245 | 0.166 | 0.68 |
+| CubeCL | FunctionAccumulate | Prism | 1 | f32 | locust | 0.072 | 0.077 | 1.08 |
+| CubeCL | FunctionAccumulate | Prism | 1 | f32 | kathleen | 0.226 | 0.164 | 0.73 |
+| CubeCL | FunctionAccumulate | Prism | 1 | f64 | m3max | 0.258 | 0.161 | 0.62 |
+| CubeCL | FunctionAccumulate | Prism | 1 | f64 | locust | 0.072 | 0.053 | 0.74 |
+| CubeCL | FunctionAccumulate | Prism | 1 | f64 | kathleen | 0.199 | 0.166 | 0.83 |
+| CubeCL | FunctionAccumulate | Prism | 4 | f32 | m3max | 0.257 | 0.196 | 0.77 |
+| CubeCL | FunctionAccumulate | Prism | 4 | f32 | locust | 0.104 | 0.065 | 0.63 |
+| CubeCL | FunctionAccumulate | Prism | 4 | f32 | kathleen | 0.424 | 0.236 | 0.56 |
+| CubeCL | FunctionAccumulate | Prism | 4 | f64 | m3max | 0.259 | 0.214 | 0.83 |
+| CubeCL | FunctionAccumulate | Prism | 4 | f64 | locust | 0.111 | 0.052 | 0.47 |
+| CubeCL | FunctionAccumulate | Prism | 4 | f64 | kathleen | 0.416 | 0.216 | 0.52 |
+| CubeCL | FunctionAccumulate | Prism | 8 | f32 | m3max | 0.271 | 0.205 | 0.75 |
+| CubeCL | FunctionAccumulate | Prism | 8 | f32 | locust | 0.087 | 0.139 | 1.61 |
+| CubeCL | FunctionAccumulate | Prism | 8 | f32 | kathleen | 0.473 | 0.193 | 0.41 |
+| CubeCL | FunctionAccumulate | Prism | 8 | f64 | m3max | 0.276 | 0.202 | 0.73 |
+| CubeCL | FunctionAccumulate | Prism | 8 | f64 | locust | 0.090 | 0.125 | 1.39 |
+| CubeCL | FunctionAccumulate | Prism | 8 | f64 | kathleen | 0.497 | 0.215 | 0.43 |
+| CubeCL | FunctionAccumulate | Pyramid | 1 | f32 | m3max | 0.245 | 0.164 | 0.67 |
+| CubeCL | FunctionAccumulate | Pyramid | 1 | f32 | locust | 0.102 | 0.090 | 0.88 |
+| CubeCL | FunctionAccumulate | Pyramid | 1 | f32 | kathleen | 0.212 | 0.197 | 0.93 |
+| CubeCL | FunctionAccumulate | Pyramid | 1 | f64 | m3max | 0.243 | 0.146 | 0.60 |
+| CubeCL | FunctionAccumulate | Pyramid | 1 | f64 | locust | 0.106 | 0.056 | 0.53 |
+| CubeCL | FunctionAccumulate | Pyramid | 1 | f64 | kathleen | 0.180 | 0.197 | 1.09 |
+| CubeCL | FunctionAccumulate | Pyramid | 3 | f32 | m3max | 0.238 | 0.153 | 0.64 |
+| CubeCL | FunctionAccumulate | Pyramid | 3 | f32 | locust | 0.116 | 0.141 | 1.21 |
+| CubeCL | FunctionAccumulate | Pyramid | 3 | f32 | kathleen | 0.397 | 0.225 | 0.57 |
+| CubeCL | FunctionAccumulate | Pyramid | 3 | f64 | m3max | 0.239 | 0.166 | 0.69 |
+| CubeCL | FunctionAccumulate | Pyramid | 3 | f64 | locust | 0.111 | 0.162 | 1.46 |
+| CubeCL | FunctionAccumulate | Pyramid | 3 | f64 | kathleen | 0.390 | 0.178 | 0.46 |
+
+### Turnaround on the Mac
+
+`first-result`: a new process that builds a mesh, evaluates its Jacobians twice and checks them. `test-suite`: `scripts/test-cpu.sh`, its tests built.
+
+| Row | What | Backend | Median (s) | Runs |
+|---|---|---|---|---|
+| Turnaround | first-result | native-cpu | 0.06 | 5 |
+| Turnaround | first-result | cpu | 0.21 | 5 |
+
 <!-- END GENERATED M26 -->
