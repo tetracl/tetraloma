@@ -98,7 +98,8 @@ pub mod vtk_output;
 /// `cubecl-cpu`.
 ///
 /// `gpu` is the node-local GPU index, `local_gpu_index(&comm)` under MPI and 0 otherwise; only
-/// CUDA and HIP use it.
+/// CUDA and HIP use it. On a machine with fewer GPUs than ranks, the ranks share them: the program
+/// opens GPU `gpu % n` of `n`.
 ///
 /// # Errors
 ///
@@ -129,7 +130,7 @@ fn device_for(name: &str, gpu: usize) -> Result<tetraloma::Device, DeviceUnavail
     let mut device = Err(DeviceUnavailable::NotLinked(cubecl::device::RuntimeId::Cpu));
     #[cfg(feature = "cuda")]
     {
-        device = device.or_else(|_| Device::cuda(gpu));
+        device = device.or_else(|_| devices::share_gpu(Device::cuda, gpu));
     }
     #[cfg(feature = "vulkan")]
     {

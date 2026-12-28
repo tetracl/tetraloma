@@ -7,7 +7,8 @@
 #   --serial             only the serial examples (hosted CI's cpu job, which has no MPI)
 #   --mpi                only the MPI examples under mpirun
 #   --example NAME       only the example NAME (serial or MPI)
-#   --ranks N            ranks of the MPI examples: default 2, and 1 with a cuda feature (one GPU)
+#   --ranks N            ranks of the MPI examples (default 2); on CUDA they share the GPUs if
+#                        there are fewer than N
 #   --features FEATURES  cargo features of tetraloma-examples, for example metal-native, cuda or hdf5;
 #                        each example opens the first device of Listing B8 the build links
 #
@@ -96,12 +97,7 @@ if [[ -n $only ]]; then
 fi
 [[ -z $features || "$features" =~ ^[A-Za-z0-9_/,-]+$ ]] ||
     die "--features '$features' is not a comma-separated feature list"
-if [[ -z $ranks ]]; then
-    case ",$features," in
-        *,cuda,* | *,tetraloma-examples/cuda,*) ranks=1 ;;
-        *) ranks=2 ;;
-    esac
-fi
+ranks=${ranks:-2}
 [[ "$ranks" =~ ^[1-9][0-9]*$ ]] || die "rank count '$ranks' is not a positive integer"
 
 time_limit=${TETRALOMA_EXAMPLES_TIMEOUT:-600}

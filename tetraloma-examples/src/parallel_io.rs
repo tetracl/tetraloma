@@ -137,15 +137,17 @@ pub fn run<F: Real, C: Comm>(client: &Client, comm: C, out_dir: &Path) -> tetral
 }
 
 /// Checks that `mesh`, read from the `what` file, is the whole box: the ranks own the 52 cells
-/// once between them, and the volume is 2. Prints this rank's owned and ghost cells.
+/// once between them, and the volume is 2. Prints this rank's owned and ghost cells
+/// and its device.
 fn check<F: Real, C: Comm>(mesh: &VolumeMesh<F, C>, what: &str) -> tetraloma::Result<()> {
     let comm = mesh.comm();
     let blocks = mesh.cell_blocks();
     let owned: usize = blocks.iter().map(|b| b.index_map.num_owned()).sum();
     let ghosts: usize = blocks.iter().map(|b| b.index_map.num_ghosts()).sum();
     println!(
-        "rank {}: {what} file read, {owned} owned and {ghosts} ghost cells",
-        comm.rank()
+        "rank {}: {what} file read, {owned} owned and {ghosts} ghost cells, on {}",
+        comm.rank(),
+        mesh.client().name()
     );
     assert_eq!(
         comm.sum(owned as u64),

@@ -289,6 +289,13 @@ Start as many ranks per node as the node has GPUs, for example `mpirun -n 4` on 
 GPUs. `local_gpu_index` does not know how many GPUs there are: with more ranks than GPUs,
 `cubecl::Device::cuda` fails on the extra ranks, and the code above falls back to the CPU there.
 
+Ranks can also share a GPU. The results are correct, but the ranks take turns on the GPU and share
+its memory, so do this to test a program, not to make it faster. The error
+`DeviceUnavailable::NoSuchDevice` says how many GPUs are `available`, and the rank opens the GPU
+`gpu % available` instead. The function `open` of the program `devices`
+([Choosing a device at run time](#choosing-a-device-at-run-time)) does this, and so do the
+book's MPI programs.
+
 tetraloma's tests run under MPI on the CPU, on 1 to 4 ranks, and on CUDA, on 2 and 4 ranks that share
 one GPU. Metal is tested without MPI only: MPI programs can open a Metal device, but no regular test
 covers this.

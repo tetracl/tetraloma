@@ -5,8 +5,8 @@
 //! mpirun -n 2 target/release/examples/halo_exchange
 //! ```
 //!
-//! Each rank opens the GPU of its node-local rank (`local_gpu_index`) where the
-//! build links a GPU runtime that takes an index (CUDA).
+//! Each rank opens the GPU of its node-local rank (`local_gpu_index`) where the build links a
+//! GPU runtime that takes an index (CUDA). With fewer GPUs than ranks, the ranks share them.
 
 // ANCHOR: main
 use tetraloma::prelude::*;

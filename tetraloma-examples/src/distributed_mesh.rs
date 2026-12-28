@@ -47,9 +47,10 @@ pub fn run<F: Real, C: Comm>(client: &Client, comm: C) -> tetraloma::Result<()> 
     let (owned, ghosts) = check(&mesh)?;
     let vertices = mesh.vertex_index_map();
     println!(
-        "rank {rank}: {owned} owned and {ghosts} ghost cells, {} owned and {} ghost vertices",
+        "rank {rank}: {owned} owned and {ghosts} ghost cells, {} owned and {} ghost vertices, on {}",
         vertices.num_owned(),
-        vertices.num_ghosts()
+        vertices.num_ghosts(),
+        client.name()
     );
 
     // ANCHOR: partitioners
