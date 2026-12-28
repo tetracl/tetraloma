@@ -24,8 +24,10 @@ use crate::decide_generic::{BOUND, GenericRule, RuleOutcome, WITHIN, generic_rul
 use crate::decide_generic::{describe, format_r};
 use crate::protocol::degree_rule_sizes;
 use crate::record::{
-    CubeDimMode, DegreeRecord, FUNCTION_KINDS, FunctionRecord, Scalar, SweepRecord, read_records,
+    CubeDimMode, DegreeRecord, FUNCTION_KINDS, FunctionRecord, PerfLevel, Scalar, SweepRecord,
+    read_records,
 };
+use crate::report::process_noise;
 
 /// The platforms of the Cpu class, the local Mac being the M3 Max.
 pub const TARGETS: [&str; 3] = ["m3max", "locust", "kathleen"];
@@ -596,13 +598,59 @@ fn against(native: f64, cubecl: f64) -> String {
     format!("{} | {} | {:.2}", ms(native), ms(cubecl), cubecl / native)
 }
 
+/// The machines of the grid records, and the noise between their two processes.
+fn platforms(grid: &[SweepRecord]) -> Result<String, String> {
+    let mut out = String::from(
+        "### Platforms\n\n\
+         | Row | Platform | Threads | Performance levels | Registers (bits) | Commit |\n\
+         |---|---|---|---|---|---|\n",
+    );
+    for target in TARGETS {
+        let r = grid.iter().find(|r| r.target == target);
+        let r = r.ok_or_else(|| format!("{target}: no grid record"))?;
+        let level = |l: &PerfLevel| format!("{} {}", l.physical, l.name);
+        let levels: Vec<String> = r.cores.levels.iter().map(level).collect();
+        let levels = if levels.is_empty() {
+            "not reported".to_owned()
+        } else {
+            levels.join(", ")
+        };
+        let width = r
+            .load_width
+            .map_or("not reported".to_owned(), |w| w.to_string());
+        let (threads, commit) = (r.cores.threads, &r.commit[..r.commit.len().min(7)]);
+        let _ = writeln!(
+            out,
+            "| Platform | {target} | {threads} | {levels} | {width} | {commit} |"
+        );
+    }
+    out.push_str(
+        "\nNoise: the slower median of a configuration's two processes over the faster one.\n\n\
+         | Row | Platform | Configurations | Median | 90% | Largest |\n|---|---|---|---|---|---|\n",
+    );
+    for n in process_noise(grid) {
+        let _ = writeln!(
+            out,
+            "| Noise | {} | {} | {:.2} | {:.2} | {:.2} |",
+            n.target, n.launches, n.median, n.p90, n.max
+        );
+    }
+    out.push('\n');
+    Ok(out)
+}
+
 /// The M26 section of `docs/perf/vectorization.md`.
 ///
 /// # Errors
 ///
-/// An entry without a CubeCL record.
-pub fn render_vector(choice: &VectorChoice, records: &Comparison) -> Result<String, String> {
-    let mut out = String::from(
+/// An entry without a CubeCL record, or a platform without a grid record.
+pub fn render_vector(
+    choice: &VectorChoice,
+    grid: &[SweepRecord],
+    records: &Comparison,
+) -> Result<String, String> {
+    let mut out = platforms(grid)?;
+    out.push_str(
         "r is a time relative to the fastest candidate on the same platform, type and size. A \
          row shows the largest r of the choice on its platform.\n\n\
          ### Tile of quadrature fields\n\n\
@@ -613,7 +661,7 @@ pub fn render_vector(choice: &VectorChoice, records: &Comparison) -> Result<Stri
             let chosen = match (r.tile == *tile, fallback) {
                 (false, _) => "no",
                 (true, false) => "yes",
-                (true, true) => "yes: smallest worst case, none within the bound",
+                (true, true) => "yes: smallest worst case, no tile within the bound",
             };
             let (mean, worst) = (format_r(r.geomean), format_r(r.worst));
             let _ = writeln!(

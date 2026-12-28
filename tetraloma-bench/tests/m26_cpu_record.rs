@@ -139,6 +139,82 @@ fn median(v: &[f64]) -> f64 {
     }
 }
 
+/// The vector policy a record ran under.
+struct Ran {
+    what: String,
+    kind: String,
+    bytes: usize,
+    vector_size: usize,
+    tile: Option<usize>,
+    block: Option<usize>,
+}
+
+impl Ran {
+    fn sweep(r: &SweepRecord) -> Ran {
+        Ran {
+            what: format!("{} CubeCL CPU {:?} {}", r.target, r.family, r.scalar.name()),
+            kind: format!("{:?}", r.family),
+            bytes: r.scalar.bytes(),
+            vector_size: r.vector_size,
+            tile: r.tile,
+            block: r.block_bytes,
+        }
+    }
+
+    fn degree(r: &DegreeRecord) -> Ran {
+        let kind = match r.family.as_str() {
+            "EVector" | "PullBack" => &r.family,
+            _ => "GeomFactors",
+        };
+        Ran {
+            what: format!(
+                "{} {} {} {}",
+                r.target,
+                r.backend,
+                r.family,
+                r.scalar.name()
+            ),
+            kind: kind.to_owned(),
+            bytes: r.scalar.bytes(),
+            vector_size: r.policy_vector_size,
+            tile: Some(r.tile),
+            block: r.block_bytes,
+        }
+    }
+
+    fn function(r: &FunctionRecord) -> Ran {
+        Ran {
+            what: format!(
+                "{} {} {} {}",
+                r.target,
+                r.backend,
+                r.family,
+                r.scalar.name()
+            ),
+            kind: r.family.clone(),
+            bytes: r.scalar.bytes(),
+            vector_size: r.policy_vector_size,
+            tile: Some(r.tile),
+            block: r.block_bytes,
+        }
+    }
+
+    /// `[Cpu]` of `policy` gives this record's vector size, tile and block; a kind without an
+    /// entry has vector size 1 and blocks of 16 KiB.
+    fn under(&self, policy: &toml::Table) {
+        let (cpu, bytes) = (&policy["Cpu"], self.bytes.to_string());
+        let entry = |part: &str, default: usize| {
+            let of = cpu[part].get(&self.kind).and_then(|k| k.get(&bytes));
+            of.map_or(default, |v| v.as_integer().unwrap() as usize)
+        };
+        let what = &self.what;
+        assert_eq!(self.vector_size, entry("vector_size", 1), "{what}");
+        assert_eq!(self.block, Some(entry("cpu_block", 4) * 4096), "{what}");
+        let tile = cpu["quad_tile"][&bytes].as_integer().unwrap() as usize;
+        assert!(self.tile.is_none_or(|t| t == tile), "{what}: tile");
+    }
+}
+
 /// What every record must say about its run.
 struct Run<'a> {
     what: String,
@@ -460,13 +536,14 @@ fn cells(grid: &[SweepRecord], kind: KernelKind, of: &[Scalar], tile: Option<usi
     out
 }
 
-/// The tile of a scalar size (ADR-0106 item 3), and the choices of the tiled kinds at it.
+/// The tile of a scalar size (ADR-0106 item 3), whether no tile met the bound, and the choices of
+/// the tiled kinds at it.
 fn tile_rule(
     grid: &[SweepRecord],
     history: &toml::Table,
     bytes: usize,
     scalar: Scalar,
-) -> (usize, BTreeMap<String, Choice<Key>>) {
+) -> (usize, bool, BTreeMap<String, Choice<Key>>) {
     let mut choices = BTreeMap::new();
     // By tile, the time of each kind's choice on every platform and size.
     let mut time: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
@@ -495,7 +572,8 @@ fn tile_rule(
         .into_iter()
         .filter(|t| worst(t) <= 1.25 * (1.0 + 1e-12))
         .collect();
-    let tile = if kept.is_empty() {
+    let fallback = kept.is_empty();
+    let tile = if fallback {
         let by = |a: &usize, b: &usize| worst(a).total_cmp(&worst(b)).then(a.cmp(b));
         TILES.into_iter().min_by(by).unwrap()
     } else {
@@ -507,7 +585,8 @@ fn tile_rule(
         kept.into_iter().filter(near).min().unwrap()
     };
     let at = choices.into_iter().filter(|((t, _), _)| *t == tile);
-    (tile, at.map(|((_, kind), c)| (kind, c)).collect())
+    let at = at.map(|((_, kind), c)| (kind, c)).collect();
+    (tile, fallback, at)
 }
 
 /// The strategies' families and cells where `sumfact` is a candidate.
@@ -580,6 +659,29 @@ fn section(path: &str) -> Vec<Vec<String>> {
         .filter_map(|l| l.strip_prefix("| ")?.strip_suffix(" |"))
         .map(|l| l.split(" | ").map(str::to_owned).collect())
         .collect()
+}
+
+/// The family of `degree-policy.toml` that a bench family belongs to.
+fn policy_family(family: &str) -> &str {
+    match family {
+        "DetJ" | "Pinv" => "Jacobian",
+        _ => family,
+    }
+}
+
+/// A record at the live policy ran the strategy that the `entry` of its cell has at `degree`.
+fn check_policy(
+    entry: &toml::Value,
+    degree: u32,
+    scalar: Scalar,
+    requested: &str,
+    (family, ran): &(String, String),
+) {
+    let ranges = ranges(&entry[&scalar.bytes().to_string()]);
+    let mut from = ranges.iter().rev();
+    let want = from.find(|(first, _)| *first <= i64::from(degree)).unwrap();
+    let what = format!("CubeCL CPU {family} p={degree} {}", scalar.name());
+    assert_eq!((requested, ran), ("policy", &want.1), "{what}");
 }
 
 fn has_row(rows: &[Vec<String>], start: &[&str], what: &str) -> Vec<String> {
@@ -655,6 +757,28 @@ fn records_and_reports_cover_every_platform() {
         }
     }
 
+    for target in TARGETS {
+        let of: Vec<&SweepRecord> = grid.iter().filter(|r| r.target == target).collect();
+        let row = has_row(&vectorization, &["Platform", target], "vectorization.md");
+        for level in &of[0].cores.levels {
+            let level = format!("{} {}", level.physical, level.name);
+            assert!(row.iter().any(|c| c.contains(&level)), "{target}: {level}");
+        }
+        // The noise: the larger over the smaller median of a configuration's two processes.
+        let mut processes: BTreeMap<_, Vec<f64>> = BTreeMap::new();
+        for r in &of {
+            let run = (r.scalar.name(), r.nominal_n, r.vector_size, r.tile);
+            let units = r.cube_dim == CubeDimMode::PerformanceCores;
+            let key = (format!("{:?}", r.family), run, r.block_bytes, units);
+            processes.entry(key).or_default().push(r.median_s);
+        }
+        let ratio = |t: &Vec<f64>| (t[0] / t[1]).max(t[1] / t[0]);
+        let noise: Vec<f64> = processes.values().map(ratio).collect();
+        let row = has_row(&vectorization, &["Noise", target], "vectorization.md");
+        assert_eq!(row[2], noise.len().to_string(), "{target}: configurations");
+        assert_eq!(row[3], format!("{:.2}", median(&noise)), "{target}: noise");
+    }
+
     let cubecl = TARGETS
         .iter()
         .flat_map(|t| {
@@ -703,6 +827,44 @@ fn records_and_reports_cover_every_platform() {
     reference_f
         .iter()
         .for_each(|r| check_function(r, "cpu", &mut commits));
+    // The native sweeps ran under the policy of this task, CubeCL CPU under those it had.
+    let policy = table("tetraloma-device/vector-policy.toml");
+    native.iter().for_each(|r| Ran::degree(r).under(&policy));
+    native_f
+        .iter()
+        .for_each(|r| Ran::function(r).under(&policy));
+    let policy = table("tetraloma-bench/history/vector-policy-m10c.toml");
+    cubecl.iter().for_each(|r| Ran::sweep(r).under(&policy));
+    reference.iter().for_each(|r| Ran::degree(r).under(&policy));
+    reference_f
+        .iter()
+        .for_each(|r| Ran::function(r).under(&policy));
+    for r in &native {
+        let both = sumfact_cells(policy_family(&r.family)).contains(&r.cell.as_str());
+        assert_eq!(r.interleaved, both, "{} {}: interleaved", r.family, r.cell);
+        assert!(both || r.strategy == "loops", "{} {}", r.family, r.cell);
+        assert_eq!(r.strategy_ran, r.strategy, "{} {}", r.family, r.cell);
+    }
+    for r in &native_f {
+        assert_eq!(
+            (r.strategy.as_str(), r.strategy_ran.as_str()),
+            ("loops", "loops")
+        );
+    }
+    let table = |name: &str| table(&format!("tetraloma-bench/history/{name}"));
+    let degrees = table("degree-policy-m10c.toml");
+    let of_degree = |r: &DegreeRecord| (r.family.clone(), r.strategy_ran.clone());
+    for r in &reference {
+        let entry = &degrees["Cpu"][policy_family(&r.family)][&r.cell];
+        check_policy(entry, r.degree, r.scalar, &r.strategy, &of_degree(r));
+    }
+    let degrees = table("function-degree-policy-m15.toml");
+    for r in &reference_f {
+        let entry = &degrees["Cpu"][&r.family][&r.cell];
+        let ran = (r.family.clone(), r.strategy_ran.clone());
+        check_policy(entry, r.degree, r.scalar, &r.strategy, &ran);
+    }
+
     for target in TARGETS {
         for (_, scalar) in BYTES {
             for cell in CELLS {
@@ -844,7 +1006,11 @@ fn cpu_policies_follow_the_records_and_gpu_sections_are_unchanged() {
     let rows = section("docs/perf/vectorization.md");
     for (bytes, scalar) in BYTES {
         let b = bytes.to_string();
-        let (tile, mut tiled) = tile_rule(&grid, &history, bytes, scalar);
+        let (tile, fallback, mut tiled) = tile_rule(&grid, &history, bytes, scalar);
+        let row = has_row(&rows, &["Tile", &b, &tile.to_string()], "vectorization.md");
+        let mark = row.last().unwrap();
+        assert!(mark.starts_with("yes"), "tile {b}: {mark}");
+        assert_eq!(mark.contains("worst case"), fallback, "tile {b}: {mark}");
         assert_eq!(
             cpu["quad_tile"][&b].as_integer(),
             Some(tile as i64),
@@ -924,7 +1090,8 @@ fn cpu_policies_follow_the_records_and_gpu_sections_are_unchanged() {
                                     .into()
                             })
                             .collect();
-                        let pick = rule(&cells, 1, "loops").key;
+                        let choice = rule(&cells, 1, "loops");
+                        let pick = choice.key;
                         if want.last().is_none_or(|l| l.1 != pick) {
                             want.push((i64::from(p), pick));
                         }
@@ -932,6 +1099,12 @@ fn cpu_policies_follow_the_records_and_gpu_sections_are_unchanged() {
                         let start = ["Strategy", family, cell, scalar.name(), &p];
                         let row = has_row(&rows, &start, "high-order.md");
                         assert_eq!(row[5], pick, "high-order.md {start:?}");
+                        for (r, cell) in choice.r.iter().zip(&row[6..9]) {
+                            let cell: f64 = cell.parse().expect("a ratio");
+                            assert!((r - cell).abs() <= 0.005, "high-order.md {start:?}: {r}");
+                        }
+                        let marked = row.last().unwrap().contains("worst case");
+                        assert_eq!(marked, choice.fallback, "high-order.md {start:?}");
                     }
                 }
                 let got = ranges(&policy["Cpu"][family][cell][&bytes.to_string()]);

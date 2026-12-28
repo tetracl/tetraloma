@@ -55,7 +55,8 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let write = |path: &Path, text: &str| {
         std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
     };
-    let vector = VectorChoice::new(&load_grid(&data)?)?;
+    let grid = load_grid(&data)?;
+    let vector = VectorChoice::new(&grid)?;
     let live = root.join("tetraloma-device/vector-policy.toml");
     if let Some(path) = only {
         return write(&path, &vector.to_toml(&read(&live)?)?);
@@ -68,7 +69,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let function = root.join("tetraloma-function/degree-policy.toml");
     files.push((function.clone(), function_toml(&read(&function)?)?));
     for (name, section) in [
-        ("vectorization.md", render_vector(&vector, &records)?),
+        ("vectorization.md", render_vector(&vector, &grid, &records)?),
         ("high-order.md", render_degree(&degree, &records)?),
     ] {
         let path = root.join("docs/perf").join(name);
