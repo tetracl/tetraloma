@@ -300,8 +300,10 @@ jobs:
           save-if: false
       - run: scripts/ci-${{ matrix.crate }}-shard.sh n
 
-  # The native CPU geometry tests at every degree: p = 5-8 and most `sumfact` degrees run in release
-  # builds only (M25).
+  # The native CPU tests of geometry and function spaces, and the pool invariance of tetraloma, at
+  # every degree: p = 5-8 and most `sumfact` degrees run in release builds only (M25, M26).
+  # tetraloma-function runs on one test thread, because its parity tests compare with the CubeCL CPU
+  # runtime (C14).
   native-release:
     needs: select
     if: needs.select.outputs.nightly == 'true'
@@ -321,7 +323,8 @@ jobs:
           cache-directories: ~/.local/share/tracel
           save-if: false
       - run: cargo test --release -p tetraloma-geometry
-      - run: cargo test --release -p tetraloma --test integration 'native_geometry::'
+      - run: cargo test --release -p tetraloma --test integration -- 'native_geometry::' 'parallel_threads::'
+      - run: cargo test --release -p tetraloma-function --features bench -- --test-threads=1
 
   # tetraloma's tests in the eleven shards of scripts/ci-tetraloma-shard.sh, and tetraloma-geometry's
   # integration tests next to shard 5 (the doc tests), grouped into five jobs by their times.
@@ -441,7 +444,6 @@ jobs:
           TETRALOMA_TEST_DEVICE: native-cpu
           # Exercise multiple Rayon workers even with one hardware thread per rank.
           TETRALOMA_CPU_THREADS: 2
-          TETRALOMA_MPI_TESTS: allreduce_smoke,comm,scatter,foundation_scatter,multilevel_ranks,native_m24_mpi,orient_parallel,submesh_parallel,gmsh_parallel,vtk_parallel,read_memory,native_m25_mpi
       # A singleton launch must fail the rank-count guard, and so must every rank of an -n 2
       # launch with TETRALOMA_EXPECT_RANKS=3 (ADR-0068).
       - if: matrix.part == 'tests' && matrix.ranks != '2 3'
