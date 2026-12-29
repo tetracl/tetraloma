@@ -216,6 +216,9 @@ impl NativePlan {
         let mut jobs = Vec::with_capacity(threads);
         let (mut start, mut rest) = (0, out);
         for job in 1..=threads {
+            if start == rows {
+                break;
+            }
             // The first block with at least `job` shares before it starts the next job.
             let (mut first, mut last) = (start / grain, rows.div_ceil(grain));
             while first < last && job < threads {
@@ -576,15 +579,18 @@ mod tests {
 
     #[test]
     fn uneven_rows_are_visited_once_for_any_cost() {
-        for (threads, rows) in [(1, 5), (3, 1), (3, 4097), (4, 20_000)] {
+        for (threads, rows) in [(1, 5), (3, 1), (3, 4096), (3, 4097), (4, 20_000)] {
             let c = Client::cpu_with_threads(threads).unwrap();
-            let plan = NativePlan::scalar(&c, rows).unwrap();
+            let plan = with_cpu_units(crate::CpuUnits::All, || {
+                with_cpu_block_bytes(4096, || NativePlan::scalar(&c, rows).unwrap())
+            });
+            assert_eq!((plan.threads(), plan.chunk_size()), (threads, 1024));
             // Even costs, none at all, everything in the first row or in the last one.
             let costs: [fn(usize, usize) -> usize; 4] = [
                 |i, _| i,
                 |_, _| 0,
-                |i, _| 1000 * usize::from(i > 0),
-                |i, rows| 1000 * usize::from(i == rows),
+                |i, _| usize::MAX * usize::from(i > 0),
+                |i, rows| usize::MAX * usize::from(i == rows),
             ];
             for cost in costs {
                 let mut out = vec![0u32; 3 * rows];
