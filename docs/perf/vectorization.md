@@ -832,39 +832,49 @@ by `scripts/bench/m26-cpu.sh`. `cargo run -p tetraloma-bench --bin native_report
 
 ### Conditions (M26)
 
-All records come from the clean commit `5589e2f`, measured on 2026-12-28.
+All records come from the clean commit `04ad3f3`, measured on 2026-12-29. Four kernels became faster
+after that commit, see "Fixed after the records" below.
 
 | Target | Machine | Grid | CubeCL CPU | Conditions |
 | --- | --- | --- | --- | --- |
-| m3max | Apple M3 Max, 16 threads (12 performance, 4 efficiency cores) | 3070 s, both processes | 198 s | mains power, no sleep; load 2.9 before the grid; other applications stayed open |
-| locust | Grace (Neoverse-V2), 72 threads | 1494 s, both processes | 332 s | node idle before and after each job |
-| kathleen | Xeon Gold 6248, one socket (20 threads, `numactl --physcpubind=0-19 --membind=0`) of a whole node | 4618 s and 4524 s, a job for each process | 434 s | whole nodes |
-
-The first job of Kathleen's second process was cancelled after 75 minutes. In all
-but one of the 36 pairs of kernel and size it had finished, `Fill` included, its node was 1.7 to 3.6
-times slower than that of the first process (medians over the candidates).
-The job was started again on another node, whose times agree with the first process within 6% in the
-median of every kernel that was compared. No record of the cancelled job is used.
+| m3max | Apple M3 Max, 16 threads (12 performance, 4 efficiency cores) | 2011 s, both processes | 193 s | mains power, no sleep; some background programs stayed open |
+| locust | Grace (Neoverse-V2), 72 threads | 1177 s, both processes | 327 s | node idle before and after each job |
+| kathleen | Xeon Gold 6248, one socket (20 threads, `numactl --physcpubind=0-19 --membind=0`) of a whole node | 3073 s and 3113 s, a job for each process | 412 s | whole nodes |
 
 ### Observations (M26)
 
-- **Tiles.** f64 uses tiles of 8 points, which are nowhere more than 1.21 times slower than the
-  fastest tile. For f32 no tile stays within 1.25 everywhere, so the rule takes the smallest worst
-  case, 16 points (1.33).
-- **Vector sizes.** The kernels that compute at quadrature points, `DofTransform` and `Reduce` in f32
-  use wide vectors. All others run at vector size 1.
-- **`Reduce` in f64** has no candidate within 1.25 everywhere. The choice is 1.60 times slower than
-  the fastest candidate on Kathleen.
-- **Against CubeCL CPU the native backend is not faster everywhere.** It is slower in 105 of the 204
-  comparisons, and more than twice as slow in 57. `Reduce`, `SortDigits`, `Pack` and, on Locust and
-  Kathleen, the function evaluations are faster. `EVector`, `PermutationInfo`, `TopologyKeys`,
-  `Gather` and `GeomFactors` are slower on most or all machines: `EVector` takes 3 to 8 times as
-  long, `PermutationInfo` 3 to 29 times.
-- **The policy cannot close that gap.** For `EVector`, `PermutationInfo` and `TopologyKeys` at 10^7
-  items on the M3 Max and Kathleen, the fastest native candidate is still 2 to 13 times slower than
-  CubeCL CPU. The cause is in the kernels. The native E-vector gather goes through the list of cells
-  once for every node and coordinate, 12 times on P1 tetrahedra. That is a likely reason, but it has
-  not been profiled.
+- **Tiles.** Both scalar types use tiles of 16 cells. No tile stays within 1.25 of the fastest
+  everywhere, so the rule takes the smallest worst case: 1.62 for f32 and 1.27 for f64.
+- **Against CubeCL CPU** the native backend takes 0.90 (M3 Max), 0.55 (Locust) and 0.50 (Kathleen) of
+  the time in the geometric mean. It is slower in 80 of the 204 comparisons, and more than twice as
+  slow in 13. `Reduce`, `SortDigits`, `Pack`, `PullBack` and the function evaluations gain most.
+- **Slower on the whole** are `DofTransform` (up to 3.5 times), `FunctionAccumulate` (3.0),
+  `PermutationInfo` (2.8) and `FunctionGather` (1.9). `ScanTile` on the M3 Max, `Gather` in f64 and
+  `GeomFactors` in f32 are up to 2.3 times slower at single sizes.
+
+### Fixed after the records (M26)
+
+The records showed four slow kernels, which were fixed in the same pull request. By the maintainer's
+decision the grid is measured again only after M26 (#459), so the tables below and the policy still
+describe the kernels before these fixes:
+
+- `FunctionAccumulate` gave each worker the same number of DOFs. Vertex DOFs come first and have the
+  most entries: on P2 tetrahedra 13% of the DOFs have 40% of the entries. Workers now take small
+  blocks as they become free.
+- `DofTransform` gathered the matrices of the faces for each register of cells, two cells in f64 on
+  NEON. It now gathers them for a tile of 16 cells.
+- `PermutationInfo` went through the tables of the cell type for each register. It now does so once
+  for 16 cells.
+- `GeomFactors` took as many cells in a block as the policy's block has numbers. With many points per
+  cell all cells were one block, and one worker did all the work ([high-order.md](high-order.md), M26).
+
+Short runs on the M3 Max, 10^7 items, medians of five. They are not in the records:
+
+| Kernel | Records (ms) | After the fix (ms) | CubeCL CPU, records (ms) |
+| --- | --- | --- | --- |
+| `FunctionAccumulate`, f64 | 1.72 | 0.74 | 0.83 |
+| `DofTransform`, f64 | 1.71 | 0.78 | 0.49 |
+| `PermutationInfo` | 17.2 | 7.8 | 6.1 |
 
 <!-- BEGIN GENERATED M26; do not edit -->
 
@@ -872,17 +882,17 @@ median of every kernel that was compared. No record of the cancelled job is used
 
 | Row | Platform | Threads | Performance levels | Registers (bits) | Commit |
 |---|---|---|---|---|---|
-| Platform | m3max | 16 | 12 Performance, 4 Efficiency | 128 | 5589e2f |
-| Platform | locust | 72 | not reported | 128 | 5589e2f |
-| Platform | kathleen | 20 | not reported | 512 | 5589e2f |
+| Platform | m3max | 16 | 12 Performance, 4 Efficiency | 128 | 04ad3f3 |
+| Platform | locust | 72 | not reported | 128 | 04ad3f3 |
+| Platform | kathleen | 20 | not reported | 512 | 04ad3f3 |
 
 Noise: the slower median of a configuration's two processes over the faster one.
 
 | Row | Platform | Configurations | Median | 90% | Largest |
 |---|---|---|---|---|---|
-| Noise | kathleen | 1020 | 1.03 | 1.08 | 1.29 |
-| Noise | locust | 588 | 1.02 | 1.10 | 1.55 |
-| Noise | m3max | 1176 | 1.02 | 1.09 | 1.44 |
+| Noise | kathleen | 1020 | 1.03 | 1.09 | 3.40 |
+| Noise | locust | 588 | 1.03 | 1.21 | 1.92 |
+| Noise | m3max | 1176 | 1.02 | 1.10 | 2.84 |
 
 r is a time relative to the fastest candidate on the same platform, type and size. A row shows the largest r of the choice on its platform.
 
@@ -890,318 +900,318 @@ r is a time relative to the fastest candidate on the same platform, type and siz
 
 | Row | Bytes | Tile | Geometric mean | Largest | Chosen |
 |---|---|---|---|---|---|
-| Tile | 4 | 4 | 1.43 | 4.11 | no |
-| Tile | 4 | 8 | 1.22 | 2.10 | no |
-| Tile | 4 | 16 | 1.03 | 1.33 | yes: smallest worst case, no tile within the bound |
-| Tile | 8 | 4 | 1.28 | 2.91 | no |
-| Tile | 8 | 8 | 1.01 | 1.21 | yes |
-| Tile | 8 | 16 | 1.04 | 1.32 | no |
+| Tile | 4 | 4 | 1.40 | 4.13 | no |
+| Tile | 4 | 8 | 1.29 | 2.12 | no |
+| Tile | 4 | 16 | 1.05 | 1.62 | yes: smallest worst case, no tile within the bound |
+| Tile | 8 | 4 | 1.25 | 2.18 | no |
+| Tile | 8 | 8 | 1.05 | 1.39 | no |
+| Tile | 8 | 16 | 1.05 | 1.27 | yes: smallest worst case, no tile within the bound |
 
 ### Vector size, block and units
 
 | Row | Kind | Bytes | Platform | Choice | Fastest there | r | Reason |
 |---|---|---|---|---|---|---|---|
-| Choice | Fill | 4 | m3max | n = 1, 4 KiB, all | n = 1, 4 KiB, all | 1.01 | within the bound only without the admission gain |
-| Choice | Fill | 4 | locust | n = 1, 4 KiB, all | n = 1, 64 KiB, all | 1.22 | within the bound only without the admission gain |
-| Choice | Fill | 4 | kathleen | n = 1, 4 KiB, all | n = 8, 4 KiB, all | 1.15 | within the bound only without the admission gain |
-| Choice | Fill | 8 | m3max | n = 1, 64 KiB, all | n = 4, 16 KiB, all | 1.06 | geometric mean of r 1.05 |
-| Choice | Fill | 8 | locust | n = 1, 64 KiB, all | n = 1, 64 KiB, all | 1.04 | geometric mean of r 1.05 |
-| Choice | Fill | 8 | kathleen | n = 1, 64 KiB, all | n = 16, 4 KiB, all | 1.19 | geometric mean of r 1.05 |
-| Choice | Copy | 4 | m3max | n = 1, 64 KiB, all | n = 4, 4 KiB, all | 1.13 | geometric mean of r 1.06 |
-| Choice | Copy | 4 | locust | n = 1, 64 KiB, all | n = 1, 64 KiB, all | 1.01 | geometric mean of r 1.06 |
-| Choice | Copy | 4 | kathleen | n = 1, 64 KiB, all | n = 8, 16 KiB, all | 1.25 | geometric mean of r 1.06 |
-| Choice | Reduce | 4 | m3max | n = 16, 4 KiB, all | n = 4, 16 KiB, all | 1.13 | within the bound only without the admission gain |
-| Choice | Reduce | 4 | locust | n = 16, 4 KiB, all | n = 4, 16 KiB, all | 1.15 | within the bound only without the admission gain |
-| Choice | Reduce | 4 | kathleen | n = 16, 4 KiB, all | n = 16, 4 KiB, all | 1.05 | within the bound only without the admission gain |
-| Choice | Reduce | 8 | m3max | n = 1, 64 KiB, performance | n = 1, 16 KiB, all | 1.19 | worst case: no candidate within 1.25 everywhere; smallest is 1.60 |
-| Choice | Reduce | 8 | locust | n = 1, 64 KiB, performance | n = 1, 64 KiB, all | 1.00 | worst case: no candidate within 1.25 everywhere; smallest is 1.60 |
-| Choice | Reduce | 8 | kathleen | n = 1, 64 KiB, performance | n = 16, 4 KiB, all | 1.60 | worst case: no candidate within 1.25 everywhere; smallest is 1.60 |
-| Choice | ScanTile | 4 | m3max | n = 1, 16 KiB, performance | n = 1, 16 KiB, performance | 1.03 | within the bound only without the admission gain |
-| Choice | ScanTile | 4 | locust | n = 1, 16 KiB, performance | n = 1, 64 KiB, all | 1.14 | within the bound only without the admission gain |
-| Choice | ScanTile | 4 | kathleen | n = 1, 16 KiB, performance | n = 8, 16 KiB, all | 1.15 | within the bound only without the admission gain |
-| Choice | SortDigits | 4 | m3max | n = 1, 64 KiB, performance | n = 4, 16 KiB, performance | 1.06 | geometric mean of r 1.08 |
-| Choice | SortDigits | 4 | locust | n = 1, 64 KiB, performance | n = 4, 64 KiB, all | 1.13 | geometric mean of r 1.08 |
-| Choice | SortDigits | 4 | kathleen | n = 1, 64 KiB, performance | n = 16, 4 KiB, all | 1.24 | geometric mean of r 1.08 |
-| Choice | Gather | 4 | m3max | n = 1, 64 KiB, performance | n = 4, 4 KiB, performance | 1.10 | geometric mean of r 1.05 |
-| Choice | Gather | 4 | locust | n = 1, 64 KiB, performance | n = 1, 64 KiB, all | 1.05 | geometric mean of r 1.05 |
-| Choice | Gather | 4 | kathleen | n = 1, 64 KiB, performance | n = 4, 16 KiB, all | 1.16 | geometric mean of r 1.05 |
-| Choice | Gather | 8 | m3max | n = 1, 64 KiB, performance | n = 4, 16 KiB, performance | 1.05 | geometric mean of r 1.05 |
-| Choice | Gather | 8 | locust | n = 1, 64 KiB, performance | n = 4, 16 KiB, all | 1.01 | geometric mean of r 1.05 |
-| Choice | Gather | 8 | kathleen | n = 1, 64 KiB, performance | n = 4, 16 KiB, all | 1.20 | geometric mean of r 1.05 |
-| Choice | Pack | 4 | m3max | n = 1, 4 KiB, performance | n = 1, 4 KiB, performance | 1.00 | geometric mean of r 1.03 |
-| Choice | Pack | 4 | locust | n = 1, 4 KiB, performance | n = 4, 64 KiB, all | 1.15 | geometric mean of r 1.03 |
-| Choice | Pack | 4 | kathleen | n = 1, 4 KiB, performance | n = 8, 16 KiB, all | 1.03 | geometric mean of r 1.03 |
-| Choice | Pack | 8 | m3max | n = 1, 4 KiB, performance | n = 4, 64 KiB, performance | 1.04 | geometric mean of r 1.04 |
-| Choice | Pack | 8 | locust | n = 1, 4 KiB, performance | n = 1, 4 KiB, all | 1.12 | geometric mean of r 1.04 |
-| Choice | Pack | 8 | kathleen | n = 1, 4 KiB, performance | n = 4, 4 KiB, all | 1.05 | geometric mean of r 1.04 |
-| Choice | TopologyKeys | 4 | m3max | n = 1, 64 KiB, performance | n = 1, 16 KiB, performance | 1.02 | geometric mean of r 1.03 |
-| Choice | TopologyKeys | 4 | locust | n = 1, 64 KiB, performance | n = 1, 4 KiB, all | 1.11 | geometric mean of r 1.03 |
-| Choice | TopologyKeys | 4 | kathleen | n = 1, 64 KiB, performance | n = 1, 16 KiB, all | 1.03 | geometric mean of r 1.03 |
-| Choice | PermutationInfo | 4 | m3max | n = 1, 64 KiB, performance | n = 1, 4 KiB, performance | 1.18 | geometric mean of r 1.08 |
-| Choice | PermutationInfo | 4 | locust | n = 1, 64 KiB, performance | n = 1, 64 KiB, all | 1.01 | geometric mean of r 1.08 |
-| Choice | PermutationInfo | 4 | kathleen | n = 1, 64 KiB, performance | n = 1, 4 KiB, all | 1.21 | geometric mean of r 1.08 |
-| Choice | EVector | 4 | m3max | n = 1, 4 KiB, performance | n = 1, 4 KiB, performance | 1.01 | geometric mean of r 1.01 |
-| Choice | EVector | 4 | locust | n = 1, 4 KiB, performance | n = 4, 4 KiB, all | 1.01 | geometric mean of r 1.01 |
-| Choice | EVector | 4 | kathleen | n = 1, 4 KiB, performance | n = 1, 64 KiB, all | 1.00 | geometric mean of r 1.01 |
-| Choice | EVector | 8 | m3max | n = 1, 16 KiB, performance | n = 4, 64 KiB, performance | 1.11 | geometric mean of r 1.03 |
-| Choice | EVector | 8 | locust | n = 1, 16 KiB, performance | n = 4, 4 KiB, all | 1.05 | geometric mean of r 1.03 |
-| Choice | EVector | 8 | kathleen | n = 1, 16 KiB, performance | n = 1, 16 KiB, all | 1.01 | geometric mean of r 1.03 |
-| Choice | GeomFactors | 4 | m3max | n = 16, tile 16, 4 KiB, all | n = 4, tile 16, 4 KiB, performance | 1.13 | geometric mean of r 1.02 |
-| Choice | GeomFactors | 4 | locust | n = 16, tile 16, 4 KiB, all | n = 4, tile 16, 4 KiB, all | 1.00 | geometric mean of r 1.02 |
-| Choice | GeomFactors | 4 | kathleen | n = 16, tile 16, 4 KiB, all | n = 16, tile 16, 4 KiB, all | 1.00 | geometric mean of r 1.02 |
-| Choice | GeomFactors | 8 | m3max | n = 8, tile 8, 4 KiB, all | n = 4, tile 8, 4 KiB, performance | 1.07 | geometric mean of r 1.01 |
-| Choice | GeomFactors | 8 | locust | n = 8, tile 8, 4 KiB, all | n = 4, tile 8, 4 KiB, all | 1.02 | geometric mean of r 1.01 |
-| Choice | GeomFactors | 8 | kathleen | n = 8, tile 8, 4 KiB, all | n = 8, tile 8, 4 KiB, all | 1.01 | geometric mean of r 1.01 |
-| Choice | PullBack | 4 | m3max | n = 16, tile 16, 4 KiB, performance | n = 4, tile 16, 64 KiB, performance | 1.06 | geometric mean of r 1.03 |
-| Choice | PullBack | 4 | locust | n = 16, tile 16, 4 KiB, performance | n = 4, tile 16, 16 KiB, all | 1.04 | geometric mean of r 1.03 |
-| Choice | PullBack | 4 | kathleen | n = 16, tile 16, 4 KiB, performance | n = 16, tile 16, 64 KiB, all | 1.03 | geometric mean of r 1.03 |
-| Choice | PullBack | 8 | m3max | n = 8, tile 8, 4 KiB, performance | n = 4, tile 8, 16 KiB, performance | 1.05 | geometric mean of r 1.03 |
-| Choice | PullBack | 8 | locust | n = 8, tile 8, 4 KiB, performance | n = 4, tile 8, 64 KiB, all | 1.06 | geometric mean of r 1.03 |
-| Choice | PullBack | 8 | kathleen | n = 8, tile 8, 4 KiB, performance | n = 8, tile 8, 64 KiB, all | 1.03 | geometric mean of r 1.03 |
-| Choice | Scalar | 4 | m3max | n = 1, 64 KiB, performance | n = 1, 16 KiB, performance | 1.21 | geometric mean of r 1.05 |
-| Choice | Scalar | 4 | locust | n = 1, 64 KiB, performance | n = 1, 64 KiB, all | 1.02 | geometric mean of r 1.05 |
-| Choice | Scalar | 4 | kathleen | n = 1, 64 KiB, performance | n = 1, 16 KiB, all | 1.05 | geometric mean of r 1.05 |
-| Choice | Scalar | 8 | m3max | n = 1, 4 KiB, performance | n = 1, 4 KiB, performance | 1.14 | geometric mean of r 1.03 |
-| Choice | Scalar | 8 | locust | n = 1, 4 KiB, performance | n = 1, 16 KiB, all | 1.04 | geometric mean of r 1.03 |
-| Choice | Scalar | 8 | kathleen | n = 1, 4 KiB, performance | n = 1, 4 KiB, all | 1.00 | geometric mean of r 1.03 |
-| Choice | FunctionGather | 4 | m3max | n = 1, 4 KiB, performance | n = 1, 4 KiB, performance | 1.08 | within the bound only without the admission gain |
-| Choice | FunctionGather | 4 | locust | n = 1, 4 KiB, performance | n = 4, 4 KiB, all | 1.14 | within the bound only without the admission gain |
+| Choice | Fill | 4 | m3max | n = 1, 4 KiB, all | n = 1, 64 KiB, all | 1.02 | within the bound only without the admission gain |
+| Choice | Fill | 4 | locust | n = 1, 4 KiB, all | n = 4, 64 KiB, all | 1.21 | within the bound only without the admission gain |
+| Choice | Fill | 4 | kathleen | n = 1, 4 KiB, all | n = 4, 4 KiB, all | 1.16 | within the bound only without the admission gain |
+| Choice | Fill | 8 | m3max | n = 1, 64 KiB, all | n = 4, 16 KiB, all | 1.03 | geometric mean of r 1.06 |
+| Choice | Fill | 8 | locust | n = 1, 64 KiB, all | n = 4, 64 KiB, all | 1.12 | geometric mean of r 1.06 |
+| Choice | Fill | 8 | kathleen | n = 1, 64 KiB, all | n = 16, 4 KiB, all | 1.18 | geometric mean of r 1.06 |
+| Choice | Copy | 4 | m3max | n = 1, 16 KiB, all | n = 1, 4 KiB, all | 1.13 | within the bound only without the admission gain |
+| Choice | Copy | 4 | locust | n = 1, 16 KiB, all | n = 1, 64 KiB, all | 1.04 | within the bound only without the admission gain |
+| Choice | Copy | 4 | kathleen | n = 1, 16 KiB, all | n = 16, 16 KiB, all | 1.11 | within the bound only without the admission gain |
+| Choice | Reduce | 4 | m3max | n = 16, 4 KiB, all | n = 4, 16 KiB, all | 1.18 | within the bound only without the admission gain |
+| Choice | Reduce | 4 | locust | n = 16, 4 KiB, all | n = 4, 16 KiB, all | 1.19 | within the bound only without the admission gain |
+| Choice | Reduce | 4 | kathleen | n = 16, 4 KiB, all | n = 16, 4 KiB, all | 1.04 | within the bound only without the admission gain |
+| Choice | Reduce | 8 | m3max | n = 1, 4 KiB, all | n = 1, 16 KiB, all | 1.10 | within the bound only without the admission gain |
+| Choice | Reduce | 8 | locust | n = 1, 4 KiB, all | n = 1, 64 KiB, all | 1.09 | within the bound only without the admission gain |
+| Choice | Reduce | 8 | kathleen | n = 1, 4 KiB, all | n = 8, 4 KiB, all | 1.18 | within the bound only without the admission gain |
+| Choice | ScanTile | 4 | m3max | n = 4, 16 KiB, performance | n = 1, 16 KiB, performance | 1.12 | within the bound only without the admission gain |
+| Choice | ScanTile | 4 | locust | n = 4, 16 KiB, performance | n = 4, 64 KiB, all | 1.11 | within the bound only without the admission gain |
+| Choice | ScanTile | 4 | kathleen | n = 4, 16 KiB, performance | n = 8, 4 KiB, all | 1.07 | within the bound only without the admission gain |
+| Choice | SortDigits | 4 | m3max | n = 1, 16 KiB, performance | n = 4, 64 KiB, performance | 1.08 | within the bound only without the admission gain |
+| Choice | SortDigits | 4 | locust | n = 1, 16 KiB, performance | n = 4, 64 KiB, all | 1.20 | within the bound only without the admission gain |
+| Choice | SortDigits | 4 | kathleen | n = 1, 16 KiB, performance | n = 16, 4 KiB, all | 1.15 | within the bound only without the admission gain |
+| Choice | Gather | 4 | m3max | n = 1, 16 KiB, all | n = 1, 4 KiB, performance | 1.11 | within the bound only without the admission gain |
+| Choice | Gather | 4 | locust | n = 1, 16 KiB, all | n = 1, 64 KiB, all | 1.19 | within the bound only without the admission gain |
+| Choice | Gather | 4 | kathleen | n = 1, 16 KiB, all | n = 8, 4 KiB, all | 1.10 | within the bound only without the admission gain |
+| Choice | Gather | 8 | m3max | n = 1, 64 KiB, performance | n = 4, 16 KiB, performance | 1.07 | geometric mean of r 1.08 |
+| Choice | Gather | 8 | locust | n = 1, 64 KiB, performance | n = 4, 4 KiB, all | 1.15 | geometric mean of r 1.08 |
+| Choice | Gather | 8 | kathleen | n = 1, 64 KiB, performance | n = 4, 16 KiB, all | 1.17 | geometric mean of r 1.08 |
+| Choice | Pack | 4 | m3max | n = 1, 4 KiB, all | n = 1, 4 KiB, all | 1.06 | within the bound only without the admission gain |
+| Choice | Pack | 4 | locust | n = 1, 4 KiB, all | n = 1, 64 KiB, all | 1.04 | within the bound only without the admission gain |
+| Choice | Pack | 4 | kathleen | n = 1, 4 KiB, all | n = 16, 4 KiB, all | 1.17 | within the bound only without the admission gain |
+| Choice | Pack | 8 | m3max | n = 1, 16 KiB, all | n = 1, 16 KiB, performance | 1.15 | geometric mean of r 1.07 |
+| Choice | Pack | 8 | locust | n = 1, 16 KiB, all | n = 1, 64 KiB, all | 1.09 | geometric mean of r 1.07 |
+| Choice | Pack | 8 | kathleen | n = 1, 16 KiB, all | n = 4, 4 KiB, all | 1.14 | geometric mean of r 1.07 |
+| Choice | TopologyKeys | 4 | m3max | n = 8, 4 KiB, performance | n = 4, 4 KiB, performance | 1.00 | geometric mean of r 1.02 |
+| Choice | TopologyKeys | 4 | locust | n = 8, 4 KiB, performance | n = 4, 16 KiB, all | 1.01 | geometric mean of r 1.02 |
+| Choice | TopologyKeys | 4 | kathleen | n = 8, 4 KiB, performance | n = 16, 4 KiB, all | 1.10 | geometric mean of r 1.02 |
+| Choice | PermutationInfo | 4 | m3max | n = 16, 4 KiB, performance | n = 4, 4 KiB, performance | 1.00 | geometric mean of r 1.00 |
+| Choice | PermutationInfo | 4 | locust | n = 16, 4 KiB, performance | n = 4, 4 KiB, all | 1.00 | geometric mean of r 1.00 |
+| Choice | PermutationInfo | 4 | kathleen | n = 16, 4 KiB, performance | n = 16, 4 KiB, all | 1.00 | geometric mean of r 1.00 |
+| Choice | EVector | 4 | m3max | n = 1, 4 KiB, performance | n = 4, 4 KiB, performance | 1.01 | geometric mean of r 1.03 |
+| Choice | EVector | 4 | locust | n = 1, 4 KiB, performance | n = 1, 16 KiB, all | 1.10 | geometric mean of r 1.03 |
+| Choice | EVector | 4 | kathleen | n = 1, 4 KiB, performance | n = 8, 4 KiB, all | 1.00 | geometric mean of r 1.03 |
+| Choice | EVector | 8 | m3max | n = 1, 4 KiB, all | n = 1, 4 KiB, performance | 1.05 | within the bound only without the admission gain |
+| Choice | EVector | 8 | locust | n = 1, 4 KiB, all | n = 4, 16 KiB, all | 1.06 | within the bound only without the admission gain |
+| Choice | EVector | 8 | kathleen | n = 1, 4 KiB, all | n = 16, 4 KiB, all | 1.00 | within the bound only without the admission gain |
+| Choice | GeomFactors | 4 | m3max | n = 8, tile 16, 64 KiB, all | n = 4, tile 16, 64 KiB, all | 1.00 | worst case: no candidate within 1.25 everywhere; smallest is 1.27 |
+| Choice | GeomFactors | 4 | locust | n = 8, tile 16, 64 KiB, all | n = 4, tile 16, 4 KiB, all | 1.27 | worst case: no candidate within 1.25 everywhere; smallest is 1.27 |
+| Choice | GeomFactors | 4 | kathleen | n = 8, tile 16, 64 KiB, all | n = 16, tile 16, 64 KiB, all | 1.24 | worst case: no candidate within 1.25 everywhere; smallest is 1.27 |
+| Choice | GeomFactors | 8 | m3max | n = 8, tile 16, 64 KiB, performance | n = 4, tile 16, 4 KiB, all | 1.11 | worst case: no candidate within 1.25 everywhere; smallest is 1.28 |
+| Choice | GeomFactors | 8 | locust | n = 8, tile 16, 64 KiB, performance | n = 4, tile 16, 64 KiB, all | 1.04 | worst case: no candidate within 1.25 everywhere; smallest is 1.28 |
+| Choice | GeomFactors | 8 | kathleen | n = 8, tile 16, 64 KiB, performance | n = 16, tile 16, 16 KiB, all | 1.28 | worst case: no candidate within 1.25 everywhere; smallest is 1.28 |
+| Choice | PullBack | 4 | m3max | n = 16, tile 16, 16 KiB, all | n = 4, tile 16, 16 KiB, performance | 1.18 | geometric mean of r 1.03 |
+| Choice | PullBack | 4 | locust | n = 16, tile 16, 16 KiB, all | n = 4, tile 16, 16 KiB, all | 1.00 | geometric mean of r 1.03 |
+| Choice | PullBack | 4 | kathleen | n = 16, tile 16, 16 KiB, all | n = 16, tile 16, 64 KiB, all | 1.01 | geometric mean of r 1.03 |
+| Choice | PullBack | 8 | m3max | n = 8, tile 16, 16 KiB, performance | n = 4, tile 16, 64 KiB, performance | 1.01 | geometric mean of r 1.02 |
+| Choice | PullBack | 8 | locust | n = 8, tile 16, 16 KiB, performance | n = 4, tile 16, 64 KiB, all | 1.09 | geometric mean of r 1.02 |
+| Choice | PullBack | 8 | kathleen | n = 8, tile 16, 16 KiB, performance | n = 16, tile 16, 64 KiB, all | 1.01 | geometric mean of r 1.02 |
+| Choice | Scalar | 4 | m3max | n = 1, 64 KiB, performance | n = 1, 16 KiB, performance | 1.22 | geometric mean of r 1.06 |
+| Choice | Scalar | 4 | locust | n = 1, 64 KiB, performance | n = 1, 16 KiB, all | 1.03 | geometric mean of r 1.06 |
+| Choice | Scalar | 4 | kathleen | n = 1, 64 KiB, performance | n = 1, 4 KiB, all | 1.01 | geometric mean of r 1.06 |
+| Choice | Scalar | 8 | m3max | n = 1, 4 KiB, performance | n = 1, 4 KiB, performance | 1.10 | geometric mean of r 1.02 |
+| Choice | Scalar | 8 | locust | n = 1, 4 KiB, performance | n = 1, 4 KiB, all | 1.01 | geometric mean of r 1.02 |
+| Choice | Scalar | 8 | kathleen | n = 1, 4 KiB, performance | n = 1, 4 KiB, all | 1.00 | geometric mean of r 1.02 |
+| Choice | FunctionGather | 4 | m3max | n = 1, 4 KiB, performance | n = 1, 4 KiB, performance | 1.06 | within the bound only without the admission gain |
+| Choice | FunctionGather | 4 | locust | n = 1, 4 KiB, performance | n = 1, 4 KiB, all | 1.09 | within the bound only without the admission gain |
 | Choice | FunctionGather | 4 | kathleen | n = 1, 4 KiB, performance | n = 4, 4 KiB, all | 1.01 | within the bound only without the admission gain |
-| Choice | FunctionGather | 8 | m3max | n = 1, 4 KiB, performance | n = 4, 16 KiB, performance | 1.09 | within the bound only without the admission gain |
-| Choice | FunctionGather | 8 | locust | n = 1, 4 KiB, performance | n = 4, 16 KiB, all | 1.17 | within the bound only without the admission gain |
-| Choice | FunctionGather | 8 | kathleen | n = 1, 4 KiB, performance | n = 4, 4 KiB, all | 1.02 | within the bound only without the admission gain |
-| Choice | DofTransform | 4 | m3max | n = 16, 4 KiB, performance | n = 4, 4 KiB, performance | 1.00 | geometric mean of r 1.03 |
-| Choice | DofTransform | 4 | locust | n = 16, 4 KiB, performance | n = 4, 4 KiB, all | 1.13 | geometric mean of r 1.03 |
-| Choice | DofTransform | 4 | kathleen | n = 16, 4 KiB, performance | n = 16, 16 KiB, all | 1.06 | geometric mean of r 1.03 |
-| Choice | DofTransform | 8 | m3max | n = 8, 4 KiB, performance | n = 4, 4 KiB, performance | 1.01 | geometric mean of r 1.02 |
-| Choice | DofTransform | 8 | locust | n = 8, 4 KiB, performance | n = 1, 16 KiB, all | 1.03 | geometric mean of r 1.02 |
-| Choice | DofTransform | 8 | kathleen | n = 8, 4 KiB, performance | n = 16, 16 KiB, all | 1.09 | geometric mean of r 1.02 |
-| Choice | FunctionEval | 4 | m3max | n = 16, tile 16, 16 KiB, performance | n = 4, tile 16, 16 KiB, performance | 1.00 | geometric mean of r 1.04 |
-| Choice | FunctionEval | 4 | locust | n = 16, tile 16, 16 KiB, performance | n = 4, tile 16, 64 KiB, all | 1.24 | geometric mean of r 1.04 |
-| Choice | FunctionEval | 4 | kathleen | n = 16, tile 16, 16 KiB, performance | n = 16, tile 16, 16 KiB, all | 1.01 | geometric mean of r 1.04 |
-| Choice | FunctionEval | 8 | m3max | n = 8, tile 8, 4 KiB, performance | n = 4, tile 8, 4 KiB, performance | 1.00 | geometric mean of r 1.04 |
-| Choice | FunctionEval | 8 | locust | n = 8, tile 8, 4 KiB, performance | n = 4, tile 8, 16 KiB, all | 1.25 | geometric mean of r 1.04 |
-| Choice | FunctionEval | 8 | kathleen | n = 8, tile 8, 4 KiB, performance | n = 8, tile 8, 4 KiB, all | 1.00 | geometric mean of r 1.04 |
-| Choice | FunctionEvalComplex | 4 | m3max | n = 16, tile 16, 16 KiB, performance | n = 4, tile 16, 4 KiB, performance | 1.03 | geometric mean of r 1.04 |
-| Choice | FunctionEvalComplex | 4 | locust | n = 16, tile 16, 16 KiB, performance | n = 4, tile 16, 64 KiB, all | 1.14 | geometric mean of r 1.04 |
-| Choice | FunctionEvalComplex | 4 | kathleen | n = 16, tile 16, 16 KiB, performance | n = 16, tile 16, 4 KiB, all | 1.05 | geometric mean of r 1.04 |
-| Choice | FunctionEvalComplex | 8 | m3max | n = 8, tile 8, 16 KiB, performance | n = 4, tile 8, 4 KiB, performance | 1.01 | geometric mean of r 1.01 |
-| Choice | FunctionEvalComplex | 8 | locust | n = 8, tile 8, 16 KiB, performance | n = 4, tile 8, 16 KiB, all | 1.04 | geometric mean of r 1.01 |
-| Choice | FunctionEvalComplex | 8 | kathleen | n = 8, tile 8, 16 KiB, performance | n = 8, tile 8, 4 KiB, all | 1.01 | geometric mean of r 1.01 |
-| Choice | FunctionAccumulate | 4 | m3max | n = 1, 4 KiB, all | n = 4, 4 KiB, all | 1.01 | within the bound only without the admission gain |
-| Choice | FunctionAccumulate | 4 | locust | n = 1, 4 KiB, all | n = 1, 4 KiB, all | 1.00 | within the bound only without the admission gain |
-| Choice | FunctionAccumulate | 4 | kathleen | n = 1, 4 KiB, all | n = 1, 4 KiB, all | 1.00 | within the bound only without the admission gain |
+| Choice | FunctionGather | 8 | m3max | n = 1, 16 KiB, performance | n = 4, 16 KiB, performance | 1.09 | within the bound only without the admission gain |
+| Choice | FunctionGather | 8 | locust | n = 1, 16 KiB, performance | n = 1, 16 KiB, all | 1.00 | within the bound only without the admission gain |
+| Choice | FunctionGather | 8 | kathleen | n = 1, 16 KiB, performance | n = 1, 16 KiB, all | 1.01 | within the bound only without the admission gain |
+| Choice | DofTransform | 4 | m3max | n = 16, 4 KiB, all | n = 4, 4 KiB, performance | 1.24 | geometric mean of r 1.06 |
+| Choice | DofTransform | 4 | locust | n = 16, 4 KiB, all | n = 4, 16 KiB, all | 1.10 | geometric mean of r 1.06 |
+| Choice | DofTransform | 4 | kathleen | n = 16, 4 KiB, all | n = 16, 16 KiB, all | 1.03 | geometric mean of r 1.06 |
+| Choice | DofTransform | 8 | m3max | n = 8, 16 KiB, performance | n = 4, 4 KiB, performance | 1.07 | geometric mean of r 1.03 |
+| Choice | DofTransform | 8 | locust | n = 8, 16 KiB, performance | n = 1, 16 KiB, all | 1.05 | geometric mean of r 1.03 |
+| Choice | DofTransform | 8 | kathleen | n = 8, 16 KiB, performance | n = 16, 16 KiB, all | 1.02 | geometric mean of r 1.03 |
+| Choice | FunctionEval | 4 | m3max | n = 16, tile 16, 4 KiB, performance | n = 4, tile 16, 4 KiB, performance | 1.01 | geometric mean of r 1.02 |
+| Choice | FunctionEval | 4 | locust | n = 16, tile 16, 4 KiB, performance | n = 4, tile 16, 4 KiB, all | 1.05 | geometric mean of r 1.02 |
+| Choice | FunctionEval | 4 | kathleen | n = 16, tile 16, 4 KiB, performance | n = 16, tile 16, 16 KiB, all | 1.06 | geometric mean of r 1.02 |
+| Choice | FunctionEval | 8 | m3max | n = 8, tile 16, 4 KiB, performance | n = 4, tile 16, 16 KiB, performance | 1.01 | geometric mean of r 1.03 |
+| Choice | FunctionEval | 8 | locust | n = 8, tile 16, 4 KiB, performance | n = 4, tile 16, 16 KiB, all | 1.20 | geometric mean of r 1.03 |
+| Choice | FunctionEval | 8 | kathleen | n = 8, tile 16, 4 KiB, performance | n = 8, tile 16, 4 KiB, all | 1.00 | geometric mean of r 1.03 |
+| Choice | FunctionEvalComplex | 4 | m3max | n = 16, tile 16, 4 KiB, performance | n = 4, tile 16, 4 KiB, performance | 1.01 | geometric mean of r 1.02 |
+| Choice | FunctionEvalComplex | 4 | locust | n = 16, tile 16, 4 KiB, performance | n = 4, tile 16, 4 KiB, all | 1.15 | geometric mean of r 1.02 |
+| Choice | FunctionEvalComplex | 4 | kathleen | n = 16, tile 16, 4 KiB, performance | n = 16, tile 16, 4 KiB, all | 1.00 | geometric mean of r 1.02 |
+| Choice | FunctionEvalComplex | 8 | m3max | n = 8, tile 16, 4 KiB, performance | n = 4, tile 16, 16 KiB, performance | 1.05 | geometric mean of r 1.04 |
+| Choice | FunctionEvalComplex | 8 | locust | n = 8, tile 16, 4 KiB, performance | n = 4, tile 16, 4 KiB, all | 1.14 | geometric mean of r 1.04 |
+| Choice | FunctionEvalComplex | 8 | kathleen | n = 8, tile 16, 4 KiB, performance | n = 16, tile 16, 4 KiB, all | 1.01 | geometric mean of r 1.04 |
+| Choice | FunctionAccumulate | 4 | m3max | n = 1, 4 KiB, all | n = 1, 4 KiB, all | 1.00 | within the bound only without the admission gain |
+| Choice | FunctionAccumulate | 4 | locust | n = 1, 4 KiB, all | n = 1, 4 KiB, all | 1.01 | within the bound only without the admission gain |
+| Choice | FunctionAccumulate | 4 | kathleen | n = 1, 4 KiB, all | n = 16, 4 KiB, all | 1.01 | within the bound only without the admission gain |
 | Choice | FunctionAccumulate | 8 | m3max | n = 1, 4 KiB, all | n = 4, 4 KiB, all | 1.01 | within the bound only without the admission gain |
-| Choice | FunctionAccumulate | 8 | locust | n = 1, 4 KiB, all | n = 4, 4 KiB, all | 1.01 | within the bound only without the admission gain |
+| Choice | FunctionAccumulate | 8 | locust | n = 1, 4 KiB, all | n = 1, 4 KiB, all | 1.00 | within the bound only without the admission gain |
 | Choice | FunctionAccumulate | 8 | kathleen | n = 1, 4 KiB, all | n = 8, 4 KiB, all | 1.01 | within the bound only without the admission gain |
 
 ### Against CubeCL CPU at its M10c policy
 
 | Row | Kind | Type | Platform | Items | Native (ms) | CubeCL (ms) | CubeCL / native |
 |---|---|---|---|---|---|---|---|
-| CubeCL | Fill | f32 | m3max | 10^6 | 0.067 | 0.057 | 0.86 |
-| CubeCL | Fill | f32 | m3max | 10^7 | 0.391 | 0.336 | 0.86 |
-| CubeCL | Fill | f64 | m3max | 10^6 | 0.103 | 0.086 | 0.83 |
-| CubeCL | Fill | f64 | m3max | 10^7 | 0.707 | 0.708 | 1.00 |
-| CubeCL | Fill | u32 | m3max | 10^6 | 0.066 | 0.065 | 1.00 |
-| CubeCL | Fill | u32 | m3max | 10^7 | 0.392 | 0.337 | 0.86 |
-| CubeCL | Fill | f32 | locust | 10^6 | 0.045 | 0.108 | 2.40 |
-| CubeCL | Fill | f32 | locust | 10^7 | 0.052 | 0.051 | 0.98 |
-| CubeCL | Fill | f64 | locust | 10^6 | 0.039 | 0.044 | 1.12 |
-| CubeCL | Fill | f64 | locust | 10^7 | 0.104 | 0.142 | 1.36 |
-| CubeCL | Fill | u32 | locust | 10^6 | 0.046 | 0.043 | 0.93 |
-| CubeCL | Fill | u32 | locust | 10^7 | 0.051 | 0.112 | 2.23 |
-| CubeCL | Fill | f32 | kathleen | 10^6 | 0.034 | 0.076 | 2.21 |
-| CubeCL | Fill | f32 | kathleen | 10^7 | 0.237 | 0.300 | 1.27 |
-| CubeCL | Fill | f64 | kathleen | 10^6 | 0.067 | 0.081 | 1.20 |
-| CubeCL | Fill | f64 | kathleen | 10^7 | 1.228 | 1.380 | 1.12 |
-| CubeCL | Fill | u32 | kathleen | 10^6 | 0.035 | 0.038 | 1.10 |
-| CubeCL | Fill | u32 | kathleen | 10^7 | 0.251 | 0.291 | 1.16 |
-| CubeCL | Copy | u32 | m3max | 10^6 | 0.078 | 0.057 | 0.73 |
-| CubeCL | Copy | u32 | m3max | 10^7 | 0.413 | 0.644 | 1.56 |
-| CubeCL | Copy | u32 | locust | 10^6 | 0.043 | 0.066 | 1.54 |
-| CubeCL | Copy | u32 | locust | 10^7 | 0.073 | 0.086 | 1.19 |
-| CubeCL | Copy | u32 | kathleen | 10^6 | 0.056 | 0.082 | 1.46 |
-| CubeCL | Copy | u32 | kathleen | 10^7 | 0.794 | 1.028 | 1.29 |
-| CubeCL | Reduce | f32 | m3max | 10^6 | 0.086 | 0.130 | 1.52 |
-| CubeCL | Reduce | f32 | m3max | 10^7 | 0.537 | 0.724 | 1.35 |
-| CubeCL | Reduce | f64 | m3max | 10^6 | 0.131 | 0.480 | 3.65 |
-| CubeCL | Reduce | f64 | m3max | 10^7 | 0.737 | 1.693 | 2.30 |
-| CubeCL | Reduce | u32 | m3max | 10^6 | 0.083 | 0.177 | 2.13 |
-| CubeCL | Reduce | u32 | m3max | 10^7 | 0.444 | 0.892 | 2.01 |
-| CubeCL | Reduce | f32 | locust | 10^6 | 0.057 | 0.373 | 6.54 |
-| CubeCL | Reduce | f32 | locust | 10^7 | 0.145 | 4.045 | 27.81 |
-| CubeCL | Reduce | f64 | locust | 10^6 | 0.057 | 1.138 | 19.79 |
-| CubeCL | Reduce | f64 | locust | 10^7 | 0.169 | 7.214 | 42.61 |
-| CubeCL | Reduce | u32 | locust | 10^6 | 0.062 | 0.385 | 6.20 |
-| CubeCL | Reduce | u32 | locust | 10^7 | 0.187 | 4.125 | 22.02 |
-| CubeCL | Reduce | f32 | kathleen | 10^6 | 0.053 | 0.367 | 6.97 |
-| CubeCL | Reduce | f32 | kathleen | 10^7 | 0.425 | 2.659 | 6.25 |
-| CubeCL | Reduce | f64 | kathleen | 10^6 | 0.104 | 0.573 | 5.50 |
-| CubeCL | Reduce | f64 | kathleen | 10^7 | 0.855 | 5.720 | 6.69 |
-| CubeCL | Reduce | u32 | kathleen | 10^6 | 0.057 | 0.382 | 6.69 |
-| CubeCL | Reduce | u32 | kathleen | 10^7 | 0.442 | 2.739 | 6.20 |
-| CubeCL | ScanTile | u32 | m3max | 10^6 | 1.514 | 0.689 | 0.45 |
-| CubeCL | ScanTile | u32 | m3max | 10^7 | 7.001 | 3.921 | 0.56 |
-| CubeCL | ScanTile | u32 | locust | 10^6 | 0.856 | 1.373 | 1.60 |
-| CubeCL | ScanTile | u32 | locust | 10^7 | 2.718 | 21.767 | 8.01 |
-| CubeCL | ScanTile | u32 | kathleen | 10^6 | 1.602 | 2.103 | 1.31 |
-| CubeCL | ScanTile | u32 | kathleen | 10^7 | 9.936 | 17.509 | 1.76 |
-| CubeCL | SortDigits | u32 | m3max | 10^6 | 10.128 | 22.313 | 2.20 |
-| CubeCL | SortDigits | u32 | m3max | 10^7 | 194.550 | 224.592 | 1.15 |
-| CubeCL | SortDigits | u32 | locust | 10^6 | 5.051 | 24.440 | 4.84 |
-| CubeCL | SortDigits | u32 | locust | 10^7 | 39.862 | 222.371 | 5.58 |
-| CubeCL | SortDigits | u32 | kathleen | 10^6 | 15.717 | 127.644 | 8.12 |
-| CubeCL | SortDigits | u32 | kathleen | 10^7 | 180.930 | 1223.242 | 6.76 |
-| CubeCL | Gather | f32 | m3max | 10^6 | 0.554 | 0.214 | 0.39 |
-| CubeCL | Gather | f32 | m3max | 10^7 | 8.689 | 8.045 | 0.93 |
-| CubeCL | Gather | f64 | m3max | 10^6 | 0.451 | 0.119 | 0.26 |
-| CubeCL | Gather | f64 | m3max | 10^7 | 11.554 | 12.150 | 1.05 |
-| CubeCL | Gather | u32 | m3max | 10^6 | 0.553 | 0.212 | 0.38 |
-| CubeCL | Gather | u32 | m3max | 10^7 | 8.644 | 8.388 | 0.97 |
-| CubeCL | Gather | f32 | locust | 10^6 | 0.363 | 0.098 | 0.27 |
-| CubeCL | Gather | f32 | locust | 10^7 | 1.708 | 0.580 | 0.34 |
-| CubeCL | Gather | f64 | locust | 10^6 | 0.503 | 0.080 | 0.16 |
-| CubeCL | Gather | f64 | locust | 10^7 | 1.917 | 0.715 | 0.37 |
-| CubeCL | Gather | u32 | locust | 10^6 | 0.352 | 0.200 | 0.57 |
-| CubeCL | Gather | u32 | locust | 10^7 | 1.745 | 0.587 | 0.34 |
-| CubeCL | Gather | f32 | kathleen | 10^6 | 0.696 | 0.163 | 0.23 |
-| CubeCL | Gather | f32 | kathleen | 10^7 | 9.872 | 4.622 | 0.47 |
-| CubeCL | Gather | f64 | kathleen | 10^6 | 0.950 | 0.304 | 0.32 |
-| CubeCL | Gather | f64 | kathleen | 10^7 | 12.921 | 7.578 | 0.59 |
-| CubeCL | Gather | u32 | kathleen | 10^6 | 0.692 | 0.177 | 0.26 |
-| CubeCL | Gather | u32 | kathleen | 10^7 | 10.055 | 4.780 | 0.48 |
-| CubeCL | Pack | f32 | m3max | 10^6 | 0.269 | 0.348 | 1.30 |
-| CubeCL | Pack | f32 | m3max | 10^7 | 3.203 | 4.344 | 1.36 |
-| CubeCL | Pack | f64 | m3max | 10^6 | 0.272 | 0.454 | 1.67 |
-| CubeCL | Pack | f64 | m3max | 10^7 | 4.534 | 8.843 | 1.95 |
-| CubeCL | Pack | f32 | locust | 10^6 | 0.074 | 0.107 | 1.44 |
-| CubeCL | Pack | f32 | locust | 10^7 | 0.463 | 0.507 | 1.09 |
-| CubeCL | Pack | f64 | locust | 10^6 | 0.093 | 0.097 | 1.04 |
-| CubeCL | Pack | f64 | locust | 10^7 | 0.667 | 0.657 | 0.99 |
-| CubeCL | Pack | f32 | kathleen | 10^6 | 0.159 | 0.464 | 2.92 |
-| CubeCL | Pack | f32 | kathleen | 10^7 | 3.018 | 6.982 | 2.31 |
-| CubeCL | Pack | f64 | kathleen | 10^6 | 0.186 | 1.001 | 5.38 |
-| CubeCL | Pack | f64 | kathleen | 10^7 | 4.760 | 15.540 | 3.27 |
-| CubeCL | TopologyKeys | u32 | m3max | 10^6 | 4.533 | 1.861 | 0.41 |
-| CubeCL | TopologyKeys | u32 | m3max | 10^7 | 38.287 | 16.883 | 0.44 |
-| CubeCL | TopologyKeys | u32 | locust | 10^6 | 3.224 | 0.460 | 0.14 |
-| CubeCL | TopologyKeys | u32 | locust | 10^7 | 19.610 | 12.487 | 0.64 |
-| CubeCL | TopologyKeys | u32 | kathleen | 10^6 | 14.779 | 4.269 | 0.29 |
-| CubeCL | TopologyKeys | u32 | kathleen | 10^7 | 98.704 | 39.944 | 0.40 |
-| CubeCL | PermutationInfo | u32 | m3max | 10^6 | 7.599 | 0.680 | 0.09 |
-| CubeCL | PermutationInfo | u32 | m3max | 10^7 | 65.419 | 6.587 | 0.10 |
-| CubeCL | PermutationInfo | u32 | locust | 10^6 | 1.367 | 0.391 | 0.29 |
-| CubeCL | PermutationInfo | u32 | locust | 10^7 | 11.239 | 2.374 | 0.21 |
-| CubeCL | PermutationInfo | u32 | kathleen | 10^6 | 14.273 | 0.491 | 0.03 |
-| CubeCL | PermutationInfo | u32 | kathleen | 10^7 | 116.885 | 8.886 | 0.08 |
-| CubeCL | EVector | f32 | m3max | 10^6 | 6.382 | 1.861 | 0.29 |
-| CubeCL | EVector | f32 | m3max | 10^7 | 61.453 | 17.567 | 0.29 |
-| CubeCL | EVector | f64 | m3max | 10^6 | 8.410 | 3.084 | 0.37 |
-| CubeCL | EVector | f64 | m3max | 10^7 | 127.504 | 29.846 | 0.23 |
-| CubeCL | EVector | f32 | locust | 10^6 | 3.300 | 0.565 | 0.17 |
-| CubeCL | EVector | f32 | locust | 10^7 | 48.222 | 7.390 | 0.15 |
-| CubeCL | EVector | f64 | locust | 10^6 | 6.016 | 1.147 | 0.19 |
-| CubeCL | EVector | f64 | locust | 10^7 | 78.603 | 12.287 | 0.16 |
-| CubeCL | EVector | f32 | kathleen | 10^6 | 26.151 | 3.504 | 0.13 |
-| CubeCL | EVector | f32 | kathleen | 10^7 | 262.680 | 40.234 | 0.15 |
-| CubeCL | EVector | f64 | kathleen | 10^6 | 45.291 | 5.790 | 0.13 |
-| CubeCL | EVector | f64 | kathleen | 10^7 | 459.432 | 62.965 | 0.14 |
-| CubeCL | GeomFactors | f32 | m3max | 10^6 | 75.311 | 28.906 | 0.38 |
-| CubeCL | GeomFactors | f32 | m3max | 10^7 | 720.221 | 279.160 | 0.39 |
-| CubeCL | GeomFactors | f64 | m3max | 10^6 | 143.020 | 54.346 | 0.38 |
-| CubeCL | GeomFactors | f64 | m3max | 10^7 | 1410.687 | 3393.509 | 2.41 |
-| CubeCL | GeomFactors | f32 | locust | 10^6 | 42.508 | 11.079 | 0.26 |
-| CubeCL | GeomFactors | f32 | locust | 10^7 | 276.749 | 108.189 | 0.39 |
-| CubeCL | GeomFactors | f64 | locust | 10^6 | 60.724 | 40.147 | 0.66 |
-| CubeCL | GeomFactors | f64 | locust | 10^7 | 458.359 | 295.791 | 0.65 |
-| CubeCL | GeomFactors | f32 | kathleen | 10^6 | 252.652 | 57.842 | 0.23 |
-| CubeCL | GeomFactors | f32 | kathleen | 10^7 | 1114.572 | 534.392 | 0.48 |
-| CubeCL | GeomFactors | f64 | kathleen | 10^6 | 251.368 | 105.271 | 0.42 |
-| CubeCL | GeomFactors | f64 | kathleen | 10^7 | 1232.352 | 892.176 | 0.72 |
-| CubeCL | PullBack | f32 | m3max | 10^6 | 17.535 | 25.194 | 1.44 |
-| CubeCL | PullBack | f32 | m3max | 10^7 | 190.202 | 230.398 | 1.21 |
-| CubeCL | PullBack | f64 | m3max | 10^6 | 32.374 | 44.945 | 1.39 |
-| CubeCL | PullBack | f64 | m3max | 10^7 | 364.942 | 411.694 | 1.13 |
-| CubeCL | PullBack | f32 | locust | 10^6 | 8.426 | 5.040 | 0.60 |
-| CubeCL | PullBack | f32 | locust | 10^7 | 73.045 | 89.770 | 1.23 |
-| CubeCL | PullBack | f64 | locust | 10^6 | 16.300 | 17.109 | 1.05 |
-| CubeCL | PullBack | f64 | locust | 10^7 | 136.949 | 165.293 | 1.21 |
-| CubeCL | PullBack | f32 | kathleen | 10^6 | 45.639 | 45.860 | 1.00 |
-| CubeCL | PullBack | f32 | kathleen | 10^7 | 332.534 | 427.966 | 1.29 |
-| CubeCL | PullBack | f64 | kathleen | 10^6 | 85.745 | 62.923 | 0.73 |
-| CubeCL | PullBack | f64 | kathleen | 10^7 | 509.731 | 501.539 | 0.98 |
-| CubeCL | Scalar | u32 | m3max | 10^6 | 0.158 | 14.912 | 94.67 |
-| CubeCL | Scalar | u32 | m3max | 10^7 | 0.463 | 148.753 | 321.44 |
-| CubeCL | Scalar | f64 | m3max | 10^6 | 0.218 | 0.160 | 0.73 |
-| CubeCL | Scalar | f64 | m3max | 10^7 | 1.213 | 1.395 | 1.15 |
-| CubeCL | Scalar | u32 | locust | 10^6 | 0.084 | 10.098 | 120.41 |
-| CubeCL | Scalar | u32 | locust | 10^7 | 0.175 | 84.781 | 484.10 |
-| CubeCL | Scalar | f64 | locust | 10^6 | 0.101 | 0.055 | 0.54 |
-| CubeCL | Scalar | f64 | locust | 10^7 | 0.668 | 0.264 | 0.40 |
-| CubeCL | Scalar | u32 | kathleen | 10^6 | 0.210 | 13.497 | 64.38 |
-| CubeCL | Scalar | u32 | kathleen | 10^7 | 1.206 | 115.021 | 95.35 |
-| CubeCL | Scalar | f64 | kathleen | 10^6 | 0.234 | 0.128 | 0.55 |
-| CubeCL | Scalar | f64 | kathleen | 10^7 | 2.146 | 1.307 | 0.61 |
-| CubeCL | FunctionGather | f32 | m3max | 10^6 | 0.138 | 0.095 | 0.69 |
-| CubeCL | FunctionGather | f32 | m3max | 10^7 | 0.586 | 0.429 | 0.73 |
-| CubeCL | FunctionGather | f64 | m3max | 10^6 | 0.140 | 0.074 | 0.53 |
-| CubeCL | FunctionGather | f64 | m3max | 10^7 | 0.602 | 0.550 | 0.91 |
-| CubeCL | FunctionGather | f32 | locust | 10^6 | 0.050 | 0.110 | 2.19 |
-| CubeCL | FunctionGather | f32 | locust | 10^7 | 0.180 | 0.106 | 0.59 |
-| CubeCL | FunctionGather | f64 | locust | 10^6 | 0.055 | 0.114 | 2.08 |
-| CubeCL | FunctionGather | f64 | locust | 10^7 | 0.182 | 0.092 | 0.50 |
-| CubeCL | FunctionGather | f32 | kathleen | 10^6 | 0.103 | 0.078 | 0.76 |
-| CubeCL | FunctionGather | f32 | kathleen | 10^7 | 0.880 | 1.024 | 1.16 |
-| CubeCL | FunctionGather | f64 | kathleen | 10^6 | 0.125 | 0.079 | 0.63 |
-| CubeCL | FunctionGather | f64 | kathleen | 10^7 | 1.160 | 0.977 | 0.84 |
-| CubeCL | DofTransform | f32 | m3max | 10^6 | 0.189 | 0.090 | 0.48 |
-| CubeCL | DofTransform | f32 | m3max | 10^7 | 0.993 | 0.400 | 0.40 |
-| CubeCL | DofTransform | f64 | m3max | 10^6 | 0.263 | 0.074 | 0.28 |
-| CubeCL | DofTransform | f64 | m3max | 10^7 | 1.755 | 0.459 | 0.26 |
-| CubeCL | DofTransform | f32 | locust | 10^6 | 0.083 | 0.047 | 0.57 |
-| CubeCL | DofTransform | f32 | locust | 10^7 | 0.302 | 0.110 | 0.36 |
-| CubeCL | DofTransform | f64 | locust | 10^6 | 0.078 | 0.044 | 0.57 |
-| CubeCL | DofTransform | f64 | locust | 10^7 | 0.324 | 0.109 | 0.34 |
-| CubeCL | DofTransform | f32 | kathleen | 10^6 | 0.092 | 0.119 | 1.30 |
-| CubeCL | DofTransform | f32 | kathleen | 10^7 | 0.721 | 0.645 | 0.90 |
-| CubeCL | DofTransform | f64 | kathleen | 10^6 | 0.152 | 0.085 | 0.56 |
-| CubeCL | DofTransform | f64 | kathleen | 10^7 | 1.064 | 1.736 | 1.63 |
-| CubeCL | FunctionEval | f32 | m3max | 10^6 | 0.377 | 0.355 | 0.94 |
-| CubeCL | FunctionEval | f32 | m3max | 10^7 | 3.154 | 3.956 | 1.25 |
-| CubeCL | FunctionEval | f64 | m3max | 10^6 | 0.576 | 0.460 | 0.80 |
-| CubeCL | FunctionEval | f64 | m3max | 10^7 | 5.153 | 3.797 | 0.74 |
-| CubeCL | FunctionEval | f32 | locust | 10^6 | 0.124 | 0.371 | 3.00 |
-| CubeCL | FunctionEval | f32 | locust | 10^7 | 0.505 | 0.759 | 1.50 |
-| CubeCL | FunctionEval | f64 | locust | 10^6 | 0.138 | 0.202 | 1.46 |
-| CubeCL | FunctionEval | f64 | locust | 10^7 | 1.213 | 0.756 | 0.62 |
-| CubeCL | FunctionEval | f32 | kathleen | 10^6 | 0.145 | 1.431 | 9.90 |
-| CubeCL | FunctionEval | f32 | kathleen | 10^7 | 1.411 | 8.566 | 6.07 |
-| CubeCL | FunctionEval | f64 | kathleen | 10^6 | 0.254 | 0.675 | 2.66 |
-| CubeCL | FunctionEval | f64 | kathleen | 10^7 | 2.746 | 10.033 | 3.65 |
-| CubeCL | FunctionEvalComplex | f32 | m3max | 10^6 | 0.535 | 0.680 | 1.27 |
-| CubeCL | FunctionEvalComplex | f32 | m3max | 10^7 | 4.632 | 8.080 | 1.74 |
-| CubeCL | FunctionEvalComplex | f64 | m3max | 10^6 | 0.918 | 0.804 | 0.88 |
-| CubeCL | FunctionEvalComplex | f64 | m3max | 10^7 | 8.836 | 9.767 | 1.11 |
-| CubeCL | FunctionEvalComplex | f32 | locust | 10^6 | 0.145 | 0.701 | 4.83 |
-| CubeCL | FunctionEvalComplex | f32 | locust | 10^7 | 0.947 | 1.826 | 1.93 |
-| CubeCL | FunctionEvalComplex | f64 | locust | 10^6 | 0.213 | 0.413 | 1.94 |
-| CubeCL | FunctionEvalComplex | f64 | locust | 10^7 | 1.759 | 1.723 | 0.98 |
-| CubeCL | FunctionEvalComplex | f32 | kathleen | 10^6 | 0.239 | 2.264 | 9.47 |
-| CubeCL | FunctionEvalComplex | f32 | kathleen | 10^7 | 2.495 | 21.506 | 8.62 |
-| CubeCL | FunctionEvalComplex | f64 | kathleen | 10^6 | 0.417 | 1.234 | 2.96 |
-| CubeCL | FunctionEvalComplex | f64 | kathleen | 10^7 | 4.910 | 25.975 | 5.29 |
-| CubeCL | FunctionAccumulate | f32 | m3max | 10^6 | 0.207 | 0.145 | 0.70 |
-| CubeCL | FunctionAccumulate | f32 | m3max | 10^7 | 1.751 | 0.746 | 0.43 |
-| CubeCL | FunctionAccumulate | f64 | m3max | 10^6 | 0.192 | 0.118 | 0.61 |
-| CubeCL | FunctionAccumulate | f64 | m3max | 10^7 | 1.727 | 0.816 | 0.47 |
-| CubeCL | FunctionAccumulate | f32 | locust | 10^6 | 0.081 | 0.113 | 1.40 |
-| CubeCL | FunctionAccumulate | f32 | locust | 10^7 | 0.401 | 0.239 | 0.60 |
-| CubeCL | FunctionAccumulate | f64 | locust | 10^6 | 0.081 | 0.066 | 0.81 |
-| CubeCL | FunctionAccumulate | f64 | locust | 10^7 | 0.386 | 0.155 | 0.40 |
-| CubeCL | FunctionAccumulate | f32 | kathleen | 10^6 | 0.243 | 0.267 | 1.09 |
-| CubeCL | FunctionAccumulate | f32 | kathleen | 10^7 | 2.234 | 0.837 | 0.37 |
-| CubeCL | FunctionAccumulate | f64 | kathleen | 10^6 | 0.233 | 0.191 | 0.82 |
-| CubeCL | FunctionAccumulate | f64 | kathleen | 10^7 | 2.629 | 1.044 | 0.40 |
+| CubeCL | Fill | f32 | m3max | 10^6 | 0.069 | 0.053 | 0.77 |
+| CubeCL | Fill | f32 | m3max | 10^7 | 0.385 | 0.342 | 0.89 |
+| CubeCL | Fill | f64 | m3max | 10^6 | 0.100 | 0.078 | 0.78 |
+| CubeCL | Fill | f64 | m3max | 10^7 | 0.704 | 0.703 | 1.00 |
+| CubeCL | Fill | u32 | m3max | 10^6 | 0.068 | 0.059 | 0.87 |
+| CubeCL | Fill | u32 | m3max | 10^7 | 0.390 | 0.342 | 0.88 |
+| CubeCL | Fill | f32 | locust | 10^6 | 0.049 | 0.113 | 2.30 |
+| CubeCL | Fill | f32 | locust | 10^7 | 0.054 | 0.051 | 0.96 |
+| CubeCL | Fill | f64 | locust | 10^6 | 0.042 | 0.043 | 1.01 |
+| CubeCL | Fill | f64 | locust | 10^7 | 0.095 | 0.144 | 1.52 |
+| CubeCL | Fill | u32 | locust | 10^6 | 0.047 | 0.042 | 0.91 |
+| CubeCL | Fill | u32 | locust | 10^7 | 0.055 | 0.050 | 0.92 |
+| CubeCL | Fill | f32 | kathleen | 10^6 | 0.035 | 0.044 | 1.26 |
+| CubeCL | Fill | f32 | kathleen | 10^7 | 0.244 | 0.276 | 1.13 |
+| CubeCL | Fill | f64 | kathleen | 10^6 | 0.067 | 0.079 | 1.18 |
+| CubeCL | Fill | f64 | kathleen | 10^7 | 1.311 | 1.329 | 1.01 |
+| CubeCL | Fill | u32 | kathleen | 10^6 | 0.036 | 0.057 | 1.58 |
+| CubeCL | Fill | u32 | kathleen | 10^7 | 0.248 | 0.280 | 1.13 |
+| CubeCL | Copy | u32 | m3max | 10^6 | 0.079 | 0.052 | 0.65 |
+| CubeCL | Copy | u32 | m3max | 10^7 | 0.415 | 0.649 | 1.56 |
+| CubeCL | Copy | u32 | locust | 10^6 | 0.043 | 0.103 | 2.42 |
+| CubeCL | Copy | u32 | locust | 10^7 | 0.078 | 0.063 | 0.81 |
+| CubeCL | Copy | u32 | kathleen | 10^6 | 0.049 | 0.082 | 1.66 |
+| CubeCL | Copy | u32 | kathleen | 10^7 | 0.773 | 1.056 | 1.37 |
+| CubeCL | Reduce | f32 | m3max | 10^6 | 0.087 | 0.121 | 1.39 |
+| CubeCL | Reduce | f32 | m3max | 10^7 | 0.546 | 0.724 | 1.33 |
+| CubeCL | Reduce | f64 | m3max | 10^6 | 0.111 | 0.176 | 1.59 |
+| CubeCL | Reduce | f64 | m3max | 10^7 | 0.808 | 1.739 | 2.15 |
+| CubeCL | Reduce | u32 | m3max | 10^6 | 0.084 | 0.184 | 2.20 |
+| CubeCL | Reduce | u32 | m3max | 10^7 | 0.443 | 0.784 | 1.77 |
+| CubeCL | Reduce | f32 | locust | 10^6 | 0.061 | 0.240 | 3.95 |
+| CubeCL | Reduce | f32 | locust | 10^7 | 0.143 | 4.057 | 28.40 |
+| CubeCL | Reduce | f64 | locust | 10^6 | 0.063 | 1.160 | 18.53 |
+| CubeCL | Reduce | f64 | locust | 10^7 | 0.171 | 7.211 | 42.14 |
+| CubeCL | Reduce | u32 | locust | 10^6 | 0.062 | 0.377 | 6.03 |
+| CubeCL | Reduce | u32 | locust | 10^7 | 0.154 | 4.072 | 26.52 |
+| CubeCL | Reduce | f32 | kathleen | 10^6 | 0.053 | 0.382 | 7.15 |
+| CubeCL | Reduce | f32 | kathleen | 10^7 | 0.454 | 2.573 | 5.67 |
+| CubeCL | Reduce | f64 | kathleen | 10^6 | 0.077 | 0.589 | 7.63 |
+| CubeCL | Reduce | f64 | kathleen | 10^7 | 0.781 | 5.746 | 7.36 |
+| CubeCL | Reduce | u32 | kathleen | 10^6 | 0.067 | 0.370 | 5.52 |
+| CubeCL | Reduce | u32 | kathleen | 10^7 | 0.450 | 2.627 | 5.84 |
+| CubeCL | ScanTile | u32 | m3max | 10^6 | 1.291 | 0.667 | 0.52 |
+| CubeCL | ScanTile | u32 | m3max | 10^7 | 7.134 | 3.842 | 0.54 |
+| CubeCL | ScanTile | u32 | locust | 10^6 | 0.379 | 1.375 | 3.62 |
+| CubeCL | ScanTile | u32 | locust | 10^7 | 1.638 | 21.375 | 13.05 |
+| CubeCL | ScanTile | u32 | kathleen | 10^6 | 1.000 | 2.021 | 2.02 |
+| CubeCL | ScanTile | u32 | kathleen | 10^7 | 7.823 | 17.127 | 2.19 |
+| CubeCL | SortDigits | u32 | m3max | 10^6 | 10.042 | 27.980 | 2.79 |
+| CubeCL | SortDigits | u32 | m3max | 10^7 | 192.807 | 225.754 | 1.17 |
+| CubeCL | SortDigits | u32 | locust | 10^6 | 4.317 | 24.407 | 5.65 |
+| CubeCL | SortDigits | u32 | locust | 10^7 | 40.865 | 223.466 | 5.47 |
+| CubeCL | SortDigits | u32 | kathleen | 10^6 | 14.668 | 127.034 | 8.66 |
+| CubeCL | SortDigits | u32 | kathleen | 10^7 | 192.399 | 1179.755 | 6.13 |
+| CubeCL | Gather | f32 | m3max | 10^6 | 0.237 | 0.170 | 0.71 |
+| CubeCL | Gather | f32 | m3max | 10^7 | 8.298 | 8.099 | 0.98 |
+| CubeCL | Gather | f64 | m3max | 10^6 | 0.260 | 0.112 | 0.43 |
+| CubeCL | Gather | f64 | m3max | 10^7 | 10.138 | 12.129 | 1.20 |
+| CubeCL | Gather | u32 | m3max | 10^6 | 0.246 | 0.209 | 0.85 |
+| CubeCL | Gather | u32 | m3max | 10^7 | 8.294 | 8.249 | 0.99 |
+| CubeCL | Gather | f32 | locust | 10^6 | 0.099 | 0.119 | 1.20 |
+| CubeCL | Gather | f32 | locust | 10^7 | 0.587 | 0.582 | 0.99 |
+| CubeCL | Gather | f64 | locust | 10^6 | 0.113 | 0.138 | 1.22 |
+| CubeCL | Gather | f64 | locust | 10^7 | 0.677 | 0.712 | 1.05 |
+| CubeCL | Gather | u32 | locust | 10^6 | 0.102 | 0.079 | 0.78 |
+| CubeCL | Gather | u32 | locust | 10^7 | 0.616 | 0.611 | 0.99 |
+| CubeCL | Gather | f32 | kathleen | 10^6 | 0.172 | 0.223 | 1.30 |
+| CubeCL | Gather | f32 | kathleen | 10^7 | 3.758 | 4.585 | 1.22 |
+| CubeCL | Gather | f64 | kathleen | 10^6 | 0.270 | 0.253 | 0.94 |
+| CubeCL | Gather | f64 | kathleen | 10^7 | 6.385 | 7.902 | 1.24 |
+| CubeCL | Gather | u32 | kathleen | 10^6 | 0.180 | 0.166 | 0.92 |
+| CubeCL | Gather | u32 | kathleen | 10^7 | 3.761 | 5.087 | 1.35 |
+| CubeCL | Pack | f32 | m3max | 10^6 | 0.126 | 0.348 | 2.76 |
+| CubeCL | Pack | f32 | m3max | 10^7 | 3.423 | 4.037 | 1.18 |
+| CubeCL | Pack | f64 | m3max | 10^6 | 0.228 | 0.456 | 2.00 |
+| CubeCL | Pack | f64 | m3max | 10^7 | 4.782 | 8.611 | 1.80 |
+| CubeCL | Pack | f32 | locust | 10^6 | 0.064 | 0.176 | 2.73 |
+| CubeCL | Pack | f32 | locust | 10^7 | 0.266 | 0.630 | 2.37 |
+| CubeCL | Pack | f64 | locust | 10^6 | 0.071 | 0.101 | 1.42 |
+| CubeCL | Pack | f64 | locust | 10^7 | 0.528 | 0.972 | 1.84 |
+| CubeCL | Pack | f32 | kathleen | 10^6 | 0.120 | 0.402 | 3.36 |
+| CubeCL | Pack | f32 | kathleen | 10^7 | 2.015 | 6.716 | 3.33 |
+| CubeCL | Pack | f64 | kathleen | 10^6 | 0.120 | 0.998 | 8.28 |
+| CubeCL | Pack | f64 | kathleen | 10^7 | 3.679 | 12.217 | 3.32 |
+| CubeCL | TopologyKeys | u32 | m3max | 10^6 | 1.986 | 1.926 | 0.97 |
+| CubeCL | TopologyKeys | u32 | m3max | 10^7 | 19.212 | 17.782 | 0.93 |
+| CubeCL | TopologyKeys | u32 | locust | 10^6 | 0.466 | 0.467 | 1.00 |
+| CubeCL | TopologyKeys | u32 | locust | 10^7 | 8.821 | 12.546 | 1.42 |
+| CubeCL | TopologyKeys | u32 | kathleen | 10^6 | 3.625 | 4.200 | 1.16 |
+| CubeCL | TopologyKeys | u32 | kathleen | 10^7 | 38.260 | 39.796 | 1.04 |
+| CubeCL | PermutationInfo | u32 | m3max | 10^6 | 1.820 | 0.673 | 0.37 |
+| CubeCL | PermutationInfo | u32 | m3max | 10^7 | 17.229 | 6.135 | 0.36 |
+| CubeCL | PermutationInfo | u32 | locust | 10^6 | 0.316 | 0.209 | 0.66 |
+| CubeCL | PermutationInfo | u32 | locust | 10^7 | 2.445 | 2.347 | 0.96 |
+| CubeCL | PermutationInfo | u32 | kathleen | 10^6 | 0.872 | 0.460 | 0.53 |
+| CubeCL | PermutationInfo | u32 | kathleen | 10^7 | 8.596 | 9.004 | 1.05 |
+| CubeCL | EVector | f32 | m3max | 10^6 | 1.807 | 1.821 | 1.01 |
+| CubeCL | EVector | f32 | m3max | 10^7 | 16.653 | 17.750 | 1.07 |
+| CubeCL | EVector | f64 | m3max | 10^6 | 3.195 | 3.133 | 0.98 |
+| CubeCL | EVector | f64 | m3max | 10^7 | 30.528 | 31.813 | 1.04 |
+| CubeCL | EVector | f32 | locust | 10^6 | 0.858 | 0.574 | 0.67 |
+| CubeCL | EVector | f32 | locust | 10^7 | 10.026 | 7.478 | 0.75 |
+| CubeCL | EVector | f64 | locust | 10^6 | 1.510 | 1.151 | 0.76 |
+| CubeCL | EVector | f64 | locust | 10^7 | 17.388 | 12.246 | 0.70 |
+| CubeCL | EVector | f32 | kathleen | 10^6 | 3.078 | 3.566 | 1.16 |
+| CubeCL | EVector | f32 | kathleen | 10^7 | 31.745 | 39.577 | 1.25 |
+| CubeCL | EVector | f64 | kathleen | 10^6 | 5.609 | 5.808 | 1.04 |
+| CubeCL | EVector | f64 | kathleen | 10^7 | 57.932 | 62.700 | 1.08 |
+| CubeCL | GeomFactors | f32 | m3max | 10^6 | 25.973 | 28.749 | 1.11 |
+| CubeCL | GeomFactors | f32 | m3max | 10^7 | 250.819 | 199.370 | 0.79 |
+| CubeCL | GeomFactors | f64 | m3max | 10^6 | 49.670 | 57.376 | 1.16 |
+| CubeCL | GeomFactors | f64 | m3max | 10^7 | 531.808 | 2555.550 | 4.81 |
+| CubeCL | GeomFactors | f32 | locust | 10^6 | 21.464 | 11.279 | 0.53 |
+| CubeCL | GeomFactors | f32 | locust | 10^7 | 142.416 | 106.889 | 0.75 |
+| CubeCL | GeomFactors | f64 | locust | 10^6 | 35.839 | 38.779 | 1.08 |
+| CubeCL | GeomFactors | f64 | locust | 10^7 | 280.712 | 289.331 | 1.03 |
+| CubeCL | GeomFactors | f32 | kathleen | 10^6 | 78.181 | 58.971 | 0.75 |
+| CubeCL | GeomFactors | f32 | kathleen | 10^7 | 439.283 | 519.205 | 1.18 |
+| CubeCL | GeomFactors | f64 | kathleen | 10^6 | 88.908 | 99.079 | 1.11 |
+| CubeCL | GeomFactors | f64 | kathleen | 10^7 | 672.324 | 905.254 | 1.35 |
+| CubeCL | PullBack | f32 | m3max | 10^6 | 19.146 | 24.556 | 1.28 |
+| CubeCL | PullBack | f32 | m3max | 10^7 | 172.630 | 221.379 | 1.28 |
+| CubeCL | PullBack | f64 | m3max | 10^6 | 30.704 | 40.105 | 1.31 |
+| CubeCL | PullBack | f64 | m3max | 10^7 | 331.856 | 443.707 | 1.34 |
+| CubeCL | PullBack | f32 | locust | 10^6 | 5.307 | 9.633 | 1.82 |
+| CubeCL | PullBack | f32 | locust | 10^7 | 55.378 | 85.940 | 1.55 |
+| CubeCL | PullBack | f64 | locust | 10^6 | 9.829 | 16.733 | 1.70 |
+| CubeCL | PullBack | f64 | locust | 10^7 | 98.091 | 166.555 | 1.70 |
+| CubeCL | PullBack | f32 | kathleen | 10^6 | 15.783 | 40.885 | 2.59 |
+| CubeCL | PullBack | f32 | kathleen | 10^7 | 169.416 | 414.967 | 2.45 |
+| CubeCL | PullBack | f64 | kathleen | 10^6 | 28.766 | 62.005 | 2.16 |
+| CubeCL | PullBack | f64 | kathleen | 10^7 | 303.006 | 538.855 | 1.78 |
+| CubeCL | Scalar | u32 | m3max | 10^6 | 0.153 | 14.824 | 96.58 |
+| CubeCL | Scalar | u32 | m3max | 10^7 | 0.513 | 149.317 | 291.10 |
+| CubeCL | Scalar | f64 | m3max | 10^6 | 0.210 | 0.160 | 0.76 |
+| CubeCL | Scalar | f64 | m3max | 10^7 | 1.115 | 1.419 | 1.27 |
+| CubeCL | Scalar | u32 | locust | 10^6 | 0.087 | 10.195 | 117.59 |
+| CubeCL | Scalar | u32 | locust | 10^7 | 0.178 | 90.366 | 507.35 |
+| CubeCL | Scalar | f64 | locust | 10^6 | 0.102 | 0.101 | 0.99 |
+| CubeCL | Scalar | f64 | locust | 10^7 | 0.229 | 0.226 | 0.99 |
+| CubeCL | Scalar | u32 | kathleen | 10^6 | 0.235 | 11.719 | 49.95 |
+| CubeCL | Scalar | u32 | kathleen | 10^7 | 1.506 | 128.783 | 85.53 |
+| CubeCL | Scalar | f64 | kathleen | 10^6 | 0.228 | 0.120 | 0.53 |
+| CubeCL | Scalar | f64 | kathleen | 10^7 | 1.163 | 1.499 | 1.29 |
+| CubeCL | FunctionGather | f32 | m3max | 10^6 | 0.136 | 0.090 | 0.66 |
+| CubeCL | FunctionGather | f32 | m3max | 10^7 | 0.577 | 0.455 | 0.79 |
+| CubeCL | FunctionGather | f64 | m3max | 10^6 | 0.142 | 0.074 | 0.52 |
+| CubeCL | FunctionGather | f64 | m3max | 10^7 | 0.581 | 0.565 | 0.97 |
+| CubeCL | FunctionGather | f32 | locust | 10^6 | 0.051 | 0.107 | 2.11 |
+| CubeCL | FunctionGather | f32 | locust | 10^7 | 0.176 | 0.105 | 0.60 |
+| CubeCL | FunctionGather | f64 | locust | 10^6 | 0.053 | 0.044 | 0.82 |
+| CubeCL | FunctionGather | f64 | locust | 10^7 | 0.160 | 0.102 | 0.64 |
+| CubeCL | FunctionGather | f32 | kathleen | 10^6 | 0.120 | 0.080 | 0.67 |
+| CubeCL | FunctionGather | f32 | kathleen | 10^7 | 1.061 | 0.964 | 0.91 |
+| CubeCL | FunctionGather | f64 | kathleen | 10^6 | 0.126 | 0.078 | 0.62 |
+| CubeCL | FunctionGather | f64 | kathleen | 10^7 | 1.140 | 0.960 | 0.84 |
+| CubeCL | DofTransform | f32 | m3max | 10^6 | 0.175 | 0.090 | 0.52 |
+| CubeCL | DofTransform | f32 | m3max | 10^7 | 1.127 | 0.409 | 0.36 |
+| CubeCL | DofTransform | f64 | m3max | 10^6 | 0.256 | 0.082 | 0.32 |
+| CubeCL | DofTransform | f64 | m3max | 10^7 | 1.705 | 0.490 | 0.29 |
+| CubeCL | DofTransform | f32 | locust | 10^6 | 0.075 | 0.070 | 0.94 |
+| CubeCL | DofTransform | f32 | locust | 10^7 | 0.289 | 0.136 | 0.47 |
+| CubeCL | DofTransform | f64 | locust | 10^6 | 0.076 | 0.043 | 0.57 |
+| CubeCL | DofTransform | f64 | locust | 10^7 | 0.347 | 0.106 | 0.30 |
+| CubeCL | DofTransform | f32 | kathleen | 10^6 | 0.111 | 0.100 | 0.90 |
+| CubeCL | DofTransform | f32 | kathleen | 10^7 | 0.901 | 0.662 | 0.73 |
+| CubeCL | DofTransform | f64 | kathleen | 10^6 | 0.128 | 0.085 | 0.66 |
+| CubeCL | DofTransform | f64 | kathleen | 10^7 | 1.040 | 1.651 | 1.59 |
+| CubeCL | FunctionEval | f32 | m3max | 10^6 | 0.358 | 0.350 | 0.98 |
+| CubeCL | FunctionEval | f32 | m3max | 10^7 | 2.931 | 3.628 | 1.24 |
+| CubeCL | FunctionEval | f64 | m3max | 10^6 | 0.573 | 0.480 | 0.84 |
+| CubeCL | FunctionEval | f64 | m3max | 10^7 | 5.175 | 3.791 | 0.73 |
+| CubeCL | FunctionEval | f32 | locust | 10^6 | 0.097 | 0.369 | 3.79 |
+| CubeCL | FunctionEval | f32 | locust | 10^7 | 0.492 | 0.750 | 1.52 |
+| CubeCL | FunctionEval | f64 | locust | 10^6 | 0.146 | 0.202 | 1.38 |
+| CubeCL | FunctionEval | f64 | locust | 10^7 | 1.213 | 0.766 | 0.63 |
+| CubeCL | FunctionEval | f32 | kathleen | 10^6 | 0.135 | 1.356 | 10.04 |
+| CubeCL | FunctionEval | f32 | kathleen | 10^7 | 1.219 | 8.223 | 6.75 |
+| CubeCL | FunctionEval | f64 | kathleen | 10^6 | 0.240 | 1.309 | 5.46 |
+| CubeCL | FunctionEval | f64 | kathleen | 10^7 | 2.679 | 8.729 | 3.26 |
+| CubeCL | FunctionEvalComplex | f32 | m3max | 10^6 | 0.503 | 0.676 | 1.34 |
+| CubeCL | FunctionEvalComplex | f32 | m3max | 10^7 | 4.437 | 8.584 | 1.93 |
+| CubeCL | FunctionEvalComplex | f64 | m3max | 10^6 | 0.900 | 0.806 | 0.90 |
+| CubeCL | FunctionEvalComplex | f64 | m3max | 10^7 | 8.757 | 9.885 | 1.13 |
+| CubeCL | FunctionEvalComplex | f32 | locust | 10^6 | 0.133 | 0.726 | 5.46 |
+| CubeCL | FunctionEvalComplex | f32 | locust | 10^7 | 0.988 | 1.802 | 1.82 |
+| CubeCL | FunctionEvalComplex | f64 | locust | 10^6 | 0.207 | 0.413 | 1.99 |
+| CubeCL | FunctionEvalComplex | f64 | locust | 10^7 | 2.194 | 1.716 | 0.78 |
+| CubeCL | FunctionEvalComplex | f32 | kathleen | 10^6 | 0.205 | 2.275 | 11.10 |
+| CubeCL | FunctionEvalComplex | f32 | kathleen | 10^7 | 2.200 | 16.626 | 7.56 |
+| CubeCL | FunctionEvalComplex | f64 | kathleen | 10^6 | 0.398 | 1.272 | 3.19 |
+| CubeCL | FunctionEvalComplex | f64 | kathleen | 10^7 | 5.114 | 24.455 | 4.78 |
+| CubeCL | FunctionAccumulate | f32 | m3max | 10^6 | 0.205 | 0.144 | 0.70 |
+| CubeCL | FunctionAccumulate | f32 | m3max | 10^7 | 1.738 | 0.744 | 0.43 |
+| CubeCL | FunctionAccumulate | f64 | m3max | 10^6 | 0.192 | 0.128 | 0.67 |
+| CubeCL | FunctionAccumulate | f64 | m3max | 10^7 | 1.719 | 0.834 | 0.49 |
+| CubeCL | FunctionAccumulate | f32 | locust | 10^6 | 0.083 | 0.143 | 1.73 |
+| CubeCL | FunctionAccumulate | f32 | locust | 10^7 | 0.406 | 0.175 | 0.43 |
+| CubeCL | FunctionAccumulate | f64 | locust | 10^6 | 0.084 | 0.182 | 2.17 |
+| CubeCL | FunctionAccumulate | f64 | locust | 10^7 | 0.385 | 0.194 | 0.50 |
+| CubeCL | FunctionAccumulate | f32 | kathleen | 10^6 | 0.243 | 0.266 | 1.09 |
+| CubeCL | FunctionAccumulate | f32 | kathleen | 10^7 | 2.241 | 0.831 | 0.37 |
+| CubeCL | FunctionAccumulate | f64 | kathleen | 10^6 | 0.236 | 0.194 | 0.82 |
+| CubeCL | FunctionAccumulate | f64 | kathleen | 10^7 | 2.667 | 0.900 | 0.34 |
 
 <!-- END GENERATED M26 -->

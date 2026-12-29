@@ -2094,10 +2094,15 @@ mod tests {
         } else {
             ["direct", "cooperative"]
         };
+        // The policy of the Cpu class is the native backend's, which has no `direct` (ADR-0106).
+        let policy = match tetraloma_device::DeviceClass::for_client(&client) {
+            tetraloma_device::DeviceClass::Cpu => "loops",
+            tetraloma_device::DeviceClass::Gpu => "direct",
+        };
         assert_eq!(
             ran,
             [
-                ("policy", direct),
+                ("policy", policy),
                 ("direct", direct),
                 ("loops", "loops"),
                 ("cooperative", cooperative)
