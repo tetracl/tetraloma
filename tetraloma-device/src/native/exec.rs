@@ -3,7 +3,7 @@
 use std::{
     any::Any,
     rc::Rc,
-    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard, atomic::AtomicU32},
+    sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, atomic::AtomicU32},
 };
 
 use rayon::{ThreadPool, prelude::*};
@@ -190,6 +190,41 @@ impl NativePlan {
             for (i, row) in block.chunks_exact_mut(width).enumerate() {
                 f(start / width + i, row);
             }
+        });
+    }
+
+    /// [`for_each_row`](Self::for_each_row) for rows of uneven cost: a worker that is done takes
+    /// the next block of rows, so that costly rows next to each other do not hold up the launch.
+    pub fn for_each_uneven_row<T: Send>(
+        &self,
+        out: &mut [T],
+        width: usize,
+        f: impl Fn(usize, &mut [T]) + Sync,
+    ) {
+        if out.is_empty() {
+            return;
+        }
+        assert!(
+            width > 0 && out.len().is_multiple_of(width),
+            "output of whole rows"
+        );
+        let rows = out.len() / width;
+        // Enough blocks for each worker to even out the cost of their rows.
+        let size = job_size(rows, self.chunk_size().min(rows), 8 * self.threads());
+        let blocks = Mutex::new(out.chunks_mut(size * width).enumerate());
+        testing::dispatched(true);
+        self.pool.install(|| {
+            let workers = self.threads().min(rows.div_ceil(size));
+            (0..workers).into_par_iter().with_max_len(1).for_each(|_| {
+                loop {
+                    // The lock is free again before `f` runs.
+                    let next = blocks.lock().unwrap_or_else(|e| e.into_inner()).next();
+                    let Some((b, block)) = next else { break };
+                    for (i, row) in block.chunks_exact_mut(width).enumerate() {
+                        f(b * size + i, row);
+                    }
+                }
+            });
         });
     }
 
@@ -480,6 +515,56 @@ mod tests {
     fn for_each_row_rejects_a_partial_row() {
         let plan = NativePlan::scalar(&Client::cpu().unwrap(), 2).unwrap();
         plan.for_each_row(&mut [0u32; 7], 3, |_, _| {});
+    }
+
+    #[test]
+    fn uneven_rows_are_shared_out_within_the_thread_cap() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::time::{Duration, Instant};
+        const ROWS: usize = 100_000;
+        let c = Client::cpu_with_threads(4).unwrap();
+        let plan = with_performance_cores(Some(2), || {
+            with_cpu_units(crate::CpuUnits::Performance, || {
+                NativePlan::scalar(&c, ROWS).unwrap()
+            })
+        });
+        assert_eq!(plan.threads(), 2);
+        // Row 0 waits for the second half of its own equal share: only the other worker can
+        // have done those rows.
+        let [done, running, most, seen] = [const { AtomicUsize::new(0) }; 4];
+        let mut out = vec![0u32; 2 * ROWS];
+        let (_, counts) = record_backend_launches(|| {
+            plan.for_each_uneven_row(&mut out, 2, |i, row| {
+                most.fetch_max(running.fetch_add(1, SeqCst) + 1, SeqCst);
+                if i == 0 {
+                    let start = Instant::now();
+                    while done.load(SeqCst) < ROWS / 4 && start.elapsed() < Duration::from_secs(20)
+                    {
+                        std::hint::spin_loop();
+                    }
+                    seen.store(done.load(SeqCst), SeqCst);
+                } else if (ROWS / 4..ROWS / 2).contains(&i) {
+                    done.fetch_add(1, SeqCst);
+                }
+                for (k, x) in row.iter_mut().enumerate() {
+                    *x += (2 * i + k + 1) as u32;
+                }
+                running.fetch_sub(1, SeqCst);
+            });
+            plan.for_each_uneven_row(&mut [0u32; 0], 0, |_, _| panic!("no rows"));
+        });
+        assert_eq!((counts.native, counts.cubecl), (1, 0));
+        assert!(out.iter().enumerate().all(|(i, &x)| x == i as u32 + 1));
+        assert!(most.into_inner() <= 2, "more workers than the plan has");
+        // With equal shares the wait ends at its deadline and none of these rows is done.
+        assert_eq!(seen.into_inner(), ROWS / 4, "row 0 held up its share");
+    }
+
+    #[test]
+    #[should_panic(expected = "output of whole rows")]
+    fn for_each_uneven_row_rejects_a_partial_row() {
+        let plan = NativePlan::scalar(&Client::cpu().unwrap(), 2).unwrap();
+        plan.for_each_uneven_row(&mut [0u32; 7], 3, |_, _| {});
     }
 
     #[test]

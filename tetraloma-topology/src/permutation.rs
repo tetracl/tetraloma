@@ -61,17 +61,34 @@ impl PermTables {
         }
     }
 
-    /// The orientation words of `L` cells from the ids of their vertices, `ids[vertex][cell]`.
+    /// The orientation words of `L` cells from the ids of their vertices, `ids[vertex][cell]`,
+    /// in steps of `W` cells. `W` divides `L`.
     // Require a strict minimum, as in the kernel: after clamping an
     // invalid vertex the minimum may occur more than once.
     #[inline(always)]
-    fn orientation<T: Copy + Ord, const L: usize>(&self, ids: &[[T; L]; 8]) -> [u32; L] {
+    fn orientation<T: Copy + Ord, const L: usize, const W: usize>(
+        &self,
+        ids: &[[T; L]; 8],
+    ) -> [u32; L] {
+        // x[l] = f(x[l], a[l], b[l]) for every cell l.
+        #[inline(always)]
+        fn zip<T: Copy, const L: usize, const W: usize>(
+            x: &mut [u32; L],
+            [a, b]: [&[T; L]; 2],
+            f: impl Fn(u32, T, T) -> u32,
+        ) {
+            for step in 0..L / W {
+                let at = step * W;
+                let (x, a, b) = (&mut x[at..at + W], &a[at..at + W], &b[at..at + W]);
+                let r: [u32; W] = std::array::from_fn(|l| f(x[l], a[l], b[l]));
+                x.copy_from_slice(&r);
+            }
+        }
         let mut bits = [0; L];
         for (e, &(a, b)) in self.edges.iter().enumerate() {
-            let (a, b) = (&ids[a], &ids[b]);
-            for l in 0..L {
-                bits[l] |= u32::from(b[l] < a[l]) << e;
-            }
+            zip::<T, L, W>(&mut bits, [&ids[a], &ids[b]], |bits, a, b| {
+                bits | u32::from(b < a) << e
+            });
         }
         for (f, face) in self.faces.iter().enumerate() {
             let m = face.len();
@@ -80,16 +97,19 @@ impl PermTables {
                 let mut lowest = [1; L];
                 for (j, &b) in face.iter().enumerate() {
                     if j != k {
-                        for l in 0..L {
-                            lowest[l] &= u32::from(ids[a][l] < ids[b][l]);
-                        }
+                        zip::<T, L, W>(&mut lowest, [&ids[a], &ids[b]], |lowest, a, b| {
+                            lowest & u32::from(a < b)
+                        });
                     }
                 }
-                let (pred, succ) = (&ids[face[(k + m - 1) % m]], &ids[face[(k + 1) % m]]);
-                for l in 0..L {
-                    let field = k as u32 | (u32::from(pred[l] < succ[l]) << 2);
-                    bits[l] |= (lowest[l] * field) << base;
-                }
+                // The field of the cells whose lowest vertex is a, 0 of the others.
+                let ends = [&ids[face[(k + m - 1) % m]], &ids[face[(k + 1) % m]]];
+                zip::<T, L, W>(&mut lowest, ends, |lowest, pred, succ| {
+                    lowest * (k as u32 | u32::from(pred < succ) << 2)
+                });
+                zip::<u32, L, W>(&mut bits, [&lowest, &lowest], |bits, field, _| {
+                    bits | field << base
+                });
             }
         }
         bits
@@ -278,27 +298,28 @@ impl Chunk for NativeOrientation<'_> {
     #[inline(always)]
     fn run<A: SimdArch>(self, _: A) {
         match self.lanes {
-            1 => self.steps::<1>(),
-            2 => self.steps::<2>(),
-            4 => self.steps::<4>(),
-            8 => self.steps::<8>(),
-            _ => self.steps::<16>(),
+            1 => self.tiles::<1, 1>(),
+            2 => self.tiles::<VECTOR_PAD, 2>(),
+            4 => self.tiles::<VECTOR_PAD, 4>(),
+            8 => self.tiles::<VECTOR_PAD, 8>(),
+            _ => self.tiles::<VECTOR_PAD, 16>(),
         }
     }
 }
 
 impl NativeOrientation<'_> {
+    /// Goes through the tables once for a tile of `L` cells, in steps of `W` cells.
     #[inline(always)]
-    fn steps<const L: usize>(self) {
+    fn tiles<const L: usize, const W: usize>(self) {
         let c = self.cells;
-        // The plan's blocks are whole vectors, and L is its vector size.
+        // The launch's blocks are whole tiles.
         for (v, out) in self.out.as_chunks_mut::<L>().0.iter_mut().enumerate() {
             let first = self.first + v * L;
             *out = if c.tables.fast {
-                c.tables.orientation(&c.load(first, |id| id[1]))
+                c.tables.orientation::<_, L, W>(&c.load(first, |id| id[1]))
             } else {
                 let wide = |id: [u32; 2]| u64::from(id[0]) << 32 | u64::from(id[1]);
-                c.tables.orientation(&c.load(first, wide))
+                c.tables.orientation::<_, L, W>(&c.load(first, wide))
             };
         }
     }
@@ -377,7 +398,8 @@ pub(crate) fn permutation_info(
                     last_vertex,
                     tables: &tables,
                 };
-                plan.for_each_mut(dst.slice_mut::<u32>(), |first, out| {
+                let block = plan.chunk_size().next_multiple_of(VECTOR_PAD);
+                plan.for_each_grain_mut(dst.slice_mut::<u32>(), block, |first, out| {
                     plan.dispatch_simd(NativeOrientation {
                         cells: &cells,
                         first,
