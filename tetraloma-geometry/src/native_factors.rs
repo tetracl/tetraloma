@@ -18,6 +18,7 @@ use tetraloma_topology::Result;
 use crate::GeomLayout;
 use crate::field::ChunkPair;
 use crate::layout::Factor;
+use crate::native_pull_back::block_items;
 use crate::sumfact::native::{Tensor, block_2d, block_3d, block_prism};
 
 /// The buffers of a factor launch besides the chunk pair, as for `layout::factor_kernel`.
@@ -110,9 +111,15 @@ struct Task<'a, F> {
 }
 
 impl<F: NativeReal> Task<'_, F> {
+    /// The cells of one worker block. Cells with many values make small blocks, so that a few
+    /// thousand cells of high degree still keep every worker busy.
+    fn block_cells(&self, plan: &NativePlan) -> usize {
+        block_items(plan, self.l.num_points * self.f.len(&self.l), self.l.tile)
+    }
+
     fn run<const TD: usize, const GD: usize>(&self, plan: &NativePlan, out: &mut [F]) {
         let per_cell = self.l.num_points * self.f.len(&self.l);
-        let cells = plan.chunk_size().next_multiple_of(self.l.tile);
+        let cells = self.block_cells(plan);
         plan.for_each_grain_mut(out, cells * per_cell, |start, out| {
             plan.dispatch_simd(Tiles::<F, TD, GD> {
                 task: self,
@@ -457,4 +464,46 @@ pub(crate) fn pinv<F: NativeReal, A: SimdArch, const TD: usize, const GD: usize>
         }
     }
     k
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tetraloma_device::testing::with_cpu_block_bytes;
+
+    #[test]
+    fn a_few_costly_cells_keep_every_worker_busy() {
+        // Degree 4 on hexahedra: 125 nodes and points.
+        let (cells, tile) = (8000, 16);
+        let client = Client::cpu_with_threads(4).unwrap();
+        let plan = with_cpu_block_bytes(64 << 10, || {
+            NativePlan::elementwise(&client, KernelKind::GeomFactors, cells, 8, tile, 2).unwrap()
+        });
+        let task = |f| Task::<f64> {
+            xe: &[],
+            x_first: 0,
+            x_stride: cells,
+            tab: &[],
+            extra: &[],
+            flags: &[],
+            first_cell: 0,
+            last_cell: cells - 1,
+            tensor: None,
+            width: plan.vector_size(),
+            l: GeomLayout {
+                tdim: 3,
+                gdim: 3,
+                nodes_per_cell: 125,
+                num_points: 125,
+                tile,
+            },
+            f,
+        };
+        for f in [Factor::Points, Factor::Jacobian, Factor::DetJ] {
+            let block = task(f).block_cells(&plan);
+            assert_eq!(block % tile, 0);
+            let jobs = cells.div_ceil(plan.job_size_for(cells, block));
+            assert_eq!(jobs, plan.threads(), "{block} cells a block");
+        }
+    }
 }

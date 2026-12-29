@@ -39,7 +39,7 @@ macro_rules! with_dims {
 
 /// The items (cells or points) of one worker block, whole tiles: about the plan's block of
 /// `values` numbers per item, so that costly items are shared out in small blocks.
-fn block_items(plan: &NativePlan, values: usize, tile: usize) -> usize {
+pub(crate) fn block_items(plan: &NativePlan, values: usize, tile: usize) -> usize {
     (plan.chunk_size() / values)
         .next_multiple_of(tile)
         .max(tile)
