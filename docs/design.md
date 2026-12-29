@@ -785,7 +785,7 @@ Mesh creation checks precision and device limits (ADR-0098).
 
 ### Device containers
 
-**Listing S1 — device containers (tetraloma-device) (ADR-0074, ADR-0092, ADR-0098)**
+**Listing S1 — device containers (tetraloma-device) (ADR-0074, ADR-0092, ADR-0098, ADR-0107)**
 
 The listing shows the public interface and omits private storage. `share()`
 preserves allocation identity. `deep_clone()` creates an independent allocation.
@@ -793,6 +793,14 @@ A native buffer rejects `as_cubecl()` with `UnsupportedBackend`. Check input
 compatibility separately before dispatch. Mixed native and CubeCL inputs
 give `BackendMismatch`. For two distinct CubeCL servers, the buffer check
 returns `DeviceError::Server(ServerError::ForeignHandle { .. })` (ADR-0098).
+
+A native client and its clones keep dropped blocks of 1 MiB or more for reuse,
+as CubeCL's pools do. A request takes the smallest kept block that is large
+enough and at most 64 times its size. Blocks in use and blocks kept together
+never exceed the largest amount that was in use at one time. A block counts in
+full while it is in use, and the oldest kept blocks are freed first.
+`Client::memory_cleanup` frees all kept blocks, and so does dropping the last
+clone of the client and its last buffer (ADR-0107).
 
 ```rust
 use cubecl::ir::DeviceProperties;
@@ -836,8 +844,8 @@ pub struct DeviceBuffer<T: CubeElement> { /* private */ }
 impl<T: CubeElement> DeviceBuffer<T> {
     /// Upload the logical elements and zero the padding.
     pub fn from_host(client: &Client, data: &[T]) -> Result<Self>;
-    /// Native CPU zeroes the entire allocation, including padding.
-    /// CubeCL leaves contents unspecified. Fully write outputs before reading.
+    /// The contents are unspecified. Fully write outputs before reading.
+    /// The padding is zero on the native CPU and unspecified on CubeCL (ADR-0107).
     pub fn uninit(client: &Client, len: usize) -> Result<Self>;
     pub fn zeros(client: &Client, len: usize) -> Result<Self>;
     pub fn share(&self) -> Self;
@@ -1210,7 +1218,7 @@ pub mod testing {
 
 - `DeviceBuffer` allocations are padded to a multiple of `VECTOR_PAD` = 16 elements (Listing S1). `len()` stays the logical length; `vector_arg(n)` passes the padded length in vectors.
 - An empty buffer still allocates one `VECTOR_PAD` block, so no handle has zero size (wgpu rejects zero-size bindings); `len()` stays 0 and `padded_len()` is at least `VECTOR_PAD`. An empty input never launches a kernel over that input. Outputs whose size does not depend on it are still written: by the fill kernel (for example reduce, exclusive scan, the offsets of run-length, histogram, gather from an empty source), or by a kernel over another, non-empty input that binds the empty buffer but reads nothing from it (segmented reduce with empty values) (ADR-0011).
-- `from_host` and `zeros` zero the padding; after `uninit` it is unspecified. Element-wise kernels may compute garbage in padding lanes. Reductions and scans mask lanes at index ≥ `len`, so padding never reaches a result.
+- `from_host` and `zeros` zero the padding; after `uninit` it is zero in a native buffer and unspecified in a CubeCL buffer (ADR-0107). Element-wise kernels may compute garbage in padding lanes. Reductions and scans mask lanes at index ≥ `len`, so padding never reaches a result.
 - Cell data that vectorized kernels read or write is tiled by cells: E-vectors are cell-fastest with their cell count padded by copies of the last cell, and `QuadField` uses tiles of `quad_tile` cells (Listing B4b). Chunks start on tile boundaries. Lanes are consecutive cells, so accesses are contiguous on CPUs and coalesced on GPUs.
 
 ### Where vectors apply
@@ -1866,6 +1874,7 @@ Every acceptance test in the roadmap is automated and runs on the targets below 
     - from M9h, geometric factors and pull-back results per (cell origin id, point): bitwise on the CPU backend, within the tolerances on GPUs; thread ranks at p = 1–8 (every ghost mode at p ≤ 2), MPI at p = 1, 4 and 8 (ADR-0042);
     - from M14, global DOF counts and, from M16, L2 norms of interpolated functions (to 10^−12 in f64) (ADR-0071).
 - **Determinism.** Two runs on the same device and rank count produce bitwise identical device arrays. From M24, test coverage separates three suites: (1) backend-independent numerical, layout and MPI acceptance tests; (2) native CPU SIMD, FMA-parity, thread-count invariance (`1, 2, 4, N`) and zero-CubeCL-launch tests; and (3) CubeCL GPU strategy (`direct`/`shared`/`cooperative`), cooperative-tree, `taint_buffer`, `custom_kernel` and GPU launch-geometry tests kept on GPU backends (hosted CI software Vulkan via `scripts/ci-vulkan.sh`, local Mac Metal, and Locust CUDA; ADR-0092, ADR-0094, ADR-0096).
+- **Contents of new native buffers.** In builds with debug assertions, `DeviceBuffer::uninit` fills the elements of every native buffer, new or reused, with a bit pattern that is NaN in f32 and f64 and an index out of range in u32. A kernel that relies on old contents then fails its tests. Release builds do not do this (ADR-0107).
 - **GPU interoperability (M27; ADR-0099):**
     - `Client::from_bridge(&Context)` attaches compatible CubeCL GPU contexts and rejects incompatible contexts;
     - `DeviceBuffer<T>::bridge_view(&self)` and `bridge_view_mut(&mut self)` reject native CPU buffers, preserve allocation identity across `share()`, yield a distinct identity after `deep_clone()`, enforce logical length vs. padded capacity bounds (including logical length 101 with capacity 112) and empty views, and refuse `bridge_view_mut` on alias or outstanding-work conflicts;

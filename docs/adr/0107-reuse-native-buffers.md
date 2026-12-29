@@ -1,6 +1,6 @@
 # ADR-0107: Reuse of native CPU buffers without zeroing
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-29
 Decision issue: #457
 Raised by: M26.T2 (#451, pull request #456)
@@ -61,4 +61,6 @@ Each edit of the design carries `(ADR-0107)`.
 
 ## Decision
 
-Pending.
+> accept ADR-0107 as written, 2026-12-29, said to the agent in a session.
+
+Option 3 applies as written.
