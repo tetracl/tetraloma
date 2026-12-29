@@ -65,8 +65,10 @@ impl Drop for Block {
 /// for reuse (ADR-0107).
 #[derive(Default)]
 pub(crate) struct NativeMemory {
-    /// Bytes of live buffers, padding included.
-    bytes: AtomicUsize,
+    /// Bytes of live buffers in blocks below [`Pool::MIN`], padding included.
+    small: AtomicUsize,
+    /// The same for the blocks of the pool.
+    large: AtomicUsize,
     pool: Mutex<Pool>,
 }
 
@@ -88,26 +90,40 @@ impl Pool {
     /// A kept block serves requests down to this fraction of its size.
     const MAX_RATIO: usize = 64;
 
-    /// Counts a block for `size` bytes as used: the best kept one, or none if the caller has to
-    /// allocate it. Then the second value holds the blocks that must be freed for it.
+    /// The best kept block for `size` bytes, now counted as used. If there is none, the caller
+    /// allocates one and calls [`Self::add`]; the blocks to free before that come second.
     fn take(&mut self, size: usize) -> (Option<Block>, Vec<Block>) {
         let fits = size..=size.saturating_mul(Self::MAX_RATIO);
         let best = (0..self.kept.len())
             .filter(|&i| fits.contains(&self.kept[i].size()))
             .min_by_key(|&i| self.kept[i].size());
-        let block = best.map(|i| self.kept.remove(i));
-        self.kept_bytes -= block.as_ref().map_or(0, Block::size);
-        self.used_bytes += block.as_ref().map_or(size, Block::size);
+        let Some(best) = best else {
+            return (None, self.trim(size));
+        };
+        let block = self.kept.remove(best);
+        self.kept_bytes -= block.size();
+        let excess = self.add(block.size());
+        (Some(block), excess)
+    }
+
+    /// Counts a block of `size` bytes as used. The returned blocks must be freed.
+    fn add(&mut self, size: usize) -> Vec<Block> {
+        self.used_bytes += size;
         self.peak_bytes = self.peak_bytes.max(self.used_bytes);
-        let mut excess = (self.used_bytes + self.kept_bytes).saturating_sub(self.peak_bytes);
+        self.trim(0)
+    }
+
+    /// Removes the oldest kept blocks that have no room below the peak beside the blocks in use
+    /// and `size` more bytes. A request that fails must not raise the peak, so this leaves it.
+    fn trim(&mut self, size: usize) -> Vec<Block> {
+        let used = self.used_bytes.saturating_add(size);
+        let room = self.peak_bytes.saturating_sub(used);
         let mut freed = 0;
-        while excess > 0 {
-            let size = self.kept[freed].size();
-            self.kept_bytes -= size;
-            excess = excess.saturating_sub(size);
+        while self.kept_bytes > room {
+            self.kept_bytes -= self.kept[freed].size();
             freed += 1;
         }
-        (block, self.kept.drain(..freed).collect())
+        self.kept.drain(..freed).collect()
     }
 
     /// Keeps a block that was in use.
@@ -135,6 +151,8 @@ impl NativeMemory {
         if size < Pool::MIN {
             return Some((Block::new(size)?, true));
         }
+        // A size that no block can have must not cost the kept ones.
+        Layout::from_size_align(size, Block::ALIGN).ok()?;
         let (block, excess) = self.pool().take(size);
         drop(excess);
         if let Some(block) = block {
@@ -143,11 +161,10 @@ impl NativeMemory {
         let block = Block::new(size).or_else(|| {
             self.cleanup();
             Block::new(size)
-        });
-        if block.is_none() {
-            self.pool().used_bytes -= size;
-        }
-        Some((block?, true))
+        })?;
+        let excess = self.pool().add(size);
+        drop(excess);
+        Some((block, true))
     }
 
     fn give(&self, block: Block) {
@@ -162,10 +179,22 @@ impl NativeMemory {
         drop(kept);
     }
 
-    /// Bytes of live buffers, and these with the kept blocks.
+    /// The count for buffers in blocks of `block` bytes.
+    fn live(&self, block: usize) -> &AtomicUsize {
+        if block < Pool::MIN {
+            &self.small
+        } else {
+            &self.large
+        }
+    }
+
+    /// Bytes of live buffers, and the bytes reserved for them and for reuse: a block of the pool
+    /// counts in full, also when a smaller buffer uses it.
     pub fn usage(&self) -> (usize, usize) {
-        let bytes = self.bytes.load(Ordering::Relaxed);
-        (bytes, bytes + self.pool().kept_bytes)
+        let small = self.small.load(Ordering::Relaxed);
+        let large = self.large.load(Ordering::Relaxed);
+        let pool = self.pool();
+        (small + large, small + pool.used_bytes + pool.kept_bytes)
     }
 }
 
@@ -217,7 +246,7 @@ impl<T: CubeElement> NativeAllocation<T> {
             // have been written to it since, so all of it is initialised, and any bytes are
             // valid for every CubeElement (Pod).
             let ptr = unsafe { base.add(base.addr().get().wrapping_neg() & (Self::ALIGN - 1)) };
-            memory.bytes.fetch_add(size, Ordering::Relaxed);
+            memory.live(block.size()).fetch_add(size, Ordering::Relaxed);
             let mut new = Self {
                 ptr: ptr.cast(),
                 block: Some(block),
@@ -261,7 +290,7 @@ impl<T> Drop for NativeAllocation<T> {
     fn drop(&mut self) {
         if let Some(block) = self.block.take() {
             self.memory
-                .bytes
+                .live(block.size())
                 .fetch_sub(self.len * size_of::<T>(), Ordering::Relaxed);
             self.memory.give(block);
         }
@@ -343,27 +372,71 @@ mod tests {
         assert_eq!(z.read_padded_host().unwrap().len(), 32);
     }
 
-    /// Small blocks and blocks the allocator maps on their own (over 64 MiB), some of them reused
-    /// after a drop: every buffer is aligned to 64 bytes and has zero padding, and its elements
-    /// hold no zeros that a kernel could rely on.
+    /// Small blocks and blocks the allocator maps on their own (over 64 MiB), the larger ones
+    /// reused for shorter and shorter buffers, whose padding lies on elements of the last one:
+    /// every buffer is aligned to 64 bytes and has zero padding, and its elements hold no zeros
+    /// that a kernel could rely on.
     #[test]
     fn new_buffers_are_aligned_with_zero_padding() {
-        let c = Client::cpu_with_threads(2).unwrap();
-        for len in [1, 17, 4096, 200_003, (64 << 20) / 8 + 5] {
-            for _ in 0..3 {
-                let mut x = DeviceBuffer::<f64>::uninit(&c, len).unwrap();
-                assert!(x.native_data_ptr_align().unwrap() >= 64);
-                let host = x.read_padded_host().unwrap();
-                assert_eq!(host.len(), x.padded_len());
-                assert!(host[len..].iter().all(|v| v.to_bits() == 0), "{len}");
-                if cfg!(debug_assertions) {
-                    assert!(host[..len].iter().all(|v| v.is_nan()), "{len}");
+        fn check<T: CubeElement>(value: T, unusable: fn(T) -> bool) {
+            let c = Client::cpu_with_threads(2).unwrap();
+            for longest in [3, 19, 4096, 400_003, (64 << 20) / size_of::<T>() + 5] {
+                for len in [longest, longest - 1, longest - 2] {
+                    let mut x = DeviceBuffer::<T>::uninit(&c, len).unwrap();
+                    assert!(x.native_data_ptr_align().unwrap() >= 64);
+                    let host = x.read_padded_host().unwrap();
+                    assert_eq!(host.len(), x.padded_len());
+                    assert!(T::as_bytes(&host[len..]).iter().all(|&b| b == 0), "{len}");
+                    if cfg!(debug_assertions) {
+                        assert!(host[..len].iter().all(|&v| unusable(v)), "{len}");
+                    }
+                    x.write_host(&vec![value; len]).unwrap();
                 }
-                x.write_host(&vec![1.5; len]).unwrap();
             }
+            c.memory_cleanup();
+            assert_eq!(c.memory_usage_bytes(), (0, 0));
         }
-        c.memory_cleanup();
-        assert_eq!(c.memory_usage_bytes(), (0, 0));
+        check(1.5f64, f64::is_nan);
+        check(1.5f32, f32::is_nan);
+        check(7u32, |v| v == POISON);
+    }
+
+    /// A buffer larger than the address space, or than the system gives, is an error that costs
+    /// nothing: the peak stays, and with it the bound on the kept blocks.
+    #[test]
+    fn a_failed_request_does_not_raise_the_peak() {
+        let c = Client::cpu_with_threads(1).unwrap();
+        drop(DeviceBuffer::<u32>::uninit(&c, 1 << 20).unwrap());
+        let peak = || c.native().unwrap().memory.pool().peak_bytes;
+        let before = peak();
+        assert!(before >= 4 << 20);
+        for bytes in [isize::MAX as usize & !63, 1 << 62] {
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| assert!(DeviceBuffer::<u32>::uninit(&c, bytes / 4).is_err()));
+                }
+            });
+            assert_eq!((peak(), c.memory_usage_bytes().0), (before, 0));
+        }
+    }
+
+    #[test]
+    fn the_oldest_kept_blocks_are_freed_first() {
+        const UNIT: usize = Pool::MIN;
+        let mut pool = Pool::default();
+        let blocks = [10, 12, 11].map(|units| {
+            assert!(pool.take(units * UNIT).0.is_none());
+            assert!(pool.add(units * UNIT).is_empty());
+            Block::new(units * UNIT).unwrap()
+        });
+        blocks.into_iter().for_each(|b| pool.give(b));
+        let (block, freed) = pool.take(13 * UNIT);
+        assert!(block.is_none());
+        assert_eq!(
+            freed.iter().map(Block::size).collect::<Vec<_>>(),
+            [10 * UNIT, 12 * UNIT]
+        );
+        assert_eq!(pool.kept[0].size(), 11 * UNIT);
     }
 
     fn address<T: CubeElement>(x: &DeviceBuffer<T>) -> usize {
@@ -397,6 +470,9 @@ mod tests {
         let x = DeviceBuffer::<Aligned>::uninit(&c, 16 * MIB / 128).unwrap();
         assert!((at..at + 128 * MIB).contains(&address(&x)));
         assert_eq!(address(&x) % 128, 0);
+        let (used, reserved) = c.memory_usage_bytes();
+        assert_eq!(used, 16 * MIB);
+        assert!(reserved >= 128 * MIB);
         // The block is in use once only.
         let y = bytes(16 * MIB);
         assert!(!(at..at + 128 * MIB).contains(&address(&y)));
@@ -429,21 +505,28 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// Whatever the order of requests: the counts are those of the blocks, blocks in use and
+        /// Whatever the order of requests, also of ones the system refuses: the counts are those of the blocks, blocks in use and
         /// kept stay within the peak, and a block fits its request.
         #[test]
         fn the_pool_stays_within_the_peak(
-            steps in proptest::collection::vec((0..3u8, 0..8usize, 1..200usize), 1..200)
+            steps in proptest::collection::vec((0..4u8, 0..8usize, 1..200usize), 1..200)
         ) {
             const UNIT: usize = Pool::MIN;
             let mut pool = Pool::default();
             let (mut used, mut peak): (Vec<Block>, usize) = (Vec::new(), 0);
             for (what, at, units) in steps {
-                if what > 0 {
-                    let size = units * UNIT;
+                let size = units * UNIT;
+                if what == 3 {
+                    if let (Some(block), _freed) = pool.take(size) {
+                        used.push(block);
+                    }
+                } else if what > 0 {
                     let (block, _freed) = pool.take(size);
                     // A block that is never touched costs no memory.
-                    let block = block.unwrap_or_else(|| Block::new(size).unwrap());
+                    let block = block.unwrap_or_else(|| {
+                        pool.add(size);
+                        Block::new(size).unwrap()
+                    });
                     assert!((size..=64 * size).contains(&block.size()));
                     used.push(block);
                 } else if !used.is_empty() {

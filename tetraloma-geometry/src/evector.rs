@@ -284,8 +284,8 @@ fn evector_loops_kernel<F: Float, N: Size>(
     }
 }
 
-/// [`evector_loops_kernel`] on the native CPU backend: workers take runs of the rows (k, g),
-/// contiguous in the chunk, and gather cell by cell. The same clamps, so an out-of-range node
+/// [`evector_loops_kernel`] on the native CPU backend: a worker takes a run of cells and
+/// writes their part of every row (k, g), so it reads each cell's nodes once. The same clamps, so an out-of-range node
 /// reads the last one, and without nodes the zeroed padding.
 fn native_gather<F: Real>(
     nodes: &DeviceBuffer<F>,

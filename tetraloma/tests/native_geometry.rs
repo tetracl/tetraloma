@@ -1079,6 +1079,38 @@ where
     assert_scaled::<F>(&xi, &want, scale, &format!("ξ of {at}"));
 }
 
+/// The pull-back of the mapped points of a cell whose last coordinate spans only 10^−31 (f32) or
+/// 10^−301 (f64). All its coefficients are normal numbers, however small beside the others.
+fn check_thin<F, TD>(what: &str, h: &HostMesh, s: StrategyOverride)
+where
+    F: Real,
+    TD: TopoDim + EmbeddedIn<TD>,
+{
+    let mut h = h.clone();
+    let span = if size_of::<F>() == 8 { 1e-301 } else { 1e-31 };
+    for x in h.nodes.chunks_exact_mut(TD::N) {
+        x[TD::N - 1] *= span;
+    }
+    let what = format!("thin {what} ({}), {s:?}", name::<F>());
+    let mesh = build::<F, TD, TD>(&h, &native());
+    let rule = QuadRule::for_grid(&mesh, 4).expect("rule");
+    let pts = rule.get(mesh.cell_blocks()[0].cell).expect("point set");
+    let (xi, step) = with_every_family(s, || {
+        on_native(&what, || {
+            let x = physical_points_block(&mesh, 0, pts).expect("X");
+            pull_back_block(&mesh, 0, &x, &PullBackOptions::default()).expect("pull-back")
+        })
+    });
+    let steps = flat(&step);
+    assert!(
+        steps.iter().all(|s| s.widen() <= step_tolerance::<F>()),
+        "{what}: not converged"
+    );
+    let xi: Vec<f64> = flat(&xi).iter().map(|x| x.widen()).collect();
+    let want = pts.points().repeat(h.num_cells());
+    assert_scaled::<F>(&xi, &want, 1.0, &format!("ξ of {what}"));
+}
+
 /// The pull-back and `cell_points_factors` at degree `p` on the M9h meshes.
 fn pull_backs_at<F: Real>(p: u32) {
     visit_high_order_meshes::<F>(MeshSet::Accuracy, p, &mut PullBackParity);
@@ -1095,6 +1127,11 @@ fn pull_back_cases<F: Real>() {
         for cell in [Cell3::Tetrahedron, Cell3::Hexahedron, Cell3::Prism] {
             check_frozen::<F, D3>(&format!("{cell:?}"), &alternating(cell.into()), s);
         }
+        check_thin::<F, D1>("interval", &interval_box(3, 2), s);
+        check_thin::<F, D2>("triangle", &square_box(Cell2::Triangle, 2, 2), s);
+        check_thin::<F, D2>("quadrilateral", &square_box(Cell2::Quadrilateral, 2, 2), s);
+        check_thin::<F, D3>("hexahedron", &cube_box(Cell3::Hexahedron, 2, 2), s);
+        check_thin::<F, D3>("prism", &cube_box(Cell3::Prism, 2, 2), s);
         // Points outside the reference cell converge inside the box [−0.1, 1.1]^TD; those beyond it
         // stop on its boundary with a last step above the tolerance. Too few iterations and none
         // at all leave such a last step too.

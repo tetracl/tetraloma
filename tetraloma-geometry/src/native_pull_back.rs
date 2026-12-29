@@ -223,7 +223,7 @@ impl<F: NativeReal, const TD: usize, const GD: usize> Chunk for Tiles<'_, F, TD,
                     SetUp::Dense(c) => dense::<F, A, GD>(arch, c, &x, &mut a),
                     SetUp::Tensor(s) => s.apply::<A, TD, GD>(arch, &x, &mut a, &mut work),
                 }
-                drop_tiny::<F, A>(arch, &mut a);
+                drop_tiny::<F, A, GD>(arch, &mut a);
                 for q in 0..nq {
                     // The point relative to the origin.
                     let mut y = [zero; 3];
@@ -294,25 +294,35 @@ fn dense<F: NativeReal, A: SimdArch, const GD: usize>(
     }
 }
 
-/// The size below which [`drop_tiny`] sets a coefficient to 0: about 10^8 times the smallest
-/// normal number. The Jacobian determinant of a cell of this size is 0 in `F`.
-fn tiny<F: NativeReal>() -> F {
-    F::narrow(if size_of::<F>() == size_of::<f32>() {
-        1e-30
-    } else {
-        1e-300
-    })
-}
-
-/// Sets the coefficients of a size below [`tiny`] to 0. Where the coordinates cancel in several
-/// directions, rounding leaves subnormal numbers, and every point multiplies by them in every
-/// iteration. That takes over 100 cycles each on Intel CPUs.
+/// Sets the coefficients `[k][g]` to 0 that are close to the subnormal numbers and at the same
+/// time below ε² of the largest coefficient of their coordinate, far below its rounding error.
+/// Where the coordinates cancel in several directions, rounding leaves subnormal numbers, and
+/// every point multiplies by them in every iteration. That takes over 100 cycles each on Intel
+/// CPUs. The coefficients of a tiny or thin cell are small, but not beside each other, and stay.
 #[inline(always)]
-fn drop_tiny<F: NativeReal, A: SimdArch>(arch: A, a: &mut [F::V<A>]) {
+fn drop_tiny<F: NativeReal, A: SimdArch, const GD: usize>(arch: A, a: &mut [F::V<A>]) {
+    let (tiny, relative) = if size_of::<F>() == size_of::<f32>() {
+        (1e-30, f64::from(f32::EPSILON).powi(2))
+    } else {
+        (1e-300, f64::EPSILON.powi(2))
+    };
     let zero = F::V::<A>::splat(arch, F::default());
-    let tiny = F::V::<A>::splat(arch, tiny());
-    for a in a {
-        *a = F::V::<A>::select(a.abs().cmp_lt(tiny), zero, *a);
+    let tiny = F::V::<A>::splat(arch, F::narrow(tiny));
+    let relative = F::V::<A>::splat(arch, F::narrow(relative));
+    let rows = a.as_chunks_mut::<GD>().0;
+    let mut limit = [zero; GD];
+    for row in &*rows {
+        for (limit, a) in limit.iter_mut().zip(row) {
+            *limit = limit.max(a.abs());
+        }
+    }
+    for limit in &mut limit {
+        *limit = limit.mul(relative).min(tiny);
+    }
+    for row in rows {
+        for (a, limit) in row.iter_mut().zip(limit) {
+            *a = F::V::<A>::select(a.abs().cmp_lt(limit), zero, *a);
+        }
     }
 }
 
@@ -699,6 +709,7 @@ mod tests {
 
     use super::*;
 
+    /// The coefficients `[k][g]` of one cell, in every lane.
     struct Drop<'a, F>(&'a mut [F]);
 
     impl<F: NativeReal> Chunk for Drop<'_, F> {
@@ -706,32 +717,29 @@ mod tests {
 
         #[inline(always)]
         fn run<A: SimdArch>(self, arch: A) {
-            let lanes = F::V::<A>::LANES;
-            for x in self.0.chunks_mut(lanes) {
-                let mut v = [F::V::<A>::load_masked(arch, x)];
-                drop_tiny::<F, A>(arch, &mut v);
-                v[0].store_masked(x);
+            let mut a: Vec<_> = self.0.iter().map(|&a| F::V::<A>::splat(arch, a)).collect();
+            drop_tiny::<F, A, 2>(arch, &mut a);
+            let mut lanes = vec![F::default(); F::V::<A>::LANES];
+            for (x, a) in self.0.iter_mut().zip(a) {
+                a.store(&mut lanes);
+                assert!(lanes.iter().all(|&lane| lane == lanes[0]));
+                *x = lanes[0];
             }
         }
     }
 
-    fn drops_only_tiny_values<F: NativeReal>(tier: SimdTier, tiny: [f64; 3], kept: [f64; 4]) {
-        let mut x: Vec<F> = [tiny, tiny.map(|x| -x)]
-            .concat()
-            .into_iter()
-            .chain(kept)
-            .map(F::narrow)
-            .collect();
-        tier.dispatch(Drop(&mut x));
-        assert!(x[..6].iter().all(|x| x.widen() == 0.0), "{tier:?} {x:?}");
-        for (x, kept) in x[6..].iter().zip(kept) {
-            assert_eq!(x.widen().to_bits(), F::narrow(kept).widen().to_bits());
-        }
+    /// `cell` holds a(k, g) as `[k][g]`, and `want` the same after the call.
+    fn check<F: NativeReal>(tier: SimdTier, cell: &[f64], want: &[f64]) {
+        let mut a: Vec<F> = cell.iter().map(|&a| F::narrow(a)).collect();
+        tier.dispatch(Drop(&mut a));
+        let want: Vec<F> = want.iter().map(|&a| F::narrow(a)).collect();
+        assert_eq!(a, want, "{tier:?}");
     }
 
-    /// The coefficients that slowed the pull-back on prisms at p = 8 down were about 10^−44.
+    /// The coefficients that slowed the pull-back on prisms at p = 8 down were about 10^−44. The
+    /// second coordinate spans a tiny length: its coefficients stay.
     #[test]
-    fn tiny_coefficients_become_zero() {
+    fn rounding_errors_become_zero_and_thin_cells_stay() {
         let plan = NativePlan::scalar(&Client::cpu().unwrap(), 1).unwrap();
         let widest = match plan.register_bits() {
             128 => SimdTier::Neon,
@@ -740,11 +748,15 @@ mod tests {
             _ => SimdTier::Scalar,
         };
         for tier in [SimdTier::Scalar, widest] {
-            drops_only_tiny_values::<f32>(tier, [0.0, 1.5e-44, 9e-31], [1.0, -2e-30, 1e-8, 3e30]);
-            drops_only_tiny_values::<f64>(
+            check::<f32>(
                 tier,
-                [0.0, 5e-324, 9e-301],
-                [1.0, -2e-300, 1e-44, 1e300],
+                &[1.0, 1e-31, -9e-31, -2e-36, 1.5e-44, 0.0, 2e-30, 1e-33],
+                &[1.0, 1e-31, 0.0, -2e-36, 0.0, 0.0, 2e-30, 1e-33],
+            );
+            check::<f64>(
+                tier,
+                &[1.0, 1e-301, -9e-301, -2e-306, 5e-324, 0.0, 2e-300, 1e-303],
+                &[1.0, 1e-301, 0.0, -2e-306, 0.0, 0.0, 2e-300, 1e-303],
             );
         }
     }
