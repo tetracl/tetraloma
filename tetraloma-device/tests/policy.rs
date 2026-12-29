@@ -3,7 +3,7 @@
 
 use tetraloma_device::{DeviceClass, KernelKind, VectorPolicy};
 
-/// The kinds of `[Gpu]`, by their keys in `vector-policy.toml`.
+/// Every kind, by its key in `vector-policy.toml`.
 const KINDS: [KernelKind; 13] = [
     KernelKind::Fill,
     KernelKind::Copy,
@@ -18,15 +18,6 @@ const KINDS: [KernelKind; 13] = [
     KernelKind::GeomFactors,
     KernelKind::PullBack,
     KernelKind::Scalar,
-];
-
-/// The kinds that `[Cpu]` has besides (ADR-0106).
-const CPU_KINDS: [KernelKind; 5] = [
-    KernelKind::FunctionGather,
-    KernelKind::DofTransform,
-    KernelKind::FunctionEval,
-    KernelKind::FunctionEvalComplex,
-    KernelKind::FunctionAccumulate,
 ];
 
 #[test]
@@ -84,8 +75,7 @@ fn vector_policy_has_four_sets() {
         );
         for &table in want.iter().filter(|&&t| t != "quad_tile") {
             let rows = sub(section, table, class);
-            let more: &[KernelKind] = if class == "Cpu" { &CPU_KINDS } else { &[] };
-            let names: Vec<String> = KINDS.iter().chain(more).map(|k| format!("{k:?}")).collect();
+            let names: Vec<String> = KINDS.iter().map(|k| format!("{k:?}")).collect();
             let mut want_rows: Vec<&str> = names.iter().map(String::as_str).collect();
             want_rows.sort_unstable();
             assert_eq!(keys(rows), want_rows, "[{class}.{table}]: kinds");

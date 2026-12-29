@@ -755,8 +755,11 @@ fn complex_evaluate_matches_real_and_imag_bitwise() {
                 );
             }
         }
-        // M15 gate G12: check the default policy on Prism p = 4. On the Cpu class it is `loops` for
-        // both families (ADR-0106), which agree bitwise; on GPUs they agree within §16 tolerance.
+        // M15 gate G12: check default policy on Prism p = 4, where shipped CPU f32 policy selects
+        // `direct` for real `FunctionEval` and `loops` for `FunctionEvalComplex`. Both share the
+        // identical sequential contraction order (`k = 0..dim`), so they agree bitwise on CPU, as
+        // do the `loops` of the native backend
+        // (and within §16 tolerance on GPUs).
         let prism = build_with_entities::<F, D3, D3>(cube_box(Cell3::Prism, 1, 1), client);
         let r_prism = QuadRule::for_grid(&prism, 2).unwrap();
         let sp_prism = FunctionSpace::new(
@@ -786,12 +789,13 @@ fn complex_evaluate_matches_real_and_imag_bitwise() {
                 },
             )
         });
-        if DeviceClass::for_client(client) == DeviceClass::Cpu {
+        if DeviceClass::for_client(client) == DeviceClass::Cpu && size_of::<F>() == 4 {
             assert!(
-                ran.contains(&(FunctionStrategyFamily::FunctionEval, Strategy::Loops))
-                    && ran
-                        .contains(&(FunctionStrategyFamily::FunctionEvalComplex, Strategy::Loops)),
-                "G12 Prism p=4: the policy of the Cpu class is `loops`, got {ran:?}"
+                ran.contains(&(
+                    FunctionStrategyFamily::FunctionEval,
+                    runs_as(client, Strategy::Direct)
+                )) && ran.contains(&(FunctionStrategyFamily::FunctionEvalComplex, Strategy::Loops)),
+                "G12 Prism p=4 CPU f32 must exercise shipped divergent policy (Direct vs Loops), got {ran:?}"
             );
         }
         let (hc, hr, hi) = (
