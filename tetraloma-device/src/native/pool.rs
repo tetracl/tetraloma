@@ -7,7 +7,7 @@
 //! in `native::exec`, leaving the underlying pool size unchanged.
 use std::{
     ffi::OsStr,
-    sync::{Arc, OnceLock, atomic::AtomicUsize},
+    sync::{Arc, OnceLock},
 };
 
 use cubecl::{
@@ -21,13 +21,14 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use crate::{
     CubeElement, DeviceError, Result,
+    native::buffer::NativeMemory,
     simd::{SimdTier, active_tier},
 };
 
 pub(crate) struct NativeCpuContext {
     pub pool: Arc<ThreadPool>,
     pub properties: Arc<DeviceProperties>,
-    pub bytes: Arc<AtomicUsize>,
+    pub memory: Arc<NativeMemory>,
 }
 
 fn thread_count(explicit: Option<usize>, env: Option<&OsStr>) -> Result<usize> {
@@ -90,7 +91,7 @@ impl NativeCpuContext {
         Ok(Self {
             pool,
             properties,
-            bytes: Arc::default(),
+            memory: Arc::default(),
         })
     }
 }

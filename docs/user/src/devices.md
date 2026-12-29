@@ -77,8 +77,14 @@ the order of the reduction tree and the bits of the result. A reverse halo sum s
 the owner's value and adds received contributions in order.
 
 The native backend detects the host SIMD width at run time (NEON, AVX2 with FMA or AVX-512,
-with a scalar fallback). Its buffers have at least 64-byte alignment and start zeroed,
-including padding. A native buffer has no CubeCL handle.
+with a scalar fallback). Its buffers have at least 64-byte alignment and zero padding.
+A native buffer has no CubeCL handle. The contents of a buffer from `DeviceBuffer::uninit` are
+unspecified, as on a GPU; `DeviceBuffer::zeros` gives zeros.
+
+A native client keeps the memory of dropped buffers of 1 MiB or more and uses it for later ones,
+because fresh memory from the operating system is slow. In use and kept together, it holds at
+most as much as was in use at one time. The memory goes back to the system when the client, its
+clones and its buffers are dropped.
 
 The CubeCL CPU runtime runs kernels on the host's processor, so it needs no GPU. It is the
 reference backend: every test runs on it, in `f32` and `f64`. LLVM compiles each kernel for the

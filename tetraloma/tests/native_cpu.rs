@@ -172,7 +172,6 @@ fn native_buffer_contract_and_exhaustive_error_wiring() {
             ));
             assert_eq!(b.read_padded_host().unwrap()[n..], vec![0; padded - n]);
         }
-        assert_eq!(dest.to_host().unwrap(), vec![0; n]);
         assert_eq!(zero.to_host().unwrap(), vec![0; n]);
         let mut alias = original.share();
         let independent = original.deep_clone().unwrap();

@@ -314,11 +314,15 @@ impl Client {
         Ok(())
     }
 
-    /// Releases unused pages on a best-effort basis. Not stable API.
+    /// Releases unused pages on a best-effort basis, and the blocks that a native client keeps for
+    /// reuse. Not stable API.
     #[doc(hidden)]
     pub fn memory_cleanup(&self) {
-        if let Some(c) = self.as_cubecl() {
-            let _ = c.memory_cleanup();
+        match &*self.0 {
+            Backend::CubeCl(c) => {
+                let _ = c.memory_cleanup();
+            }
+            Backend::NativeCpu(c) => c.memory.cleanup(),
         }
     }
 
@@ -328,8 +332,7 @@ impl Client {
     #[doc(hidden)]
     pub fn memory_usage_bytes(&self) -> (usize, usize) {
         let Backend::CubeCl(raw) = &*self.0 else {
-            let bytes = self.native().unwrap().bytes.load(Ordering::Relaxed);
-            return (bytes, bytes);
+            return self.native().unwrap().memory.usage();
         };
         let usage = raw.memory_report(MemoryScope::Device).usage();
         (usage.bytes_in_use as usize, usage.bytes_reserved as usize)
