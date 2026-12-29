@@ -8475,10 +8475,12 @@ The machines, the commit (`04ad3f3`) and the conditions are those of
 
 ### Observations (M26)
 
+All ratios here are geometric means over the cells and types, for each platform.
+
 - **Points, Jacobians and normals ran on one worker at high degrees.** In these records they take 2
   to 8 times as long as CubeCL CPU from p = 3 on. The kernel cut its work into blocks by the number
   of cells, whatever the number of points: 10^6 points are 8,000 hexahedra at p = 4, which fitted
-  into one block. This was fixed in the same pull request, after the records. The grid is measured
+  into one block. This was fixed in the same pull request, after the records. The sweeps are measured
   again only after M26 (#459), by the maintainer's decision.
 - **After that fix,** in a short run on the M3 Max that is not in the records (f64, triangles,
   quadrilaterals, tetrahedra and hexahedra, median of three), the time relative to CubeCL CPU is, in
@@ -8501,7 +8503,8 @@ The machines, the commit (`04ad3f3`) and the conditions are those of
   without the exception at p = 8 that earlier runs had: coefficients that are only rounding errors
   are now dropped, so no subnormal numbers slow the loops down. Against CubeCL CPU it is faster from
   p = 4 on, at p = 8 by 3 to 10 times.
-- **The evaluation of functions** is faster than CubeCL CPU from p = 3 on, at p = 8 by 9 to 50 times.
+- **The evaluation of functions** is faster than CubeCL CPU from p = 3 on, at p = 8 by 9 to 45 times. Single
+  cases are slower, such as f64 on intervals at p = 8 on the M3 Max.
   `DofTransform` is slower at p = 2 and faster from p = 4 on.
 - **Turnaround.** A new process gives its first result in 0.06 s, against 0.21 s with CubeCL CPU
   (medians of five). The very first native start took 1.2 s. The test suite takes 22 minutes on the

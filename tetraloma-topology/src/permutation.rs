@@ -13,7 +13,7 @@ use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::native_exec::{Access, borrow};
-use tetraloma_device::native_simd::{Chunk, SimdArch};
+use tetraloma_device::native_simd::{Chunk, SimdArch, SimdVec};
 use tetraloma_device::{
     Client, DeviceBuffer, DeviceStrided, KernelKind, VECTOR_PAD, debug_assert_bindings, pad_len,
 };
@@ -297,7 +297,13 @@ impl Chunk for NativeOrientation<'_> {
 
     #[inline(always)]
     fn run<A: SimdArch>(self, _: A) {
-        match self.lanes {
+        // Ids of 64 bits fill a register with half as many cells.
+        let register = if self.cells.tables.fast {
+            A::F32::LANES
+        } else {
+            A::F64::LANES
+        };
+        match self.lanes.min(register) {
             1 => self.tiles::<1, 1>(),
             2 => self.tiles::<VECTOR_PAD, 2>(),
             4 => self.tiles::<VECTOR_PAD, 4>(),

@@ -814,7 +814,7 @@ from the native backend's own times. M10c's set, for CubeCL's CPU runtime, is ke
 - **What was timed.** The 13 kinds of M10c and the five function kinds. Vector sizes 1, 4, 8 and
   16, blocks of 4, 16 and 64 KiB, and on the M3 Max all 16 threads or its 12 performance cores.
   The kinds that read or write tiled quadrature fields (GeomFactors, PullBack, FunctionEval,
-  FunctionEvalComplex) were also timed with tiles of 4, 8 and 16 points. 10^6 and 10^7 items.
+  FunctionEvalComplex) were also timed with tiles of 4, 8 and 16 cells. 10^6 and 10^7 items.
 - **How.** Five rounds in a random order, in each of two processes. A vector size wider than the
   machine's registers runs as a narrower one, so it was timed once under the size that ran.
 - **Items.** Cells for the mesh kinds; quadrature points for the function kinds, on P2 tetrahedra
@@ -859,8 +859,8 @@ decision the grid is measured again only after M26 (#459), so the tables below a
 describe the kernels before these fixes:
 
 - `FunctionAccumulate` gave each worker the same number of DOFs. Vertex DOFs come first and have the
-  most entries: on P2 tetrahedra 13% of the DOFs have 40% of the entries. Workers now take small
-  blocks as they become free.
+  most entries: on P2 tetrahedra 13% of the DOFs have 40% of the entries. Each worker now gets
+  about the same number of entries.
 - `DofTransform` gathered the matrices of the faces for each register of cells, two cells in f64 on
   NEON. It now gathers them for a tile of 16 cells.
 - `PermutationInfo` went through the tables of the cell type for each register. It now does so once
@@ -872,9 +872,9 @@ Short runs on the M3 Max, 10^7 items, medians of five. They are not in the recor
 
 | Kernel | Records (ms) | After the fix (ms) | CubeCL CPU, records (ms) |
 | --- | --- | --- | --- |
-| `FunctionAccumulate`, f64 | 1.72 | 0.74 | 0.83 |
-| `DofTransform`, f64 | 1.71 | 0.78 | 0.49 |
-| `PermutationInfo` | 17.2 | 7.8 | 6.1 |
+| `FunctionAccumulate`, f64 | 1.72 | 0.96 | 0.83 |
+| `DofTransform`, f64 | 1.71 | 0.80 | 0.49 |
+| `PermutationInfo` | 17.2 | 7.7 | 6.1 |
 
 <!-- BEGIN GENERATED M26; do not edit -->
 

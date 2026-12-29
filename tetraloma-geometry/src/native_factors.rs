@@ -469,7 +469,8 @@ pub(crate) fn pinv<F: NativeReal, A: SimdArch, const TD: usize, const GD: usize>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tetraloma_device::testing::with_cpu_block_bytes;
+    use tetraloma_device::CpuUnits;
+    use tetraloma_device::testing::{with_cpu_block_bytes, with_cpu_units};
 
     #[test]
     fn a_few_costly_cells_keep_every_worker_busy() {
@@ -477,8 +478,12 @@ mod tests {
         let (cells, tile) = (8000, 16);
         let client = Client::cpu_with_threads(4).unwrap();
         let plan = with_cpu_block_bytes(64 << 10, || {
-            NativePlan::elementwise(&client, KernelKind::GeomFactors, cells, 8, tile, 2).unwrap()
-        });
+            with_cpu_units(CpuUnits::All, || {
+                NativePlan::elementwise(&client, KernelKind::GeomFactors, cells, 8, tile, 2)
+            })
+        })
+        .unwrap();
+        assert_eq!(plan.threads(), 4);
         let task = |f| Task::<f64> {
             xe: &[],
             x_first: 0,

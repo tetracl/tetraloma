@@ -117,25 +117,31 @@ pub(crate) fn accumulate<F: Real>(
     let (cells, slots) = (cells.slice::<u32>(), slots.slice::<u32>());
     let padded = e.num_cells.next_multiple_of(VECTOR_PAD);
     let l = &mut l.slice_mut::<F>()[..num_dofs * width];
-    // The DOFs of vertices come first and have many more entries than the others.
-    plan.for_each_uneven_row(l, width, |d, l| {
-        let entries = offsets[d] as usize..offsets[d + 1] as usize;
-        let (cells, slots) = (&cells[entries.clone()], &slots[entries]);
-        let start = cells.partition_point(|&c| (c as usize) < e.first_cell);
-        for (&c, &slot) in cells[start..].iter().zip(&slots[start..]) {
-            let cell = c as usize - e.first_cell;
-            if cell >= e.num_cells {
-                break;
+    // The DOFs of vertices come first and have many more entries than the others, so the workers
+    // share the entries evenly, with one more for each DOF.
+    plan.for_each_uneven_row(
+        l,
+        width,
+        |d| offsets[d] as usize + d,
+        |d, l| {
+            let entries = offsets[d] as usize..offsets[d + 1] as usize;
+            let (cells, slots) = (&cells[entries.clone()], &slots[entries]);
+            let start = cells.partition_point(|&c| (c as usize) < e.first_cell);
+            for (&c, &slot) in cells[start..].iter().zip(&slots[start..]) {
+                let cell = c as usize - e.first_cell;
+                if cell >= e.num_cells {
+                    break;
+                }
+                let k = (slot & SLOT_INDEX_MASK) as usize;
+                for (w, l) in l.iter_mut().enumerate() {
+                    *l += signed(
+                        values[(k * width + w) * padded + cell],
+                        slot >> SIGN_BIT_SHIFT,
+                    );
+                }
             }
-            let k = (slot & SLOT_INDEX_MASK) as usize;
-            for (w, l) in l.iter_mut().enumerate() {
-                *l += signed(
-                    values[(k * width + w) * padded + cell],
-                    slot >> SIGN_BIT_SHIFT,
-                );
-            }
-        }
-    });
+        },
+    );
     Ok(())
 }
 
