@@ -191,9 +191,11 @@ impl NativeMemory {
     /// Bytes of live buffers, and the bytes reserved for them and for reuse: a block of the pool
     /// counts in full, also when a smaller buffer uses it.
     pub fn usage(&self) -> (usize, usize) {
+        // Locked first: a buffer is counted after its block and leaves the count before it, so
+        // the bytes read under the lock are never more than the blocks.
+        let pool = self.pool();
         let small = self.small.load(Ordering::Relaxed);
         let large = self.large.load(Ordering::Relaxed);
-        let pool = self.pool();
         (small + large, small + pool.used_bytes + pool.kept_bytes)
     }
 }
@@ -410,13 +412,17 @@ mod tests {
         let peak = || c.native().unwrap().memory.pool().peak_bytes;
         let before = peak();
         assert!(before >= 4 << 20);
-        for bytes in [isize::MAX as usize & !63, 1 << 62] {
+        // The first size is refused before it costs a kept block. The second one is tried.
+        for (bytes, kept) in [(isize::MAX as usize & !63, before), (1 << 62, 0)] {
             std::thread::scope(|s| {
                 for _ in 0..4 {
-                    s.spawn(|| assert!(DeviceBuffer::<u32>::uninit(&c, bytes / 4).is_err()));
+                    s.spawn(|| {
+                        let x = DeviceBuffer::<u32>::uninit(&c, bytes / 4);
+                        assert!(matches!(x, Err(DeviceError::TooLarge)));
+                    });
                 }
             });
-            assert_eq!((peak(), c.memory_usage_bytes().0), (before, 0));
+            assert_eq!((peak(), c.memory_usage_bytes()), (before, (0, kept)));
         }
     }
 

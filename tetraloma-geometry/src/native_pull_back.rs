@@ -709,31 +709,46 @@ mod tests {
 
     use super::*;
 
-    /// The coefficients `[k][g]` of one cell, in every lane.
-    struct Drop<'a, F>(&'a mut [F]);
+    /// The coefficients `[k][g]` of two cells, in alternating lanes.
+    struct Drop<'a, F>([&'a mut [F]; 2]);
 
     impl<F: NativeReal> Chunk for Drop<'_, F> {
         type Output = ();
 
         #[inline(always)]
         fn run<A: SimdArch>(self, arch: A) {
-            let mut a: Vec<_> = self.0.iter().map(|&a| F::V::<A>::splat(arch, a)).collect();
-            drop_tiny::<F, A, 2>(arch, &mut a);
             let mut lanes = vec![F::default(); F::V::<A>::LANES];
-            for (x, a) in self.0.iter_mut().zip(a) {
+            let mut a = Vec::new();
+            for k in 0..self.0[0].len() {
+                for (i, lane) in lanes.iter_mut().enumerate() {
+                    *lane = self.0[i % 2][k];
+                }
+                a.push(F::V::<A>::load(arch, &lanes));
+            }
+            drop_tiny::<F, A, 2>(arch, &mut a);
+            for (k, a) in a.into_iter().enumerate() {
                 a.store(&mut lanes);
-                assert!(lanes.iter().all(|&lane| lane == lanes[0]));
-                *x = lanes[0];
+                for (i, &lane) in lanes.iter().enumerate() {
+                    assert_eq!(lane, lanes[i % 2]);
+                    self.0[i % 2][k] = lane;
+                }
             }
         }
     }
 
-    /// `cell` holds a(k, g) as `[k][g]`, and `want` the same after the call.
-    fn check<F: NativeReal>(tier: SimdTier, cell: &[f64], want: &[f64]) {
-        let mut a: Vec<F> = cell.iter().map(|&a| F::narrow(a)).collect();
-        tier.dispatch(Drop(&mut a));
-        let want: Vec<F> = want.iter().map(|&a| F::narrow(a)).collect();
-        assert_eq!(a, want, "{tier:?}");
+    /// Each of `cells` is a(k, g) as `[k][g]` and the same after the call.
+    fn check<F: NativeReal>(tier: SimdTier, cells: [[[f64; 6]; 2]; 2]) {
+        let narrow = |a: [f64; 6]| a.map(F::narrow);
+        // With one lane only the first cell runs.
+        for [(a, want_a), (b, want_b)] in [
+            cells.map(|[a, want]| (narrow(a), narrow(want))),
+            [cells[1], cells[0]].map(|[a, want]| (narrow(a), narrow(want))),
+        ] {
+            let (mut got_a, mut got_b) = (a, b);
+            tier.dispatch(Drop([&mut got_a, &mut got_b]));
+            assert_eq!(got_a, want_a, "{tier:?}");
+            assert!(got_b == want_b || got_b == b, "{tier:?} {got_b:?}");
+        }
     }
 
     /// The coefficients that slowed the pull-back on prisms at p = 8 down were about 10^−44. The
@@ -750,13 +765,30 @@ mod tests {
         for tier in [SimdTier::Scalar, widest] {
             check::<f32>(
                 tier,
-                &[1.0, 1e-31, -9e-31, -2e-36, 1.5e-44, 0.0, 2e-30, 1e-33],
-                &[1.0, 1e-31, 0.0, -2e-36, 0.0, 0.0, 2e-30, 1e-33],
+                [
+                    [
+                        [1.0, 1e-31, -9e-31, -2e-36, 1.5e-44, 2e-33],
+                        [1.0, 1e-31, 0.0, -2e-36, 0.0, 2e-33],
+                    ],
+                    // Below the first limit, and above and below the second.
+                    [
+                        [1e-20, 0.0, 1e-33, 0.0, -1e-35, 0.0],
+                        [1e-20, 0.0, 1e-33, 0.0, 0.0, 0.0],
+                    ],
+                ],
             );
             check::<f64>(
                 tier,
-                &[1.0, 1e-301, -9e-301, -2e-306, 5e-324, 0.0, 2e-300, 1e-303],
-                &[1.0, 1e-301, 0.0, -2e-306, 0.0, 0.0, 2e-300, 1e-303],
+                [
+                    [
+                        [1.0, 1e-301, -9e-301, -2e-306, 5e-324, 2e-303],
+                        [1.0, 1e-301, 0.0, -2e-306, 0.0, 2e-303],
+                    ],
+                    [
+                        [1e-270, 0.0, 1e-301, 0.0, -1e-302, 0.0],
+                        [1e-270, 0.0, 1e-301, 0.0, 0.0, 0.0],
+                    ],
+                ],
             );
         }
     }
