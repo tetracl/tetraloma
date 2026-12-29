@@ -193,6 +193,40 @@ impl NativePlan {
         });
     }
 
+    /// Runs `f(start, planes)` on ranges of whole `grain`s (the last may be shorter) that cover
+    /// `0..stride`, at most one range per worker. `planes[p]` is the range's part of plane `p`,
+    /// which is `data[p * stride..][..stride]`. For kernels that write every plane of an item at
+    /// once. Panics if `data` does not hold whole planes.
+    pub fn for_each_planes_mut<T: Send>(
+        &self,
+        data: &mut [T],
+        stride: usize,
+        grain: usize,
+        f: impl Fn(usize, &mut [&mut [T]]) + Sync,
+    ) {
+        if data.is_empty() {
+            return;
+        }
+        assert!(
+            stride > 0 && data.len().is_multiple_of(stride),
+            "output of whole planes"
+        );
+        let size = self.job_size_for(stride, grain);
+        let mut jobs: Vec<(usize, Vec<&mut [T]>)> = (0..stride)
+            .step_by(size)
+            .map(|start| (start, Vec::with_capacity(data.len() / stride)))
+            .collect();
+        for plane in data.chunks_exact_mut(stride) {
+            for (job, part) in jobs.iter_mut().zip(plane.chunks_mut(size)) {
+                job.1.push(part);
+            }
+        }
+        self.for_each_grain_mut(&mut jobs, 1, |_, job| {
+            let (start, planes) = &mut job[0];
+            f(*start, planes);
+        });
+    }
+
     /// Dispatch `N` equal-length output slices split at the same
     /// [`job_size`](Self::job_size) boundaries, passing each job's starting
     /// element offset and matched slice chunks.
@@ -462,6 +496,34 @@ mod tests {
             .is_err()
         );
         copy(&a, &mut b).unwrap();
+    }
+
+    #[test]
+    fn for_each_planes_mut_covers_every_plane_once() {
+        let client = Client::cpu_with_threads(3).unwrap();
+        let plan = NativePlan::scalar(&client, 100).unwrap();
+        for (planes, stride, grain) in [(1, 1, 16), (3, 16, 16), (4, 100, 16), (30, 257, 1)] {
+            let mut data = vec![0usize; planes * stride];
+            plan.for_each_planes_mut(&mut data, stride, grain, |start, parts| {
+                assert_eq!(parts.len(), planes);
+                assert_eq!(start % grain, 0);
+                for (p, part) in parts.iter_mut().enumerate() {
+                    for (i, x) in part.iter_mut().enumerate() {
+                        *x += p * stride + start + i + 1;
+                    }
+                }
+            });
+            assert!(data.into_iter().eq(1..=planes * stride));
+        }
+        plan.for_each_planes_mut(&mut [0u8; 0], 0, 1, |_, _| panic!("no items"));
+    }
+
+    #[test]
+    #[should_panic(expected = "output of whole planes")]
+    fn for_each_planes_mut_rejects_a_partial_plane() {
+        let client = Client::cpu_with_threads(1).unwrap();
+        let plan = NativePlan::scalar(&client, 16).unwrap();
+        plan.for_each_planes_mut(&mut [0u8; 7], 3, 1, |_, _| {});
     }
 
     #[test]

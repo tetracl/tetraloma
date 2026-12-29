@@ -75,6 +75,37 @@ pub(crate) fn emit(
     range: std::ops::Range<usize>,
     key: impl Fn(usize) -> [u32; 4] + Sync,
 ) {
+    let width = plan.vector_size();
+    emit_jobs(
+        plan,
+        keys,
+        payload,
+        plane,
+        range,
+        |start, indices, planes| {
+            for (v, lanes) in indices.chunks_mut(width).enumerate() {
+                for (lane, payload) in lanes.iter_mut().enumerate() {
+                    let i = v * width + lane;
+                    let index = start + i;
+                    *payload = index as u32;
+                    for (out, word) in planes.iter_mut().zip(key(index)) {
+                        out[i] = word;
+                    }
+                }
+            }
+        },
+    );
+}
+
+/// Runs `f(start, payload, key planes)` on ranges that cover `range`, one a worker.
+pub(crate) fn emit_jobs(
+    plan: &NativePlan,
+    keys: &mut [u32],
+    payload: &mut [u32],
+    plane: usize,
+    range: std::ops::Range<usize>,
+    f: impl Fn(usize, &mut [u32], &mut [&mut [u32]]) + Sync,
+) {
     if range.is_empty() {
         return;
     }
@@ -89,19 +120,9 @@ pub(crate) fn emit(
             job.2.push(slice);
         }
     }
-    let width = plan.vector_size();
     plan.for_each_grain_mut(&mut jobs, 1, |_, job| {
         let (start, indices, planes) = &mut job[0];
-        for (v, lanes) in indices.chunks_mut(width).enumerate() {
-            for (lane, payload) in lanes.iter_mut().enumerate() {
-                let i = v * width + lane;
-                let index = *start + i;
-                *payload = index as u32;
-                for (out, word) in planes.iter_mut().zip(key(index)) {
-                    out[i] = word;
-                }
-            }
-        }
+        f(*start, indices, planes);
     });
 }
 

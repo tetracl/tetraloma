@@ -44,17 +44,37 @@ pub(super) fn gather<T: CubeElement>(
         &mut result.slice_mut::<T>()[..len],
         grain * block,
         |start, chunk| {
-            for (out, &index) in chunk.chunks_exact_mut(block).zip(&indices[start / block..]) {
-                let i = index as usize;
-                if i < input.len() / block {
-                    out.copy_from_slice(&input[i * block..(i + 1) * block]);
-                } else {
-                    out.fill(bytemuck::Zeroable::zeroed());
+            let indices = &indices[start / block..];
+            // A copy of known length is a move; of a length known at run time, a call.
+            match block {
+                1 => gather_blocks::<T, 1>(input, indices, chunk),
+                2 => gather_blocks::<T, 2>(input, indices, chunk),
+                3 => gather_blocks::<T, 3>(input, indices, chunk),
+                4 => gather_blocks::<T, 4>(input, indices, chunk),
+                _ => {
+                    for (out, &index) in chunk.chunks_exact_mut(block).zip(indices) {
+                        let i = index as usize;
+                        if i < input.len() / block {
+                            out.copy_from_slice(&input[i * block..(i + 1) * block]);
+                        } else {
+                            out.fill(bytemuck::Zeroable::zeroed());
+                        }
+                    }
                 }
             }
         },
     );
     Ok(())
+}
+
+/// `out[i] = input[indices[i]]` for blocks of `B` elements; zero for an index out of range.
+#[inline]
+fn gather_blocks<T: CubeElement, const B: usize>(input: &[T], indices: &[u32], out: &mut [T]) {
+    let input = input.as_chunks::<B>().0;
+    let zero = [bytemuck::Zeroable::zeroed(); B];
+    for (out, &i) in out.as_chunks_mut::<B>().0.iter_mut().zip(indices) {
+        *out = *input.get(i as usize).unwrap_or(&zero);
+    }
 }
 
 pub(super) fn scatter<T: CubeElement>(
@@ -144,4 +164,30 @@ pub(super) fn histogram(values: &DeviceBuffer<u32>, out: &mut DeviceBuffer<u32>)
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Client;
+
+    /// Blocks of a specialised size and of others, with indices past the input.
+    #[test]
+    fn gather_copies_blocks_and_zeroes_the_ones_out_of_range() {
+        let client = Client::cpu_with_threads(3).unwrap();
+        for block in 1..=6 {
+            let input: Vec<u32> = (1..=(50 * block) as u32).collect();
+            let indices: Vec<u32> = (0..1000).map(|i| i * 7 % 53).chain([u32::MAX]).collect();
+            let src = DeviceBuffer::from_host(&client, &input).unwrap();
+            let idx = DeviceBuffer::from_host(&client, &indices).unwrap();
+            let mut dst = DeviceBuffer::uninit(&client, indices.len() * block).unwrap();
+            gather(&src, &idx, block, &mut dst, KernelKind::Gather).unwrap();
+            let want: Vec<u32> = indices
+                .iter()
+                .flat_map(|&i| (0..block).map(move |b| (i as usize, b)))
+                .map(|(i, b)| if i < 50 { input[i * block + b] } else { 0 })
+                .collect();
+            assert_eq!(dst.to_host().unwrap(), want, "block {block}");
+        }
+    }
 }

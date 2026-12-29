@@ -13,6 +13,7 @@ use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::native_simd::{Chunk, SimdArch};
 use tetraloma_device::{
     Client, DeviceBuffer, DeviceStrided, KernelKind, VECTOR_PAD, debug_assert_bindings, pad_len,
 };
@@ -60,24 +61,35 @@ impl PermTables {
         }
     }
 
+    /// The orientation words of `L` cells from the ids of their vertices, `ids[vertex][cell]`.
     // Require a strict minimum, as in the kernel: after clamping an
     // invalid vertex the minimum may occur more than once.
-    fn orientation(&self, ids: &[(u32, u32)]) -> u32 {
-        let mut bits = 0;
+    #[inline(always)]
+    fn orientation<T: Copy + Ord, const L: usize>(&self, ids: &[[T; L]; 8]) -> [u32; L] {
+        let mut bits = [0; L];
         for (e, &(a, b)) in self.edges.iter().enumerate() {
-            bits |= u32::from(ids[b] < ids[a]) << e;
+            let (a, b) = (&ids[a], &ids[b]);
+            for l in 0..L {
+                bits[l] |= u32::from(b[l] < a[l]) << e;
+            }
         }
         for (f, face) in self.faces.iter().enumerate() {
             let m = face.len();
+            let base = self.face_base(f);
             for (k, &a) in face.iter().enumerate() {
-                let mut lowest = true;
+                let mut lowest = [1; L];
                 for (j, &b) in face.iter().enumerate() {
-                    lowest &= (j == k) | (ids[a] < ids[b]);
+                    if j != k {
+                        for l in 0..L {
+                            lowest[l] &= u32::from(ids[a][l] < ids[b][l]);
+                        }
+                    }
                 }
-                let pred = face[(k + m - 1) % m];
-                let succ = face[(k + 1) % m];
-                let field = k as u32 | (u32::from(ids[pred] < ids[succ]) << 2);
-                bits |= (u32::from(lowest) * field) << self.face_base(f);
+                let (pred, succ) = (&ids[face[(k + m - 1) % m]], &ids[face[(k + 1) % m]]);
+                for l in 0..L {
+                    let field = k as u32 | (u32::from(pred[l] < succ[l]) << 2);
+                    bits[l] |= (lowest[l] * field) << base;
+                }
             }
         }
         bits
@@ -240,10 +252,84 @@ fn permutation_info_planes_kernel<N: Size>(
     }
 }
 
+/// The cells of a launch on the native backend.
+struct NativeCells<'a> {
+    /// Cell-major rows of `tables.nv` vertices.
+    rows: &'a [u32],
+    /// (hi, lo) origin id per vertex.
+    ids: &'a [u32],
+    num_cells: usize,
+    last_vertex: u32,
+    tables: &'a PermTables,
+}
+
+/// The orientation words `out` of the cells from `first` on; padding cells copy the last one.
+struct NativeOrientation<'a> {
+    cells: &'a NativeCells<'a>,
+    first: usize,
+    /// Cells per step.
+    lanes: usize,
+    out: &'a mut [u32],
+}
+
+impl Chunk for NativeOrientation<'_> {
+    type Output = ();
+
+    #[inline(always)]
+    fn run<A: SimdArch>(self, _: A) {
+        match self.lanes {
+            1 => self.steps::<1>(),
+            2 => self.steps::<2>(),
+            4 => self.steps::<4>(),
+            8 => self.steps::<8>(),
+            _ => self.steps::<16>(),
+        }
+    }
+}
+
+impl NativeOrientation<'_> {
+    #[inline(always)]
+    fn steps<const L: usize>(self) {
+        let c = self.cells;
+        // The plan's blocks are whole vectors, and L is its vector size.
+        for (v, out) in self.out.as_chunks_mut::<L>().0.iter_mut().enumerate() {
+            let first = self.first + v * L;
+            *out = if c.tables.fast {
+                c.tables.orientation(&c.load(first, |id| id[1]))
+            } else {
+                let wide = |id: [u32; 2]| u64::from(id[0]) << 32 | u64::from(id[1]);
+                c.tables.orientation(&c.load(first, wide))
+            };
+        }
+    }
+}
+
+impl NativeCells<'_> {
+    /// The ids of the vertices of `L` cells from `first` on, `[vertex][cell]`.
+    #[inline(always)]
+    fn load<T: Copy + Default, const L: usize>(
+        &self,
+        first: usize,
+        id: impl Fn([u32; 2]) -> T,
+    ) -> [[T; L]; 8] {
+        let nv = self.tables.nv;
+        let ids = self.ids.as_chunks::<2>().0;
+        let mut out = [[T::default(); L]; 8];
+        for lane in 0..L {
+            let row = &self.rows[(first + lane).min(self.num_cells - 1) * nv..][..nv];
+            for (out, &v) in out.iter_mut().zip(row) {
+                out[lane] = id(ids[v.min(self.last_vertex) as usize]);
+            }
+        }
+        out
+    }
+}
+
 /// The orientation word of each of the `num_cells` cells of `cell` in `vertices`, from the
 /// interleaved vertex origin ids `ids`; `fast` when every id fits in u32. `None` for cells of
 /// dimension below 2, which have no bits. Above vector size 1 the launch reads a cell-fastest
-/// copy of the id words, made right before it and dropped after it.
+/// copy of the id words, made right before it and dropped after it; the native backend reads the
+/// ids themselves.
 pub(crate) fn permutation_info(
     client: &Client,
     cell: CellType,
@@ -278,50 +364,26 @@ pub(crate) fn permutation_info(
     let n = plan.vector_size();
     let plan = match plan {
         Plan::Native(plan) => {
-            let planes = if n > 1 {
-                Some(transpose::origin_ids(
-                    client,
-                    &copy_plan,
-                    vertices,
-                    num_cells,
-                    ids,
-                    last_vertex,
-                    fast,
-                )?)
-            } else {
-                None
-            };
-            let padded = pad_len(num_cells)?;
             {
-                let [input, ids, mut dst] = borrow([
-                    Access::read(planes.as_ref().unwrap_or(&vertices.data))?,
+                let [rows, ids, mut dst] = borrow([
+                    Access::read(&vertices.data)?,
                     Access::read(ids)?,
                     Access::write(&mut out)?,
                 ])?;
-                let input = input.slice::<u32>();
-                let ids = ids.slice::<u32>();
-                plan.for_each_mut(dst.slice_mut::<u32>(), |start, chunk| {
-                    for (v, lanes) in chunk.chunks_exact_mut(n).enumerate() {
-                        for (lane, word) in lanes.iter_mut().enumerate() {
-                            let c = start + v * n + lane;
-                            let mut origin = [(0u32, 0u32); 8];
-                            for (j, pair) in origin[..tables.nv].iter_mut().enumerate() {
-                                *pair = if n > 1 {
-                                    let hi = if fast {
-                                        0
-                                    } else {
-                                        input[(j + tables.nv) * padded + c]
-                                    };
-                                    (hi, input[j * padded + c])
-                                } else {
-                                    let row = c.min(num_cells - 1) * tables.nv;
-                                    let v = input[row + j].min(last_vertex) as usize;
-                                    (if fast { 0 } else { ids[2 * v] }, ids[2 * v + 1])
-                                };
-                            }
-                            *word = tables.orientation(&origin);
-                        }
-                    }
+                let cells = NativeCells {
+                    rows: rows.slice::<u32>(),
+                    ids: ids.slice::<u32>(),
+                    num_cells,
+                    last_vertex,
+                    tables: &tables,
+                };
+                plan.for_each_mut(dst.slice_mut::<u32>(), |first, out| {
+                    plan.dispatch_simd(NativeOrientation {
+                        cells: &cells,
+                        first,
+                        lanes: n,
+                        out,
+                    });
                 });
             }
             return Ok(Some(out));
