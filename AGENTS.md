@@ -2,7 +2,7 @@
 
 tetraloma is a GPU-resident mesh library in Rust built on CubeCL 0.11, the foundation for
 strongly typed FEM and BEM crates. Its users write discretisation codes on top of it; it runs on
-CUDA, Vulkan, Metal and the CubeCL CPU runtime, serially and distributed with MPI. One maintainer
+CUDA, Vulkan, Metal and its own native CPU backend, serially and distributed with MPI. One maintainer
 starts every task; coding agents implement it. `docs/design.md` is the source of truth;
 `docs/adr/` records every change to it.
 
@@ -92,7 +92,7 @@ Project skills (tetraloma's own; not part of the template):
       ndelement dependency rule, the allowed host↔device copies, FFI and unsafe, and user
       documentation. Read it before every code task. Section 23 lists the protected paths and
       section 25 the terms (standing matrix, candidate protocol).
-    - **Tests.** `cargo test --workspace` must pass on the CPU runtime.
+    - **Tests.** `cargo test --workspace` must pass on the native CPU backend.
       GPU runs: `TETRALOMA_TEST_DEVICE=vulkan | metal-native | cuda`.
       Every task adds, besides its acceptance tests, the unit tests, property tests and rustdoc
       examples its code needs. At the gate, a test that is skipped or ignored on a required
@@ -128,7 +128,7 @@ Project skills (tetraloma's own; not part of the template):
       the deviations and follow-ups of the milestones it builds on (their plans before M11, their
       pull requests and `docs/reviews/` after). tetraloma's plans add a column "Targets and
       backends" to the template's acceptance table, naming for every row where it runs (local Mac:
-      CPU runtime and Metal; hosted CI: Vulkan and Open MPI on every pull request, MPICH nightly; Locust for CUDA; the private AVX-512 VM, Kathleen and
+      CPU and Metal; hosted CI: Vulkan and Open MPI on every pull request, MPICH nightly; Locust for CUDA; the private AVX-512 VM, Kathleen and
       Myriad where design section 17 requires them). Every kernel on the candidate list of design
       section 8 has a vector-size invariance test: a row of its own when an acceptance bullet asks
       for it, otherwise a test the enabling task lists. Every benchmark or remote-run task names
@@ -171,7 +171,7 @@ Project skills (tetraloma's own; not part of the template):
         ADR-0034). Run tests here on Metal on every change, through CubeCL's native runtime
         (`TETRALOMA_TEST_DEVICE=metal-native`; `metal`, through wgpu, is best effort and no run
         needs it, ADR-0105); the CPU backend runs as the Checks section says, with hosted CI
-        as the workspace CubeCL CPU run (ADR-0100, ADR-0103) — host-only `full`-tier changes
+        as the workspace CPU run (ADR-0100, ADR-0103) — host-only `full`-tier changes
         scoped mechanically via `cargo metadata` when hosted CI runs (ADR-0073), and routine
         `quick`/`full` CPU builds, `clippy` and CPU tests may offload to `a4000` via
         `scripts/remote-dev.sh` when hosted CI runs, keeping `cargo fmt`, Metal, macOS-specific
@@ -314,7 +314,7 @@ green on the head commit. Name those commits in the pull request (ADR-0100).
 whose subject the branch changes; a branch with process documents only runs `scripts/check-name.sh`.
 The nightly set runs every hosted job and test on `main` once a day if `main` changed, and by hand
 on the head of any branch: `gh workflow run ci.yml --ref <branch>`. A merge starts no test job.
-Together the two sets are the workspace CubeCL CPU run, which is not repeated on `a4000` or the Mac
+Together the two sets are the workspace CPU run, which is not repeated on `a4000` or the Mac
 (ADR-0100). `docs/dev-environment.md`, "Hosted CI", lists the jobs, the nightly parts and their paths.
 If a change reaches a nightly part that its paths do not select, run the nightly set by hand.
 
@@ -324,8 +324,8 @@ If a change reaches a nightly part that its paths do not select, run the nightly
   CPU MPI) that the change reaches or the task's Verification names;
 - kernels: the affected crates on Locust (CUDA, hpc-test skill);
 - tetraloma-comm, tetraloma-comm-testing, tetraloma-partition, tetraloma-parallel or a crate that
-  depends on tetraloma-parallel: the MPI tests on the Mac's CPU: `scripts/mpi-test.sh 1`, and the
-  native targets on 1–4 ranks (`docs/dev-environment.md`, "Test commands", MPI on the CPU);
+  depends on tetraloma-parallel: the MPI tests on the Mac's CPU on 1–4 ranks:
+  `scripts/mpi-test.sh 1 2 3 4` (`docs/dev-environment.md`, "Test commands", MPI on the CPU);
 - tetraloma-comm or tetraloma-parallel: also the MPI tests on CUDA on 2 and 4 ranks, once before the
   pull request is ready (ADR-0104; `docs/dev-environment.md`, "Full test runs");
 - `conformance/` or tetraloma-refcell: `cargo test --manifest-path conformance/Cargo.toml`;
@@ -362,8 +362,7 @@ Things learned in this project that every session needs to know. One line
 each, with the task or pull request it came from. Added through pull
 requests the maintainer merges.
 
-- Run one local `cargo test` at a time on the local Mac; parallel runs (worktrees, subagents) stall the CPU-runtime tests. (2026-10-23, M3s)
-- On the local Mac, run default-feature workspace and per-crate CPU-runtime tests through `scripts/test-cpu.sh` (CubeCL crates at `--test-threads=1`); bare `cargo test` oversubscribes CubeCL's single CPU server thread (consistent with C14) and slows thread-heavy CubeCL tests by ~2.5× (measured 850 s → 341 s on 16 integration tests). (2026-11-22, ADR-0073)
+- Run one local `cargo test` at a time on the local Mac; parallel runs (worktrees, subagents) compete for its cores and its GPU. (2026-10-23, M3s)
 - Do not edit the worktree while `scripts/hpc/remote-test.sh` is syncing (its first ~30 s): rsync keeps mtimes, so the target can build stale content; then touch the files and rerun. (M3s T6)
 - `remote-test.sh` re-quotes its command: put anything beyond a single command into a script file and run that. (M9h)
 - `remote-test.sh` deletes its remote job when it gets SIGTERM, so an agent's background-command time limit kills longer runs: keep `--time` under that limit or split the run. (M9h T8)

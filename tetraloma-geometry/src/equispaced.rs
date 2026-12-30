@@ -214,7 +214,7 @@ fn fit(x: usize) -> Result<u32> {
 /// use tetraloma_geometry::equispaced_nodes;
 /// use tetraloma_refcell::lagrange_points;
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // One GLL interval of degree 4 on [0, 2]: its nodes are the GLL points, vertices first.
 /// let gll = lagrange_points(CellType::Interval, 4, NodeFamily::Gll).unwrap();

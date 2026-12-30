@@ -3,9 +3,9 @@
 //! The tests run the env-check binary, so they check the exit status and the JSON
 //! report exactly as the remote-test runner sees them.
 
-#![cfg(any(feature = "cpu", feature = "metal", feature = "cuda"))]
-// The device helpers serve the CPU and Metal tests; CUDA is checked by scripts/hpc/acceptance.sh.
-#![cfg_attr(not(any(feature = "cpu", feature = "metal")), allow(dead_code))]
+#![cfg(any(feature = "metal", feature = "cuda"))]
+// The device helpers serve the Metal test; CUDA is checked by scripts/hpc/acceptance.sh.
+#![cfg_attr(not(feature = "metal"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -126,41 +126,6 @@ fn assert_properties(device: &DeviceReport) {
     assert!(device.supports_u64, "u64");
 }
 
-#[cfg(feature = "cpu")]
-#[test]
-fn cpu_runtime_passes_f32_f64() {
-    let (output, report) = run_env_check("cpu_runtime_passes_f32_f64", &["--runtime", "cpu"]);
-    assert!(output.status.success(), "{}", describe(&output));
-    assert!(report.passed, "{report:#?}");
-
-    let cpu = devices(&report, "cpu");
-    assert_eq!(cpu.len(), 1, "one CPU device: {report:#?}");
-    let device = cpu[0];
-    assert_properties(device);
-    assert!(device.supports_f64, "the CPU runtime supports f64");
-    assert_add_runs(
-        device,
-        "f32",
-        &device.io_vector_sizes_f32,
-        CheckStatus::Pass,
-    );
-    assert_add_runs(
-        device,
-        "f64",
-        &device.io_vector_sizes_f64,
-        CheckStatus::Pass,
-    );
-    assert_histogram_passes(device);
-    for check in &device.checks {
-        assert_eq!(
-            check.elements,
-            env_check::kernels::DEFAULT_ELEMENTS,
-            "{check:#?}"
-        );
-    }
-    assert!(device.passed);
-}
-
 #[cfg(feature = "metal")]
 #[test]
 fn metal_passes_f32_reports_f64_unsupported() {
@@ -192,6 +157,13 @@ fn metal_passes_f32_reports_f64_unsupported() {
         assert_eq!(run.status, CheckStatus::Unsupported, "{run:#?}");
     }
     assert_histogram_passes(device);
+    for check in &device.checks {
+        assert_eq!(
+            check.elements,
+            env_check::kernels::DEFAULT_ELEMENTS,
+            "{check:#?}"
+        );
+    }
     assert!(device.passed);
 }
 
@@ -229,7 +201,6 @@ fn report_is_valid_json() {
     assert!(report.host.hardware_threads > 0);
 
     let compiled: Vec<&str> = [
-        (cfg!(feature = "cpu"), "cpu"),
         (cfg!(feature = "metal"), "metal"),
         (cfg!(feature = "cuda"), "cuda"),
     ]

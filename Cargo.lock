@@ -4532,6 +4532,7 @@ dependencies = [
  "mpi",
  "num-complex 0.4.6",
  "tetraloma",
+ "tetraloma-device",
  "tetraloma-element",
  "tetraloma-function",
  "tetraloma-refcell",

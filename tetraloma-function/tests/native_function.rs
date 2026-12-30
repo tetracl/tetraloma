@@ -2,8 +2,8 @@
 //! CPU backend, without a CubeCL launch.
 //!
 //! Every test opens `Client::cpu()` whatever `TETRALOMA_TEST_DEVICE` says and does its native work
-//! inside [`on_native`]. The comparisons with the CubeCL reference client (the CPU runtime, or the
-//! GPU the run selects) lie outside that scope. The tests are named by family and precision, so
+//! inside [`on_native`]. The reference is computed on the host; a run that selects a GPU also
+//! compares with that GPU, outside that scope. The tests are named by family and precision, so
 //! that none takes long on any backend (ADR-0102). Parity runs at degree 2, and in release builds at
 //! degrees 1, 3 and 5 too; determinism runs at degree 2.
 
@@ -44,15 +44,9 @@ fn on_native<R>(what: &str, f: impl FnOnce() -> R) -> R {
     result
 }
 
-/// The CubeCL client the native results are compared with: the selected backend, or the CPU
-/// runtime where that lacks `F`.
-fn cubecl_reference<F: Real>() -> Client {
-    let candidate = tetraloma_testing::cubecl_reference_client();
-    if supports::<F>(&candidate) {
-        candidate
-    } else {
-        tetraloma_testing::cubecl_cpu_client()
-    }
+/// The GPU the native results are also compared with: the one the run selects, if it has `F`.
+fn gpu<F: Real>() -> Option<Client> {
+    tetraloma_testing::selected_gpu().filter(supports::<F>)
 }
 
 /// The kernel families of spaces and evaluation.
@@ -325,7 +319,7 @@ where
 }
 
 mod parity {
-    //! Native results against the host reference and the CubeCL reference client.
+    //! Native results against the host reference and the GPU of the run.
 
     use super::*;
 
@@ -431,18 +425,15 @@ mod parity {
             (tables, values)
         };
         let (native_tables, got) = on_native(&case.what, || compute(&native(), true));
-        // `loops` compiles few kernels; the other strategies have tests of their own. One test at a
-        // time: launches from several threads oversubscribe CubeCL's CPU runtime.
-        static REFERENCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _alone = REFERENCE.lock().unwrap_or_else(|e| e.into_inner());
-        let (cubecl_tables, want) =
-            with_strategies(StrategyOverride::Fixed(Strategy::Loops), || {
-                compute(&cubecl_reference::<F>(), false)
-            });
-        assert_eq!(native_tables, cubecl_tables, "{}", case.what);
+        let Some(gpu) = gpu::<F>() else { return };
+        // `loops` compiles few kernels; the other strategies have tests of their own.
+        let (gpu_tables, want) = with_strategies(StrategyOverride::Fixed(Strategy::Loops), || {
+            compute(&gpu, false)
+        });
+        assert_eq!(native_tables, gpu_tables, "{}", case.what);
         for (got, want) in got.iter().zip(&want) {
             assert_eq!(got.name, want.name);
-            let at = format!("{}, native against CubeCL", got.name);
+            let at = format!("{}, native against the GPU", got.name);
             assert_close(
                 &at,
                 &widen(&got.values),

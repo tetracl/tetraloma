@@ -1,5 +1,5 @@
 //! Collective agreement of the submeshes on the native CPU backend, on uneven and empty ranks and
-//! with CubeCL peers.
+//! with a GPU peer.
 
 use std::time::Duration;
 
@@ -7,7 +7,7 @@ use tetraloma_device::{
     ServerError,
     testing::{foreign_client, record_backend_launches},
 };
-use tetraloma_testing::{ThreadComm, cubecl_cpu_client, run_isolated_thread_ranks};
+use tetraloma_testing::{ThreadComm, mismatched_clients, run_isolated_thread_ranks, selected_gpu};
 
 use super::topology::gather_pairs;
 use crate::prelude::*;
@@ -107,7 +107,7 @@ fn all_empty() {
 #[test]
 fn tag_errors_precede_backend_and_topology_checks() {
     two_ranks("tag_errors_precede_backend_and_topology_checks", |comm| {
-        for client in [Client::cpu().unwrap(), cubecl_cpu_client()] {
+        for client in [Client::cpu().ok(), selected_gpu()].into_iter().flatten() {
             let mesh: VolumeMesh<f32, _> =
                 MeshBuilder::new(&client).build_on(comm.clone()).unwrap();
             // Only rank 0's values are invalid. Neither edges nor facets exist yet.
@@ -140,43 +140,46 @@ fn tag_errors_precede_backend_and_topology_checks() {
     });
 }
 
+tetraloma_testing::gpu_tests! {
 /// Halo exchanges are staged on the host, so the ranks of a mesh may use different backends.
 #[test]
-fn native_rank_works_with_cubecl_peer() {
-    two_ranks("native_rank_works_with_cubecl_peer", |comm| {
+fn native_rank_works_with_a_gpu_peer() {
+    two_ranks("native_rank_works_with_a_gpu_peer", |comm| {
         let client = if comm.rank() == 0 {
             Client::cpu().unwrap()
         } else {
-            cubecl_cpu_client()
+            tetraloma_testing::cubecl_reference_client()
         };
         for empty in [false, true] {
             check_submeshes::<f32>(&comm, &client, &client, empty);
         }
     });
 }
+}
 
 #[test]
 fn gather_pairs_checks_map_before_empty_return_or_dispatch() {
-    let native = Client::cpu().unwrap();
-    let cube = cubecl_cpu_client();
-    let foreign = foreign_client();
-    let ids = DeviceBuffer::from_host(&native, &[1, 2]).unwrap();
-    for indices in [&[][..], &[0][..]] {
-        let map = DeviceBuffer::from_host(&cube, indices).unwrap();
-        assert!(matches!(
-            gather_pairs(&ids, &map),
-            Err(GridError::BackendMismatch)
-        ));
+    for (client, other, servers) in mismatched_clients() {
+        // An empty map, a map with an entry, and no ids at all.
+        for (ids, indices) in [(&[1, 2][..], &[][..]), (&[1, 2], &[0]), (&[], &[])] {
+            let ids = DeviceBuffer::from_host(&client, ids).unwrap();
+            let map = DeviceBuffer::from_host(&other, indices).unwrap();
+            let error = gather_pairs(&ids, &map).err();
+            if servers {
+                assert!(matches!(
+                    error,
+                    Some(GridError::Server(ServerError::ForeignHandle { .. }))
+                ));
+            } else {
+                assert!(matches!(error, Some(GridError::BackendMismatch)));
+            }
+        }
     }
+    let native = Client::cpu().unwrap();
+    let ids = DeviceBuffer::from_host(&native, &[1, 2]).unwrap();
     let empty = DeviceBuffer::uninit(&native, 0).unwrap();
     assert_eq!(gather_pairs(&ids, &empty).unwrap().len(), 0);
     let map = DeviceBuffer::from_host(&native, &[0, 0]).unwrap();
     let pairs = gather_pairs(&ids, &map).unwrap();
     assert_eq!(pairs.to_host().unwrap(), [1, 2, 1, 2]);
-    let ids = DeviceBuffer::uninit(&cube, 0).unwrap();
-    let map = DeviceBuffer::uninit(&foreign, 0).unwrap();
-    assert!(matches!(
-        gather_pairs(&ids, &map),
-        Err(GridError::Server(ServerError::ForeignHandle { .. }))
-    ));
 }

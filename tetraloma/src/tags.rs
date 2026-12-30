@@ -31,7 +31,7 @@ use tetraloma_topology::{GridError, Result};
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma::Device::cpu().client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // Entity 3 in groups 1 and 2, entity 5 in group 1.
 /// let tags = MeshTags {
@@ -306,7 +306,7 @@ impl TagRegistry {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // path: the rectangle [0, 2] × [0, 1] with the physical groups "triangles" (26 cells),
     /// // "quadrilaterals" (9) and "all" (35), the edge groups "boundary" (18) and "interface"
@@ -337,7 +337,7 @@ impl TagRegistry {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // path: the rectangle [0, 2] × [0, 1] with the physical groups "triangles" (26 cells),
     /// // "quadrilaterals" (9) and "all" (35), the edge groups "boundary" (18) and "interface"
@@ -369,7 +369,7 @@ impl TagRegistry {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // path: the rectangle [0, 2] × [0, 1] with the physical groups "triangles" (26 cells),
     /// // "quadrilaterals" (9) and "all" (35), the edge groups "boundary" (18) and "interface"
@@ -399,7 +399,7 @@ impl TagRegistry {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // path: the rectangle [0, 2] × [0, 1] with the physical groups "triangles" (26 cells),
     /// // "quadrilaterals" (9) and "all" (35), the edge groups "boundary" (18) and "interface"
@@ -427,7 +427,7 @@ impl TagRegistry {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // path: the rectangle [0, 2] × [0, 1] with the physical groups "triangles" (26 cells),
     /// // "quadrilaterals" (9) and "all" (35), the edge groups "boundary" (18) and "interface"
@@ -464,7 +464,7 @@ impl TagRegistry {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // path: the rectangle [0, 2] × [0, 1] with the physical groups "triangles" (26 cells),
     /// // "quadrilaterals" (9) and "all" (35), the edge groups "boundary" (18) and "interface"
@@ -607,7 +607,7 @@ impl TagRegistry {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // path: the rectangle [0, 2] × [0, 1] with the physical groups "triangles" (26 cells),
     /// // "quadrilaterals" (9) and "all" (35), the edge groups "boundary" (18) and "interface"

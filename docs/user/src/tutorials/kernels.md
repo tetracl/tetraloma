@@ -8,12 +8,16 @@ fields of a `BlockFields`. It then writes a kernel that integrates a function ov
 wraps it in functions that work on every mesh type, and calls them on meshes whose dimensions
 are known only at run time.
 
-The program `custom_kernel` holds all of it, and checks its integrals against `measure` and
-against exact values:
+CubeCL runs your kernels, so they need a GPU: the native CPU backend runs tetraloma's own
+operations only. The program `custom_kernel` holds all of it, and checks its integrals against
+`measure` and against exact values. Name the runtime of your GPU, for example `metal-native` on a
+Mac or `cuda` for an NVIDIA GPU:
 
 ```sh
-cargo run --release -p tetraloma-examples --example custom_kernel
+cargo run --release -p tetraloma-examples --features metal-native --example custom_kernel
 ```
+
+The other snippets of this tutorial read a mesh's arrays on the host and run on any device.
 
 Your crate writes kernels with CubeCL's `#[cube]` macro, so it depends on `cubecl` at the exact
 version that tetraloma uses, as [Installation](../getting-started/installation.md) describes.
@@ -52,7 +56,7 @@ fn owned_cells<G: DeviceGrid>(grid: &G) -> usize {
     grid.cell_blocks().iter().map(|block| block.index_map.num_owned()).sum()
 }
 
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 let mut mesh: PlanarMesh<f64> = two_blocks(&client)?;
 assert_eq!(owned_cells(&mesh), 3);
 // Six nodes of two coordinates, relative to the centre (1, 1/2) of the bounding box.
@@ -95,7 +99,7 @@ use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::two_blocks;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 let mesh: PlanarMesh<f64> = two_blocks(&client)?;
 let rule = QuadRule::for_grid(&mesh, 2)?;
 
@@ -161,7 +165,7 @@ use tetraloma::prelude::*;
 use tetraloma_examples::build_mesh::two_blocks;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 let mesh: PlanarMesh<f64> = two_blocks(&client)?;
 let rule = QuadRule::for_grid(&mesh, 2)?;
 let detj = mesh.detj(&rule)?;
@@ -221,10 +225,9 @@ tuned for one of tetraloma's kernel families
 ([`KernelKind`](../api/tetraloma_device/enum.KernelKind.html)), whose vector sizes and work per
 unit come from tetraloma's measurements of those kernels, so it does not fit a kernel of yours. A
 downstream kernel chooses its own shape from the device's properties, with checked arithmetic
-where sizes multiply. The function below uses cubes of up to 64 units. On a GPU
-each unit integrates one cell. The CPU runtime reports its core count and runs every unit of a
-cube as a worker thread, so there each unit integrates a contiguous run of cells. One cell per
-unit would make the threads share cache lines.
+where sizes multiply. The function below uses cubes of up to 64 units, and each unit integrates
+one cell. Only a mesh that would need more cubes than the device allows in one launch gives each
+unit several consecutive cells.
 
 ```rust,ignore
 {{#include ../../../../tetraloma-examples/src/custom_kernel.rs:launch_shape}}
@@ -241,8 +244,8 @@ $\det J$ field, and reads the per-cell integrals back once per block:
 {{#include ../../../../tetraloma-examples/src/custom_kernel.rs:integrate}}
 ```
 
-Borrow the CubeCL client with `client.as_cubecl()` and the buffers with
-`buffer.as_cubecl()?`. Each `CubeclBufferView` supplies `arg()` for scalar kernels and
+Borrow the CubeCL client with `client.as_cubecl()`, which is `None` on the native CPU, and the
+buffers with `buffer.as_cubecl()?`. Each `CubeclBufferView` supplies `arg()` for scalar kernels and
 `vector_arg(n)` for vectors of `n` lanes. The view checks that the buffer uses CubeCL.
 Both argument constructors and `launch_unchecked` are `unsafe`. The kernel does not check its indices,
 so you must show that every read and write stays inside its buffer, as the `SAFETY` comment
@@ -260,7 +263,7 @@ every backend and its results reproducible:
   sum on the device instead, with a second kernel that adds fixed blocks of values, as
   `measure` does.
 - **Any plane size.** The kernel uses no plane operations. If yours does, it must be correct
-  for every plane size, including the size 1 of the CPU runtime.
+  for every plane size: some GPUs let the driver choose it, and it can be 1.
 - **No forward progress between cubes.** One cube must never wait for another, so a kernel
   cannot pass partial sums from cube to cube.
 - **At most six buffers.** Some backends bind only a few buffers per kernel. Pack small inputs
@@ -281,29 +284,12 @@ mesh, $\int 1$ agrees with `measure` to rounding, because both use the same rule
 
 ## Generic algorithms
 
-`integrate` has the bound `G: DeviceGrid`, so it works on every mesh and submesh. The snippet
-below applies it to the unit square of [From arrays](build-mesh.md#from-arrays) and to its
+`integrate` has the bound `G: DeviceGrid`, so it works on every mesh and submesh. The program
+also applies it to the unit square of [From arrays](build-mesh.md#from-arrays) and to its
 boundary, a closed curve of length 4:
 
-```rust
-use tetraloma::prelude::*;
-use tetraloma_examples::build_mesh::unit_square;
-use tetraloma_examples::custom_kernel::integrate;
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
-let mut square: PlanarMesh<f64> = unit_square(&client)?;
-// ∫ 1 = 1 and ∫ x² + y² = 2/3 over the square.
-let [area, r2] = integrate(&square, 2)?;
-assert!((area - 1.0).abs() < 1e-12 && (r2 - 2.0 / 3.0).abs() < 1e-12);
-
-square.create_entities(1)?;
-let (boundary, _) = square.boundary()?;
-// ∫ 1 = 4 and ∫ x² + y² = 1/3 + 4/3 + 1/3 + 4/3 over the four sides.
-let [length, r2] = integrate(&boundary, 2)?;
-assert!((length - 4.0).abs() < 1e-12 && (r2 - 10.0 / 3.0).abs() < 1e-12);
-# Ok(())
-# }
+```rust,ignore
+{{#include ../../../../tetraloma-examples/src/custom_kernel.rs:submesh}}
 ```
 
 Some functions need methods that only `Mesh` has, such as `measure`, `physical_points` or the
@@ -339,7 +325,7 @@ where
     Ok(normals.blocks.iter().map(|f| f.num_cells() * f.num_points()).sum())
 }
 
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 // One triangle in 3D; a rule of degree 1 has one point on it.
 let triangle = CoordinateElement::<D2> {
     cell: Cell2::Triangle,

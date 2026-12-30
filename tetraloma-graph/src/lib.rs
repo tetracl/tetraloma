@@ -3,7 +3,7 @@
 //!
 //! `tetraloma-graph` holds symmetric, weighted graphs in device memory. Build a graph
 //! and measure partition quality with the native CPU backend (`tetraloma_device::Client::cpu()?`)
-//! or wrap a CubeCL CPU or GPU client with `tetraloma_device::Client::from_cubecl`.
+//! or wrap a CubeCL GPU client with `tetraloma_device::Client::from_cubecl`.
 //! Both paths use the same graph representation.
 //!
 //! - [`DeviceGraph`] stores a rank's rows of a compressed sparse row graph on a compute device,
@@ -24,7 +24,7 @@
 //! use tetraloma_graph::{DeviceGraph, GraphError};
 //! use tetraloma_partition::Graph;
 //!
-//! // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+//! // A client from `tetraloma_device::Device::cpu().client()?`.
 //! # let client = tetraloma_testing_base::test_client();
 //! // Triangle 0 - 1 - 2 - 0 with unit vertex and edge weights.
 //! let g = Graph {

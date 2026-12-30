@@ -13,25 +13,23 @@ use crate::report::{DeviceReport, HostInfo, PerfLevel};
 /// A runtime env-check can be built with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RuntimeKind {
-    Cpu,
     Metal,
     Cuda,
 }
 
 impl RuntimeKind {
     /// Every runtime, in report order.
-    pub const ALL: [RuntimeKind; 3] = [RuntimeKind::Cpu, RuntimeKind::Metal, RuntimeKind::Cuda];
+    pub const ALL: [RuntimeKind; 2] = [RuntimeKind::Metal, RuntimeKind::Cuda];
 
     /// The name used on the command line and in the report.
     pub fn name(self) -> &'static str {
         match self {
-            RuntimeKind::Cpu => "cpu",
             RuntimeKind::Metal => "metal",
             RuntimeKind::Cuda => "cuda",
         }
     }
 
-    /// Parses `cpu`, `metal` or `cuda`.
+    /// Parses `metal` or `cuda`.
     pub fn parse(name: &str) -> Option<RuntimeKind> {
         RuntimeKind::ALL
             .into_iter()
@@ -41,7 +39,6 @@ impl RuntimeKind {
     /// Whether this build links the runtime (its cargo feature is on).
     pub fn compiled_in(self) -> bool {
         match self {
-            RuntimeKind::Cpu => cfg!(feature = "cpu"),
             RuntimeKind::Metal => cfg!(feature = "metal"),
             RuntimeKind::Cuda => cfg!(feature = "cuda"),
         }
@@ -58,7 +55,7 @@ pub struct OpenedDevice {
     pub device: Device,
 }
 
-/// Opens every device of `runtime`: one for `cpu` and `metal`, every visible GPU for `cuda`.
+/// Opens every device of `runtime`: one for `metal`, every visible GPU for `cuda`.
 ///
 /// Fails if the runtime is not compiled in or reports no device.
 pub fn open_devices(runtime: RuntimeKind) -> Result<Vec<OpenedDevice>, String> {
@@ -70,18 +67,14 @@ pub fn open_devices(runtime: RuntimeKind) -> Result<Vec<OpenedDevice>, String> {
         ));
     }
     let describe = |e: DeviceUnavailable| format!("{}: {e}", runtime.name());
-    let single = |device: Device| OpenedDevice {
-        runtime,
-        index: 0,
-        visible: 1,
-        device,
-    };
     match runtime {
-        // The CPU runtime has one device, and env-check checks the default Metal adapter only.
-        RuntimeKind::Cpu => Ok(vec![single(Device::cpu().map_err(describe)?)]),
-        RuntimeKind::Metal => Ok(vec![single(
-            Device::metal_msl(WgpuDeviceKind::DefaultDevice).map_err(describe)?,
-        )]),
+        // env-check checks the default Metal adapter only.
+        RuntimeKind::Metal => Ok(vec![OpenedDevice {
+            runtime,
+            index: 0,
+            visible: 1,
+            device: Device::metal_msl(WgpuDeviceKind::DefaultDevice).map_err(describe)?,
+        }]),
         RuntimeKind::Cuda => {
             let mut devices = Vec::new();
             loop {
@@ -331,6 +324,7 @@ mod tests {
         for kind in RuntimeKind::ALL {
             assert_eq!(RuntimeKind::parse(kind.name()), Some(kind));
         }
+        assert_eq!(RuntimeKind::parse("cpu"), None);
         assert_eq!(RuntimeKind::parse("vulkan"), None);
         assert_eq!(RuntimeKind::parse("all"), None);
     }

@@ -1,12 +1,12 @@
-//! M0 acceptance test: an element-wise add on the device chosen by `TETRALOMA_TEST_DEVICE`.
+//! M0 acceptance test: an element-wise add on the GPU chosen by `TETRALOMA_TEST_DEVICE`.
 //!
 //! The kernel is test code and scalar. Its launch shape comes from
 //! `LaunchPlan::elementwise(…, KernelKind::Copy, …)` with `max_vector = 1`, and it runs the
 //! kernel loop of Listing B5 (docs/plans/M0.md, question 2; docs/plans/M2.md, T10). Copy is
 //! the memory-bound element-wise family.
 //!
-//! On the CPU runtime the result is compared bitwise with the host sum; on GPUs within the
-//! tolerances of docs/design.md, "Testing and validation".
+//! The result is compared with the host sum within the tolerances of docs/design.md, "Testing and
+//! validation". The native CPU backend runs no CubeCL kernel.
 
 use cubecl::prelude::*;
 use tetraloma_device::Client;
@@ -21,11 +21,10 @@ const LENGTHS: [usize; 6] = [0, 1, 15, 16, 17, 1_000_003];
 /// own methods (design "Conventions", host maths).
 trait TestFloat: Float + CubeElement + Copy + std::fmt::Debug {
     const NAME: &'static str;
-    /// Relative tolerance on GPUs.
+    /// Relative tolerance.
     const TOLERANCE: f64;
     fn widen(self) -> f64;
     fn narrow(x: f64) -> Self;
-    fn to_bits_u64(self) -> u64;
 }
 
 impl TestFloat for f32 {
@@ -37,9 +36,6 @@ impl TestFloat for f32 {
     fn narrow(x: f64) -> Self {
         x as f32
     }
-    fn to_bits_u64(self) -> u64 {
-        u64::from(self.to_bits())
-    }
 }
 
 impl TestFloat for f64 {
@@ -50,9 +46,6 @@ impl TestFloat for f64 {
     }
     fn narrow(x: f64) -> Self {
         x
-    }
-    fn to_bits_u64(self) -> u64 {
-        self.to_bits()
     }
 }
 
@@ -151,26 +144,15 @@ fn device_add<F: TestFloat>(client: &Client, a: &[F], b: &[F]) -> Vec<F> {
     out.to_host().expect("kernel or read-back failed")
 }
 
-/// Panics at the first element where `got` differs from `want`: bitwise on the CPU runtime,
-/// beyond `F::TOLERANCE` relative elsewhere.
+/// Panics at the first element where `got` differs from `want` by more than `F::TOLERANCE`
+/// relative.
 fn assert_matches<F: TestFloat>(got: &[F], want: &[F], len: usize) {
     assert_eq!(got.len(), want.len(), "{} length {len}", F::NAME);
-    let bitwise = tetraloma_testing::bitwise_device();
     for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
-        let ok = if bitwise {
-            g.to_bits_u64() == w.to_bits_u64()
-        } else {
-            (g.widen() - w.widen()).abs() <= F::TOLERANCE * w.widen().abs()
-        };
         assert!(
-            ok,
-            "{} length {len}: element {i} is {g:?}, want {w:?} ({})",
-            F::NAME,
-            if bitwise {
-                "bitwise"
-            } else {
-                "relative tolerance"
-            }
+            (g.widen() - w.widen()).abs() <= F::TOLERANCE * w.widen().abs(),
+            "{} length {len}: element {i} is {g:?}, want {w:?}",
+            F::NAME
         );
     }
 }
@@ -199,7 +181,7 @@ fn elementwise_add_f64() {
     let client = test_client();
     let supported = client.properties().supports_type(f64::cube_type());
     let device = test_device();
-    if tetraloma_testing::bitwise_device() || device == "cuda" {
+    if device == "cuda" {
         assert!(
             supported,
             "f64 must be supported on TETRALOMA_TEST_DEVICE={device:?}"

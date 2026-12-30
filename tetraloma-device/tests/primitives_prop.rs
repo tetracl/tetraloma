@@ -419,61 +419,30 @@ fn unique_by_key_length_mismatch() {
     }
 }
 
-/// Both ranking schemes of the radix sort on every device, through injected properties: the
-/// split scheme of a GPU class (one item per unit), and the blocks scheme of a CPU class with
-/// shared memory for eight digits per chunk (Grace's L1 does not hold all 256). The blocks
-/// scheme runs at every vector size the device offers, the split scheme at those vector sizes n
-/// with units · n ≥ VECTOR_PAD (see below). Both cover several cubes: two units per cube in the
-/// blocks case, and the blocks scheme also sorts 10^6 + 3 keys.
+tetraloma_testing_base::gpu_tests! {
+/// The radix sort at every vector size n with units · n ≥ VECTOR_PAD, on cubes of at most 64
+/// units. A cube that covers fewer than VECTOR_PAD scalars cannot shrink the recursive scan of
+/// the digit counts (TooLarge). The largest case covers many cubes.
 #[test]
-fn radix_sort_both_schemes() {
+fn radix_sort_at_every_vector_size() {
     let client = tetraloma_testing_base::cubecl_reference_client();
-    let mut split = client.properties().clone();
-    split.hardware.num_cpu_cores = None;
-    split.hardware.max_units_per_cube = split.hardware.max_units_per_cube.min(64);
-    let split_units = split
-        .hardware
-        .max_units_per_cube
-        .min(split.hardware.max_cube_dim.0) as usize;
-    let mut blocks = client.properties().clone();
-    blocks.hardware.num_cpu_cores = Some(4);
-    blocks.hardware.max_units_per_cube = blocks.hardware.max_units_per_cube.min(2);
-    blocks.hardware.max_shared_memory_size =
-        blocks.hardware.max_units_per_cube as usize * size_of::<u32>() * 8;
-    // The GPU-class cubes take their units from the host's hardware threads. A cube that covers
-    // fewer than VECTOR_PAD scalars cannot shrink the recursive scan of the digit counts
-    // (TooLarge), so the split scheme runs only at vector sizes n with units · n ≥ VECTOR_PAD:
-    // all sizes on 16 or more threads, fewer on a 4-vCPU CI runner, none on a one-core batch
-    // job. Real GPUs have cubes of 32 or more units and run the split scheme natively.
+    let mut props = client.properties().clone();
+    let hw = &mut props.hardware;
+    hw.max_units_per_cube = hw.max_units_per_cube.min(64);
+    let units = hw.max_units_per_cube.min(hw.max_cube_dim.0) as usize;
     let sizes = vector_sizes(&client, size_of::<u32>());
-    let split_sizes: Vec<usize> = sizes
-        .iter()
-        .copied()
-        .filter(|&n| split_units * n >= VECTOR_PAD)
-        .collect();
-    if split_sizes.is_empty() {
-        eprintln!(
-            "radix_sort_both_schemes: {split_units} units per cube on this host; \
-             split scheme skipped"
-        );
-    }
-    let cases = [(1, 1), (17, 2), (1000, 3), (20_001, 4), (20_001, 5)];
-    // Many cubes and every digit chunk of every pass, on the blocks scheme only.
-    let large = [(1_000_003, 6)];
-    for (props, sizes, large) in [
-        (split, split_sizes, &large[..0]),
-        (blocks, sizes, &large[..]),
-    ] {
-        testing::with_properties(props, || {
-            for n in sizes {
-                testing::with_vector_size(VectorSizeOverride::Fixed(n), || {
-                    for &(len, seed) in cases.iter().chain(large) {
-                        check_radix_sort(&client, len, seed);
-                    }
-                });
-            }
-        });
-    }
+    let sizes: Vec<usize> = sizes.into_iter().filter(|&n| units * n >= VECTOR_PAD).collect();
+    assert!(!sizes.is_empty(), "{units} units per cube");
+    testing::with_properties(props, || {
+        for n in sizes {
+            testing::with_vector_size(VectorSizeOverride::Fixed(n), || {
+                for (len, seed) in [(1, 1), (17, 2), (1000, 3), (20_001, 4), (1_000_003, 6)] {
+                    check_radix_sort(&client, len, seed);
+                }
+            });
+        }
+    });
+}
 }
 
 #[test]

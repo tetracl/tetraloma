@@ -17,7 +17,7 @@
 //! ```
 //! use tetraloma::prelude::*;
 //!
-//! // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+//! // A client from `tetraloma::Device::cpu().client()?`.
 //! # let client = tetraloma_testing::test_client();
 //! let seg = CoordinateElement::<D1> { cell: Cell1::Interval, degree: 1, family: NodeFamily::Equispaced };
 //! let mesh: Mesh<f32, D1, D1> = MeshBuilder::new(&client)

@@ -9,7 +9,7 @@
 //! [`super::expansion`], with the same products. Nothing uses a float constant 0 or 1, and every
 //! recurrence constant has a runtime operand (C16): the coefficients of a = 0 that are 0 or 1
 //! are the runtime `zero` and `one`, as in [`super::expansion`], and the others are products of
-//! runtime loop indices. So the results are the same at every vector size on the CPU runtime.
+//! runtime loop indices. So the results are the same at every vector size on the CPU backend.
 //! The coefficients a_k are read from a slice of vectors, a(k, c) at
 //! (k g + c) · `a_stride` + `a_at`.
 //!

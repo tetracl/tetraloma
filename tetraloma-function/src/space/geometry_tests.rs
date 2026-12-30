@@ -4,14 +4,15 @@ use std::cell::Cell;
 use tetraloma::{
     Cell1, Comm, CommDyn, CoordinateElement, D1, GhostMode, Mesh, MeshBuilder, NodeFamily,
 };
-use tetraloma_device::testing::{foreign_client, record_backend_launches};
-use tetraloma_device::{Client, DeviceBuffer, DeviceStrided, ServerError};
+use tetraloma_device::testing::record_backend_launches;
+use tetraloma_device::{Client, DeviceBuffer, DeviceStrided};
 use tetraloma_geometry::{DeviceGrid, EVector, GeometryBlock};
 use tetraloma_parallel::{IndexMap, Serial};
-use tetraloma_testing::{cubecl_cpu_client, run_thread_ranks, test_client};
+use tetraloma_testing::run_thread_ranks;
 use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock, GridError, Result};
 
 use super::FunctionSpace;
+use super::continuous_tests::{Mismatch, assert_mismatch_error, client_pair, mismatches};
 
 struct Grid<C: Comm> {
     mesh: Mesh<f32, D1, D1, C>,
@@ -100,30 +101,12 @@ impl<C: Comm> DeviceGrid for Grid<C> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Mismatch {
-    NativeGrid,
-    CubeclGrid,
-    ForeignServer,
-}
-
 fn check_mismatch(case: Mismatch, empty: bool) {
     // Only rank 1 has a bad dofmap. Rank 0 always has work it could dispatch if
     // the first agreement missed the error.
     let outcomes = run_thread_ranks(2, |comm| {
         let rank = comm.rank();
-        let selected = test_client();
-        let cube = if selected.is_native_cpu() {
-            cubecl_cpu_client()
-        } else {
-            selected
-        };
-        let native = Client::cpu_with_threads(1).unwrap();
-        let (client, other) = match case {
-            Mismatch::NativeGrid => (native, cube),
-            Mismatch::CubeclGrid => (cube, native),
-            Mismatch::ForeignServer => (cube, foreign_client()),
-        };
+        let (client, other) = client_pair(case);
         let source = if rank == 1 { &other } else { &client };
         let grid = Grid::new(comm, &client, source, rank == 1 && empty);
         record_backend_launches(|| FunctionSpace::geometry(&grid).err())
@@ -131,23 +114,7 @@ fn check_mismatch(case: Mismatch, empty: bool) {
     let [(peer, peer_launches), (local, local_launches)] = outcomes.as_slice() else {
         unreachable!()
     };
-    match case {
-        Mismatch::NativeGrid | Mismatch::CubeclGrid => {
-            assert!(
-                matches!(local, Some(GridError::BackendMismatch)),
-                "{case:?}: {outcomes:?}"
-            );
-        }
-        Mismatch::ForeignServer => {
-            assert!(
-                matches!(
-                    local,
-                    Some(GridError::Server(ServerError::ForeignHandle { .. }))
-                ),
-                "{outcomes:?}"
-            );
-        }
-    }
+    assert_mismatch_error(case, local, &format!("empty={empty}"));
     assert!(
         matches!(peer, Some(GridError::RemoteFailure { rank: 1 })),
         "{outcomes:?}"
@@ -159,22 +126,14 @@ fn check_mismatch(case: Mismatch, empty: bool) {
 
 #[test]
 fn empty_dofmap_mismatch_is_agreed_before_transposition() {
-    for case in [
-        Mismatch::NativeGrid,
-        Mismatch::CubeclGrid,
-        Mismatch::ForeignServer,
-    ] {
+    for &case in mismatches() {
         check_mismatch(case, true);
     }
 }
 
 #[test]
 fn populated_dofmap_mismatch_is_agreed_before_transposition() {
-    for case in [
-        Mismatch::NativeGrid,
-        Mismatch::CubeclGrid,
-        Mismatch::ForeignServer,
-    ] {
+    for &case in mismatches() {
         check_mismatch(case, false);
     }
 }

@@ -337,8 +337,8 @@ mod hook {
 
 #[cfg(test)]
 mod tests {
-    use tetraloma_device::testing::with_properties;
-    use tetraloma_testing::cubecl_reference_client;
+    use tetraloma_device::testing::{device_properties, foreign_client, with_properties};
+    use tetraloma_testing::{gpu_properties, selected_gpu};
 
     use super::*;
 
@@ -470,11 +470,20 @@ mod tests {
     #[cfg(feature = "testing")]
     #[test]
     fn with_strategy_and_record_strategies_override_policy() {
+        // Nothing is launched, so a client that runs nothing does under the properties of a GPU.
+        with_properties(gpu_properties(), || {
+            strategies_override_policy(&foreign_client());
+        });
+        if let Some(gpu) = selected_gpu() {
+            strategies_override_policy(&gpu);
+        }
+    }
+
+    #[cfg(feature = "testing")]
+    fn strategies_override_policy(client: &Client) {
         use crate::testing::{record_strategies, with_strategy};
 
-        // The policy table is for CubeCL clients.
-        let client = cubecl_reference_client();
-        let class = DeviceClass::for_client(&client);
+        let class = DeviceClass::for_client(client);
         let eval = FunctionStrategyFamily::FunctionEval;
         let eval_cx = FunctionStrategyFamily::FunctionEvalComplex;
         let gather = FunctionStrategyFamily::FunctionGather;
@@ -495,10 +504,10 @@ mod tests {
             let ok = applies(wanted, family, cell, degree)
                 && (wanted != Strategy::Shared
                     || table_len.is_some_and(|len| {
-                        tetraloma_geometry::shared_mem::fits(&client, len, elem_bytes)
+                        tetraloma_geometry::shared_mem::fits(client, len, elem_bytes)
                     }))
                 && (wanted != Strategy::Cooperative
-                    || tetraloma_geometry::coop::fits(&client, elem_bytes));
+                    || tetraloma_geometry::coop::fits(client, elem_bytes));
             if ok { wanted } else { Strategy::Loops }
         };
 
@@ -506,7 +515,7 @@ mod tests {
         // `choose` alone does not record until `record_launch` is called at an actual launch.
         let want_p0 = policy_expected(eval, CellType::Triangle, 0, 4, Some(8));
         let (s, ran_dry) = record_strategies(|| {
-            choose(&client, eval, CellType::Triangle, 0, 4, || Ok(Some(8))).unwrap()
+            choose(client, eval, CellType::Triangle, 0, 4, || Ok(Some(8))).unwrap()
         });
         assert_eq!(s, want_p0);
         assert!(
@@ -515,7 +524,7 @@ mod tests {
         );
 
         let (s, ran) = record_strategies(|| {
-            let s = choose(&client, eval, CellType::Triangle, 0, 4, || Ok(Some(8))).unwrap();
+            let s = choose(client, eval, CellType::Triangle, 0, 4, || Ok(Some(8))).unwrap();
             record_launch(eval, s);
             s
         });
@@ -532,7 +541,7 @@ mod tests {
             Strategy::Direct
         };
         let choose_and_record = |fam, cell, deg, bytes, tab: Option<usize>| {
-            let s = choose(&client, fam, cell, deg, bytes, || Ok(tab)).unwrap();
+            let s = choose(client, fam, cell, deg, bytes, || Ok(tab)).unwrap();
             record_launch(fam, s);
             s
         };
@@ -605,16 +614,10 @@ mod tests {
             ]
         );
 
-        // Shared checks table presence and device shared-memory limit; Cooperative checks coop::fits
-        // (always true on CPU where group size is 1, checked against shared memory on GPU);
-        // SumFactorised falls back to Loops.
-        let mut tiny = client.properties().clone();
+        // `Shared` needs a table that fits the shared memory and `Cooperative` a vector per unit in it;
+        // `SumFactorised` falls back to `Loops`.
+        let mut tiny = (*device_properties(client)).clone();
         tiny.hardware.max_shared_memory_size = 0;
-        let want_tiny_coop = if class == DeviceClass::Gpu {
-            Strategy::Loops
-        } else {
-            Strategy::Cooperative
-        };
         let (_, ran) = record_strategies(|| {
             with_strategy(eval_cx, StrategyOverride::Fixed(Strategy::Shared), || {
                 assert_eq!(
@@ -640,7 +643,7 @@ mod tests {
                 with_properties(tiny.clone(), || {
                     assert_eq!(
                         choose_and_record(eval, CellType::Triangle, 2, 4, None),
-                        want_tiny_coop
+                        Strategy::Loops
                     );
                 });
             });
@@ -662,7 +665,7 @@ mod tests {
                 (eval_cx, Strategy::Loops),
                 (eval_cx, Strategy::Loops),
                 (eval, Strategy::Cooperative),
-                (eval, want_tiny_coop),
+                (eval, Strategy::Loops),
                 (eval, Strategy::Loops),
             ]
         );

@@ -22,7 +22,7 @@ use crate::{VECTOR_PAD, testing};
 /// ```
 /// use tetraloma_device::{KernelKind, VectorPolicy};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let n = VectorPolicy::for_client(&client).vector_size(KernelKind::Fill, 4);
 /// assert!(n.is_power_of_two());
@@ -154,7 +154,7 @@ impl KernelKind {
 /// ```
 /// use tetraloma_device::DeviceClass;
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let class = DeviceClass::for_client(&client);
 /// assert_eq!(class == DeviceClass::Cpu, client.properties().hardware.num_cpu_cores.is_some());
@@ -172,7 +172,7 @@ impl DeviceClass {
 
     // ADR-0058: `load_width` does not tell a CPU from wgpu, which also reports 128 bits.
     /// The class of `client`'s device: `Cpu` if the device reports a CPU core count
-    /// (`hardware.num_cpu_cores`), as the CubeCL CPU runtime does, and `Gpu` for every other device
+    /// (`hardware.num_cpu_cores`), as the native CPU backend does, and `Gpu` for every other device
     /// ([Compute devices](https://tetracl.github.io/tetraloma/devices.html#performance-settings)).
     ///
     /// # Example
@@ -180,7 +180,7 @@ impl DeviceClass {
     /// ```
     /// use tetraloma_device::DeviceClass;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let class = DeviceClass::for_client(&client);
     /// let reports_cores = client.properties().hardware.num_cpu_cores.is_some();
@@ -217,7 +217,7 @@ impl DeviceClass {
 }
 
 // ADR-0017.
-/// The CPU threads a launch on the CPU runtime uses: one per hardware thread, or one per
+/// The CPU threads a launch on the CPU uses: one per hardware thread, or one per
 /// performance core.
 ///
 /// On CPUs with performance and efficiency cores (Apple silicon), some kernels run faster on the
@@ -230,7 +230,7 @@ impl DeviceClass {
 /// ```
 /// use tetraloma_device::{CpuUnits, DeviceClass, KernelKind, VectorPolicy};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let units = VectorPolicy::for_client(&client).cpu_units(KernelKind::Reduce, 4);
 /// assert_eq!(units.is_none(), DeviceClass::for_client(&client) == DeviceClass::Gpu);
@@ -275,7 +275,7 @@ pub(crate) const QUAD_TILE_VAR: &str = "TETRALOMA_QUAD_TILE";
 /// use tetraloma_device::{KernelKind, LaunchPlan, VectorSizeOverride};
 /// use tetraloma_device::testing::with_vector_size;
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let plan = with_vector_size(VectorSizeOverride::Scalar, || {
 ///     LaunchPlan::elementwise(&client, KernelKind::Fill, 1000, 4, 16, 1)
@@ -372,7 +372,7 @@ fn read_env(var: &str) -> Option<String> {
 /// ```
 /// use tetraloma_device::VectorPolicy;
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// assert!([1, 2, 4, 8, 16].contains(&VectorPolicy::for_client(&client).quad_tile(4)));
 /// ```
@@ -399,7 +399,7 @@ impl VectorPolicy {
     /// ```
     /// use tetraloma_device::{KernelKind, VectorPolicy};
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let policy = VectorPolicy::for_client(&client);
     /// // Kernels that are not vectorised run at vector size 1.
@@ -428,7 +428,7 @@ impl VectorPolicy {
     /// ```
     /// use tetraloma_device::{KernelKind, VECTOR_PAD, VectorPolicy};
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let n = VectorPolicy::for_client(&client).vector_size(KernelKind::Fill, 4);
     /// assert!(n.is_power_of_two() && VECTOR_PAD % n == 0);
@@ -451,7 +451,7 @@ impl VectorPolicy {
     /// ```
     /// use tetraloma_device::VectorPolicy;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let tile = VectorPolicy::for_client(&client).quad_tile(size_of::<f32>());
     /// assert!([1, 2, 4, 8, 16].contains(&tile));
@@ -476,7 +476,7 @@ impl VectorPolicy {
     /// ```
     /// use tetraloma_device::{DeviceClass, KernelKind, VectorPolicy};
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let block = VectorPolicy::for_client(&client).cpu_block_bytes(KernelKind::Fill, 4);
     /// match DeviceClass::for_client(&client) {
@@ -505,7 +505,7 @@ impl VectorPolicy {
     /// ```
     /// use tetraloma_device::{CpuUnits, DeviceClass, KernelKind, VectorPolicy};
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// let units = VectorPolicy::for_client(&client).cpu_units(KernelKind::GeomFactors, 8);
     /// match DeviceClass::for_client(&client) {

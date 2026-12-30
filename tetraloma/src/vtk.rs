@@ -343,7 +343,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -395,7 +395,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -440,7 +440,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as two triangles of degree 2; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -470,7 +470,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -507,7 +507,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -557,7 +557,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -586,7 +586,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -620,7 +620,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as two triangles; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -663,7 +663,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: the unit square as 2 × 2 quadrilaterals; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -720,7 +720,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // scalp: the unit sphere as 20 triangles of degree 2; the tutorial "Building a
     /// // mesh" shows how to build one.
@@ -953,7 +953,7 @@ impl<'a> VtkWriter<'a> {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // any: the unit interval as 4 cells of degree 3, as an `AnyMesh`.
     /// # let any = AnyMesh::Curve1(tetraloma_testing::interval_box(4, 3).build::<f32, D1, D1>(&client)?);

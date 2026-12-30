@@ -63,13 +63,10 @@ struct BudgetState {
 }
 
 /// The rank threads that the [`ThreadComm::run`] calls of a process may have at once: a quarter
-/// of the hardware threads on the CPU runtime and half on GPU backends, at least one (overridden
-/// by `TETRALOMA_THREAD_COMM_BUDGET`). The ranks of every test of a test executable submit to
-/// one CubeCL device thread, and CubeCL 0.11 spins while that device's queue is full
-/// (docs/cubecl-upstream.md, C14). Without a limit `io_threads` on the CPU runtime spent about
-/// 70% of its CPU time spinning and ran for over half an hour; in 2026-11-05 measurements
-/// (before FIFO) it took 808 s with the hardware threads as the limit, 311 s with half and
-/// 287 s with a quarter (M6 Mac mini, 12 cores).
+/// of the hardware threads on the native CPU backend, whose kernels use a worker pool of their own,
+/// and half on GPU backends, at least one (overridden by `TETRALOMA_THREAD_COMM_BUDGET`). On a GPU
+/// the ranks of every test of a test executable submit to one CubeCL device thread, and CubeCL 0.11
+/// spins while that device's queue is full (docs/cubecl-upstream.md, C14).
 struct RankBudget {
     state: Mutex<BudgetState>,
     wake: Condvar,
@@ -119,12 +116,9 @@ impl RankBudget {
 /// without depending on the device test-support crate.
 const TEST_DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 
-/// Whether `TETRALOMA_TEST_DEVICE` selects either CPU backend, including the default.
+/// Whether `TETRALOMA_TEST_DEVICE` selects the native CPU backend, as the default does.
 fn is_cpu_backend(device_env: Option<&str>) -> bool {
-    matches!(
-        device_env,
-        None | Some("" | "cpu" | "cubecl-cpu" | "native-cpu")
-    )
+    matches!(device_env, None | Some("" | "cpu" | "native-cpu"))
 }
 
 static RANK_BUDGET: LazyLock<RankBudget> = LazyLock::new(|| {
@@ -324,7 +318,7 @@ pub struct ThreadComm {
 impl ThreadComm {
     /// Runs `f` on `n` ranks, one pooled worker thread each, and returns the results in rank
     /// order. The calls of one process share a FIFO rank-thread budget (a quarter of the hardware
-    /// threads on the CPU runtime, half on GPU backends, at least one, or
+    /// threads on the CPU backend, half on GPU backends, at least one, or
     /// `TETRALOMA_THREAD_COMM_BUDGET` if set): a call waits in arrival order until enough earlier
     /// calls finish (a call with more ranks than the budget, until it is the only one). Worker
     /// threads are reused across calls so each test binary creates `O(max(budget, max_ranks))`
@@ -729,7 +723,6 @@ mod tests {
         assert!(is_cpu_backend(None));
         assert!(is_cpu_backend(Some("")));
         assert!(is_cpu_backend(Some("cpu")));
-        assert!(is_cpu_backend(Some("cubecl-cpu")));
         assert!(is_cpu_backend(Some("native-cpu")));
         for non_cpu in [
             "cuda",

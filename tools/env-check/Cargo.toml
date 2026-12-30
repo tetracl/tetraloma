@@ -11,7 +11,6 @@ license = "MIT OR Apache-2.0"
 
 [features]
 default = []
-cpu = ["cubecl/cpu"]
 metal = ["cubecl/metal"]
 # CUDA through cubecl's default backend (LLVM -> PTX).
 cuda = ["cubecl/cuda"]

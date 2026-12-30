@@ -1057,9 +1057,8 @@ mod tests {
     #[test]
     fn build_continuous_block_validates_external_buffers_even_when_empty() {
         use tetraloma_device::ServerError;
-        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+        use tetraloma_device::testing::record_backend_launches;
         use tetraloma_parallel::{IndexMap, Serial};
-        use tetraloma_testing::{cubecl_cpu_client, test_client};
 
         let el = Element::get(ElementKey {
             family: Family::Lagrange,
@@ -1069,12 +1068,6 @@ mod tests {
         })
         .unwrap();
 
-        let selected = test_client();
-        let cube = if selected.is_native_cpu() {
-            cubecl_cpu_client()
-        } else {
-            selected
-        };
         let native = Client::cpu_with_threads(1).unwrap();
         let native_other = Client::cpu_with_threads(2).unwrap();
 
@@ -1140,19 +1133,14 @@ mod tests {
                 })
             };
 
-        let foreign = foreign_client();
         for num_cells in [0usize, 1usize] {
-            for (client, other, is_foreign) in [
-                (&native, &cube, false),
-                (&cube, &native, false),
-                (&cube, &foreign, true),
-            ] {
+            for (client, other, is_foreign) in &tetraloma_testing::mismatched_clients() {
                 for which in 0..3 {
                     let v_src = if which == 0 { other } else { client };
                     let d_src = if which == 1 { other } else { client };
                     let p_src = if which == 2 { other } else { client };
                     let (res, counts) = run_case(client, v_src, d_src, p_src, num_cells);
-                    if is_foreign {
+                    if *is_foreign {
                         assert!(
                             matches!(
                                 res,

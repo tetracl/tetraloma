@@ -12,7 +12,11 @@
 #   on any crate outside {tetraloma-dims, tetraloma-refcell} (rule 8; M11 G11);
 # - any crate in the --foundation-only list depends in its normal dependencies on a workspace
 #   crate outside {tetraloma-comm, tetraloma-device, tetraloma-parallel, tetraloma-comm-testing,
-#   tetraloma-testing-base} (M18 A6).
+#   tetraloma-testing-base} (M18 A6);
+# - the workspace contains cubecl-cpu, behind any feature (rule 4; M26 A4);
+# - the workspace contains cubecl-llvm, llvm-sys, pliron-llvm or tracel-llvm-bundler with the
+#   default features, or behind any feature other than cuda and hip (rule 4; M26 A4, ADR-0106).
+#   Development dependencies count in both checks.
 #
 # Usage: scripts/check-workspace-deps.sh [--no-cubecl CRATE]... [--no-mesh CRATE]...
 #                                        [--element-only CRATE]... [--foundation-only CRATE]...
@@ -31,7 +35,8 @@
 #                            tetraloma-foundation-tests); e.g. `--foundation-only tetraloma-testing`
 #                            must fail.
 #   --self-test              run built-in self-tests (direct and transitive dev-dependency-only
-#                            `--no-mesh` negative controls on ephemeral manifests) and exit.
+#                            `--no-mesh` negative controls, and the CubeCL CPU and LLVM packages
+#                            behind optional features, on ephemeral manifests) and exit.
 #   Extra arguments go to the workspace `cargo tree`; e.g. `--features tetraloma-mpi-tests/mpi`
 #   must fail.
 #
@@ -124,6 +129,44 @@ check_no_mesh_crate() {
     report_hits "$crate depends on mesh crates (rule 9)" "$(grep -E "$mesh_re" <<<"$deps" || true)"
 }
 
+# The features of all workspace members except the implicit `default` and those named cuda or hip,
+# whose CubeCL backends compile through LLVM, as MEMBER/FEATURE. A feature of another name that turns
+# cuda or hip on is in the list, so that it fails.
+non_llvm_features() {
+    cargo metadata --no-deps --format-version 1 "$@" | python3 -I -c '
+import json, sys
+meta = json.load(sys.stdin)
+members = set(meta["workspace_members"])
+print(",".join(sorted(
+    package["name"] + "/" + feature
+    for package in meta["packages"] if package["id"] in members
+    for feature in package["features"]
+    if feature not in ("default", "cuda", "hip")
+)))
+'
+}
+
+# check_no_llvm CARGO-ARGS...: rule 4 on the workspace that the arguments name.
+llvm_re='^(cubecl-llvm|llvm-sys|pliron-llvm|tracel-llvm-bundler)$'
+check_no_llvm() {
+    workspace_packages() {
+        cargo tree --workspace --target all -e normal,build,dev --prefix none --format '{p}' "$@" |
+            awk 'NF { print $1 }' | sort -u
+    }
+    local all default features others
+    all=$(workspace_packages --all-features "$@")
+    report_hits "the workspace depends on the CubeCL CPU runtime (rule 4)" \
+        "$(grep -x 'cubecl-cpu' <<<"$all" || true)"
+    default=$(workspace_packages "$@")
+    report_hits "the default features bring in LLVM (rule 4)" \
+        "$(grep -E "$llvm_re" <<<"$default" || true)"
+    features=$(non_llvm_features "$@")
+    [[ -n "$features" ]] || return 0
+    others=$(workspace_packages --features "$features" "$@")
+    report_hits "a feature other than cuda and hip brings in LLVM (rule 4)" \
+        "$(grep -E "$llvm_re" <<<"$others" || true)"
+}
+
 # Scan whole files so that splitting a path across lines does not bypass the check.
 simd_violations() {
     git ls-files -z -- '*.rs' ':(exclude)tetraloma-device/src/simd/**' |
@@ -165,6 +208,69 @@ cleanup_self_test() {
         cat "$self_test_active_err" >&3
     fi
     [[ -z "$self_test_tmp" ]] || rm -rf "$self_test_tmp"
+}
+
+# expect_llvm ROOT WANT PACKAGE FEATURES [KIND]: rule 4 on an ephemeral workspace in ROOT, whose
+# crate `probe` has the path package PACKAGE as an optional dependency (or, with KIND dev, as a
+# development dependency) and the [features] lines FEATURES. WANT is `accept` or `reject`.
+expect_llvm() {
+    local root=$1 want=$2 pkg=$3 features=$4 kind=${5:-optional} err="$1/err" got=accept
+    mkdir -p "$root/probe/src" "$root/fake/src"
+    : >"$root/probe/src/lib.rs"
+    : >"$root/fake/src/lib.rs"
+    printf '[workspace]\nresolver = "3"\nmembers = ["probe"]\nexclude = ["fake"]\n' >"$root/Cargo.toml"
+    printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2024"\n' "$pkg" >"$root/fake/Cargo.toml"
+    {
+        printf '[package]\nname = "probe"\nversion = "0.1.0"\nedition = "2024"\n\n'
+        if [[ "$kind" == dev ]]; then
+            printf '[dev-dependencies]\n%s = { path = "../fake" }\n' "$pkg"
+        else
+            printf '[dependencies]\n%s = { path = "../fake", optional = true }\n' "$pkg"
+        fi
+        printf '\n[features]\n%b\n' "$features"
+    } >"$root/probe/Cargo.toml"
+    failed=0
+    check_no_llvm --manifest-path "$root/Cargo.toml" --offline 2>"$err" || { cat "$err" >&2; exit 1; }
+    [[ "$failed" -eq 0 ]] || got=reject
+    if [[ "$got" != "$want" ]] || { [[ "$want" == reject ]] && ! grep -qx "  $pkg" "$err"; }; then
+        echo "check-workspace-deps: self-test failed: $pkg with features '$features' ($kind): $got, expected $want" >&2
+        cat "$err" >&2
+        exit 1
+    fi
+}
+
+# The negative controls of rule 4, one job per package. They need no registry, so each job has a
+# cargo home of its own and does not wait for the lock of the shared one.
+self_test_llvm() {
+    local pkg pid status=0 pids=()
+    (
+        root="$self_test_tmp/cubecl-cpu"
+        export CARGO_HOME="$root/cargo-home"
+        # The CubeCL CPU runtime is rejected behind any feature, cuda included.
+        expect_llvm "$root" reject cubecl-cpu 'cpu = ["dep:cubecl-cpu"]'
+        expect_llvm "$root" reject cubecl-cpu 'cuda = ["dep:cubecl-cpu"]'
+        expect_llvm "$root" reject cubecl-cpu 'default = ["dep:cubecl-cpu"]'
+        expect_llvm "$root" reject cubecl-cpu '' dev
+    ) &
+    pids+=($!)
+    for pkg in cubecl-llvm llvm-sys pliron-llvm tracel-llvm-bundler; do
+        (
+            root="$self_test_tmp/$pkg"
+            export CARGO_HOME="$root/cargo-home"
+            expect_llvm "$root" accept "$pkg" "cuda = [\"dep:$pkg\"]"
+            expect_llvm "$root" accept "$pkg" "hip = [\"dep:$pkg\"]"
+            # No feature of another name may bring them in, not even by way of cuda.
+            expect_llvm "$root" reject "$pkg" "cuda = [\"dep:$pkg\"]\ngpu = [\"cuda\"]"
+            expect_llvm "$root" reject "$pkg" "cuda = [\"dep:$pkg\"]\nvulkan = [\"cuda\"]"
+            expect_llvm "$root" reject "$pkg" "default = [\"cuda\"]\ncuda = [\"dep:$pkg\"]"
+            expect_llvm "$root" reject "$pkg" "vulkan = [\"dep:$pkg\"]"
+            expect_llvm "$root" reject "$pkg" "cuda = []\nmetal-native = [\"dep:$pkg\"]"
+            expect_llvm "$root" reject "$pkg" '' dev
+        ) &
+        pids+=($!)
+    done
+    for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+    [[ "$status" -eq 0 ]] || exit 1
 }
 
 run_self_test() {
@@ -259,6 +365,8 @@ TOML
         exit 1
     fi
 
+    self_test_llvm
+
     # --no-deps needs no registry access, even with renamed, optional,
     # build-only and development dependencies in these ephemeral manifests.
     cat >>"$self_test_tmp/clean-probe/Cargo.toml" <<'TOML'
@@ -337,6 +445,8 @@ crates=$(cargo tree --workspace --target all -e normal,build,dev --prefix none -
     awk 'NF { print $1 }' | sort -u)
 report_hits "the workspace build depends on" "$(grep -E "$forbidden" <<<"$crates" || true)"
 
+check_no_llvm
+
 for crate in ${no_cubecl_crates[@]+"${no_cubecl_crates[@]}"}; do
     deps=$(cargo tree -p "$crate" --all-features --target all -e normal,build,dev --prefix none --format '{p}' |
         awk 'NF { print $1 }' | sort -u)
@@ -370,4 +480,4 @@ fi
 
 [[ "$failed" -eq 0 ]] || exit 3
 
-echo "check-workspace-deps: ok ($(wc -l <<<"$crates" | tr -d ' ') crates, none forbidden; free of cubecl: $(fmt_list ${no_cubecl_crates[@]+"${no_cubecl_crates[@]}"}); free of mesh: $(fmt_list ${no_mesh_crates[@]+"${no_mesh_crates[@]}"}); element-only: $(fmt_list ${element_only_crates[@]+"${element_only_crates[@]}"}); foundation-only: $(fmt_list ${foundation_only_crates[@]+"${foundation_only_crates[@]}"}))"
+echo "check-workspace-deps: ok ($(wc -l <<<"$crates" | tr -d ' ') crates, none forbidden; no CubeCL CPU runtime; LLVM only with cuda or hip; free of cubecl: $(fmt_list ${no_cubecl_crates[@]+"${no_cubecl_crates[@]}"}); free of mesh: $(fmt_list ${no_mesh_crates[@]+"${no_mesh_crates[@]}"}); element-only: $(fmt_list ${element_only_crates[@]+"${element_only_crates[@]}"}); foundation-only: $(fmt_list ${foundation_only_crates[@]+"${foundation_only_crates[@]}"}))"

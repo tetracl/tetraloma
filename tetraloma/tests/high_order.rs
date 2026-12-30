@@ -530,7 +530,7 @@ fn gll_simplices_and_prisms_at<F: Real>(client: &Client, p: u32) {
 
 /// Release-only device geometry tests at p = 5–8 for GLL triangles, tetrahedra and prisms
 /// (M11 gate G6): in shards `h5`–`h8` of `scripts/ci-tetraloma-shard.sh`, which hosted CI does
-/// not run; run on the CPU runtime, Metal and CUDA without widening [`node_families`].
+/// not run; run on the CPU backend, Metal and CUDA without widening [`node_families`].
 mod gll_simplices_and_prisms {
     use super::*;
 
@@ -560,7 +560,7 @@ mod gll_simplices_and_prisms {
 }
 
 /// One test per degree above the measured ones, in release builds only (as p ≥ 5): Metal, CUDA
-/// and the CPU runtime run them; hosted CI does not (scripts/ci-tetraloma-shard.sh).
+/// and the CPU backend run them; hosted CI does not (scripts/ci-tetraloma-shard.sh).
 mod open_ended_ranges_launch {
     use super::*;
 
@@ -595,11 +595,9 @@ fn strategy_dedup_covers_every_distinct_strategy() {
         None
     );
 
-    for client in [
-        tetraloma_testing::cubecl_reference_client(),
-        Client::cpu().expect("native CPU client"),
-    ] {
-        check_deduplication(&client);
+    check_deduplication(&tetraloma_testing::cpu_client());
+    if let Some(gpu) = tetraloma_testing::selected_gpu() {
+        check_deduplication(&gpu);
     }
 }
 

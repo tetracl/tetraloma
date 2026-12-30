@@ -1,6 +1,6 @@
 //! M3 acceptance: factor kernels on E-vectors agree with a scalar L-vector reference kernel at
 //! every vector size from 1 up to 16 that the device offers and the tile holds, and at tile
-//! widths 1 and 16 and the policy's tile, bitwise on the CPU runtime and within the tolerances on
+//! widths 1 and 16 and the policy's tile, bitwise on the CPU backend and within the tolerances on
 //! GPUs.
 //!
 //! X, J, det J and K on every cell type and every (TD, GD) pair, facet normals in codimension 0
@@ -9,11 +9,11 @@
 //! size 1 (ADR-0012); each run asserts its size through `record_plans`.
 //!
 //! Each configuration runs twice (ADR-0054): with `direct` forced on every family, bitwise on
-//! the CPU runtime; and under the degree policy, bitwise where every strategy that ran sums in
+//! the CPU backend; and under the degree policy, bitwise where every strategy that ran sums in
 //! node order and within the tolerances where one reorders the sums (`sumfact`, `shared`,
 //! `cooperative`). Under `TETRALOMA_GEOM_STRATEGY` only the environment's setting runs.
 //!
-//! The native CPU backend fuses products and sums, so there the reference (on CubeCL) holds within
+//! The native CPU backend fuses products and sums, so there the reference (on the host) holds within
 //! the tolerances, and every tile and vector size equals tile 1 at vector size 1 bitwise, under
 //! each of its two strategies (ADR-0092, contract 7); so does the E-vector at every vector size.
 

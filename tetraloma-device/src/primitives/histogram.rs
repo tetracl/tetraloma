@@ -70,7 +70,7 @@ fn histogram_kernel(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, histogram};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let values = DeviceBuffer::from_host(&client, &[2u32, 0, 2, 9, 1, 2]).unwrap();
 /// assert_eq!(histogram(&values, 4).unwrap().to_host().unwrap(), vec![1, 1, 3, 0]);

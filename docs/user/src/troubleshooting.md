@@ -12,15 +12,14 @@ installs a logger, such as `env_logger`; without one they are dropped silently.
 ## Build problems
 
 Most build failures come from a missing system library or from a feature that cannot find one.
-The default build needs only the Rust toolchain, a C compiler and network access for its first
-build; [Installation](getting-started/installation.md) lists the requirements and
+The default build needs only the Rust toolchain and a C compiler; [Installation](getting-started/installation.md) lists the requirements and
 [Cargo features](features.md) the libraries of each optional feature.
 
 ### The first build downloads LLVM
 
-The CubeCL CPU runtime and the CUDA backend compile kernels with LLVM, and the build script of
-CubeCL's `cubecl-llvm` crate downloads a prebuilt LLVM the first time it runs. A first build
-without network access therefore fails in that build script. Build once with network access; the
+The CUDA and HIP backends of CubeCL compile kernels with LLVM, and the build script of
+CubeCL's `cubecl-llvm` crate downloads a prebuilt LLVM the first time it runs. A first build with
+the cubecl feature `cuda` or `hip` therefore fails in that build script without network access. Build once with network access; the
 download is kept in the directory `tracel` under your user data directory (on Linux the one that
 `XDG_DATA_HOME` names, by default `~/.local/share`), and later builds reuse it. On Linux the
 prebuilt LLVM needs glibc 2.34 or newer. On older systems, such as Red Hat Enterprise Linux 7,
@@ -31,8 +30,8 @@ build an LLVM of the same version yourself and place it where the build script l
 
 If Rust expects a `tetraloma::Client` and you have a `cubecl::prelude::Client`, use
 `tetraloma::Client::from_cubecl(raw)`. These types differ even with one CubeCL version.
-To open the CubeCL CPU runtime, use `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
-The shorter `tetraloma::Device::cpu().client()?` selects the native CPU backend.
+To open a GPU, use `tetraloma::Device::from(device).client()?` with a `cubecl::Device`.
+`tetraloma::Device::cpu().client()?` opens the native CPU backend and needs no CubeCL type.
 
 If the wrapper rejects the raw client or device and the compiler mentions two versions of
 CubeCL, pin `cubecl = { version = "=0.11.0", … }`. Check `cargo tree -d` for duplicates.
@@ -145,23 +144,24 @@ reports for the driver; otherwise loading a kernel fails with
 
 ### The first call is slow
 
-CubeCL compiles each kernel when it is first launched: with LLVM on the CPU runtime, to PTX
-with LLVM on CUDA (which the driver then compiles for the GPU), and through the shader compiler
-of the graphics API on wgpu backends. The first call of each tetraloma function, and the first
+On a GPU, CubeCL compiles each kernel when it is first launched: to PTX with LLVM on CUDA (which
+the driver then compiles for the GPU), and through the shader compiler of the graphics API on
+Metal, Vulkan and the other wgpu backends. The first call of each tetraloma function, and the first
 call with each new cell type, degree or quadrature rule, is therefore slower than later ones.
-Time a computation after a first run, not including it.
+Time a computation after a first run, not including it. The native CPU backend compiles nothing
+at run time.
 
 ### Errors from the compute server
 
-**Mixed buffers.** `BackendMismatch` means an operation mixes native CPU and CubeCL storage,
-even if both run on the same CPU. Use the grid client for all buffers, including empty ones.
+**Mixed buffers.** `BackendMismatch` means an operation mixes native CPU and CubeCL storage.
+Use the grid client for all buffers, including empty ones.
 For a different CubeCL server, coefficient buffers and field chunks give
 `GridError::Server` with `ServerError::ForeignHandle`. Function-space checks on
 quadrature point sets give `GridError::SpaceMismatch` in that case.
 
 **Unsupported operations.** If `UnsupportedBackend` names a kernel or CubeCL, check
-[the CPU backends](devices.md#the-cpu-runtime). The operations of tetraloma run on the native CPU,
-but a CubeCL kernel of your own does not: build its mesh and inputs with a CubeCL client. There
+[the CPU backend](devices.md#the-cpu-runtime). The operations of tetraloma run on the native CPU,
+but a CubeCL kernel of your own does not: build its mesh and inputs with a GPU's client. There
 `client.as_cubecl()` must return `Some` and `buffer.as_cubecl()?` must yield a view.
 
 **Native CPU thread settings.** Set `TETRALOMA_CPU_THREADS` to a positive integer before
@@ -175,7 +175,7 @@ Check the value and try fewer workers if thread creation fails.
 `GridError::Server` (or `DeviceError::Server` from a device-layer call, or `ParallelError::Server`
 from a halo exchange) passes on an error that the CubeCL runtime reported while it allocated
 memory, launched a kernel or copied data. Its message is CubeCL's and names the cause. Try the
-same program on the CPU runtime: if it runs there, the problem lies with the device or its
+same program on the CPU: if it runs there, the problem lies with the device or its
 driver, not with your input.
 
 ## MPI problems
@@ -217,14 +217,14 @@ with `--oversubscribe` or with a host list such as `--host localhost:4`.
 
 ### Several ranks are slower than one
 
-Each rank's CubeCL CPU runtime starts one worker thread per hardware thread that the rank may use.
+Each rank on the CPU starts one worker thread per hardware thread that the rank may use.
 Without binding, every rank may use every core of the node, so several ranks per node compete for
 the same cores and run far more slowly than one. Bind each rank to its share of the cores: with
 Open MPI, `mpirun --map-by node:PE=<cores per rank> --bind-to core`; with MPICH,
-`mpiexec -bind-to core`. macOS cannot bind ranks to cores, so use one CubeCL CPU rank per Mac.
+`mpiexec -bind-to core`.
 
-For native CPU runs you can use multiple ranks on a Mac. Divide the available cores among
-the ranks and set `TETRALOMA_CPU_THREADS` **per rank**. Request `mpi::Threading::Funneled`.
+macOS cannot bind ranks to cores. There, divide the available cores among the ranks and set
+`TETRALOMA_CPU_THREADS` **per rank**. Request `mpi::Threading::Funneled`.
 If MPI supplies only `Single`, use `tetraloma::Device::cpu_with_threads(1)` on each rank
 ([Distributed meshes](tutorials/distributed.md)).
 

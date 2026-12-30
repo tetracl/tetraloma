@@ -6,6 +6,9 @@
 //! weights and the det J field. `integrate` launches it on any grid; `integrals` is generic
 //! over every `Mesh<F, TD, GD, C>` and checks ∫ 1 against `measure`; `run` calls it through
 //! `with_mesh!` on three meshes whose integrals are known.
+//!
+//! CubeCL runs the kernel, so the program needs a GPU: on the native CPU backend it returns
+//! `UnsupportedBackend`.
 
 use cubecl::prelude::{CubeCount, CubeDim};
 use tetraloma::Client;
@@ -13,7 +16,7 @@ use tetraloma::DeviceError::UnsupportedBackend;
 use tetraloma::detj_block;
 use tetraloma::prelude::*;
 
-use crate::build_mesh::{quarter_annulus, two_blocks};
+use crate::build_mesh::{quarter_annulus, two_blocks, unit_square};
 
 /// Runs the program on `client` in `F`.
 ///
@@ -22,7 +25,8 @@ use crate::build_mesh::{quarter_annulus, two_blocks};
 /// curved quadrilaterals of degree 4, and the box [0, 1] × [0, 1] × [0, 2] as two hexahedra.
 /// It checks ∫ 1 against `measure` (within 10 times the rounding tolerance of `F`) and both
 /// integrals against their exact values: 2 and 10/3, 3π/4 and 15π/8, 2 and 4. On the annulus
-/// the cells only approximate the circles, which adds a relative error of about 2 · 10⁻⁶.
+/// the cells only approximate the circles, which adds a relative error of about 2 · 10⁻⁶. It then
+/// runs [`square_and_boundary`].
 ///
 /// # Errors
 ///
@@ -77,8 +81,35 @@ pub fn run<F: Real>(client: &Client) -> tetraloma::Result<()> {
             assert!(error <= case.tol, "{what} = {value}, exact {exact}");
         }
     }
+    square_and_boundary::<F>(client)
+}
+
+// ANCHOR: submesh
+/// [`integrate`] on the unit square and on its boundary, a submesh of dimension 1.
+///
+/// # Errors
+///
+/// The errors of mesh creation and of [`integrate`].
+///
+/// # Panics
+///
+/// If an integral is off by more than 10 times the rounding tolerance of `F`.
+pub fn square_and_boundary<F: Real>(client: &Client) -> tetraloma::Result<()> {
+    let tol = 10.0 * crate::tol::<F>();
+    let mut square: PlanarMesh<F> = unit_square(client)?;
+    // ∫ 1 = 1 and ∫ x² + y² = 2/3 over the square.
+    let [area, r2] = integrate(&square, 2)?;
+    assert!((area - 1.0).abs() <= tol && (r2 - 2.0 / 3.0).abs() <= tol);
+
+    square.create_entities(1)?;
+    let (boundary, _) = square.boundary()?;
+    // ∫ 1 = 4 and ∫ x² + y² = 1/3 + 4/3 + 1/3 + 4/3 over the four sides.
+    let [length, r2] = integrate(&boundary, 2)?;
+    assert!((length - 4.0).abs() <= 4.0 * tol && (r2 - 10.0 / 3.0).abs() <= 4.0 * tol);
+    println!("  unit square: area {area:.6}, boundary length {length:.6}");
     Ok(())
 }
+// ANCHOR_END: submesh
 
 /// One mesh of the program: its rule degree and the exact ∫ 1 and ∫ |x|².
 struct Case<F: Real> {
@@ -146,9 +177,12 @@ where
 ///
 /// # Errors
 ///
-/// `TooLarge` if a block has too many cells for one launch; allocation and device errors.
+/// `UnsupportedBackend` on the native CPU backend, `TooLarge` if a block has too many cells for
+/// one launch, and allocation and device errors.
 pub fn integrate<G: DeviceGrid>(grid: &G, degree: u32) -> tetraloma::Result<[f64; 2]> {
     let client = grid.client();
+    // On every rank and before any launch, also where a rank owns no cells.
+    let cubecl = client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
     let gdim = <G::GD as Dim>::N;
     let rule = QuadRule::<G::F, G::TD>::for_grid(grid, degree)?;
     let origin = grid.origin();
@@ -188,7 +222,7 @@ pub fn integrate<G: DeviceGrid>(grid: &G, degree: u32) -> tetraloma::Result<[f64
             // 2 · owned.
             unsafe {
                 kernel::integrate_kernel::launch_unchecked::<G::F>(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    cubecl,
                     cube_count,
                     cube_dim,
                     grid.nodes().as_cubecl()?.arg(),
@@ -220,32 +254,21 @@ pub fn integrate<G: DeviceGrid>(grid: &G, degree: u32) -> tetraloma::Result<[f64
 
 // ANCHOR: launch_shape
 /// A one-dimensional launch over `cells` cells: the cube count, the cube dimension and the
-/// cells per unit. A cube has up to 64 units. On a GPU each unit integrates one cell. On the
-/// CPU runtime, which reports its core count, every unit is a worker thread, and each one
-/// integrates a contiguous run of cells.
+/// cells per unit. A cube has up to 64 units, and each unit integrates one cell. Only where that
+/// takes more cubes than the device launches at once does a unit integrate a run of cells.
 ///
 /// # Errors
 ///
-/// `TooLarge` if the cells of one cube or the cubes exceed what the device or `u32` can hold.
+/// `TooLarge` if the cubes or the cells per unit do not fit in `u32`.
 fn launch_shape(client: &Client, cells: usize) -> tetraloma::Result<(CubeCount, CubeDim, u32)> {
     let hardware = &client.properties().hardware;
     let units = 64u32
         .min(hardware.max_units_per_cube)
         .min(hardware.max_cube_dim.0);
-    let cells_per_unit = if hardware.num_cpu_cores.is_some() {
-        cells.div_ceil(units as usize)
-    } else {
-        1
-    };
-    let cells_per_cube = cells_per_unit
-        .checked_mul(units as usize)
-        .ok_or(GridError::TooLarge)?;
-    let cubes = fit(cells.div_ceil(cells_per_cube))?;
-    if cubes > hardware.max_cube_count.0 {
-        return Err(GridError::TooLarge);
-    }
+    let cubes = cells.div_ceil(units as usize);
+    let cells_per_unit = cubes.div_ceil(hardware.max_cube_count.0 as usize);
     Ok((
-        CubeCount::new_1d(cubes),
+        CubeCount::new_1d(fit(cubes.div_ceil(cells_per_unit))?),
         CubeDim::new_1d(units),
         fit(cells_per_unit)?,
     ))

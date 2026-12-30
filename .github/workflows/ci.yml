@@ -40,8 +40,6 @@ env:
   # Workspace crates at opt-level 1 (dependencies are at 2, Cargo.toml): their host code
   # dominated the debug test times. Debug assertions and overflow checks stay on.
   CARGO_PROFILE_DEV_OPT_LEVEL: 1
-  # The CPU runtime's build script downloads its LLVM bundle to $XDG_DATA_HOME/tracel.
-  XDG_DATA_HOME: /home/runner/.local/share
 
 jobs:
   select:
@@ -107,7 +105,6 @@ jobs:
         with:
           # Shared by the jobs that build with default features; share 1 saves it.
           shared-key: cpu
-          cache-directories: ~/.local/share/tracel
           save-if: ${{ needs.select.outputs.save == 'true' && matrix.shard == 1 }}
       - if: matrix.shard == 1
         run: cargo fmt --all -- --check
@@ -225,7 +222,6 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: cpu
-          cache-directories: ~/.local/share/tracel
           save-if: false
       - name: Partitioner tests with METIS
         run: |
@@ -249,7 +245,6 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: cpu
-          cache-directories: ~/.local/share/tracel
           save-if: false
       - run: scripts/check-ci-shards.sh
       # The gate degrees and the full range together select every test (ADR-0103).
@@ -271,7 +266,6 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: cpu
-          cache-directories: ~/.local/share/tracel
           save-if: false
       - run: scripts/ci-tetraloma-shard.sh ui
 
@@ -296,20 +290,15 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: cpu
-          cache-directories: ~/.local/share/tracel
           save-if: false
       - run: scripts/ci-${{ matrix.crate }}-shard.sh n
 
   # The native CPU tests of geometry and function spaces, and the pool invariance of tetraloma, at
   # every degree: p = 5-8 and most `sumfact` degrees run in release builds only (M25, M26).
-  # tetraloma-function runs on one test thread, because its parity tests compare with the CubeCL CPU
-  # runtime (C14).
   native-release:
     needs: select
     if: needs.select.outputs.nightly == 'true'
     runs-on: ubuntu-24.04
-    env:
-      TETRALOMA_TEST_DEVICE: native-cpu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust toolchain from rust-toolchain.toml
@@ -320,11 +309,10 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: cpu
-          cache-directories: ~/.local/share/tracel
           save-if: false
       - run: cargo test --release -p tetraloma-geometry
       - run: cargo test --release -p tetraloma --test integration -- 'native_geometry::' 'parallel_threads::'
-      - run: cargo test --release -p tetraloma-function --features bench -- --test-threads=1
+      - run: cargo test --release -p tetraloma-function --features bench
 
   # tetraloma's tests in the eleven shards of scripts/ci-tetraloma-shard.sh, and tetraloma-geometry's
   # integration tests next to shard 5 (the doc tests), grouped into five jobs by their times.
@@ -347,7 +335,6 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: cpu
-          cache-directories: ~/.local/share/tracel
           save-if: false
       - name: Pinned Python oracles of the M5 VTK tests (ADR-0024)
         run: |
@@ -358,8 +345,7 @@ jobs:
       - if: matrix.shard == 5
         run: cargo test -p tetraloma-geometry --test integration
 
-  # tetraloma-function's tests in the three shards of scripts/ci-function-shard.sh, at
-  # `--test-threads=1` (C14), in two jobs.
+  # tetraloma-function's tests in the three shards of scripts/ci-function-shard.sh, in two jobs.
   cpu-function:
     name: cpu-function-${{ matrix.shard }}
     needs: select
@@ -379,7 +365,6 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: cpu
-          cache-directories: ~/.local/share/tracel
           save-if: false
       - run: scripts/ci-function-shard.sh "${{ matrix.shard }}"
 
@@ -405,8 +390,7 @@ jobs:
       # Single node: some runner VMs expose an RDMA device that UCX picks but cannot use
       # (ibv_create_srq: Operation not supported), so MPI_Init fails.
       UCX_TLS: self,sm,tcp
-      # One hardware thread per rank. Each rank's CPU runtime starts one thread per CPU it may use;
-      # unbound, 3-4 ranks oversubscribe the 4 vCPUs and exceed the time limit (M6).
+      # One hardware thread per rank: unbound, 3-4 ranks oversubscribe the 4 vCPUs.
       TETRALOMA_MPIRUN_FLAGS: ${{ matrix.mpi == 'mpich' && '-bind-to hwthread' || '--use-hwthread-cpus --bind-to hwthread' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -424,7 +408,6 @@ jobs:
         with:
           # The runner image in the key: 24.04 and 26.04 builds never share a cache.
           key: mpi-${{ matrix.mpi }}-${{ matrix.mpi == 'mpich' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
-          cache-directories: ~/.local/share/tracel
           save-if: ${{ needs.select.outputs.save == 'true' && matrix.part == 'tests' && matrix.ranks != '2 3' }}
       - name: Pinned Python oracles of the VTK tests (ADR-0024, ADR-0035)
         run: |
@@ -434,14 +417,10 @@ jobs:
       - if: matrix.part == 'tests' && matrix.ranks != '2 3'
         run: cargo clippy -p tetraloma-mpi-tests --features mpi --all-targets -- -D warnings
       - if: matrix.part == 'tests'
-        run: scripts/mpi-test.sh ${{ matrix.ranks }}
-      - name: Native CPU MPI
-        if: matrix.part == 'tests'
         run: |
           scripts/tests/mpi-cpu.sh
           scripts/mpi-test.sh ${{ matrix.ranks }}
         env:
-          TETRALOMA_TEST_DEVICE: native-cpu
           # Exercise multiple Rayon workers even with one hardware thread per rank.
           TETRALOMA_CPU_THREADS: 2
       # A singleton launch must fail the rank-count guard, and so must every rank of an -n 2
@@ -494,13 +473,6 @@ jobs:
       - if: matrix.part == 'hdf5'
         run: scripts/mpi-test.sh 1 2 3 4
         env:
-          TETRALOMA_MPI_FEATURES: hdf5
-          TETRALOMA_MPI_TESTS: vtkhdf_parallel
-      - name: Native CPU VTKHDF on 1–4 ranks
-        if: matrix.part == 'hdf5'
-        run: scripts/mpi-test.sh 1 2 3 4
-        env:
-          TETRALOMA_TEST_DEVICE: native-cpu
           TETRALOMA_CPU_THREADS: 2
           TETRALOMA_MPI_FEATURES: hdf5
           TETRALOMA_MPI_TESTS: vtkhdf_parallel
@@ -521,8 +493,9 @@ jobs:
   # compilation, adapter binding compatibility, atomics and representative correctness across every
   # GPU kernel family (keeping the fast 1-4 rank foundation scatterer check while excluding
   # host-only crates, proptests, broader mesh/function multi-rank ThreadComm sweeps and full degree
-  # sweeps). The 6-buffer debug assertion (debug_assert_bindings) stays enforced by debug cpu jobs;
-  # full GPU matrices run on Metal (local Mac) and CUDA (Locust).
+  # sweeps). No hosted job checks the 6-buffer debug assertion (debug_assert_bindings): it needs a
+  # CubeCL launch in a debug build, which the full tier runs on Metal (local Mac). Full GPU matrices
+  # run on Metal and CUDA (Locust).
   vulkan:
     name: vulkan
     needs: select
@@ -544,7 +517,6 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: vulkan
-          cache-directories: ~/.local/share/tracel
           save-if: ${{ needs.select.outputs.save == 'true' }}
       - run: scripts/ci-vulkan.sh --release
         env:
@@ -581,7 +553,6 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: docs
-          cache-directories: ~/.local/share/tracel
           # The book tools have their own cache below.
           cache-bin: false
           save-if: ${{ needs.select.outputs.save == 'true' }}
@@ -617,7 +588,7 @@ jobs:
       # tetraloma-partition's API with parmetis instead of metis (ADR-0033): checks (c)-(e) and the foundation public-name check (M18 A3).
       - if: ${{ !cancelled() }}
         run: scripts/check-user-docs.sh --parmetis --verbose
-      # The book's Rust blocks (tetraloma-examples' doctest harness) on the CPU runtime.
+      # The book's Rust blocks (tetraloma-examples' doctest harness) on the native CPU backend.
       - if: ${{ !cancelled() }}
         run: cargo test -p tetraloma-examples --doc
       # The API examples with the site's features; the MPI ones as one-process programs.

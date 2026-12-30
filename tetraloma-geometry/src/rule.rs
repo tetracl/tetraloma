@@ -37,7 +37,7 @@ pub(crate) fn distinct<C: PartialEq + Copy>(cells: impl IntoIterator<Item = C>) 
 /// use tetraloma_dims::{Cell2, D2};
 /// use tetraloma_geometry::{QuadRule, QuadratureType};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// let rule = QuadRule::<f32, D2>::new(
 ///     &client,
@@ -81,7 +81,7 @@ impl<F: Real, TD: TopoDim> QuadRule<F, TD> {
     /// use tetraloma_dims::{Cell2, D2};
     /// use tetraloma_geometry::{QuadRule, QuadratureType};
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = QuadRule::<f32, D2>::new(
     ///     &client,
@@ -166,7 +166,7 @@ impl<F: Real, TD: TopoDim> QuadRule<F, TD> {
     /// use tetraloma_dims::{Cell3, D3};
     /// use tetraloma_geometry::QuadRule;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = QuadRule::<f32, D3>::gauss(&client, &[Cell3::Hexahedron], 3).unwrap();
     /// // 2 Gauss points per direction.
@@ -241,7 +241,7 @@ impl<F: Real, TD: TopoDim> QuadRule<F, TD> {
     /// use tetraloma_dims::{Cell3, D3};
     /// use tetraloma_geometry::QuadRule;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let rule = QuadRule::<f32, D3>::gauss(&client, &[Cell3::Hexahedron], 1).unwrap();
     /// assert_eq!(rule.get(Cell3::Hexahedron).unwrap().len(), 1);

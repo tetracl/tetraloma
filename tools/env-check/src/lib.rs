@@ -1,10 +1,11 @@
 //! env-check: probe of a tetraloma development target.
 //!
-//! For each runtime compiled in (`cpu`, `metal`, `cuda`) env-check opens the devices,
+//! For each runtime compiled in (`metal`, `cuda`) env-check opens the devices,
 //! records their properties, runs an element-wise add in f32 and f64 at vector size 1
 //! and at the widest IO-optimized size, and a u32 atomic histogram, and writes a JSON
 //! report. With the `mpi` feature and `--mpi-only` every rank checks the device
-//! `rank % devices` and an allreduce of rank ids. See docs/design.md, milestone E0.
+//! `rank % devices` and an allreduce of rank ids. With `--host-only`, on a target without a
+//! GPU, the report describes the host and no device. See docs/design.md, milestone E0.
 
 pub mod cuda_info;
 pub mod kernels;
@@ -20,14 +21,15 @@ use probe::{OpenedDevice, RuntimeKind};
 use report::{CheckStatus, DeviceReport, KernelCheck, Report};
 
 /// Usage text of the command line.
-pub const USAGE: &str = "usage: env-check [--runtime cpu|metal|cuda|all] [--elements N] \
-[--out PATH] [--mpi-only] [--expect-sm NN] [--expect-cuda-major M]
+pub const USAGE: &str = "usage: env-check [--runtime metal|cuda|all] [--elements N] \
+[--out PATH] [--mpi-only | --host-only] [--expect-sm NN] [--expect-cuda-major M]
 
   --runtime            runtime to check (default: all runtimes compiled in)
   --elements N         elements of the sample kernels (default: 10000000)
   --out PATH           write the JSON report to PATH instead of stdout;
                        {rank} in PATH is replaced by the MPI rank
   --mpi-only           run under MPI: allreduce of rank ids and the device rank % devices
+  --host-only          report the host and check no device (targets without a GPU)
   --expect-sm NN       fail unless every CUDA device has compute capability NN
   --expect-cuda-major M  fail unless the CUDA toolkit's major version is M
 
@@ -48,6 +50,7 @@ pub struct Options {
     pub elements: usize,
     pub out: Option<PathBuf>,
     pub mpi_only: bool,
+    pub host_only: bool,
     pub expect_sm: Option<u32>,
     pub expect_cuda_major: Option<u32>,
 }
@@ -62,6 +65,7 @@ impl Options {
             elements: kernels::DEFAULT_ELEMENTS,
             out: None,
             mpi_only: false,
+            host_only: false,
             expect_sm: None,
             expect_cuda_major: None,
         };
@@ -104,8 +108,18 @@ impl Options {
                     options.expect_cuda_major = Some(parse_u32(&name, &value("M")?)?)
                 }
                 "--mpi-only" if !has_inline => options.mpi_only = true,
+                "--host-only" if !has_inline => options.host_only = true,
                 _ => return Err(format!("unknown argument `{arg}`")),
             }
+        }
+        let device_options = options.mpi_only
+            || options.runtime != RuntimeSelection::All
+            || options.expect_sm.is_some()
+            || options.expect_cuda_major.is_some();
+        if options.host_only && device_options {
+            return Err(
+                "--host-only checks no device: use it without the other checks".to_string(),
+            );
         }
         Ok(options)
     }
@@ -127,7 +141,8 @@ fn selected_runtimes(selection: RuntimeSelection, errors: &mut Vec<String>) -> V
                 .collect();
             if compiled.is_empty() {
                 errors.push(
-                    "no runtime compiled in: build with --features cpu, metal or cuda".to_string(),
+                    "no runtime compiled in: build with --features metal or cuda, or use --host-only"
+                        .to_string(),
                 );
             }
             compiled
@@ -320,7 +335,7 @@ pub fn run(options: &Options) -> Report {
     };
     if options.mpi_only {
         run_mpi(options, &mut report);
-    } else {
+    } else if !options.host_only {
         for runtime in selected_runtimes(options.runtime, &mut report.errors) {
             check_runtime(runtime, options, None, &mut report);
         }
@@ -382,7 +397,7 @@ mod tests {
         assert_eq!(options.runtime, RuntimeSelection::All);
         assert_eq!(options.elements, kernels::DEFAULT_ELEMENTS);
         assert_eq!(options.out, None);
-        assert!(!options.mpi_only);
+        assert!(!options.mpi_only && !options.host_only);
         assert_eq!(options.expect_sm, None);
         assert_eq!(options.expect_cuda_major, None);
     }
@@ -422,10 +437,26 @@ mod tests {
             &["--elements", "ten"],
             &["--expect-sm", "sm_70"],
             &["--mpi-only=yes"],
+            &["--runtime", "cpu"],
+            &["--host-only", "--mpi-only"],
+            &["--host-only", "--runtime", "cuda"],
+            &["--expect-sm", "70", "--host-only"],
             &["--verbose"],
             &["cpu"],
         ] {
             assert!(parse(args).is_err(), "{args:?} accepted");
+        }
+    }
+
+    /// `--host-only` passes without a device; the default without a runtime does not.
+    #[test]
+    fn host_only_reports_the_host() {
+        let report = run(&parse(&["--host-only"]).expect("valid"));
+        assert!(report.passed && report.errors.is_empty(), "{report:#?}");
+        assert!(report.devices.is_empty());
+        assert_eq!(report.host.arch, std::env::consts::ARCH);
+        if !RuntimeKind::ALL.iter().any(|kind| kind.compiled_in()) {
+            assert!(!run(&parse(&[]).expect("valid")).passed);
         }
     }
 

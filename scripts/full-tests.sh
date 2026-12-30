@@ -10,14 +10,14 @@
 #   gate tetraloma   CUDA only: tetraloma without its tests named by degree, release. Its integration
 #                    tests run in a process per module, six at once, beside the compile-fail tests;
 #                    then native_cpu:: and the unit tests alone, because they have tests with a time
-#                    limit on the CPU runtime, which starves beside other processes (#440).
+#                    limit on the CPU backend, which starves beside other processes (#440).
 #   gate degrees     tetraloma's tests named by degree at p = 1, 2, 3, 4, 5 and 8, sumfact at p = 1, 2,
 #                    4, 8, 12, 16 and 20, release. p = 3 is there for the pyramids, which have no tests
 #                    of their own.
 #   full degrees     the same tests at p = 3, 6 and 7, and the launch checks at p = 9 and 10, release.
 #   full sumfact-f32, full sumfact-f64   every sumfact degree, release.
-# On Metal the f64 tests are left out: Metal has no f64, and they would compare with the CubeCL CPU
-# runtime, which does not run again at p >= 5 (ADR-0103, "Degrees at a gate", item 5).
+# On Metal the f64 tests are left out: Metal has no f64, and they would run on the CPU, which does
+# not run again at p >= 5 (ADR-0103, "Degrees at a gate", item 5).
 # A test named by degree ends in ::p<degree>. The slow ones are split further, to take at most about
 # 10 min on CUDA with an empty driver cache (#440): `<test>::<meshes>_<precision>::p<degree>` for the
 # vector sizes and tiles, `sumfact_<precision>::<quantity>::p<degree>`. sumfact_f32 at p = 16 takes a

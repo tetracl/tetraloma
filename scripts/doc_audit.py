@@ -862,7 +862,7 @@ def count_words(s: str) -> int:
 def run_examples_programs() -> set[str]:
     text = RUN_EXAMPLES.read_text()
     progs = set()
-    for m in re.finditer(r'^(serial_examples|mpi_examples)="([^"]*)"', text, re.M):
+    for m in re.finditer(r'^(serial_examples|gpu_examples|mpi_examples)="([^"]*)"', text, re.M):
         progs |= set(m.group(2).split())
     return progs
 
@@ -902,7 +902,7 @@ def check_book(checks: str, res: Results):
     if "g" in checks:
         progs = run_examples_programs()
         if not progs:
-            res.fail("g", "run-examples.sh", "no program lists (serial_examples, mpi_examples) found")
+            res.fail("g", "run-examples.sh", "no program lists (serial_examples, gpu_examples, mpi_examples) found")
         harness = HARNESS.read_text() if HARNESS.exists() else ""
         for f in chapters:
             p = src / f

@@ -266,7 +266,7 @@ pub trait DeviceGrid {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // The unit square as two triangles, with node origin ids 10 to 13.
     /// let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };

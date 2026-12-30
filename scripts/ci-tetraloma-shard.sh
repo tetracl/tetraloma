@@ -8,7 +8,7 @@
 # each), and are ignored in debug builds. Hosted CI does not run h5-h8: on lavapipe p = 6 took
 # 33 min and p = 7 and 8 over an hour each; Metal and CUDA run p = 5-8 (maintainer, 2026-11-14).
 # tetraloma's integration tests are one executable (tests/main.rs, a module per file), so its
-# tests share a process: the CPU runtime's threads and the compiled kernels
+# tests share a process: the CPU backend's threads and, on a GPU, the compiled kernels
 # (nextest's process per test made the suite five times slower). Shards select modules by name:
 # a libtest filter matches anywhere in a test's path, so `gmsh::` would also match a module
 # `gmsh` nested in another; none is. io_threads' global_mesh_identical tests are one per rank
@@ -24,7 +24,7 @@
 #   and in shards 2, 3, 6 and 8-11 the M9h tests of $ho at p = 1-4; h5-h8 those at p = 5-8
 #   plus high_order::gll_simplices_and_prisms::p5..p8 (M11 gate G6, release only).
 # high_order::open_ended_ranges_launch (p = 9 and 10; release only, M9h review) is in no shard:
-# like p = 5-8 it runs on Metal, CUDA and the local CPU runtime, not in hosted CI.
+# like p = 5-8 it runs on Metal, CUDA and the local CPU, not in hosted CI.
 # The options (for example --release --features tetraloma-testing/vulkan) go to every cargo test.
 # With TETRALOMA_SHARD_LIST=1 the shards list their tests instead of running them
 # (libtest's --list; scripts/check-ci-shards.sh checks that they cover the suite).

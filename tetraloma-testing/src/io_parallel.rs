@@ -1079,7 +1079,7 @@ fn vtkhdf_equals_pvtu_in<F: Real + tetraloma::vtk::VtkScalar, C: Comm>(
 pub const MEMORY_SLACK: u64 = 256 << 20;
 
 /// Bullet 2 (rule 10): reads `path` on `comm` with `Block` and no ghosts in f64 (f32 where the
-/// device lacks f64: a smoke run, the measurement is on the CPU runtime), then compares the
+/// device lacks f64: a smoke run, the measurement is on the CPU backend), then compares the
 /// peak resident memory of this process (`peak_rss`, in bytes) with twice the mesh's
 /// `footprint_bytes` plus 256 MiB. Prints both on every rank and returns the global cell count.
 pub fn read_memory<C: Comm>(

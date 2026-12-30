@@ -5,7 +5,7 @@
 //! ```text
 //! cargo run --release -p tetraloma-bench --bin function_sweep -- [--target NAME] [--run-id ID]
 //!     [--families FunctionGather,...] [--cells Triangle,...] [--degrees 1,4,8]
-//!     [--types f32,f64] [--sizes 1000000,...] [--strategies direct,loops,... | --policy]
+//!     [--types f32,f64] [--sizes 1000000,...] [--strategies direct,loops,...]
 //!     [--skip family:strategy,...] [--launch-only] [--interleave] [--runs R]
 //!     [--fallback-reason TEXT] [--vector-policy FILE] [--out FILE] [--resume] [--stopped-after S]
 //! function_sweep annotate [--node-load RESULTS_DIR] [--commit-from RESULTS_DIR] FILE...
@@ -19,8 +19,8 @@
 //! - strategies: ADR-0087 §8 per-family, per-class candidate sets (`interleaved` on `Cpu`);
 //! - timed runs: `5` runs of at least `20 ms` each after warm-up accuracy check and calibration.
 //!
-//! `--policy` runs every family once, at the live degree policy's strategy; `--vector-policy`
-//! runs under the `[Cpu]` entries of a file instead of the live vector policy (ADR-0106).
+//! `--vector-policy` runs under the `[Cpu]` entries of a file instead of the live vector policy
+//! (ADR-0106).
 //!
 //! Committed files are `docs/perf/data/m15-function-<backend>-<target>.json`.
 
@@ -30,7 +30,7 @@ use std::process::ExitCode;
 use serde_json::Value;
 use tetraloma_bench::families::degree::{CELLS, LAUNCH_SIZE};
 use tetraloma_bench::families::function::{
-    FunctionFamily, FunctionOptions, POLICY, default_sizes, function_sweep,
+    FunctionFamily, FunctionOptions, default_sizes, function_sweep,
 };
 use tetraloma_bench::families::{FilePolicy, Machine};
 use tetraloma_bench::protocol::{CANDIDATE_RUNS, is_cpu};
@@ -41,7 +41,7 @@ use tetraloma_bench::record::{
 use tetraloma_dims::CellType;
 
 const USAGE: &str = "usage: function_sweep [--target NAME] [--run-id ID] [--families LIST] \
-    [--cells LIST] [--degrees LIST] [--types LIST] [--sizes LIST] [--strategies LIST | --policy] \
+    [--cells LIST] [--degrees LIST] [--types LIST] [--sizes LIST] [--strategies LIST] \
     [--skip LIST] [--launch-only] [--interleave] [--runs R] [--fallback-reason TEXT] \
     [--vector-policy FILE] [--out FILE] [--resume] [--stopped-after S]\n       \
     function_sweep annotate [--node-load RESULTS_DIR] [--commit-from RESULTS_DIR] FILE...";
@@ -137,9 +137,6 @@ impl Args {
             stopped_after: None,
         };
         while let Some(flag) = args.next() {
-            if matches!(flag.as_str(), "--policy" | "--strategies") && parsed.strategies.is_some() {
-                return Err("--policy and --strategies exclude each other".into());
-            }
             match flag.as_str() {
                 "--launch-only" => {
                     parsed.launch_only = true;
@@ -147,10 +144,6 @@ impl Args {
                 }
                 "--resume" => {
                     parsed.resume = true;
-                    continue;
-                }
-                "--policy" => {
-                    parsed.strategies = Some(vec![POLICY.to_owned()]);
                     continue;
                 }
                 "--interleave" => {

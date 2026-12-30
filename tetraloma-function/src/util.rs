@@ -246,29 +246,22 @@ mod tests {
 
     #[test]
     fn check_point_set_client_distinguishes_mixed_backends_and_foreign_servers() {
-        use tetraloma_device::{Client, testing::foreign_client};
-        use tetraloma_testing::cubecl_reference_client;
-
-        let cubecl = cubecl_reference_client();
-        let other_cubecl = foreign_client();
-        let native = Client::cpu().unwrap();
-        let native_other = Client::cpu_with_threads(2).unwrap();
-
-        assert!(super::check_point_set_client(&cubecl, &cubecl).is_ok());
+        let native = tetraloma_device::Client::cpu().unwrap();
+        let native_other = tetraloma_device::Client::cpu_with_threads(2).unwrap();
         assert!(super::check_point_set_client(&native, &native_other).is_ok());
-        assert!(matches!(
-            super::check_point_set_client(&cubecl, &native),
-            Err(GridError::BackendMismatch)
-        ));
-        assert!(matches!(
-            super::check_point_set_client(&native, &cubecl),
-            Err(GridError::BackendMismatch)
-        ));
-        assert!(matches!(
-            super::check_point_set_client(&cubecl, &other_cubecl),
-            Err(GridError::SpaceMismatch(
-                "point set does not belong to the grid's device"
-            ))
-        ));
+        for (client, other, servers) in tetraloma_testing::mismatched_clients() {
+            assert!(super::check_point_set_client(&client, &client).is_ok());
+            let error = super::check_point_set_client(&client, &other).err();
+            if servers {
+                assert!(matches!(
+                    error,
+                    Some(GridError::SpaceMismatch(
+                        "point set does not belong to the grid's device"
+                    ))
+                ));
+            } else {
+                assert!(matches!(error, Some(GridError::BackendMismatch)));
+            }
+        }
     }
 }

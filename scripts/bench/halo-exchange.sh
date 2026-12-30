@@ -50,8 +50,9 @@ done
 
 device=${TETRALOMA_TEST_DEVICE:-cpu}
 case $device in
-    cpu | cuda | metal | vulkan) features="mpi,tetraloma-testing/$device" ;;
-    *) die "TETRALOMA_TEST_DEVICE '$device' is not cpu, cuda, metal or vulkan" ;;
+    cpu | native-cpu) features=mpi ;;
+    cuda | metal | vulkan) features="mpi,tetraloma-testing/$device" ;;
+    *) die "TETRALOMA_TEST_DEVICE '$device' is not cpu, native-cpu, cuda, metal or vulkan" ;;
 esac
 if [[ -n "${TETRALOMA_HPC_COMMIT:-}" && -z "${TETRALOMA_BENCH_COMMIT:-}" ]]; then
     [[ "${TETRALOMA_HPC_DIRTY:-}" == no ]] || die "the job's tree is dirty; record a clean commit"

@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-# Runs workspace CPU-runtime tests without CubeCL C14 thread-oversubscription collapse
-# (ADR-0073; used on the local Mac and in hosted Linux CI `ci/cpu`):
-#   - host-only crates (no `cubecl` or `cubecl-*` in their resolved dependency graph) run at
-#     default libtest parallelism;
-#   - native-cpu uses default libtest parallelism unless explicitly limited.
-#   - On cpu and cubecl-cpu, CubeCL-dependent crates run with `--test-threads=${TETRALOMA_CPU_TEST_THREADS:-1}`.
-# (On Locust aarch64, `--test-threads=1` previously hit C17, now worked around via `client.sync()`.)
+# Runs the workspace's tests on the native CPU backend (ADR-0073; used on the local Mac and in hosted
+# Linux CI `ci/cpu`), at libtest's default parallelism: the tests of a process share its worker pool.
 #
 # Usage: scripts/test-cpu.sh [--dry-run] [--with-rdeps] [--print-cubecl]
 #                            ([-p CRATE]... | [--exclude CRATE]...) [CARGO-TEST-ARGS...] [-- LIBTEST-ARGS...]
@@ -13,13 +8,14 @@
 #   --exclude CRATE       exclude a workspace crate from a whole-workspace run (repeat per crate, e.g.
 #                         `--exclude tetraloma --exclude tetraloma-geometry`; incompatible with -p).
 #   --with-rdeps          expand `-p` crates to transitive reverse workspace deps (default-feature graph).
-#   --print-cubecl        print `-p CRATE` args for the selected CubeCL crates on stdout and exit.
+#   --print-cubecl        print `-p CRATE` args for the selected crates that depend on CubeCL (the ones with
+#                         tests on a GPU) on stdout and exit.
 #   --dry-run             print the commands without running cargo test.
 #
 # Notes:
 #   - Rejects `--workspace`, `--all`, attached `-pCRATE`, and `-- --test-threads`.
 #   - Package-qualified `--features pkg/feat` or `--test NAME` require matching `-p CRATE`.
-#   - Set `TETRALOMA_CPU_TEST_THREADS` (default: 1) to change CubeCL libtest thread count.
+#   - Set `TETRALOMA_CPU_TEST_THREADS` to limit the test threads.
 set -euo pipefail
 
 script_path="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
@@ -128,23 +124,23 @@ fi
 
 if [[ $print_cubecl -eq 0 ]]; then
     case "${TETRALOMA_TEST_DEVICE:-cpu}" in
-        cpu | cubecl-cpu | native-cpu) ;;
+        cpu | native-cpu) ;;
         *)
-            echo "test-cpu.sh: expected cpu, cubecl-cpu or native-cpu, got $TETRALOMA_TEST_DEVICE" >&2
+            echo "test-cpu.sh: expected cpu or native-cpu, got $TETRALOMA_TEST_DEVICE" >&2
             exit 2
             ;;
     esac
 fi
 
-threads=${TETRALOMA_CPU_TEST_THREADS:-1}
-if ! [[ "$threads" =~ ^[1-9][0-9]*$ ]]; then
+threads=${TETRALOMA_CPU_TEST_THREADS:-}
+if [[ -n "$threads" && ! "$threads" =~ ^[1-9][0-9]*$ ]]; then
     echo "test-cpu.sh: TETRALOMA_CPU_TEST_THREADS must be a positive integer, got '$threads'" >&2
     exit 2
 fi
 
-# Classify selected workspace members into host-only vs CubeCL-dependent via reverse BFS from all
-# `cubecl` / `cubecl-*` packages in the default-feature resolved graph (cycle-safe, order-independent).
-classified=$(cargo metadata --format-version 1 | python3 -I -c '
+# The selected workspace members, one a line; with --print-cubecl only those that reach a `cubecl` or
+# `cubecl-*` package in the default-feature resolved graph.
+selected=$(cargo metadata --format-version 1 | python3 -I -c '
 from collections import deque
 import json, sys
 
@@ -154,9 +150,10 @@ pkgs = {p["id"]: p for p in meta["packages"]}
 nodes = {n["id"]: n["dependencies"] for n in meta["resolve"]["nodes"]}
 
 with_rdeps = sys.argv[1] == "1"
-num_pkg = int(sys.argv[2])
-requested = sys.argv[3 : 3 + num_pkg]
-excluded = sys.argv[3 + num_pkg :]
+only_cubecl = sys.argv[2] == "1"
+num_pkg = int(sys.argv[3])
+requested = sys.argv[4 : 4 + num_pkg]
+excluded = sys.argv[4 + num_pkg :]
 
 # Build reverse dependency edges over the resolved graph.
 rdeps = {pid: [] for pid in nodes}
@@ -164,21 +161,6 @@ for pid, deps in nodes.items():
     for dep in deps:
         if dep in rdeps:
             rdeps[dep].append(pid)
-
-# Reverse BFS from every cubecl / cubecl-* package to find every package that reaches CubeCL.
-reaches_cubecl = set()
-queue = deque()
-for pid in nodes:
-    name = pkgs[pid]["name"]
-    if name == "cubecl" or name.startswith("cubecl-"):
-        reaches_cubecl.add(pid)
-        queue.append(pid)
-while queue:
-    cur = queue.popleft()
-    for parent in rdeps.get(cur, ()):
-        if parent not in reaches_cubecl:
-            reaches_cubecl.add(parent)
-            queue.append(parent)
 
 by_name = {pkgs[pid]["name"]: pid for pid in members}
 if requested:
@@ -209,85 +191,35 @@ else:
         sys.stderr.write("test-cpu.sh: --exclude excluded every workspace crate\n")
         sys.exit(2)
 
-for name in selected:
-    kind = "cubecl" if by_name[name] in reaches_cubecl else "host"
-    print(f"{kind} {name}")
-' "$with_rdeps" "${#packages[@]}" ${packages[@]+"${packages[@]}"} ${excludes[@]+"${excludes[@]}"})
+if only_cubecl:
+    names = {pid: pkgs[pid]["name"] for pid in nodes}
+    reaches = {pid for pid, n in names.items() if n == "cubecl" or n.startswith("cubecl-")}
+    q = deque(reaches)
+    while q:
+        for parent in rdeps.get(q.popleft(), ()):
+            if parent not in reaches:
+                reaches.add(parent)
+                q.append(parent)
+    selected = [name for name in selected if by_name[name] in reaches]
 
-host_crates=()
-cubecl_crates=()
-while IFS=' ' read -r kind name; do
-    [[ -n "$kind" ]] || continue
-    if [[ "$kind" == "host" ]]; then
-        host_crates+=("$name")
-    else
-        cubecl_crates+=("$name")
-    fi
-done < <(printf '%s\n' "$classified")
+print("\n".join(selected))
+' "$with_rdeps" "$print_cubecl" "${#packages[@]}" ${packages[@]+"${packages[@]}"} ${excludes[@]+"${excludes[@]}"})
 
-if [[ ${#host_crates[@]} -eq 0 && ${#cubecl_crates[@]} -eq 0 ]]; then
-    echo "test-cpu.sh: no workspace crates selected (classification output was empty or unreadable)" >&2
-    exit 2
-fi
-
+cmd=(cargo test)
+while IFS= read -r name; do
+    [[ -z "$name" ]] || cmd+=(-p "$name")
+done <<<"$selected"
 if [[ $print_cubecl -eq 1 ]]; then
-    out=()
-    for c in ${cubecl_crates[@]+"${cubecl_crates[@]}"}; do
-        out+=(-p "$c")
-    done
-    if [[ ${#out[@]} -gt 0 ]]; then
-        printf '%s\n' "${out[*]}"
-    fi
+    [[ ${#cmd[@]} -eq 2 ]] || printf '%s\n' "${cmd[*]:2}"
     exit 0
 fi
-
-no_fail_fast=0
-for arg in ${cargo_args[@]+"${cargo_args[@]}"}; do
-    if [[ "$arg" == "--no-fail-fast" ]]; then
-        no_fail_fast=1
-        break
-    fi
-done
-
-run_cmd() {
-    echo "+ $*" >&2
-    if [[ $dry_run -eq 0 ]]; then
-        "$@"
-    fi
-}
-
-status=0
-if [[ ${#host_crates[@]} -gt 0 ]]; then
-    cmd=(cargo test)
-    for c in "${host_crates[@]}"; do cmd+=(-p "$c"); done
-    cmd+=(${cargo_args[@]+"${cargo_args[@]}"})
-    if [[ ${#libtest_args[@]} -gt 0 ]]; then
-        cmd+=(-- "${libtest_args[@]}")
-    fi
-    if run_cmd "${cmd[@]}"; then
-        :
-    else
-        status=$?
-        if [[ $no_fail_fast -eq 0 ]]; then
-            exit "$status"
-        fi
-    fi
+if [[ ${#cmd[@]} -eq 2 ]]; then
+    echo "test-cpu.sh: no workspace crates selected" >&2
+    exit 2
 fi
+cmd+=(${cargo_args[@]+"${cargo_args[@]}"})
+[[ -z "$threads" ]] || libtest_args=(--test-threads="$threads" ${libtest_args[@]+"${libtest_args[@]}"})
+[[ ${#libtest_args[@]} -eq 0 ]] || cmd+=(-- "${libtest_args[@]}")
 
-if [[ ${#cubecl_crates[@]} -gt 0 ]]; then
-    cmd=(cargo test)
-    for c in "${cubecl_crates[@]}"; do cmd+=(-p "$c"); done
-    cmd+=(${cargo_args[@]+"${cargo_args[@]}"})
-    if [[ "${TETRALOMA_TEST_DEVICE:-cpu}" != native-cpu || -n "${TETRALOMA_CPU_TEST_THREADS:-}" ]]; then
-        cmd+=(-- --test-threads="$threads" ${libtest_args[@]+"${libtest_args[@]}"})
-    elif [[ ${#libtest_args[@]} -gt 0 ]]; then
-        cmd+=(-- "${libtest_args[@]}")
-    fi
-    if run_cmd "${cmd[@]}"; then
-        :
-    else
-        status=$?
-    fi
-fi
-
-exit "$status"
+echo "+ ${cmd[*]}" >&2
+[[ $dry_run -eq 1 ]] || "${cmd[@]}"

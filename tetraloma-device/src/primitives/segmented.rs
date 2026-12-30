@@ -55,7 +55,7 @@ fn segmented_kernel<T: Numeric>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, ReduceOp, segmented_reduce};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let values = DeviceBuffer::from_host(&client, &[1u32, 2, 3, 4, 5]).unwrap();
 /// let offsets = DeviceBuffer::from_host(&client, &[0u32, 2, 2, 5]).unwrap();

@@ -9,23 +9,17 @@
 //! recurrences that produce them (`basis_eval::expansion_cooperative`). The group's `units_per_group` units take L / `units_per_group` consecutive
 //! leaves each and reduce them pairwise ([`unit_tree`]); the units then combine their partials
 //! pairwise in shared memory ([`group_sum`]). The tree over the L leaves is therefore the same
-//! for every power-of-two `units_per_group` dividing L, including 1, and so are the results:
-//! bitwise on the CPU runtime, whatever the vector size, since every lane runs the same
-//! operations and no float constant enters (C16).
+//! for every power-of-two `units_per_group` dividing L, including 1, and so are the results, up to
+//! the multiply-adds a backend fuses.
 //!
-//! On GPUs a launch asks `per_group` for L units per group and gets U ≤ L. The shared array
+//! A launch asks `per_group` for L units per group and gets U ≤ L. The shared array
 //! holds one vector per unit of the cube for each of the components reduced together; where
 //! the cube's units times the components exceed the shared memory, the components go through
 //! the tree in rounds of [`Group::round`] (at least one). Where the shared memory cannot hold
 //! even one component per unit of a cube, the strategy does not apply and the launch runs
 //! `loops` ([`fits`]).
 //!
-//! On CPUs a launch asks for one unit per group. A CubeCL CPU unit is a thread, and
-//! `sync_cube` a spin barrier on pinned workers (C21): with the barriers of a tree per point,
-//! a cube of cooperating threads spends its time waiting whenever other work shares the cores.
-//! One unit per group needs neither barriers nor shared memory (whose declaration alone makes
-//! the CPU runtime fence every cube), and sums over the same tree; tests reach several units on
-//! the CPU runtime with injected GPU-class properties.
+//! It runs on GPUs only: `per_group` plans nothing on a CPU, and the native CPU backend runs `loops`.
 
 pub(crate) mod factors;
 pub(crate) mod pull_back;
@@ -89,12 +83,11 @@ impl Group {
 /// one vector per unit of the cube, whatever the launch's plan. The test is the largest cube
 /// (256 units, or the device's smaller limits) at the device's widest vector (at most
 /// `VECTOR_PAD`), so that no plan
-/// of [`plan`] meets `TooLarge` for the shared memory where this holds. The Cpu class plans one
-/// unit per group and use no shared memory, so the strategy always applies there.
-/// `strategy::choose` falls back to `loops` where it does not. Not part of the stable API.
+/// of [`plan`] meets `TooLarge` for the shared memory where this holds. It never applies to the Cpu
+/// class. `strategy::choose` falls back to `loops` where it does not. Not part of the stable API.
 pub fn fits(client: &Client, elem_bytes: usize) -> bool {
     if DeviceClass::for_client(client) != DeviceClass::Gpu {
-        return true;
+        return false;
     }
     let hw = &device_properties(client).hardware;
     // At least one unit and one lane, as `per_group` plans them.
@@ -102,8 +95,8 @@ pub fn fits(client: &Client, elem_bytes: usize) -> bool {
         .min(hw.max_units_per_cube)
         .min(hw.max_cube_dim.0)
         .max(1) as usize;
-    // A plan's vector size divides `VECTOR_PAD`; the CPU and CUDA runtimes report no limit of
-    // their own.
+    // A plan's vector size divides `VECTOR_PAD`; the CUDA runtime reports no limit of its
+    // own.
     cube.checked_mul(hw.max_vector_size.clamp(1, VECTOR_PAD))
         .and_then(|v| v.checked_mul(elem_bytes))
         .is_some_and(|bytes| bytes <= hw.max_shared_memory_size)
@@ -111,15 +104,14 @@ pub fn fits(client: &Client, elem_bytes: usize) -> bool {
 
 /// The plan of a cooperative launch over `groups` groups (cells, padded to whole tiles) whose
 /// sums have `terms` terms and `comps` components: `LaunchPlan::per_group` for
-/// [`leaves`]`(terms)` units per group on GPUs and one on CPUs, and the [`Group`] of its
-/// shape. With several units per group, the round is the most components whose shared array
+/// [`leaves`]`(terms)` units per group, and the [`Group`] of its shape. With several units per group, the round is the most components whose shared array
 /// (one vector per unit of the cube and component) fits the device's shared memory, at most
 /// `comps`, and `per_group` checks that array's bytes.
 ///
 /// # Errors
 ///
 /// `TooLarge` where one component per unit of the cube exceeds the shared memory (not where
-/// [`fits`] holds, which `strategy::choose` has checked), and as `per_group`.
+/// [`fits`] holds, which `strategy::choose` has checked), and as `per_group`, which refuses a CPU.
 #[allow(clippy::too_many_arguments)]
 pub fn plan(
     client: &Client,
@@ -132,15 +124,10 @@ pub fn plan(
     comps: usize,
 ) -> Result<(LaunchPlan, Group)> {
     let leaves = leaves(terms);
-    let wanted = if DeviceClass::for_client(client) == DeviceClass::Gpu {
-        leaves
-    } else {
-        1
-    };
     // The shape first (no shared memory), then the plan with the round's bytes, which
     // `per_group` checks against the limit; the shape does not depend on them.
     let shape = LaunchPlan::per_group(
-        client, kind, groups, wanted, elem_bytes, max_vector, live, 0,
+        client, kind, groups, leaves, elem_bytes, max_vector, live, 0,
     )?;
     let cube_dim = shape.cube_dim.num_elems() as usize;
     if shape.units_per_group == 1 {
@@ -165,7 +152,7 @@ pub fn plan(
         client,
         kind,
         groups,
-        wanted,
+        leaves,
         elem_bytes,
         max_vector,
         live,

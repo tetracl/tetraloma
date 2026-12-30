@@ -616,7 +616,7 @@ section above stays as M10's rule wrote it; M10's policy is kept in
   (member type, size, configuration) of an entry (at least 20 ms per batched run, ADR-0018). It
   then times five rounds, each with one batched run of every slot in an order shuffled from the
   process's seed. Each platform ran two processes one after the other, seeds 1 and 2
-  (`scripts/bench/cpu-vector-grid.sh`). A configuration's time is the geometric mean of the two
+  (`cpu-vector-grid.sh`, deleted in M26). A configuration's time is the geometric mean of the two
   processes' medians.
 - **Platforms and conditions (M10c T5):** the Mac mini's CPU runtime, on mains power with other
   applications closed. Its idle 1-minute load average is 6–8 (Microsoft Defender's daemons), and

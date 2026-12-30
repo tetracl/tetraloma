@@ -121,13 +121,18 @@ pub fn commit() -> String {
     }
 }
 
-/// The backend as `TETRALOMA_TEST_DEVICE` names it (`cpu` when unset), not the client's name
-/// (`wgpu<msl>` on Metal).
+/// The backend as `TETRALOMA_TEST_DEVICE` names it, not the client's name (`wgpu<msl>` on Metal).
+/// The native CPU backend is `native-cpu` under each of its names: in the records before M26,
+/// `cpu` is the CubeCL CPU runtime.
 pub fn backend() -> String {
-    std::env::var(tetraloma_testing::TEST_DEVICE_VAR)
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "cpu".to_owned())
+    backend_of(std::env::var(tetraloma_testing::TEST_DEVICE_VAR).ok())
+}
+
+fn backend_of(variable: Option<String>) -> String {
+    match variable.as_deref() {
+        None | Some("" | "cpu") => "native-cpu".to_owned(),
+        Some(name) => name.to_owned(),
+    }
 }
 
 /// `release` or `debug`.
@@ -413,6 +418,14 @@ pub fn is_cpu(class: DeviceClass) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_native_backend_has_one_name_in_records() {
+        for name in [None, Some(""), Some("cpu"), Some("native-cpu")] {
+            assert_eq!(backend_of(name.map(str::to_owned)), "native-cpu");
+        }
+        assert_eq!(backend_of(Some("cuda".to_owned())), "cuda");
+    }
 
     #[test]
     fn median_of_odd_and_even_counts() {

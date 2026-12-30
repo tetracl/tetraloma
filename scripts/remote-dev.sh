@@ -40,7 +40,7 @@
 #
 # Usage:
 #   scripts/remote-dev.sh --check [--dry-run]
-#   scripts/remote-dev.sh [--device cpu|native-cpu|cubecl-cpu] [--no-sync] [--dry-run] -- <command> [args...]
+#   scripts/remote-dev.sh [--device cpu|native-cpu] [--no-sync] [--dry-run] -- <command> [args...]
 #
 # Configuration:
 #   Reads scripts/hpc/targets.env (or $TETRALOMA_TARGETS_ENV). Optional keys override defaults:
@@ -128,7 +128,7 @@ usage() {
     cat <<'EOF'
 usage:
   scripts/remote-dev.sh --check [--dry-run]
-  scripts/remote-dev.sh [--device cpu|native-cpu|cubecl-cpu] [--no-sync] [--dry-run] -- <command> [args...]
+  scripts/remote-dev.sh [--device cpu|native-cpu] [--no-sync] [--dry-run] -- <command> [args...]
 
 Holds a mandatory remote flock across a content-aware incremental rsync and execution on the
 configured remote CPU dev host (default: a4000 under <A4000_BASE>/.dev, isolated from
@@ -136,7 +136,7 @@ remote-test.sh CUDA trees) with a persistent shared CARGO_TARGET_DIR. Hosts abse
 TETRALOMA_REX_HOSTS use a synchronous SSH lock and execution; listed hosts run the CPU worker
 in a managed remote Rex session.
 
-  --device <dev>  TETRALOMA_TEST_DEVICE for the command: cpu, native-cpu or cubecl-cpu
+  --device <dev>  TETRALOMA_TEST_DEVICE for the command: cpu or native-cpu, the same backend
                   (default: ${TETRALOMA_TEST_DEVICE:-cpu}; GPU backends are rejected)
   --no-sync       skip incremental rsync before running the command
   --dry-run       validate config/command and print the plan without starting SSH or Rex
@@ -192,12 +192,12 @@ is_pos_int() {
 
 validate_device() {
     case $1 in
-        cpu | native-cpu | cubecl-cpu) return 0 ;;
+        cpu | native-cpu) return 0 ;;
         cuda | metal | metal-native | vulkan | hip | rocm | wgpu)
             dev_die 2 "GPU backend '$1' is not allowed in $DEV_PROG; use scripts/hpc/remote-test.sh for CUDA or the local Mac for Metal"
             ;;
         *)
-            dev_die 2 "unknown or disallowed --device '$1' (allowed: cpu, native-cpu, cubecl-cpu)"
+            dev_die 2 "unknown or disallowed --device '$1' (allowed: cpu, native-cpu)"
             ;;
     esac
 }

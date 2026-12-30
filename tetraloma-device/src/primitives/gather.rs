@@ -79,7 +79,7 @@ fn scatter_kernel<T: Numeric>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, gather};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let src = DeviceBuffer::from_host(&client, &[10.0f32, 20.0, 30.0]).unwrap();
 /// let idx = DeviceBuffer::from_host(&client, &[2u32, 0, 0, 1]).unwrap();
@@ -168,7 +168,7 @@ pub fn gather<T: DeviceScalar>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, scatter};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let src = DeviceBuffer::from_host(&client, &[1i32, 2, 3]).unwrap();
 /// let idx = DeviceBuffer::from_host(&client, &[3u32, 0, 7]).unwrap();

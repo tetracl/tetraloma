@@ -7,12 +7,9 @@
 #        scripts/bench/m26-cpu.sh annotate RESULTS_DIR FILE...
 #   STAGE:
 #     vector           the native vector grid, two processes (seeds 1 and 2)
-#     cubecl-vector    every kind on CubeCL CPU at its own policy
 #     degree           native degree families: `loops` and `sumfact` where both are candidates,
 #                      `loops` elsewhere; needs --policy
-#     cubecl-degree    the same families on CubeCL CPU at its own policies
 #     function         native function families; needs --policy
-#     cubecl-function  the same families on CubeCL CPU
 #   --target: m3max, locust, kathleen, or avx512-vm for trials.
 #   --out-dir: default the job's results directory in a scripts/hpc job, else target/m26.
 #   --policy: the vector policy decided from the vector records, for the native stages.
@@ -20,6 +17,9 @@
 #   After `--`: further options of the sweep (a filter for a trial run).
 #   annotate: after a scripts/hpc job has been fetched, adds the runner's node-load snapshots of
 #       its RESULTS_DIR to the records in the FILEs that this job wrote.
+#
+# The records also have the stages `cubecl-vector`, `cubecl-degree` and `cubecl-function`: CubeCL's
+# CPU runtime, which tetraloma used until M26, at its own policies.
 #
 # On Kathleen every process is bound to one socket (ADR-0020). In a scripts/hpc job on a clean
 # tree the records carry the job's commit. A sweep resumes an existing file, except the vector
@@ -94,7 +94,6 @@ fi
 
 case $stage in
     vector | degree | function) export TETRALOMA_TEST_DEVICE=native-cpu ;;
-    cubecl-vector | cubecl-degree | cubecl-function) export TETRALOMA_TEST_DEVICE=cpu ;;
     *) die "unknown stage $stage" ;;
 esac
 under=()
@@ -147,7 +146,6 @@ case $stage in
             run vector_sweep --grid --seed "$seed" --out "$file-s$seed.json" "$@"
         done
         ;;
-    cubecl-vector) run vector_sweep --policy --out "$file.json" "$@" ;;
     degree)
         # `sumfact` against `loops`, interleaved, where it is a candidate; then `loops` alone.
         # shellcheck disable=SC2054 # the commas belong to the option values
@@ -158,13 +156,8 @@ case $stage in
             --families Points,Jacobian,DetJ,Pinv,FacetNormals,PullBack "$@"
         alone loops "$@"
         ;;
-    cubecl-degree) alone policy "$@" ;;
     function)
         run function_sweep --strategies loops --sizes 1000000 --runs 5 --resume \
             --out "$file.json" "${under[@]}" "$@"
-        ;;
-    cubecl-function)
-        run function_sweep --policy --sizes 1000000 --runs 5 --resume \
-            --out "$file.json" "$@"
         ;;
 esac

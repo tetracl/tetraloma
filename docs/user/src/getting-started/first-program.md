@@ -36,20 +36,21 @@ $10^{-4}$ in `f32` and $10^{-11}$ in `f64`, ten times the rounding tolerances of
 
 ## Opening a device
 
-A `tetraloma::Client` allocates memory and launches kernels on one device. Choose the runtime
-with `cubecl::Device`, then wrap that device in `tetraloma::Device` to open a client.
+A `tetraloma::Client` allocates memory and runs kernels on one device. `tetraloma::Device::cpu()`
+is the CPU. For a GPU, wrap a `cubecl::Device` with `tetraloma::Device::from`.
 
 ```rust
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
-assert_eq!(client.name(), "cpu");
+let client = tetraloma::Device::cpu().client()?;
+assert_eq!(client.name(), "native-cpu");
 # Ok(())
 # }
 ```
 
-`cubecl::Device::cpu()` fails with `DeviceUnavailable` if the build does not link the CPU runtime, that is,
-if the `cpu` feature of `cubecl` is off. The program's `main` opens the first device that the
-build links, a GPU if there is one, and calls `run` with `f64` where the device supports it and
+The constructors of `cubecl::Device`, for example `cubecl::Device::cuda(0)`, fail with
+`DeviceUnavailable` if the build does not link that runtime, that is, if its feature of `cubecl`
+is off. The program's `main` opens a GPU if the build links a runtime for it and the machine has
+one, else the CPU, and calls `run` with `f64` where the device supports it and
 `f32` otherwise. [Compute devices](../devices.md#choosing-a-device-at-run-time) shows how to
 choose the device yourself.
 
@@ -149,11 +150,11 @@ area, and writes `out/rectangle.vtu`. Without an argument it writes to
 `--features cuda` on a machine with an NVIDIA GPU, the same program runs there.
 
 In a project of your own, call the program's `run` the same way, or copy its body into your
-`main`. This test runs it on the CPU runtime in both precisions:
+`main`. This test runs it on the CPU in both precisions:
 
 ```rust
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 let out_dir = std::env::temp_dir().join(format!("tetraloma-book-first-{}", std::process::id()));
 std::fs::create_dir_all(&out_dir)?;
 tetraloma_examples::first_program::run::<f64>(&client, &out_dir)?;

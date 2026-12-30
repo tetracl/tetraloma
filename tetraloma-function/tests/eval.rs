@@ -696,7 +696,7 @@ fn check_complex_case<F, TD, GD>(
 }
 
 /// M15 A11: a complex function evaluates to its real and imaginary parts evaluated separately,
-/// bitwise on the CPU runtime, forcing identical strategies on real and complex evaluation.
+/// bitwise on the CPU backend, forcing identical strategies on real and complex evaluation.
 #[test]
 fn complex_evaluate_matches_real_and_imag_bitwise() {
     fn run<F: Real + FieldScalar<Real = F>>(client: &Client)

@@ -12,9 +12,7 @@ publish = false
 workspace = true
 
 [features]
-default = ["cpu"]
 # Runtime features, as in tetraloma-testing (docs/design.md, "Cargo features"; ADR-0060 item 6).
-cpu = ["cubecl/cpu", "tetraloma-testing/cpu"]
 cuda = ["cubecl/cuda", "tetraloma-testing/cuda"]
 vulkan = ["cubecl/vulkan", "tetraloma-testing/vulkan"]
 # Apple GPUs through CubeCL's native Metal runtime, the supported path (ADR-0105).
@@ -35,8 +33,11 @@ tetraloma-refcell = { path = "../tetraloma-refcell" }
 # Finite-element and function-space examples in the user book (docs/design.md, section 18; ADR-0072).
 tetraloma-element = { path = "../tetraloma-element" }
 tetraloma-function = { path = "../tetraloma-function" }
-tetraloma-testing = { path = "../tetraloma-testing", default-features = false }
+tetraloma-testing = { path = "../tetraloma-testing" }
 mpi = { workspace = true, optional = true }
+
+[dev-dependencies]
+tetraloma-device = { path = "../tetraloma-device", features = ["testing"] }
 
 # Writes the book's figures to docs/user/src/figures/.
 [[bin]]

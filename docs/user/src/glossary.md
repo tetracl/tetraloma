@@ -174,8 +174,8 @@ avoids floating-point atomics and sums in fixed orders to achieve it.
 See [Determinism](concepts/precision.md#determinism).
 
 Device
-: The CPU or GPU that holds data and runs kernels. A CPU can use the built-in native backend
-or the CubeCL CPU runtime.
+: The CPU or GPU that holds data and runs kernels. The CPU uses the built-in native backend, a
+GPU one of CubeCL's runtimes.
 See [Compute devices](devices.md).
 
 `DeviceGraph`
@@ -528,8 +528,8 @@ See [Elements and DOFs](fem/elements.md#elements-and-dofs).
 
 Plane, plane size
 : A group of units of a cube that execute in lockstep, a warp on NVIDIA GPUs. tetraloma's kernels
-are correct for every plane size, including the size 1 of the CPU runtime.
-See [The CPU runtime](devices.md#the-cpu-runtime).
+are correct for every plane size, including size 1.
+See [Rules for downstream kernels](tutorials/kernels.md#rules-for-downstream-kernels).
 
 Pseudo-determinant
 : $\sqrt{\det(J^{\mathsf T} J)}$, the volume factor of a map whose Jacobian is not square: the
@@ -608,7 +608,7 @@ Round-robin
 See [Partitioners](tutorials/distributed.md#partitioners).
 
 Runtime, runtime feature
-: A CubeCL backend, such as the CPU runtime, CUDA or wgpu, and the feature of the `cubecl`
+: A CubeCL backend, such as CUDA, Metal or wgpu, and the feature of the `cubecl`
 dependency that links it into your program.
 See [Runtime features of CubeCL](getting-started/installation.md#runtime-features-of-cubecl).
 

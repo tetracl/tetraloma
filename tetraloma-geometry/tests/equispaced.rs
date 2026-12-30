@@ -2,7 +2,7 @@
 //! and prism meshes at p = 2–4, affine and curved, give the host interpolant (the GLL element
 //! tabulated at the equispaced points, applied to each cell's nodes) in f32 and f64; equispaced
 //! blocks come back bitwise unchanged; the result is bitwise reproducible, and the same at tile
-//! widths 1 and 16 (bitwise on the CPU runtime, within the tolerance on GPUs).
+//! widths 1 and 16 (bitwise on the CPU backend, within the tolerance on GPUs).
 
 use tetraloma::prelude::*;
 use tetraloma_device::Client;

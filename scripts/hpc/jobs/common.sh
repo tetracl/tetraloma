@@ -200,7 +200,7 @@ tetraloma_job_main() {
             echo "slurm: qos ${SLURM_JOB_QOS:-unknown}, ${SLURM_JOB_NUM_NODES:-?} node(s): ${SLURM_JOB_NODELIST:-unknown}," \
                 "batch shell CPUs $(taskset -cp $$ 2>/dev/null | sed 's/.*: //')"
         fi
-        # The CPU runtime's thread count follows the CPUs the job may use (myriad-cpu). nproc
+        # The CPU backend's thread count follows the CPUs the job may use (myriad-cpu). nproc
         # honours OMP_NUM_THREADS, which Rust does not, so it runs without the OMP variables.
         echo "cpus: nproc $(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null || echo unknown)," \
             "online $(nproc --all 2>/dev/null || echo unknown); OMP_NUM_THREADS: ${OMP_NUM_THREADS:-unset}"

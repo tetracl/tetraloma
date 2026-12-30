@@ -88,7 +88,7 @@ pub struct PerfLevel {
 /// Properties and checks of one device.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceReport {
-    /// `cpu`, `metal` or `cuda`.
+    /// `metal` or `cuda`; reports before M26 also have `cpu`.
     pub runtime: String,
     /// Index of the device within its runtime.
     pub index: usize,

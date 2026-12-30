@@ -6,11 +6,16 @@
 //! every family but the E-vector (T10a, T10b).
 
 use tetraloma::prelude::*;
-use tetraloma::{FacetQuadRule, FieldShape, PullBackOptions, VecShape};
+use tetraloma::{FacetQuadRule, FieldShape, PullBackOptions};
 use tetraloma_geometry::testing::{
     Strategy, StrategyFamily, StrategyOverride, record_strategies, with_strategy,
 };
 use tetraloma_geometry::{cell_points_factors, gather_cell_a_to_points};
+use tetraloma_testing::selected_gpu;
+
+tetraloma_testing::gpu_tests! {
+    mod gpu;
+}
 
 /// Every family on `mesh` with the Gauss rule of degree 2: E-vector, the factors, `normals`
 /// (the facet normals of codimension 0 or the normals of codimension 1) and the pull-back.
@@ -91,16 +96,6 @@ fn each_precision_on(
     if tetraloma_testing::supports::<f64>(client) {
         f64_run(client);
     }
-}
-
-/// [`each_precision`] for `direct`, `shared` and `cooperative`, which only CubeCL runs: on the
-/// selected backend, or the CubeCL CPU runtime where that is the native CPU backend.
-fn each_precision_on_cubecl(
-    f32_run: impl FnOnce(&tetraloma_device::Client),
-    f64_run: impl FnOnce(&tetraloma_device::Client),
-) {
-    let client = tetraloma_testing::cubecl_reference_client();
-    each_precision_on(&client, f32_run, f64_run);
 }
 
 /// Under the policy every family's launches are recorded, the E-vector once per mesh (cached);
@@ -539,9 +534,10 @@ fn sumfact_fallback<F: Real>(client: &tetraloma_device::Client) {
 
 #[test]
 fn overrides_nest_per_family() {
-    each_precision_on_cubecl(overrides_nest::<f32>, overrides_nest::<f64>);
-    let native = Client::cpu().unwrap();
-    each_precision_on(&native, overrides_nest::<f32>, overrides_nest::<f64>);
+    for client in [Some(tetraloma_testing::cpu_client()), selected_gpu()] {
+        let Some(client) = client else { continue };
+        each_precision_on(&client, overrides_nest::<f32>, overrides_nest::<f64>);
+    }
 }
 
 /// Two strategies `client` runs besides `loops` or as well, and a cell both apply to.
@@ -590,9 +586,10 @@ fn overrides_nest<F: Real>(client: &tetraloma_device::Client) {
 
 #[test]
 fn records_nest_and_survive_panics() {
-    each_precision_on_cubecl(records_nest::<f32>, records_nest::<f64>);
-    let native = Client::cpu().unwrap();
-    each_precision_on(&native, records_nest::<f32>, records_nest::<f64>);
+    for client in [Some(tetraloma_testing::cpu_client()), selected_gpu()] {
+        let Some(client) = client else { continue };
+        each_precision_on(&client, records_nest::<f32>, records_nest::<f64>);
+    }
 }
 
 fn records_nest<F: Real>(client: &tetraloma_device::Client) {
@@ -656,232 +653,6 @@ fn records_nest<F: Real>(client: &tetraloma_device::Client) {
     );
 }
 
-#[test]
-fn forced_shared_matches_the_kernels_it_stages_for() {
-    let client = tetraloma_testing::cubecl_reference_client();
-    shared_against_kernels::<f32>(&client, 1e-5);
-    if tetraloma_testing::supports::<f64>(&client) {
-        shared_against_kernels::<f64>(&client, 1e-12);
-    }
-}
-
-/// X, J, det J, K, the facet normals and the pull-back's ξ under `shared` against the kernels
-/// whose table it stages: `sumfact` on perturbed hexahedra (both node families) and prisms at
-/// the Gauss points of degree 6, `loops` on perturbed tetrahedra, at p = 3. Every family but
-/// the E-vector runs `shared`. The arithmetic is theirs, so the results are bitwise equal on
-/// the CPU runtime, and within `tol` of the largest entry elsewhere.
-fn shared_against_kernels<F: Real>(client: &tetraloma_device::Client, tol: f64) {
-    use StrategyFamily::*;
-    fn quantities<F: Real>(mesh: &Mesh<F, D3, D3>) -> Quantities {
-        let rule = QuadRule::for_grid(mesh, 6).unwrap();
-        let facets = FacetQuadRule::for_grid(mesh, 6).unwrap();
-        let x = mesh.physical_points(&rule).unwrap();
-        let pb = mesh.pull_back(&x, &PullBackOptions::default()).unwrap();
-        vec![
-            ("X", blocks_f64(&x)),
-            ("J", blocks_f64(&mesh.jacobians(&rule).unwrap())),
-            ("det J", blocks_f64(&mesh.detj(&rule).unwrap())),
-            (
-                "K",
-                blocks_f64(&mesh.pseudo_inverse_jacobians(&rule).unwrap()),
-            ),
-            (
-                "facet normals",
-                blocks_f64(&mesh.facet_normals(&facets).unwrap()),
-            ),
-            ("ξ", blocks_f64(&pb.reference)),
-        ]
-    }
-    let bitwise = tetraloma_testing::bitwise_device();
-    for (cell, family, staged_for) in [
-        (
-            Cell3::Hexahedron,
-            NodeFamily::Equispaced,
-            Strategy::SumFactorised,
-        ),
-        (Cell3::Hexahedron, NodeFamily::Gll, Strategy::SumFactorised),
-        (
-            Cell3::Prism,
-            NodeFamily::Equispaced,
-            Strategy::SumFactorised,
-        ),
-        (Cell3::Tetrahedron, NodeFamily::Equispaced, Strategy::Loops),
-    ] {
-        let mesh = tetraloma_testing::cube_box(cell, 2, 3)
-            .perturbed(0.05)
-            .with_node_family(family)
-            .build::<F, D3, D3>(client)
-            .unwrap();
-        let what = format!("{} {cell:?} {family:?}", std::any::type_name::<F>());
-        let (got, ran) = forced(&mesh, Strategy::Shared, quantities);
-        for want in [Points, Jacobian, FacetNormals, PullBack] {
-            assert!(ran.contains(&(want, Strategy::Shared)), "{what}: {ran:?}");
-        }
-        assert!(
-            ran.iter()
-                .all(|r| r.1 == Strategy::Shared || *r == (EVector, Strategy::Loops)),
-            "{what}: {ran:?}"
-        );
-        let (want, _) = forced(&mesh, staged_for, quantities);
-        for ((name, got), (_, want)) in got.iter().zip(&want) {
-            assert_eq!(got.len(), want.len());
-            let scale = finite_scale(want);
-            for (g, w) in got.iter().zip(want) {
-                if bitwise {
-                    assert_eq!(g.to_bits(), w.to_bits(), "{name} of {what}: {g} vs {w}");
-                } else {
-                    assert!((g - w).abs() <= tol * scale, "{name} of {what}: {g} vs {w}");
-                }
-            }
-        }
-    }
-}
-
-/// Where the table exceeds the shared memory per cube, `shared` falls back to `loops`: every
-/// family on hexahedra (the tensor table) and tetrahedra (the full tabulation) at p = 2 with
-/// 64 bytes of shared memory, against the device's own limit, under which they run `shared`.
-#[test]
-fn shared_falls_back_to_loops_above_the_limit() {
-    each_precision_on_cubecl(shared_fallback::<f32>, shared_fallback::<f64>);
-}
-
-fn shared_fallback<F: Real>(client: &tetraloma_device::Client) {
-    use StrategyFamily::*;
-    for cell in [Cell3::Hexahedron, Cell3::Tetrahedron] {
-        let mesh = tetraloma_testing::cube_box(cell, 1, 2)
-            .build::<F, D3, D3>(client)
-            .unwrap();
-        let rule = QuadRule::for_grid(&mesh, 4).unwrap();
-        let run = |mesh: &Mesh<F, D3, D3>| {
-            let x = mesh.physical_points(&rule).unwrap();
-            mesh.jacobians(&rule).unwrap();
-            mesh.pull_back(&x, &PullBackOptions::default()).unwrap();
-            vec![]
-        };
-        let (_, ran) = forced(&mesh, Strategy::Shared, run);
-        let want = |s| {
-            vec![
-                (Points, s),
-                (EVector, Strategy::Loops),
-                (Jacobian, s),
-                (PullBack, s),
-            ]
-        };
-        assert_eq!(ran, want(Strategy::Shared), "{cell:?}");
-        let mut props = (*tetraloma_device::device_properties(client)).clone();
-        props.hardware.max_shared_memory_size = 64;
-        let (_, ran) = tetraloma_device::testing::with_properties(props, || {
-            forced(&mesh, Strategy::Shared, run)
-        });
-        assert_eq!(ran, want(Strategy::Loops), "{cell:?}");
-    }
-}
-
-/// A forced `cooperative` falls back to `loops` where the shared memory cannot hold one
-/// component per unit of a cube (ADR-0042, item 3, addendum of 2026-11-15): on a GPU class
-/// (the device's own, or injected on the CPU runtime) with 16 bytes of shared memory, and at
-/// one byte below the size of one component per unit of the largest cube; at that size it
-/// runs. A CPU class plans one unit per group and uses no shared memory, so it keeps
-/// `cooperative`.
-#[test]
-fn cooperative_falls_back_to_loops_above_the_limit() {
-    each_precision_on_cubecl(cooperative_fallback::<f32>, cooperative_fallback::<f64>);
-}
-
-fn cooperative_fallback<F: Real>(client: &tetraloma_device::Client) {
-    use StrategyFamily::*;
-    use tetraloma_device::testing::{record_plans, with_properties, with_vector_size};
-    use tetraloma_device::{DeviceClass, VectorSizeOverride};
-    let name = std::any::type_name::<F>();
-    for cell in [Cell3::Hexahedron, Cell3::Tetrahedron] {
-        let mesh = tetraloma_testing::cube_box(cell, 1, 2)
-            .build::<F, D3, D3>(client)
-            .unwrap();
-        let rule = QuadRule::for_grid(&mesh, 4).unwrap();
-        let run = |mesh: &Mesh<F, D3, D3>| {
-            let x = mesh.physical_points(&rule).unwrap();
-            mesh.jacobians(&rule).unwrap();
-            mesh.pull_back(&x, &PullBackOptions::default()).unwrap();
-            vec![]
-        };
-        let want = |s| {
-            vec![
-                (Points, s),
-                (EVector, Strategy::Loops),
-                (Jacobian, s),
-                (PullBack, s),
-            ]
-        };
-        let (_, ran) = forced(&mesh, Strategy::Cooperative, run);
-        assert_eq!(ran, want(Strategy::Cooperative), "{name} {cell:?}");
-        let small = || {
-            let mut props = (*tetraloma_device::device_properties(client)).clone();
-            props.hardware.max_shared_memory_size = 16;
-            props
-        };
-        if DeviceClass::for_client(client) != DeviceClass::Gpu {
-            let (_, ran) = with_properties(small(), || forced(&mesh, Strategy::Cooperative, run));
-            assert_eq!(
-                ran,
-                want(Strategy::Cooperative),
-                "{name} {cell:?}, a CPU class"
-            );
-        }
-        let mut gpu = small();
-        gpu.hardware.num_cpu_cores = None;
-        let (_, ran) = with_properties(gpu, || forced(&mesh, Strategy::Cooperative, run));
-        assert_eq!(ran, want(Strategy::Loops), "{name} {cell:?}, a GPU class");
-        // The boundary: shared memory for exactly one component per unit of the cube that
-        // `LaunchPlan::per_group` plans, at the widest vector, runs `cooperative`, and its
-        // plans succeed at every vector size; one byte less runs `loops`. The cube is read
-        // from a recorded plan, so on a GPU with at least 256 units per cube the test fails
-        // if `cooperative::fits` and `per_group` ever disagree on the cube. On the CPU
-        // runtime the injected GPU class has no more units than the device runs in one cube
-        // (C21), so the cube is that number.
-        let gpu_class = |bytes: Option<usize>| {
-            let mut props = (*tetraloma_device::device_properties(client)).clone();
-            if DeviceClass::for_client(client) != DeviceClass::Gpu {
-                let own = props
-                    .hardware
-                    .max_units_per_cube
-                    .min(props.hardware.max_cube_dim.0);
-                let own = 1 << own.ilog2();
-                props.hardware.num_cpu_cores = None;
-                props.hardware.max_units_per_cube = own;
-                props.hardware.max_cube_dim.0 = own;
-            }
-            if let Some(bytes) = bytes {
-                props.hardware.max_shared_memory_size = bytes;
-            }
-            props
-        };
-        let (_, plans) = with_properties(gpu_class(None), || {
-            record_plans(|| forced(&mesh, Strategy::Cooperative, run))
-        });
-        let cube = plans
-            .iter()
-            .filter(|(_, p)| p.units_per_group > 1)
-            .map(|(_, p)| p.cube_dim.num_elems() as usize)
-            .max()
-            .expect("a plan with several units per group");
-        let hw = &tetraloma_device::device_properties(client).hardware;
-        let widest = hw.max_vector_size.clamp(1, tetraloma_device::VECTOR_PAD);
-        let exact = cube * widest * size_of::<F>();
-        let limit = |bytes: usize| gpu_class(Some(bytes));
-        for vector in [VectorSizeOverride::Scalar, VectorSizeOverride::Widest] {
-            let at = format!("{name} {cell:?}, {exact} bytes, {vector:?}");
-            let (_, ran) = with_properties(limit(exact), || {
-                with_vector_size(vector, || forced(&mesh, Strategy::Cooperative, run))
-            });
-            assert_eq!(ran, want(Strategy::Cooperative), "{at}");
-            let (_, ran) = with_properties(limit(exact - 1), || {
-                with_vector_size(vector, || forced(&mesh, Strategy::Cooperative, run))
-            });
-            assert_eq!(ran, want(Strategy::Loops), "{at}, one byte less");
-        }
-    }
-}
-
 /// Runs `f` with every family overridden by `s`.
 fn with_every<R>(s: StrategyOverride, f: impl FnOnce() -> R) -> R {
     StrategyFamily::ALL
@@ -890,181 +661,6 @@ fn with_every<R>(s: StrategyOverride, f: impl FnOnce() -> R) -> R {
         .fold(Box::new(f) as Box<dyn FnOnce() -> R>, |f, family| {
             Box::new(move || with_strategy(family, s, f))
         })()
-}
-
-#[test]
-fn forced_cooperative_is_independent_of_units_per_group() {
-    let client = tetraloma_testing::cubecl_reference_client();
-    cooperative_units::<f32>(&client, 1e-5);
-    if tetraloma_testing::supports::<f64>(&client) {
-        cooperative_units::<f64>(&client, 1e-12);
-    }
-}
-
-/// X, J, det J, K, the facet normals and ξ of the pull-back of X of perturbed hexahedra (both
-/// node families; 64 nodes, so L = 32 leaves) and tetrahedra (20 nodes, L = 16), and the
-/// normals and ξ of the sphere (10 nodes, L = 8), at p = 3 and the Gauss points of degree 6
-/// (every point converges), under `cooperative` with 1, 2 and
-/// L units per group, L at most the device's own units per cube, through injected GPU-class
-/// properties with `units` units per cube (so the CPU runtime runs groups of several units
-/// too), at vector sizes 1 and the widest: bitwise equal to one unit at vector size 1 on the
-/// CPU runtime, and within `tol` of the largest entry elsewhere; and within `tol` of `loops`
-/// everywhere (another summation order). Every family but the E-vector runs `cooperative`, the
-/// E-vector `loops`.
-fn cooperative_units<F: Real>(client: &tetraloma_device::Client, tol: f64) {
-    fn reference<F: Real, TD: TopoDim + EmbeddedIn<GD>, GD: Dim>(
-        mesh: &Mesh<F, TD, GD>,
-        x: &BlockFields<F, VecShape<GD>>,
-    ) -> Vec<f64> {
-        let pb = mesh.pull_back(x, &PullBackOptions::default()).unwrap();
-        let steps = blocks_f64(&pb.last_step);
-        let converged = if size_of::<F>() == 8 { 1e-13 } else { 1e-5 };
-        assert!(steps.iter().all(|&s| s <= converged), "{steps:?}");
-        blocks_f64(&pb.reference)
-    }
-    fn volume<F: Real>(mesh: &Mesh<F, D3, D3>) -> Quantities {
-        let rule = QuadRule::for_grid(mesh, 6).unwrap();
-        let facets = FacetQuadRule::for_grid(mesh, 6).unwrap();
-        let x = mesh.physical_points(&rule).unwrap();
-        vec![
-            ("X", blocks_f64(&x)),
-            ("J", blocks_f64(&mesh.jacobians(&rule).unwrap())),
-            ("det J", blocks_f64(&mesh.detj(&rule).unwrap())),
-            (
-                "K",
-                blocks_f64(&mesh.pseudo_inverse_jacobians(&rule).unwrap()),
-            ),
-            (
-                "facet normals",
-                blocks_f64(&mesh.facet_normals(&facets).unwrap()),
-            ),
-            ("ξ", reference(mesh, &x)),
-        ]
-    }
-    fn surface<F: Real>(mesh: &Mesh<F, D2, D3>) -> Quantities {
-        let rule = QuadRule::for_grid(mesh, 6).unwrap();
-        let x = mesh.physical_points(&rule).unwrap();
-        vec![
-            ("X", blocks_f64(&x)),
-            ("J", blocks_f64(&mesh.jacobians(&rule).unwrap())),
-            ("det J", blocks_f64(&mesh.detj(&rule).unwrap())),
-            (
-                "K",
-                blocks_f64(&mesh.pseudo_inverse_jacobians(&rule).unwrap()),
-            ),
-            ("normals", blocks_f64(&mesh.normals(&rule).unwrap())),
-            ("ξ", reference(mesh, &x)),
-        ]
-    }
-    let volume_mesh = |cell, family| {
-        tetraloma_testing::cube_box(cell, 2, 3)
-            .perturbed(0.05)
-            .with_node_family(family)
-            .build::<F, D3, D3>(client)
-            .unwrap()
-    };
-    let name = std::any::type_name::<F>();
-    for (cell, family, leaves) in [
-        (Cell3::Hexahedron, NodeFamily::Equispaced, 32),
-        (Cell3::Hexahedron, NodeFamily::Gll, 32),
-        (Cell3::Tetrahedron, NodeFamily::Equispaced, 16),
-    ] {
-        let what = format!("{name} {cell:?} {family:?}");
-        let mesh = volume_mesh(cell, family);
-        units_against_one(client, &what, &mesh, leaves, tol, volume);
-    }
-    let sphere = tetraloma_testing::sphere(1, 3)
-        .build::<F, D2, D3>(client)
-        .unwrap();
-    units_against_one(client, &format!("{name} sphere"), &sphere, 8, tol, surface);
-}
-
-/// The quantities of `f` under `cooperative` with 1, 2 and `leaves` units per group (at most
-/// the device's own) at vector sizes 1 and the widest against one unit at vector size 1, and
-/// against `loops` (see [`cooperative_units`]).
-fn units_against_one<F, TD, GD>(
-    client: &tetraloma_device::Client,
-    what: &str,
-    mesh: &Mesh<F, TD, GD>,
-    leaves: u32,
-    tol: f64,
-    f: impl Fn(&Mesh<F, TD, GD>) -> Quantities,
-) where
-    F: Real,
-    TD: TopoDim + EmbeddedIn<GD>,
-    GD: Dim,
-{
-    use StrategyFamily::*;
-    use tetraloma_device::testing::{record_plans, with_properties, with_vector_size};
-    use tetraloma_device::{KernelKind, VectorSizeOverride};
-    let run = |units: u32, vector: VectorSizeOverride| {
-        let mut props = (*tetraloma_device::device_properties(client)).clone();
-        // A GPU class, whose cooperative launches ask for L units per group (CPUs ask for
-        // one), and cubes of `units` units.
-        props.hardware.num_cpu_cores = None;
-        props.hardware.max_units_per_cube = units;
-        props.hardware.max_cube_dim.0 = units;
-        let ((got, ran), plans) = with_properties(props, || {
-            with_vector_size(vector, || {
-                record_plans(|| forced(mesh, Strategy::Cooperative, &f))
-            })
-        });
-        assert!(
-            ran.iter()
-                .all(|r| *r == (EVector, Strategy::Loops) || r.1 == Strategy::Cooperative),
-            "{what}: {ran:?}"
-        );
-        let upg = |kind| -> Vec<u32> {
-            plans
-                .iter()
-                .filter(|(k, _)| *k == kind)
-                .map(|(_, p)| p.units_per_group)
-                .collect()
-        };
-        let want = units.min(leaves);
-        let factors = upg(KernelKind::GeomFactors);
-        assert!(!factors.is_empty(), "{what}: no factor plan");
-        assert!(
-            factors.iter().all(|&u| u == want),
-            "{what}, {units} units: {factors:?}"
-        );
-        // The pull-back's set-up is `loops`' (one unit per group), its Newton steps cooperate.
-        let pull_back = upg(KernelKind::PullBack);
-        assert!(
-            pull_back.contains(&want) && pull_back.iter().all(|&u| u == 1 || u == want),
-            "{what}, {units} units: pull-back {pull_back:?}"
-        );
-        got
-    };
-    let bitwise = tetraloma_testing::bitwise_device();
-    let compare = |at: &str, got: &Quantities, want: &Quantities, exact: bool| {
-        for ((name, got), (_, want)) in got.iter().zip(want) {
-            assert_eq!(got.len(), want.len(), "{name} of {at}");
-            let scale = finite_scale(want);
-            for (g, w) in got.iter().zip(want) {
-                if exact {
-                    assert_eq!(g.to_bits(), w.to_bits(), "{name} of {at}: {g} vs {w}");
-                } else {
-                    assert!((g - w).abs() <= tol * scale, "{name} of {at}: {g} vs {w}");
-                }
-            }
-        }
-    };
-    // At most the units the device runs in one cube (a power of two): on the CPU runtime a cube of more units
-    // than cores spins at each `sync_cube` until the OS schedules all of them (C21).
-    let own = {
-        let hw = &tetraloma_device::device_properties(client).hardware;
-        1 << hw.max_units_per_cube.min(hw.max_cube_dim.0).ilog2()
-    };
-    let one = run(1, VectorSizeOverride::Scalar);
-    for units in [1, 2, leaves.min(own)] {
-        for vector in [VectorSizeOverride::Scalar, VectorSizeOverride::Widest] {
-            let at = format!("{what}, {units} units per group, {vector:?}");
-            compare(&at, &run(units, vector), &one, bitwise);
-        }
-    }
-    let (loops, _) = forced(mesh, Strategy::Loops, &f);
-    compare(&format!("{what} against loops"), &one, &loops, false);
 }
 
 /// M10 bullet 5 (ADR-0058 item 2): `degree-policy.toml` holds exactly four sets: `[Cpu.<family>]`
@@ -1127,26 +723,20 @@ fn degree_policy_has_four_sets() {
 
 /// Factor launches plan with their strategy's own `live` (docs/plans/M10.md, T3): J at p = 2
 /// on quadrilaterals, tetrahedra, hexahedra and prisms under each forced strategy, with
-/// injected CPU-class properties of one scalar per register and 4 · (2·T·G + 2) registers, so
-/// that `direct` and `loops` keep four lanes and the larger counts of `sumfact`, `shared` (with
-/// the tensor table) and `cooperative` fewer. The counts are restated here: `direct` and
-/// `loops` 2·T·G + 2 (J, K, a coordinate and a weight); `sumfact` the partial sums of its
+/// injected properties of one scalar per register and 4 · (2·T·G + 2) registers, so
+/// that `loops` keeps four lanes and the larger count of `sumfact` fewer. The counts are restated
+/// here: `loops` 2·T·G + 2 (J, K, a coordinate and a weight); `sumfact` the partial sums of its
 /// contractions (2·G·n on quadrilaterals, 2·G·n² + 3·G·n on hexahedra, 3·G·n on prisms, n =
-/// p + 1), J's T running sums and `direct`'s count; `shared` that of the kernel it stages for;
-/// `cooperative` `loops`' and (log₂ 32 + 2) · T·G + 6 for its tree. Every recorded
-/// GeomFactors plan has the vector size of its strategy's count. Other classes state no
-/// register budget (GPUs), so the test runs on the CPU runtime only.
+/// p + 1), J's T running sums and `loops`' count. Every recorded GeomFactors plan has the vector
+/// size of its strategy's count. The native CPU backend runs it, because GPUs state no register
+/// budget; the other strategies run `loops` there.
 #[test]
 fn factor_plans_use_each_strategys_live() {
-    each_precision_on_cubecl(factor_live::<f32>, factor_live::<f64>);
+    let native = tetraloma_testing::cpu_client();
+    each_precision_on(&native, factor_live::<f32>, factor_live::<f64>);
 }
 
 fn factor_live<F: Real>(client: &tetraloma_device::Client) {
-    use tetraloma_device::DeviceClass;
-    if DeviceClass::for_client(client) != DeviceClass::Cpu {
-        eprintln!("factor_plans_use_each_strategys_live: not a CPU class; skipped");
-        return;
-    }
     let mut narrowed = false;
     let square = tetraloma_testing::square_box(Cell2::Quadrilateral, 1, 2)
         .build::<F, D2, D2>(client)
@@ -1162,11 +752,11 @@ fn factor_live<F: Real>(client: &tetraloma_device::Client) {
             .unwrap();
         narrowed |= factor_live_on(client, &mesh, ty);
     }
-    assert!(narrowed, "no strategy planned fewer lanes than `direct`");
+    assert!(narrowed, "`sumfact` planned no fewer lanes than `loops`");
 }
 
 /// Checks the GeomFactors plans of J on `mesh` (p = 2) under each forced strategy; true if a
-/// strategy's plan has fewer lanes than `direct`'s.
+/// strategy's plan has fewer lanes than `loops`'.
 fn factor_live_on<F, TD, GD>(
     client: &tetraloma_device::Client,
     mesh: &Mesh<F, TD, GD>,
@@ -1183,29 +773,21 @@ where
     use tetraloma_device::{KernelKind, VectorPolicy, VectorSizeOverride};
     let (td, gd, n) = (TD::N, GD::N, 3);
     let size = size_of::<F>();
-    let direct = 2 * td * gd + 2;
+    let loops = 2 * td * gd + 2;
     let tensor = || {
         let partials = match (cell, td) {
             (tetraloma::CellType::Prism, _) => 3 * gd * n,
             (_, 2) => 2 * gd * n,
             _ => 2 * gd * n * n + 3 * gd * n,
         };
-        partials + td + direct
+        partials + td + loops
     };
-    let tensor_cell = matches!(
-        cell,
-        tetraloma::CellType::Quadrilateral
-            | tetraloma::CellType::Hexahedron
-            | tetraloma::CellType::Prism
-    );
     let live = |s: Strategy| match s {
-        Strategy::Direct | Strategy::Loops => direct,
+        Strategy::Loops => loops,
         Strategy::SumFactorised => tensor(),
-        Strategy::Shared if tensor_cell => tensor(),
-        Strategy::Shared => direct,
-        Strategy::Cooperative => direct + 7 * td * gd + 6,
+        s => panic!("the CPU ran {s:?}"),
     };
-    let registers = 4 * direct;
+    let registers = 4 * loops;
     let mut props = (*tetraloma_device::device_properties(client)).clone();
     props.hardware.load_width = (8 * size) as u32;
     props.hardware.vector_register_count = Some(registers as u32);
@@ -1260,7 +842,7 @@ where
                 live(ran)
             );
         }
-        narrowed |= want < lanes(direct);
+        narrowed |= want < lanes(loops);
     }
     narrowed
 }

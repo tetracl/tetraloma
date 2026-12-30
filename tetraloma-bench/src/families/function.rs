@@ -223,25 +223,20 @@ pub struct FunctionOptions {
     pub stopped_after: Option<f64>,
 }
 
-/// The strategy name of a run at the live degree policy.
-pub const POLICY: &str = "policy";
-
 /// Runs `f` with `family` forced to `name` (one of `STRATEGIES`) and returns the strategy
 /// actually observed by `record_strategies` for `family`, or an error if no launch of `family`
-/// was recorded or launches disagreed on strategy. `policy` is the live policy, whatever the
-/// environment sets.
+/// was recorded or launches disagreed on strategy.
 fn under_strategy<R>(
     family: FunctionStrategyFamily,
     name: &str,
     f: impl FnOnce() -> R,
 ) -> (R, Result<&'static str, String>) {
-    let strategy = if name == POLICY {
-        StrategyOverride::Policy
-    } else {
-        let forced = Strategy::ALL.into_iter().find(|s| s.name() == name);
-        StrategyOverride::Fixed(forced.unwrap_or_else(|| panic!("unknown strategy {name}")))
-    };
-    let (result, ran) = record_strategies(|| with_strategy(family, strategy, f));
+    let forced = Strategy::ALL
+        .into_iter()
+        .find(|s| s.name() == name)
+        .unwrap_or_else(|| panic!("unknown strategy {name}"));
+    let (result, ran) =
+        record_strategies(|| with_strategy(family, StrategyOverride::Fixed(forced), f));
     let mut observed: Option<Strategy> = None;
     for (fam, strat) in ran {
         if fam != family {
@@ -297,7 +292,7 @@ pub fn function_sweep(
     if let Some(strategies) = &options.strategies
         && let Some(bad) = strategies
             .iter()
-            .find(|s| *s != POLICY && !Strategy::ALL.iter().any(|t| t.name() == *s))
+            .find(|s| !Strategy::ALL.iter().any(|t| t.name() == *s))
     {
         return Err(format!("unknown strategy {bad}"));
     }

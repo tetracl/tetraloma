@@ -157,7 +157,7 @@ fn scan_tile_kernel<T: Numeric, N: Size>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, inclusive_scan};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let x = DeviceBuffer::from_host(&client, &[3u32, 1, 4, 1, 5]).unwrap();
 /// assert_eq!(inclusive_scan(&x).unwrap().to_host().unwrap(), vec![3, 4, 8, 9, 14]);
@@ -186,7 +186,7 @@ pub fn inclusive_scan<T: DeviceScalar>(x: &DeviceBuffer<T>) -> Result<DeviceBuff
 /// ```
 /// use tetraloma_device::{DeviceBuffer, exclusive_scan};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let x = DeviceBuffer::from_host(&client, &[3u32, 1, 4, 1, 5]).unwrap();
 /// let offsets = exclusive_scan(&x).unwrap();

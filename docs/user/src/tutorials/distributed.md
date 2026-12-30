@@ -54,8 +54,7 @@ TETRALOMA_TEST_DEVICE=native-cpu TETRALOMA_CPU_THREADS=2 \
 ```
 
 On macOS the example runner divides the performance cores among multiple native CPU ranks
-when you leave this variable unset. The `distributed_mesh` program also computes areas,
-so it needs a CubeCL device for its geometry kernels.
+when you leave this variable unset.
 
 `check_world_size` belongs to the example crate, not to tetraloma. It compares the size of the
 communicator with the variable `TETRALOMA_EXPECT_RANKS`, which the repository's script
@@ -103,7 +102,7 @@ with every option set:
 ```rust
 # use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 // The unit square as two quadrilaterals side by side; the cells name their nodes by origin id.
 let coords = [0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 1.0, 1.0, 1.0];
 let quad = CoordinateElement::<D2> { cell: Cell2::Quadrilateral, degree: 1, family: NodeFamily::Equispaced };

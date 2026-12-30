@@ -11,17 +11,35 @@ use tetraloma_device::{Client, DeviceBuffer, DeviceStrided, ServerError};
 use tetraloma_element::{Family, Variant};
 use tetraloma_geometry::{CellPoints, DeviceGrid, EVector, GeometryBlock};
 use tetraloma_parallel::{IndexMap, Serial};
-use tetraloma_testing::{cubecl_cpu_client, run_thread_ranks, test_client};
+use tetraloma_testing::{run_thread_ranks, selected_gpu};
 use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock, GridError, Result};
 
 use super::FunctionSpace;
 use crate::{Continuity, ElementFamily, FunctionFields, GridFunction, Op};
 
+/// The client of the grid and that of the other buffers.
 #[derive(Clone, Copy, Debug)]
-enum Mismatch {
+pub(super) enum Mismatch {
+    /// The native CPU backend and a CubeCL server.
     NativeGrid,
+    /// The GPU and the native CPU backend.
     CubeclGrid,
+    /// The GPU and another CubeCL server.
     ForeignServer,
+}
+
+/// The cases this run has the devices for: those of a GPU grid need the GPU.
+pub(super) fn mismatches() -> &'static [Mismatch] {
+    let all = &[
+        Mismatch::NativeGrid,
+        Mismatch::CubeclGrid,
+        Mismatch::ForeignServer,
+    ];
+    if selected_gpu().is_some() {
+        all
+    } else {
+        &all[..1]
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -309,22 +327,17 @@ impl<C: Comm> DeviceGrid for ContinuousGrid<C> {
     }
 }
 
-fn client_pair(case: Mismatch) -> (Client, Client) {
-    let selected = test_client();
-    let cube = if selected.is_native_cpu() {
-        cubecl_cpu_client()
-    } else {
-        selected
-    };
+pub(super) fn client_pair(case: Mismatch) -> (Client, Client) {
+    let gpu = || selected_gpu().expect("mismatches() asks for a GPU");
     let native = Client::cpu_with_threads(1).unwrap();
     match case {
-        Mismatch::NativeGrid => (native, cube),
-        Mismatch::CubeclGrid => (cube, native),
-        Mismatch::ForeignServer => (cube, foreign_client()),
+        Mismatch::NativeGrid => (native, selected_gpu().unwrap_or_else(foreign_client)),
+        Mismatch::CubeclGrid => (gpu(), native),
+        Mismatch::ForeignServer => (gpu(), foreign_client()),
     }
 }
 
-fn assert_mismatch_error(case: Mismatch, err: &Option<GridError>, ctx: &str) {
+pub(super) fn assert_mismatch_error(case: Mismatch, err: &Option<GridError>, ctx: &str) {
     match case {
         Mismatch::NativeGrid | Mismatch::CubeclGrid => {
             assert!(
@@ -371,11 +384,7 @@ fn check_continuous_mismatch(input: Input, case: Mismatch, empty: bool) {
 #[test]
 fn continuous_space_empty_input_mismatches_are_agreed_before_dispatch() {
     for input in [Input::Vertices, Input::Downward, Input::Permutation] {
-        for case in [
-            Mismatch::NativeGrid,
-            Mismatch::CubeclGrid,
-            Mismatch::ForeignServer,
-        ] {
+        for &case in mismatches() {
             check_continuous_mismatch(input, case, true);
         }
     }
@@ -384,11 +393,7 @@ fn continuous_space_empty_input_mismatches_are_agreed_before_dispatch() {
 #[test]
 fn continuous_space_populated_input_mismatches_are_agreed_before_dispatch() {
     for input in [Input::Vertices, Input::Downward, Input::Permutation] {
-        for case in [
-            Mismatch::NativeGrid,
-            Mismatch::CubeclGrid,
-            Mismatch::ForeignServer,
-        ] {
+        for &case in mismatches() {
             check_continuous_mismatch(input, case, false);
         }
     }
@@ -404,14 +409,10 @@ fn continuous_space_preserves_shape_errors_and_agrees_across_ranks() {
     ] {
         // Allocate short buffers on a foreign/mixed client so `SpaceMismatch` proves
         // shape-before-client precedence directly in `validate_continuous_inputs`.
-        for use_foreign in [false, true] {
+        for &case in mismatches() {
             let outcomes = run_thread_ranks(2, |comm| {
                 let rank = comm.rank();
-                let (client, other) = client_pair(if use_foreign {
-                    Mismatch::ForeignServer
-                } else {
-                    Mismatch::CubeclGrid
-                });
+                let (client, other) = client_pair(case);
                 let grid = if rank == 1 {
                     ContinuousGrid::with_shape_fault(comm, &client, &other, fault)
                 } else {
@@ -426,11 +427,11 @@ fn continuous_space_preserves_shape_errors_and_agrees_across_ranks() {
             };
             assert!(
                 matches!(local, Some(GridError::SpaceMismatch(_))),
-                "{fault:?} foreign={use_foreign}: {outcomes:?}"
+                "{fault:?} {case:?}: {outcomes:?}"
             );
             assert!(
                 matches!(peer, Some(GridError::RemoteFailure { rank: 1 })),
-                "{fault:?} foreign={use_foreign}: {outcomes:?}"
+                "{fault:?} {case:?}: {outcomes:?}"
             );
             for counts in [peer_launches, local_launches] {
                 assert_eq!((counts.native, counts.cubecl), (0, 0));
@@ -465,11 +466,7 @@ fn distinct_native_clients_are_accepted_for_continuous_space_inputs() {
 #[test]
 fn custom_grid_flags_mismatch_rejected_before_eval_and_integrate_dispatch() {
     for empty in [true, false] {
-        for case in [
-            Mismatch::NativeGrid,
-            Mismatch::CubeclGrid,
-            Mismatch::ForeignServer,
-        ] {
+        for &case in mismatches() {
             // Evaluation (single rank)
             {
                 let (client, other) = client_pair(case);
@@ -713,11 +710,7 @@ fn drivers_validate_custom_grid_geometry_and_permutation_upfront() {
     };
 
     for empty in [true, false] {
-        for case in [
-            Mismatch::NativeGrid,
-            Mismatch::CubeclGrid,
-            Mismatch::ForeignServer,
-        ] {
+        for &case in mismatches() {
             let (client, other) = client_pair(case);
             let short_client = foreign_client();
             let faults: &[Fault] = if empty {

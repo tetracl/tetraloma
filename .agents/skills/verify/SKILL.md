@@ -23,8 +23,7 @@ allowed-tools: Bash(cargo fmt *) Bash(cargo clippy *) Bash(cargo test *) Bash(sc
          the test modules of the code it changes, by name:
          `scripts/remote-dev.sh -- scripts/test-cpu.sh -p <crate> -- <filter>...`; hosted CI runs the
          rest (ADR-0100, ADR-0103). For a host-only crate, or without hosted CI, run the whole crate:
-       - `scripts/remote-dev.sh -- scripts/test-cpu.sh -p <crate>` (or `--device native-cpu -- cargo test -p <crate>`
-         when verifying M24–M26 native CPU paths; local fallback: `scripts/test-cpu.sh -p <crate>`
+       - `scripts/remote-dev.sh -- scripts/test-cpu.sh -p <crate>` (local fallback: `scripts/test-cpu.sh -p <crate>`
          on the Mac or `cargo test -p <crate>` on Linux, ADR-0073).
     3. If `conformance/` or `tetraloma-refcell` changed: `cargo test --manifest-path conformance/Cargo.toml`
        when BLAS/LAPACK is available locally; otherwise say it was skipped.

@@ -23,8 +23,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  # The CPU runtime's build script downloads its LLVM bundle to $XDG_DATA_HOME/tracel.
-  XDG_DATA_HOME: /home/runner/.local/share
 
 jobs:
   vulkan:
@@ -44,7 +42,6 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: bench-vulkan
-          cache-directories: ~/.local/share/tracel
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: |
           cargo run --release -p tetraloma-bench --features vulkan --bin primitive_throughput -- \

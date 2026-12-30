@@ -2,8 +2,8 @@
 //! distributed I/O on the native CPU backend, without a CubeCL launch.
 //!
 //! Every test opens `Client::cpu()` whatever `TETRALOMA_TEST_DEVICE` says and does its native work
-//! inside [`on_native`]. The comparisons with the CubeCL reference client (the CPU runtime, or the
-//! GPU the run selects) lie outside that scope. Degrees 5–8, and every degree of the high-order
+//! inside [`on_native`]. The reference is computed on the host; a run that selects a GPU also
+//! compares with that GPU, outside that scope. Degrees 5–8, and every degree of the high-order
 //! `sumfact` sweep, run in release builds only.
 
 use std::cell::RefCell;
@@ -48,15 +48,9 @@ fn on_native<R>(what: &str, f: impl FnOnce() -> R) -> R {
     result
 }
 
-/// The CubeCL client the native results are compared with: the selected backend, or the CPU
-/// runtime where that lacks `F`.
-fn cubecl_reference<F: Real>() -> Client {
-    let candidate = tetraloma_testing::cubecl_reference_client();
-    if supports::<F>(&candidate) {
-        candidate
-    } else {
-        tetraloma_testing::cubecl_cpu_client()
-    }
+/// The GPU the native results are also compared with: the one the run selects, if it has `F`.
+fn gpu<F: Real>() -> Option<Client> {
+    tetraloma_testing::selected_gpu().filter(supports::<F>)
 }
 
 const LOOPS: StrategyOverride = StrategyOverride::Fixed(Strategy::Loops);
@@ -107,7 +101,7 @@ fn assert_values<F: Real>(got: &Values, want: &Wanted, what: &str) {
 }
 
 /// `compute` on the native mesh of `h`, under the policy, `Loops` and `SumFactorised`, and on the
-/// CubeCL mesh, against the host reference `want` and against each other.
+/// mesh of the GPU, if any, against the host reference `want` and against each other.
 fn check_parity<F, TD, GD>(
     what: &str,
     h: &HostMesh,
@@ -135,11 +129,12 @@ fn check_parity<F, TD, GD>(
             loops = Some(got);
         }
     }
-    let mesh = build::<F, TD, GD>(h, &cubecl_reference::<F>());
-    let cubecl = with_every_family(LOOPS, || compute(&mesh));
-    for (((name, got), (_, cubecl)), (_, scale)) in loops.unwrap().iter().zip(&cubecl).zip(&want) {
-        let at = format!("{name} of {what}, native against CubeCL");
-        assert_scaled::<F>(got, cubecl, *scale, &at);
+    let Some(gpu) = gpu::<F>() else { return };
+    let mesh = build::<F, TD, GD>(h, &gpu);
+    let other = with_every_family(LOOPS, || compute(&mesh));
+    for (((name, got), (_, other)), (_, scale)) in loops.unwrap().iter().zip(&other).zip(&want) {
+        let at = format!("{name} of {what}, native against the GPU");
+        assert_scaled::<F>(got, other, *scale, &at);
     }
 }
 
@@ -226,14 +221,16 @@ where
             .collect()
     };
     let got = on_native(what, || values(&mesh));
-    let cubecl = values(&build::<F, TD, GD>(h, &cubecl_reference::<F>()));
+    let other = gpu::<F>().map(|gpu| values(&build::<F, TD, GD>(h, &gpu)));
     for (b, block) in h.blocks.iter().enumerate() {
         let lattice = lagrange_points(block.cell, block.degree, NodeFamily::Equispaced).unwrap();
         let want = reference::points(&mesh, b, &lattice).expect("X");
         let scale = value_scale(block, &lattice);
         let at = format!("equispaced nodes of {what}, block {b}");
         assert_scaled::<F>(&got[b], &want, scale, &at);
-        assert_scaled::<F>(&got[b], &cubecl[b], scale, &format!("{at}, against CubeCL"));
+        if let Some(other) = &other {
+            assert_scaled::<F>(&got[b], &other[b], scale, &format!("{at}, against the GPU"));
+        }
     }
 }
 
@@ -254,7 +251,6 @@ where
     };
     let mesh = on_native(what, || build::<F, TD, GD>(h, &native()));
     let got = on_native(what, || measures(&mesh));
-    let cubecl = measures(&build::<F, TD, GD>(h, &cubecl_reference::<F>()));
     let rule = QuadRule::for_grid(&mesh, degree).expect("rule");
     let (mut want, mut scale) = (0.0, 1.0f64);
     for (b, block) in mesh.cell_blocks().iter().enumerate() {
@@ -267,7 +263,10 @@ where
         scale = scale.max(reference::jacobian_scale(&mesh, b, pts.points()).expect("scale"));
     }
     assert_scaled::<F>(&got, &[want; 2], scale, &format!("measure of {what}"));
-    assert_scaled::<F>(&got, &cubecl, scale, &format!("measure of {what}, CubeCL"));
+    if let Some(gpu) = gpu::<F>() {
+        let other = measures(&build::<F, TD, GD>(h, &gpu));
+        assert_scaled::<F>(&got, &other, scale, &format!("measure of {what}, the GPU"));
+    }
 }
 
 /// Every factor of A1 on the meshes of [`visit_high_order_meshes`].
@@ -534,12 +533,12 @@ fn sumfact_values<F: Real, TD: TopoDim + Codim0<TD>>(
 }
 
 /// The quantity `only` by `sumfact` at degree `p` on one tensor cell type, for every tensor volume
-/// and facet rule, against the analytic reference and `sumfact` on CubeCL.
+/// and facet rule, against the analytic reference and `sumfact` on the GPU, if any.
 fn sumfact_at<F: Real, TD: TopoDim + Codim0<TD>>(cell: TD::Cell, p: u32, only: usize) {
     let host = warped(cell.into(), p);
     let what = format!("{cell:?} p={p}");
     let mesh = on_native(&what, || build::<F, TD, TD>(&host, &native()));
-    let cubecl = build::<F, TD, TD>(&host, &cubecl_reference::<F>());
+    let other = gpu::<F>().map(|gpu| build::<F, TD, TD>(&host, &gpu));
     // The Gauss–Lobatto points of degree 3 would be nodes at every even p.
     for (kind, degree) in [
         (QuadratureType::Gauss, 3),
@@ -585,11 +584,12 @@ fn sumfact_at<F: Real, TD: TopoDim + Codim0<TD>>(cell: TD::Cell, p: u32, only: u
         let want = vec![want.swap_remove(only)];
         assert_values::<F>(&got, &want, &what);
 
-        let (rule, facet_rule) = rules(cubecl.client());
+        let Some(other) = &other else { continue };
+        let (rule, facet_rule) = rules(other.client());
         let sets = (rule.get(cell).unwrap(), facet_rule.get(cell).unwrap());
-        let other = sumfact_values(&cubecl, sets, only, |_, _, f| with_every_family(SUMFACT, f));
+        let other = sumfact_values(other, sets, only, |_, _, f| with_every_family(SUMFACT, f));
         for (((name, got), (_, other)), (_, scale)) in got.iter().zip(&other).zip(&want) {
-            assert_scaled::<F>(got, other, *scale, &format!("{name} of {what}, CubeCL"));
+            assert_scaled::<F>(got, other, *scale, &format!("{name} of {what}, the GPU"));
         }
     }
 }
@@ -823,7 +823,7 @@ impl MeshVisitor for PullBackParity {
 }
 
 /// `cell_points_factors` with a different point in each cell, cells descending and repeated,
-/// against the host reference and CubeCL: at points inside the cells, and at their vertices with
+/// against the host reference and the GPU, if any: at points inside the cells, and at their vertices with
 /// the tolerance of ADR-0101.
 fn check_cell_points<F, TD, GD>(what: &str, h: &HostMesh)
 where
@@ -832,12 +832,13 @@ where
     GD: Dim,
 {
     let mesh = on_native(what, || build::<F, TD, GD>(h, &native()));
-    let cubecl = build::<F, TD, GD>(h, &cubecl_reference::<F>());
+    let other = gpu::<F>().map(|gpu| build::<F, TD, GD>(h, &gpu));
+    let other = other.as_ref();
     for b in 0..h.blocks.len() {
         let (cell, nc) = (h.blocks[b].cell, h.blocks[b].num_cells());
         // Bit 0 of the flags negates det J on surfaces.
         let flags: Vec<u32> = (0..nc as u32).map(|c| c % 2).collect();
-        for m in [&mesh, &cubecl] {
+        for m in [Some(&mesh), other].into_iter().flatten() {
             m.cell_blocks()[b].flags.share().write_host(&flags).unwrap();
         }
         let at = format!("{what}, block {b}, at per-cell points");
@@ -846,11 +847,11 @@ where
             .map(|set| -> Vec<f64> { set.iter().map(|&x| F::narrow(x).widen()).collect() });
         let sj = reference::jacobian_scale(&mesh, b, &inside).expect("J scale");
         let sk = reference::pinv_scale(&mesh, b, &inside).expect("K scale");
-        check_factors_at(&mesh, &cubecl, b, &inside, [sj, sk], false, &at);
+        check_factors_at(&mesh, other, b, &inside, [sj, sk], false, &at);
         let sj = reference::vertex_jacobian_scale(&mesh, b, &vertices).expect("J scale");
         let sk = reference::vertex_pinv_scale(&mesh, b, &vertices).expect("K scale");
         let at_vertices = format!("{at}, vertices");
-        check_factors_at(&mesh, &cubecl, b, &vertices, [sj, sk], true, &at_vertices);
+        check_factors_at(&mesh, other, b, &vertices, [sj, sk], true, &at_vertices);
 
         // Above the clamp the basis is that at the clamp, so J does not change by a bit.
         if cell == CellType::Pyramid {
@@ -873,7 +874,7 @@ where
 /// tolerance of K reach 1, which leaves K out (ADR-0101).
 fn check_factors_at<F, TD, GD>(
     mesh: &Mesh<F, TD, GD>,
-    cubecl: &Mesh<F, TD, GD>,
+    other: Option<&Mesh<F, TD, GD>>,
     b: usize,
     set: &[f64],
     [sj, sk]: [f64; 2],
@@ -900,7 +901,7 @@ fn check_factors_at<F, TD, GD>(
     let got = on_native(at, || {
         cell_point_values(mesh, &cell_points(mesh.client(), b, &cells, &points))
     });
-    let other = cell_point_values(cubecl, &cell_points(cubecl.client(), b, &cells, &points));
+    let other = other.map(|m| cell_point_values(m, &cell_points(m.client(), b, &cells, &points)));
 
     let j = reference::jacobians(mesh, b, set).expect("J");
     let k = reference::pseudo_inverses(mesh, b, set).expect("K");
@@ -917,8 +918,8 @@ fn check_factors_at<F, TD, GD>(
         .map(|(d, c)| if surface && c % 2 == 1 { -d } else { d })
         .collect();
     let wants = [(pick(&j, matrix), sj), (pick(&k, matrix), sk), (signed, sj)];
-    for (((got, other), (want, scale)), name) in
-        got.iter().zip(&other).zip(&wants).zip(["J", "K", "det J"])
+    for (i, ((got, (want, scale)), name)) in
+        got.iter().zip(&wants).zip(["J", "K", "det J"]).enumerate()
     {
         // A tolerance of 1 or more would accept K = 0 (ADR-0101: the ball at high degree).
         if reference::tolerance::<F>(*scale) >= 1.0 {
@@ -928,8 +929,10 @@ fn check_factors_at<F, TD, GD>(
         }
         let wide = |v: &[F]| -> Vec<f64> { v.iter().map(|x| x.widen()).collect() };
         assert_scaled::<F>(&wide(got), want, *scale, &format!("{name} of {at}"));
-        let at = format!("{name} of {at}, against CubeCL");
-        assert_scaled::<F>(&wide(got), &wide(other), *scale, &at);
+        if let Some(other) = &other {
+            let at = format!("{name} of {at}, against the GPU");
+            assert_scaled::<F>(&wide(got), &wide(&other[i]), *scale, &at);
+        }
     }
 }
 

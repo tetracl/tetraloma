@@ -28,7 +28,7 @@ use crate::{EVector, GeometryBlock};
 /// use tetraloma_geometry::{CoordinateElement, Geometry, GeometryBlock, NodeFamily};
 /// use tetraloma_parallel::{IndexMap, Serial};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // Two nodes of a segment in the plane, relative to the origin (1, 2).
 /// let nodes = DeviceBuffer::from_host(&client, &[-0.5f32, 0.0, 0.5, 0.0]).unwrap();
@@ -88,7 +88,7 @@ where
     /// use tetraloma_geometry::{CoordinateElement, Geometry, GeometryBlock, NodeFamily};
     /// use tetraloma_parallel::{IndexMap, Serial};
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let element = CoordinateElement::<D1> { cell: Cell1::Interval, degree: 1, family: NodeFamily::Equispaced };
     /// let block = || GeometryBlock {

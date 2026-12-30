@@ -7,7 +7,8 @@ tetraloma is a GPU-resident mesh library in Rust, built on [CubeCL](https://gith
   geometry degree are runtime values stored per block.
 - Intervals, triangles, quadrilaterals, tetrahedra, hexahedra, prisms and pyramids, hybrid meshes, and
   geometry of arbitrary polynomial degree.
-- Mesh arrays live on the device: CUDA, HIP, Vulkan, Metal and the CubeCL CPU runtime, in f32 and f64.
+- Mesh arrays live on the device: on GPUs through CUDA, HIP, Vulkan and Metal, and on
+  the CPU with built-in SIMD kernels, in f32 and f64.
   On a Mac, use CubeCL's native Metal runtime (`metal-native`); Metal through wgpu
   [can give wrong results](https://tetracl.github.io/tetraloma/devices.html#metal).
 - MPI-distributed meshes with ownership, ghost layers and parallel partitioning (PT-Scotch by default).
@@ -28,7 +29,7 @@ re-exports). The site documents the `main` branch. The book's sources are in
 [docs/user](docs/user/); `scripts/install-doc-tools.sh` installs the pinned book tools, and
 `mdbook build docs/user` builds the book locally.
 
-A first program on the CubeCL CPU runtime, from a checkout of this repository:
+A first program on the CPU, from a checkout of this repository:
 
 ```sh
 cargo run --release -p tetraloma-examples --example first_program
@@ -42,7 +43,7 @@ For developers of tetraloma:
 - [WORKFLOW.md](WORKFLOW.md) and [AGENTS.md](AGENTS.md): how milestones are planned, implemented and reviewed by agents (ADR-0069).
 - [docs/README.md](docs/README.md): which folder of `docs/` holds what.
 
-Build and test on the CubeCL CPU runtime with the pinned toolchain (`rust-toolchain.toml`):
+Build and test on the CPU with the pinned toolchain (`rust-toolchain.toml`):
 
 ```sh
 cargo test --workspace

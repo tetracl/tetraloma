@@ -29,7 +29,7 @@ use crate::ownership::{Candidates, GHOST_CELL, Ownership, Sharing, SharingExchan
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // mesh: a `PlanarMesh<f32>`, the unit square in two triangles; the tutorial "Building a
 /// // mesh" shows how to make a mesh.
@@ -73,7 +73,7 @@ impl EntityBlock {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in two triangles; the tutorial "Building a
     /// // mesh" shows how to make a mesh.
@@ -109,7 +109,7 @@ impl EntityBlock {
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // mesh: a `PlanarMesh<f32>`, the unit square in two triangles; the tutorial "Building a
 /// // mesh" shows how to make a mesh.
@@ -153,7 +153,7 @@ impl Connectivity {
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // mesh: a `PlanarMesh<f32>`, the unit square in two triangles; the tutorial "Building a
     /// // mesh" shows how to make a mesh.

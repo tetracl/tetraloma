@@ -15,16 +15,16 @@ Run exactly the commands the delegating prompt asks for. When it only names a sc
 | Scope | Commands |
 | --- | --- |
 | crate X | `scripts/remote-dev.sh -- scripts/test-cpu.sh -p X` when hosted CI runs and `a4000` dev offload is available (except for macOS-specific checks; ADR-0093), else `scripts/test-cpu.sh -p X` on the local Mac (`cargo test -p X` on Linux; ADR-0073) |
-| workspace | none for a task pull request when hosted CI runs: hosted CI's pull request and nightly sets are the workspace CubeCL CPU run (ADR-0100, ADR-0103); otherwise `scripts/remote-dev.sh -- scripts/test-cpu.sh` (ADR-0093) or `scripts/test-cpu.sh` on the local Mac at gates and for macOS-specific checks (`cargo test --workspace` on Linux; ADR-0073) |
+| workspace | none for a task pull request when hosted CI runs: hosted CI's pull request and nightly sets are the workspace CPU run (ADR-0100, ADR-0103); otherwise `scripts/remote-dev.sh -- scripts/test-cpu.sh` (ADR-0093) or `scripts/test-cpu.sh` on the local Mac at gates and for macOS-specific checks (`cargo test --workspace` on Linux; ADR-0073) |
 | backend Metal (local; ADR-0105) | `TETRALOMA_TEST_DEVICE=metal-native cargo test --workspace --features tetraloma-testing/metal-native`; at a gate and for the full range `TETRALOMA_TEST_DEVICE=metal-native scripts/full-tests.sh gate\|full <part>` |
 | backend vulkan | `TETRALOMA_TEST_DEVICE=vulkan cargo test --workspace --features tetraloma-testing/vulkan` (hosted CI; usually unavailable on the local Mac) |
 | CUDA on target T | `scripts/hpc/remote-test.sh T -- cargo test --release --workspace --features tetraloma-testing/cuda` |
 | full run part on target T (ADR-0103) | the row of `docs/dev-environment.md`, "Full test runs"; never edit the issue "Full test runs", report the result |
-| CPU runtime on Locust | `scripts/hpc/remote-test.sh locust -- env TETRALOMA_TEST_DEVICE=cpu cargo test --release --workspace` |
-| MPI on the local Mac's CPU (ADR-0104) | `scripts/mpi-test.sh 1`, and the native targets on 1–4 ranks: the row "MPI on the CPU" of `docs/dev-environment.md`, "Test commands" |
-| AVX-512 correctness, VM first (ADR-0097) | Check the profile per `docs/dev-environment.md`, then `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release -p tetraloma-device --lib --test integration simd::` for M24 A3. For other checks use the plan’s backend and scope, including its full list of gate packages. |
+| CPU backend on Locust | `scripts/hpc/remote-test.sh locust -- env TETRALOMA_TEST_DEVICE=cpu cargo test --release --workspace` |
+| MPI on the local Mac's CPU (ADR-0104) | `scripts/mpi-test.sh 1 2 3 4`: the row "MPI on the CPU" of `docs/dev-environment.md`, "Test commands" |
+| AVX-512 correctness, VM first (ADR-0097) | Check the profile per `docs/dev-environment.md`, then `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh -- cargo test --release -p tetraloma-device --lib --test integration simd::` for M24 A3. For other checks use the plan’s scope, including its full list of gate packages. |
 | Standalone CPU benchmark without prescribed hardware | Follow the idle VM procedure in `docs/dev-environment.md` (ADR-0097). Preserve §8 benchmark platforms. |
-| CPU runtime on Kathleen (oversized, machine-specific or fallback) | `scripts/hpc/remote-test.sh kathleen -- cargo test --release --workspace` (one whole node; ADR-0016) |
+| CPU backend on Kathleen (oversized, machine-specific or fallback) | `scripts/hpc/remote-test.sh kathleen -- cargo test --release --workspace` (one whole node; ADR-0016) |
 | MPI on two Kathleen nodes (at a gate, when due; ADR-0103) | `scripts/hpc/remote-test.sh kathleen --nodes 2 --ranks 16 -- scripts/mpi-test.sh 2 4 8 16` (never more than two nodes) |
 | MPI on CUDA, 2 and 4 ranks on one GPU, on target T (ADR-0104) | `scripts/hpc/remote-test.sh T --gpus 1 --ranks 4 --time 02:00:00 -- TETRALOMA_SKIP_PYTHON=1 scripts/mpi-test.sh 2 4` with T = `locust` or `a4000` |
 | MPI on CUDA, one GPU per rank (Myriad V100, only when asked) | `scripts/hpc/remote-test.sh myriad-v100 --gpus 2 --ranks 2 -- scripts/mpi-test.sh` |
