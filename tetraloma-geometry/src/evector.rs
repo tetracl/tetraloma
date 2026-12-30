@@ -284,8 +284,8 @@ fn evector_loops_kernel<F: Float, N: Size>(
     }
 }
 
-/// [`evector_loops_kernel`] on the native CPU backend: workers take runs of the rows (k, g),
-/// contiguous in the chunk, and gather cell by cell. The same clamps, so an out-of-range node
+/// [`evector_loops_kernel`] on the native CPU backend: a worker takes a run of cells and
+/// writes their part of every row (k, g), so it reads each cell's nodes once. The same clamps, so an out-of-range node
 /// reads the last one, and without nodes the zeroed padding.
 fn native_gather<F: Real>(
     nodes: &DeviceBuffer<F>,
@@ -313,21 +313,46 @@ fn native_gather<F: Real>(
     ])?;
     let (x, map) = (x.slice::<F>(), map.slice::<u32>());
     let out = &mut out.slice_mut::<F>()[..stride * nodes_per_cell * gdim];
-    plan.for_each_grain_mut(out, plan.chunk_size(), |start, block| {
-        let (mut at, end) = (start, start + block.len());
-        while at < end {
-            let (row, c) = (at / stride, at % stride);
-            let (k, g) = (row / gdim, row % gdim);
-            let len = (stride - c).min(end - at);
-            for (i, v) in block[at - start..][..len].iter_mut().enumerate() {
-                let cell = (chunk.first_cell + c + i).min(num_cells - 1);
-                let node = map[cell * nodes_per_cell + k].min(last_node);
-                *v = x[node as usize * gdim + g];
+    let block = plan.chunk_size();
+    // A worker writes all rows of its cells, so that each cell's nodes are read once.
+    plan.for_each_planes_mut(out, stride, VECTOR_PAD, |start, rows| {
+        let cells = rows[0].len();
+        for first in (0..cells).step_by(block) {
+            let range = first..cells.min(first + block);
+            for (k, rows) in rows.chunks_exact_mut(gdim).enumerate() {
+                let node = |i: usize| {
+                    let cell = (chunk.first_cell + start + i).min(num_cells - 1);
+                    map[cell * nodes_per_cell + k].min(last_node) as usize
+                };
+                match gdim {
+                    1 => gather_node::<F, 1>(x, node, range.clone(), rows),
+                    2 => gather_node::<F, 2>(x, node, range.clone(), rows),
+                    3 => gather_node::<F, 3>(x, node, range.clone(), rows),
+                    _ => unreachable!("no meshes of dimension {gdim}"),
+                }
             }
-            at += len;
         }
     });
     Ok(())
+}
+
+/// The `GD` rows of one node: the coordinates `x` of node `node(i)` at entry `i` of `range`.
+#[inline(always)]
+fn gather_node<F: Real, const GD: usize>(
+    x: &[F],
+    node: impl Fn(usize) -> usize,
+    range: core::ops::Range<usize>,
+    rows: &mut [&mut [F]],
+) {
+    let x = x.as_chunks::<GD>().0;
+    let rows: &mut [&mut [F]; GD] = rows.try_into().expect("a row per coordinate");
+    let mut rows = rows.each_mut().map(|row| &mut row[range.clone()]);
+    for i in 0..range.len() {
+        let point = x[node(range.start + i)];
+        for (row, v) in rows.iter_mut().zip(point) {
+            row[i] = v;
+        }
+    }
 }
 
 /// u32 of `x`, or `TooLarge`.

@@ -26,13 +26,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use tetraloma::{
-    Cell2, Cell3, CellBlock, CellType, D2, D3, DeviceBuffer, DeviceGrid, DeviceStrided, EmbeddedIn,
-    FieldShape, IndexMap, Mesh, PullBackOptions, QuadField, QuadRule, Real, ScalarShape, Serial,
-    TopoDim, VECTOR_PAD, VecShape, detj_block, jacobians_block, physical_points_block,
-    pseudo_inverse_block, pull_back_block,
+    Cell2, Cell3, CellBlock, CellPoints, CellType, D2, D3, DeviceBuffer, DeviceGrid, DeviceStrided,
+    EmbeddedIn, FieldShape, IndexMap, Mesh, PullBackOptions, QuadField, QuadRule, Real,
+    ScalarShape, Serial, TopoDim, VECTOR_PAD, VecShape, detj_block, jacobians_block,
+    physical_points_block, pseudo_inverse_block, pull_back_block,
 };
 use tetraloma_device::Client;
 use tetraloma_device::KernelKind;
+use tetraloma_geometry::{CellPointsFactors, cell_points_factors};
 use tetraloma_refcell::{gauss_rule, orientation_bits, sub_entities};
 use tetraloma_testing::HostMesh;
 use tetraloma_topology::{Topology, bench, encode_origin_ids};
@@ -861,6 +862,127 @@ impl<F: Real> Workload for PullBacks<F> {
             }
         }
         Ok(())
+    }
+}
+
+/// PullBack of the native CPU grid and of its comparison (ADR-0106): the pull-back, then J, its
+/// pseudo-inverse K and det J at every point through `cell_points_factors`, which shares the
+/// kind's configuration.
+struct PullBackFactors<F: Real> {
+    pull_back: PullBacks<F>,
+    host: HostGeometry<F>,
+    /// The rule's points of every cell.
+    cell_points: CellPoints<F, D3>,
+}
+
+impl<F: Real> PullBackFactors<F> {
+    fn new(client: &Client, n: usize) -> Result<Self, String> {
+        let pull_back = PullBacks::<F>::new(client, n)?;
+        let (cells, q) = (pull_back.x.num_cells(), pull_back.x.num_points());
+        let of: Vec<u32> = (0..cells * q).map(|i| (i / q) as u32).collect();
+        let rule: Vec<F> = pull_back.points.iter().map(|&x| F::narrow(x)).collect();
+        let points = rule.repeat(cells);
+        let of = DeviceBuffer::from_host(client, &of).map_err(device_error)?;
+        let points = DeviceBuffer::from_host(client, &points).map_err(device_error)?;
+        Ok(PullBackFactors {
+            host: HostGeometry::new(&pull_back.mesh)?,
+            cell_points: CellPoints::new(client, 0, of, points).map_err(device_error)?,
+            pull_back,
+        })
+    }
+
+    /// The factors at the sampled points against the affine map of their cells, within the
+    /// tolerances of [`FactorMesh::check`].
+    fn check_factors(&self, factors: &CellPointsFactors<F>) -> Result<(), String> {
+        let q = self.pull_back.x.num_points();
+        let kappa = 4.0 * self.host.nodes_per_cell as f64 * self.pull_back.side as f64;
+        let tol = tolerance::<F>() * kappa;
+        let sampled = sample(self.cell_points.len());
+        for (name, chunks, len) in [
+            ("J", &factors.jac, 9),
+            ("K", &factors.pinv, 9),
+            ("det J", &factors.det_s, 1),
+        ] {
+            for chunk in chunks.as_ref().ok_or_else(|| format!("no {name}"))? {
+                let data = chunk.data.to_host().map_err(device_error)?;
+                let range = chunk.first_cell..chunk.first_cell + chunk.num_cells;
+                for &point in sampled.iter().filter(|p| range.contains(p)) {
+                    let a = Affine::new::<F>(&self.host, point / q, 3);
+                    let mut want = [0.0; 9];
+                    let bound = match name {
+                        "J" => {
+                            for (column, j) in want.as_chunks_mut::<3>().0.iter_mut().zip(&a.j) {
+                                column.copy_from_slice(j);
+                            }
+                            tol
+                        }
+                        "K" => {
+                            a.pseudo_inverse(&mut want);
+                            4.0 * tol
+                        }
+                        _ => {
+                            want[0] = a.det();
+                            4.0 * tol
+                        }
+                    };
+                    let bound = bound * max_abs(&want);
+                    let at = point - chunk.first_cell;
+                    let (tile, lane) = (factors.tile, at % factors.tile);
+                    for (k, &w) in want[..len].iter().enumerate() {
+                        let got = data[((at / tile) * len + k) * tile + lane].widen();
+                        // A NaN error fails too.
+                        if (got - w).abs().is_nan() || (got - w).abs() > bound {
+                            return Err(format!(
+                                "{name}: point {point}, component {k}: {got}, want {w} \
+                                 (tolerance {bound:e})"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<F: Real> Workload for PullBackFactors<F> {
+    fn items(&self) -> usize {
+        self.pull_back.items()
+    }
+
+    /// The pull-back's bytes, and ξ (3), the cell (1 word), J (9), K (9) and det J (1).
+    fn bytes(&self) -> Option<usize> {
+        let factors = self.items() * (22 * size_of::<F>() + size_of::<u32>());
+        self.pull_back.bytes().map(|b| b + factors)
+    }
+
+    fn run(&mut self) -> Result<Box<dyn Any>, String> {
+        let xi = self.pull_back.run()?;
+        let factors =
+            cell_points_factors(&self.pull_back.mesh, &self.cell_points, true, true, true)
+                .map_err(device_error)?;
+        Ok(Box::new((xi, factors)))
+    }
+
+    fn check(&mut self, out: Box<dyn Any>) -> Result<(), String> {
+        let (xi, factors) = *out
+            .downcast::<(Box<dyn Any>, CellPointsFactors<F>)>()
+            .map_err(|_| "pull-back factors: unexpected output")?;
+        self.pull_back.check(xi)?;
+        self.check_factors(&factors)
+    }
+}
+
+/// The PullBack workload of the native CPU grid and of its comparison with CubeCL CPU.
+pub fn pull_back_factors(
+    client: &Client,
+    scalar: Scalar,
+    n: usize,
+) -> Result<Box<dyn Workload>, String> {
+    if scalar == Scalar::F32 {
+        Ok(Box::new(PullBackFactors::<f32>::new(client, n)?))
+    } else {
+        Ok(Box::new(PullBackFactors::<f64>::new(client, n)?))
     }
 }
 

@@ -248,7 +248,7 @@ proptest! {
 }
 
 #[test]
-fn native_only_dispatches_the_transpose_for_vectors() {
+fn native_dispatches_once_without_a_transpose() {
     use tetraloma_device::testing::record_backend_launches;
 
     let client = Client::cpu().unwrap();
@@ -259,7 +259,7 @@ fn native_only_dispatches_the_transpose_for_vectors() {
             })
         });
         assert_eq!(actual, [7]);
-        assert_eq!(counts.native, 1 + usize::from(width > 1));
+        assert_eq!(counts.native, 1);
         assert_eq!(counts.cubecl, 0);
     }
 }

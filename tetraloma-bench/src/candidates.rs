@@ -63,6 +63,23 @@ pub struct VectorConfig {
     pub units: Option<CpuUnits>,
 }
 
+/// The order of simplicity: vector size, tile, block, then all threads before performance cores.
+impl Ord for VectorConfig {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let key = |c: &Self| {
+            let performance = c.units.map(|u| u == CpuUnits::Performance);
+            (c.vector_size, c.tile, c.block_bytes, performance)
+        };
+        key(self).cmp(&key(other))
+    }
+}
+
+impl PartialOrd for VectorConfig {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// A configuration as an ordered key, in the generic rule's simplicity order (ADR-0058 item 4):
 /// the smallest vector size, then tile, then block; ties in units go to all hardware threads.
 pub type ConfigKey = (usize, Option<usize>, Option<usize>, bool);
@@ -309,6 +326,59 @@ pub fn grid_omitted(target: &str, kind: KernelKind, scalar: Scalar, size: usize)
     GRID_OMITTED.contains(&(target, kind, scalar, size))
 }
 
+/// The tiles of the native CPU grid (ADR-0106 item 3).
+pub const NATIVE_TILES: [usize; 3] = [4, 8, 16];
+
+/// The kinds that read or write tiled quadrature fields on the native CPU backend: they are
+/// measured at every tile of [`NATIVE_TILES`] (ADR-0106 item 3).
+pub const TILED_KINDS: [KernelKind; 4] = [
+    KernelKind::GeomFactors,
+    KernelKind::PullBack,
+    KernelKind::FunctionEval,
+    KernelKind::FunctionEvalComplex,
+];
+
+/// The 18 kinds of `[Cpu]` on the native CPU backend with their scalar types (ADR-0106 item 1):
+/// those of [`candidate_kinds`], and the function kinds with native kernels.
+pub fn native_kinds() -> Vec<(KernelKind, &'static [Scalar])> {
+    let mut out = candidate_kinds();
+    out.extend(crate::record::FUNCTION_KINDS.map(|k| (k, &[Scalar::F32, Scalar::F64][..])));
+    out
+}
+
+/// The tiles `kind` is measured at in the native grid: `None` for a kind without tiled fields.
+pub fn native_tiles(kind: KernelKind) -> Vec<Option<usize>> {
+    if TILED_KINDS.contains(&kind) {
+        NATIVE_TILES.map(Some).to_vec()
+    } else {
+        vec![None]
+    }
+}
+
+/// The native CPU grid of `kind` at `tile` (ADR-0106 items 1 and 3), in the simplicity order:
+/// vector sizes 1, 4, 8 and 16 up to the tile (Scalar: 1), blocks of 4, 16 and 64 KiB, and both
+/// unit settings.
+pub fn native_grid(kind: KernelKind, tile: Option<usize>) -> Vec<VectorConfig> {
+    let mut out = Vec::new();
+    for vector_size in GRID_VECTOR_SIZES {
+        if (kind == KernelKind::Scalar && vector_size > 1) || tile.is_some_and(|t| vector_size > t)
+        {
+            continue;
+        }
+        for block in GRID_BLOCKS {
+            for units in [CpuUnits::All, CpuUnits::Performance] {
+                out.push(VectorConfig {
+                    vector_size,
+                    tile,
+                    block_bytes: Some(block),
+                    units: Some(units),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// The frozen pre-M10 degree policy (ADR-0060 item 2).
 pub const HISTORY_DEGREE_TOML: &str = include_str!("../history/degree-policy-pre-m10.toml");
 /// M10's degree policy, frozen as history when M10c re-derived the live one (ADR-0065).
@@ -443,6 +513,29 @@ mod tests {
     use super::*;
     use crate::decide::decide;
     use crate::record::{KINDS, load_dir};
+
+    /// The native grid: 18 kinds, vector sizes up to the tile, Scalar at size 1 only.
+    #[test]
+    fn native_grid_covers_the_kinds_and_tiles() {
+        let kinds = native_kinds();
+        assert_eq!(kinds.len(), 18);
+        for (kind, _) in kinds {
+            for tile in native_tiles(kind) {
+                let sizes = match (kind, tile) {
+                    (KernelKind::Scalar, _) => 1,
+                    (_, Some(4)) => 2,
+                    (_, Some(8)) => 3,
+                    _ => 4,
+                };
+                let grid = native_grid(kind, tile);
+                assert_eq!(grid.len(), sizes * 3 * 2, "{kind:?} {tile:?}");
+                assert!(
+                    grid.iter()
+                        .all(|c| c.tile == tile && c.vector_size <= tile.unwrap_or(16))
+                );
+            }
+        }
+    }
 
     /// The class of the M3s decision rule whose choices a legacy class's table holds.
     fn decided(

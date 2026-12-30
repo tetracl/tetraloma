@@ -394,6 +394,15 @@ pub const KINDS: [KernelKind; 13] = [
     KernelKind::Scalar,
 ];
 
+/// The function kinds of `[Cpu]`, measured on the native CPU backend from M26 on (ADR-0106).
+pub const FUNCTION_KINDS: [KernelKind; 5] = [
+    KernelKind::FunctionGather,
+    KernelKind::DofTransform,
+    KernelKind::FunctionEval,
+    KernelKind::FunctionEvalComplex,
+    KernelKind::FunctionAccumulate,
+];
+
 /// Every device class, in the order of `vector-policy.toml` (ADR-0058).
 pub const CLASSES: [DeviceClass; 2] = [DeviceClass::Cpu, DeviceClass::Gpu];
 
@@ -462,6 +471,7 @@ fn class_json(class: DeviceClass, legacy: Option<LegacyClass>) -> String {
 pub fn kind_named(name: &str) -> Option<KernelKind> {
     KINDS
         .into_iter()
+        .chain(FUNCTION_KINDS)
         .find(|k| format!("{k:?}").eq_ignore_ascii_case(name))
 }
 
@@ -1604,9 +1614,7 @@ impl FunctionRecord {
             scalar: o.parsed("scalar", |s| {
                 Scalar::named(s).filter(|&sc| sc != Scalar::U32)
             })?,
-            strategy: o.parsed("strategy", |s| {
-                STRATEGIES.contains(&s).then(|| s.to_owned())
-            })?,
+            strategy: o.parsed("strategy", strategy_named)?,
             strategy_ran: o.parsed("strategy_ran", |s| {
                 STRATEGIES.contains(&s).then(|| s.to_owned())
             })?,
@@ -2257,6 +2265,9 @@ mod tests {
         let r = function_rec();
         assert_eq!(FunctionRecord::from_json(&r.to_json()).unwrap(), r);
         assert_eq!(r.time_per_point(), 0.014 / (8_000.0 * 125.0));
+        let mut live = r.clone();
+        live.strategy = "policy".to_owned();
+        assert_eq!(FunctionRecord::from_json(&live.to_json()).unwrap(), live);
 
         for (key, value, err) in [
             (
@@ -2272,8 +2283,8 @@ mod tests {
             ),
             (
                 "strategy",
-                json!("policy"),
-                "field strategy: unknown value 'policy'",
+                json!("fastest"),
+                "field strategy: unknown value 'fastest'",
             ),
             (
                 "strategy_ran",

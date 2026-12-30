@@ -193,6 +193,91 @@ impl NativePlan {
         });
     }
 
+    /// [`for_each_row`](Self::for_each_row) for rows of uneven cost: every worker gets one run of
+    /// whole blocks, of about the same cost. `cost(i)` is the cost of all rows before row `i`, for
+    /// `i` up to the number of rows, and must not decrease.
+    pub fn for_each_uneven_row<T: Send>(
+        &self,
+        out: &mut [T],
+        width: usize,
+        cost: impl Fn(usize) -> usize,
+        f: impl Fn(usize, &mut [T]) + Sync,
+    ) {
+        if out.is_empty() {
+            return;
+        }
+        assert!(
+            width > 0 && out.len().is_multiple_of(width),
+            "output of whole rows"
+        );
+        let (rows, threads) = (out.len() / width, self.threads());
+        let grain = self.chunk_size().min(rows);
+        let share = cost(rows).div_ceil(threads);
+        let mut jobs = Vec::with_capacity(threads);
+        let (mut start, mut rest) = (0, out);
+        for job in 1..=threads {
+            if start == rows {
+                break;
+            }
+            // The first block with at least `job` shares before it starts the next job.
+            let (mut first, mut last) = (start / grain, rows.div_ceil(grain));
+            while first < last && job < threads {
+                let mid = first.midpoint(last);
+                if cost(mid * grain) < job * share {
+                    first = mid + 1;
+                } else {
+                    last = mid;
+                }
+            }
+            let end = (last * grain).min(rows);
+            let (part, tail) = rest.split_at_mut((end - start) * width);
+            if !part.is_empty() {
+                jobs.push((start, part));
+            }
+            (start, rest) = (end, tail);
+        }
+        self.for_each_grain_mut(&mut jobs, 1, |_, job| {
+            let (start, part) = &mut job[0];
+            for (i, row) in part.chunks_exact_mut(width).enumerate() {
+                f(*start + i, row);
+            }
+        });
+    }
+
+    /// Runs `f(start, planes)` on ranges of whole `grain`s (the last may be shorter) that cover
+    /// `0..stride`, at most one range per worker. `planes[p]` is the range's part of plane `p`,
+    /// which is `data[p * stride..][..stride]`. For kernels that write every plane of an item at
+    /// once. Panics if `data` does not hold whole planes.
+    pub fn for_each_planes_mut<T: Send>(
+        &self,
+        data: &mut [T],
+        stride: usize,
+        grain: usize,
+        f: impl Fn(usize, &mut [&mut [T]]) + Sync,
+    ) {
+        if data.is_empty() {
+            return;
+        }
+        assert!(
+            stride > 0 && data.len().is_multiple_of(stride),
+            "output of whole planes"
+        );
+        let size = self.job_size_for(stride, grain);
+        let mut jobs: Vec<(usize, Vec<&mut [T]>)> = (0..stride)
+            .step_by(size)
+            .map(|start| (start, Vec::with_capacity(data.len() / stride)))
+            .collect();
+        for plane in data.chunks_exact_mut(stride) {
+            for (job, part) in jobs.iter_mut().zip(plane.chunks_mut(size)) {
+                job.1.push(part);
+            }
+        }
+        self.for_each_grain_mut(&mut jobs, 1, |_, job| {
+            let (start, planes) = &mut job[0];
+            f(*start, planes);
+        });
+    }
+
     /// Dispatch `N` equal-length output slices split at the same
     /// [`job_size`](Self::job_size) boundaries, passing each job's starting
     /// element offset and matched slice chunks.
@@ -449,6 +534,89 @@ mod tests {
     }
 
     #[test]
+    fn uneven_rows_are_shared_out_within_the_thread_cap() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::time::{Duration, Instant};
+        const ROWS: usize = 100_000;
+        let c = Client::cpu_with_threads(4).unwrap();
+        let plan = with_performance_cores(Some(2), || {
+            with_cpu_units(crate::CpuUnits::Performance, || {
+                NativePlan::scalar(&c, ROWS).unwrap()
+            })
+        });
+        assert_eq!(plan.threads(), 2);
+        // The first 1000 rows cost as much as all others, so the second job starts near them. Row
+        // 0 waits for rows that an equal number of rows a job would give to its own worker.
+        let cost = |i: usize| i + 99 * i.min(1000);
+        let [done, running, most, seen] = [const { AtomicUsize::new(0) }; 4];
+        let mut out = vec![0u32; 2 * ROWS];
+        let (_, counts) = record_backend_launches(|| {
+            plan.for_each_uneven_row(&mut out, 2, cost, |i, row| {
+                most.fetch_max(running.fetch_add(1, SeqCst) + 1, SeqCst);
+                if i == 0 {
+                    let start = Instant::now();
+                    while done.load(SeqCst) < ROWS / 4 && start.elapsed() < Duration::from_secs(20)
+                    {
+                        std::hint::spin_loop();
+                    }
+                    seen.store(done.load(SeqCst), SeqCst);
+                } else if (ROWS / 4..ROWS / 2).contains(&i) {
+                    done.fetch_add(1, SeqCst);
+                }
+                for (k, x) in row.iter_mut().enumerate() {
+                    *x += (2 * i + k + 1) as u32;
+                }
+                running.fetch_sub(1, SeqCst);
+            });
+            plan.for_each_uneven_row(&mut [0u32; 0], 0, cost, |_, _| panic!("no rows"));
+        });
+        assert_eq!((counts.native, counts.cubecl), (1, 0));
+        assert!(out.iter().enumerate().all(|(i, &x)| x == i as u32 + 1));
+        assert!(most.into_inner() <= 2, "more workers than the plan has");
+        // With as many rows a job the wait ends at its deadline and none of these rows is done.
+        assert_eq!(seen.into_inner(), ROWS / 4, "row 0 held up its share");
+    }
+
+    #[test]
+    fn uneven_rows_are_visited_once_for_any_cost() {
+        for (threads, rows) in [(1, 5), (3, 1), (3, 4096), (3, 4097), (4, 20_000)] {
+            let c = Client::cpu_with_threads(threads).unwrap();
+            let plan = with_cpu_units(crate::CpuUnits::All, || {
+                with_cpu_block_bytes(4096, || NativePlan::scalar(&c, rows).unwrap())
+            });
+            assert_eq!((plan.threads(), plan.chunk_size()), (threads, 1024));
+            // Even costs, none at all, everything in the first row or in the last one.
+            let costs: [fn(usize, usize) -> usize; 4] = [
+                |i, _| i,
+                |_, _| 0,
+                |i, _| usize::MAX * usize::from(i > 0),
+                |i, rows| usize::MAX * usize::from(i == rows),
+            ];
+            for cost in costs {
+                let mut out = vec![0u32; 3 * rows];
+                plan.for_each_uneven_row(
+                    &mut out,
+                    3,
+                    |i| cost(i, rows),
+                    |i, row| {
+                        for (k, x) in row.iter_mut().enumerate() {
+                            *x += (3 * i + k + 1) as u32;
+                        }
+                    },
+                );
+                assert!(out.iter().enumerate().all(|(i, &x)| x == i as u32 + 1));
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "output of whole rows")]
+    fn for_each_uneven_row_rejects_a_partial_row() {
+        let plan = NativePlan::scalar(&Client::cpu().unwrap(), 2).unwrap();
+        plan.for_each_uneven_row(&mut [0u32; 7], 3, |i| i, |_, _| {});
+    }
+
+    #[test]
     fn unsupported_aliases_fail_without_relocking() {
         let c = Client::cpu().unwrap();
         let mut a = DeviceBuffer::<u32>::uninit(&c, 1).unwrap();
@@ -462,6 +630,34 @@ mod tests {
             .is_err()
         );
         copy(&a, &mut b).unwrap();
+    }
+
+    #[test]
+    fn for_each_planes_mut_covers_every_plane_once() {
+        let client = Client::cpu_with_threads(3).unwrap();
+        let plan = NativePlan::scalar(&client, 100).unwrap();
+        for (planes, stride, grain) in [(1, 1, 16), (3, 16, 16), (4, 100, 16), (30, 257, 1)] {
+            let mut data = vec![0usize; planes * stride];
+            plan.for_each_planes_mut(&mut data, stride, grain, |start, parts| {
+                assert_eq!(parts.len(), planes);
+                assert_eq!(start % grain, 0);
+                for (p, part) in parts.iter_mut().enumerate() {
+                    for (i, x) in part.iter_mut().enumerate() {
+                        *x += p * stride + start + i + 1;
+                    }
+                }
+            });
+            assert!(data.into_iter().eq(1..=planes * stride));
+        }
+        plan.for_each_planes_mut(&mut [0u8; 0], 0, 1, |_, _| panic!("no items"));
+    }
+
+    #[test]
+    #[should_panic(expected = "output of whole planes")]
+    fn for_each_planes_mut_rejects_a_partial_plane() {
+        let client = Client::cpu_with_threads(1).unwrap();
+        let plan = NativePlan::scalar(&client, 16).unwrap();
+        plan.for_each_planes_mut(&mut [0u8; 7], 3, 1, |_, _| {});
     }
 
     #[test]

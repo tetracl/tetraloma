@@ -9,6 +9,7 @@ use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
 use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::native_simd::{Chunk, SimdArch};
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, KernelKind, SortKeys, VECTOR_PAD, debug_assert_bindings, pad_len,
 };
@@ -134,10 +135,105 @@ fn topology_keys_kernel<N: Size>(
     }
 }
 
+/// One cell block for the native backend.
+struct NativeBlock<'a> {
+    /// Cell-major rows of `nv` vertices.
+    rows: &'a [u32],
+    nv: usize,
+    cells: usize,
+    /// `cells` with padding: the emission indices of one sub-entity.
+    padded: usize,
+    last_vertex: u32,
+    entities: &'a [Vec<usize>],
+}
+
+/// The keys of the emission indices from `first` on, counted from the block's first one: what
+/// [`topology_keys_kernel`] writes, read from the rows without a cell-fastest copy.
+struct NativeKeys<'a, 'b> {
+    block: &'a NativeBlock<'a>,
+    first: usize,
+    /// Cells per step.
+    lanes: usize,
+    /// One slice per key word.
+    keys: &'a mut [&'b mut [u32]],
+}
+
+impl Chunk for NativeKeys<'_, '_> {
+    type Output = ();
+
+    #[inline(always)]
+    fn run<A: SimdArch>(mut self, _: A) {
+        match self.keys.len() {
+            1 => self.words::<1>(),
+            2 => self.words::<2>(),
+            3 => self.words::<3>(),
+            _ => self.words::<4>(),
+        }
+    }
+}
+
+impl NativeKeys<'_, '_> {
+    #[inline(always)]
+    fn words<const W: usize>(&mut self) {
+        match self.lanes {
+            1 => self.steps::<W, 1>(),
+            2 => self.steps::<W, 2>(),
+            4 => self.steps::<W, 4>(),
+            8 => self.steps::<W, 8>(),
+            _ => self.steps::<W, 16>(),
+        }
+    }
+
+    #[inline(always)]
+    fn steps<const W: usize, const L: usize>(&mut self) {
+        let len = self.keys[0].len();
+        let padded = self.block.padded;
+        let mut at = 0;
+        while at < len {
+            let (entity, cell) = ((self.first + at) / padded, (self.first + at) % padded);
+            // The rest of this sub-entity's cells.
+            let end = len.min(at + padded - cell);
+            let slots: &[usize; W] = self.block.entities[entity][..W].try_into().unwrap();
+            while at + L <= end {
+                self.step::<W, L>(slots, at);
+                at += L;
+            }
+            while at < end {
+                self.step::<W, 1>(slots, at);
+                at += 1;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn step<const W: usize, const L: usize>(&mut self, slots: &[usize; W], at: usize) {
+        let b = self.block;
+        let cell = (self.first + at) % b.padded;
+        let mut key = [[u32::MAX; L]; W];
+        for lane in 0..L.min(b.cells.saturating_sub(cell)) {
+            let row = &b.rows[(cell + lane) * b.nv..][..b.nv];
+            for (word, &slot) in key.iter_mut().zip(slots) {
+                word[lane] = row[slot].min(b.last_vertex);
+            }
+        }
+        for end in (1..W).rev() {
+            for j in 0..end {
+                let (x, y) = (key[j], key[j + 1]);
+                key[j] = std::array::from_fn(|lane| x[lane].min(y[lane]));
+                key[j + 1] = std::array::from_fn(|lane| x[lane].max(y[lane]));
+            }
+        }
+        for (out, word) in self.keys.iter_mut().zip(key) {
+            out[at..at + L].copy_from_slice(&word);
+        }
+    }
+}
+
 /// The keys and payloads of `plan`: one launch per cell block of the plan. `blocks` gives the
 /// cell type and vertex rows of every cell block, indexed like the plan's ranges' `block`;
 /// vertex indices above `last_vertex` count as `last_vertex`. Above vector size 1 each launch
-/// reads a cell-fastest copy of its block's rows, made right before it and dropped after it.
+/// reads a cell-fastest copy of its block's rows, made right before it and dropped after it; the
+/// native backend reads the rows themselves.
 ///
 /// # Errors
 ///
@@ -169,6 +265,46 @@ pub(crate) fn emit_keys(
             2 * words + 2,
         )?;
         let n = launch.vector_size();
+        let entities = sub_entity_vertices(cell, dim, &range.local);
+        let nv = tetraloma_refcell::vertices(cell).len();
+        debug_assert_eq!(pad_len(range.cells)?, range.padded);
+        let launch = match launch {
+            Plan::Native(plan) => {
+                let [rows, mut dst, mut indices] = borrow([
+                    Access::read(&vertices.data)?,
+                    Access::write(keys.words_mut())?,
+                    Access::write(&mut payload)?,
+                ])?;
+                let block = NativeBlock {
+                    rows: rows.slice::<u32>(),
+                    nv,
+                    cells: range.cells,
+                    padded: range.padded,
+                    last_vertex,
+                    entities: &entities,
+                };
+                crate::native::emit_jobs(
+                    &plan,
+                    dst.slice_mut(),
+                    indices.slice_mut(),
+                    plane as usize,
+                    range.start..range.end(),
+                    |start, payload, keys| {
+                        for (i, index) in payload.iter_mut().enumerate() {
+                            *index = (start + i) as u32;
+                        }
+                        plan.dispatch_simd(NativeKeys {
+                            block: &block,
+                            first: start - range.start,
+                            lanes: n,
+                            keys,
+                        });
+                    },
+                );
+                continue;
+            }
+            Plan::Cube(plan) => plan,
+        };
         let cell_fastest = n > 1;
         let copy = if cell_fastest {
             Some(transpose::vertices(
@@ -182,46 +318,10 @@ pub(crate) fn emit_keys(
         };
         let input = copy.as_ref().unwrap_or(&vertices.data);
         let tables = KeyTables {
-            nv: tetraloma_refcell::vertices(cell).len(),
-            entities: sub_entity_vertices(cell, dim, &range.local),
+            nv,
+            entities,
             words,
             cell_fastest,
-        };
-        debug_assert_eq!(pad_len(range.cells)?, range.padded);
-        let launch = match launch {
-            Plan::Native(plan) => {
-                let [input, mut dst, mut indices] = borrow([
-                    Access::read(input)?,
-                    Access::write(keys.words_mut())?,
-                    Access::write(&mut payload)?,
-                ])?;
-                let input = input.slice::<u32>();
-                crate::native::emit(
-                    &plan,
-                    dst.slice_mut(),
-                    indices.slice_mut(),
-                    plane as usize,
-                    range.start..range.end(),
-                    |e| {
-                        let local = e - range.start;
-                        let c = local % range.padded;
-                        let mut key = [u32::MAX; 4];
-                        let slots = &tables.entities[local / range.padded];
-                        let mask = 0u32.wrapping_sub(u32::from(c >= range.cells));
-                        for (word, &j) in key.iter_mut().zip(slots) {
-                            let at = if cell_fastest {
-                                j * range.padded + c
-                            } else {
-                                c.min(range.cells - 1) * tables.nv + j
-                            };
-                            *word = input[at].min(last_vertex) | mask;
-                        }
-                        crate::native::sorted(key, words)
-                    },
-                );
-                continue;
-            }
-            Plan::Cube(plan) => plan,
         };
         debug_assert_bindings(client, 3);
         // SAFETY: the plan covers pad_len(cells) = padded cells, so the kernel's vectors

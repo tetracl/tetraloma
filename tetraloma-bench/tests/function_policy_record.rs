@@ -1,5 +1,5 @@
 //! M15 A14 acceptance test (docs/plans/M15.md; docs/design.md, section 23 row 7 & section 29;
-//! ADR-0058, ADR-0065, ADR-0087): independently verifies `tetraloma-function/degree-policy.toml`
+//! ADR-0058, ADR-0065, ADR-0087): independently verifies `history/function-degree-policy-m15.toml`
 //! against the committed `docs/perf/data/m15-function-*.json` records and `docs/perf/high-order.md`
 //! without calling `tetraloma-bench`'s decision code.
 
@@ -241,9 +241,14 @@ fn load_m15_records() -> Vec<FunctionRecord> {
 type PolicyMap = BTreeMap<(String, String, String, usize), Vec<(u32, String)>>;
 
 fn parse_policy() -> PolicyMap {
-    let table: toml::Table = read("tetraloma-function/degree-policy.toml")
-        .parse()
-        .expect("degree-policy.toml parses");
+    let text = read("tetraloma-bench/history/function-degree-policy-m15.toml");
+    // M26 re-derived the live `[Cpu]` (ADR-0106); the live `[Gpu]` is the archive's.
+    let gpu = &text[text.find("\n[Gpu").expect("[Gpu]")..];
+    assert!(
+        read("tetraloma-function/degree-policy.toml").ends_with(gpu),
+        "the live [Gpu] differs"
+    );
+    let table: toml::Table = text.parse().expect("the policy parses");
     let keys = |t: &toml::Table| t.keys().cloned().collect::<BTreeSet<_>>();
     assert_eq!(keys(&table), BTreeSet::from(["Cpu".into(), "Gpu".into()]));
     let want_fams: BTreeSet<String> = ALL_FAMILIES.iter().map(|s| (*s).to_owned()).collect();
@@ -667,7 +672,7 @@ fn parse_m15_tables(section: &str) -> M15Tables<'_> {
     }
 }
 
-/// M15 A14 (ADR-0087): `tetraloma-function/degree-policy.toml` holds the four sets across all six
+/// M15 A14 (ADR-0087): `history/function-degree-policy-m15.toml` holds the four sets across all six
 /// families, matches the M10c generic rule + deterministic degree-range mapping on `m15-function-*.json`
 /// (`p = 1, 4, 8`; pyramids `1, 3`; `DofTransform` `2, 4, 8`) with medians recomputed independently
 /// from the 5 raw `times_s` samples, keeps `Interpolate` at `[[1, "loops"]]`, and verifies all

@@ -699,8 +699,9 @@ mod tests {
     /// class has `vector_size` and per-size `quad_tile` entries, and every CPU class `cpu_block`
     /// and `cpu_units` entries; every numeric value is a power of two from 1 to 16, every
     /// `cpu_units` value is `all` or `performance` (ADR-0017), and `Scalar` runs at vector size 1.
-    /// The six unbenchmarked function-space kinds are optional in `vector-policy.toml` and covered
-    /// by `unbenchmarked_function_kinds_default_and_plan` (ADR-0085).
+    /// The six function-space kinds are optional in `vector-policy.toml` and covered by
+    /// `unbenchmarked_function_kinds_default_and_plan` (ADR-0085); `[Cpu]` has five of them
+    /// (ADR-0106).
     #[test]
     fn policy_covers_every_kind_and_class() {
         let table: toml::Table = POLICY_TOML.parse().unwrap();
@@ -920,8 +921,8 @@ mod tests {
         }
     }
 
-    /// The six unbenchmarked function-space kernel kinds (ADR-0071, ADR-0085) are optional in
-    /// `vector-policy.toml`, default to vector size 1, 16 KiB CPU block and `CpuUnits::All`,
+    /// The six function-space kernel kinds (ADR-0071, ADR-0085) are optional in
+    /// `vector-policy.toml`; without an entry they default to vector size 1, 16 KiB CPU block and `CpuUnits::All`,
     /// work with `LaunchPlan` and `with_kind_vector_size`, and are validated when present in TOML.
     #[test]
     fn unbenchmarked_function_kinds_default_and_plan() {
@@ -969,8 +970,9 @@ mod tests {
             }
         }
 
+        // Without entries. The live `[Cpu]` has some (ADR-0106).
         for class in DeviceClass::ALL {
-            let policy = VectorPolicy::parse(POLICY_TOML, class).unwrap();
+            let policy = VectorPolicy::parse(&uniform_toml(), class).unwrap();
             for kind in function_kinds {
                 for bytes in [4usize, 8] {
                     assert_eq!(
@@ -1002,7 +1004,13 @@ mod tests {
         let client = crate::client::test_client();
         let mut props = client.properties().clone();
         props.hardware.max_vector_size = props.hardware.max_vector_size.max(2);
+        let policy = VectorPolicy::for_client(&client);
         testing::with_properties(props, || {
+            let plan_of = |kind| {
+                testing::with_vector_size(VectorSizeOverride::Policy, || {
+                    crate::LaunchPlan::elementwise(&client, kind, 100, 4, VECTOR_PAD, 2).unwrap()
+                })
+            };
             for kind in function_kinds {
                 let (plan, recorded) = testing::record_plans(|| {
                     testing::with_vector_size(VectorSizeOverride::Policy, || {
@@ -1010,7 +1018,8 @@ mod tests {
                     })
                 });
                 let plan = plan.unwrap();
-                assert_eq!(plan.vector_size, 1, "{kind:?}");
+                let entry = policy.vector_size(kind, 4);
+                assert!((1..=entry).contains(&plan.vector_size), "{kind:?}");
                 assert_eq!(recorded.len(), 1);
                 assert_eq!(recorded[0].0, kind);
 
@@ -1034,7 +1043,8 @@ mod tests {
                     })
                 })
                 .unwrap();
-                assert_eq!(unaffected.vector_size, 1, "{kind:?} vs {other:?}");
+                let want = plan_of(other).vector_size;
+                assert_eq!(unaffected.vector_size, want, "{kind:?} vs {other:?}");
             }
         });
 

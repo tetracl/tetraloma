@@ -109,9 +109,11 @@ impl<T: CubeElement> DeviceBuffer<T> {
         ))
     }
 
-    /// A buffer of `len` elements whose contents, padding included, are unspecified: only for
-    /// outputs that a kernel writes completely. An empty buffer still allocates one `VECTOR_PAD`
-    /// block. Native storage is zeroed, including the padding ([Writing
+    /// A buffer of `len` elements whose contents are unspecified: only for outputs that a kernel
+    /// writes completely. The padding is zero on the native CPU and unspecified on CubeCL. An
+    /// empty buffer still allocates one `VECTOR_PAD` block. In builds with debug assertions a
+    /// native buffer starts with NaNs, or indices out of range, so that a kernel that reads
+    /// before it writes shows ([Writing
     /// kernels](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch)).
     ///
     /// # Errors
@@ -134,7 +136,7 @@ impl<T: CubeElement> DeviceBuffer<T> {
         let storage = match client.as_cubecl() {
             Some(raw) => Storage::CubeCl(raw.empty(bytes)),
             None => Storage::Native(Arc::new(RwLock::new(NativeAllocation::new(
-                client, padded,
+                client, len, padded,
             )?))),
         };
         Ok(Self::new(storage, len, padded, client))

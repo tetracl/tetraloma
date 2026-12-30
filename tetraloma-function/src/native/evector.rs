@@ -117,24 +117,31 @@ pub(crate) fn accumulate<F: Real>(
     let (cells, slots) = (cells.slice::<u32>(), slots.slice::<u32>());
     let padded = e.num_cells.next_multiple_of(VECTOR_PAD);
     let l = &mut l.slice_mut::<F>()[..num_dofs * width];
-    plan.for_each_row(l, width, |d, l| {
-        let entries = offsets[d] as usize..offsets[d + 1] as usize;
-        let (cells, slots) = (&cells[entries.clone()], &slots[entries]);
-        let start = cells.partition_point(|&c| (c as usize) < e.first_cell);
-        for (&c, &slot) in cells[start..].iter().zip(&slots[start..]) {
-            let cell = c as usize - e.first_cell;
-            if cell >= e.num_cells {
-                break;
+    // The DOFs of vertices come first and have many more entries than the others, so the workers
+    // share the entries evenly, with one more for each DOF.
+    plan.for_each_uneven_row(
+        l,
+        width,
+        |d| offsets[d] as usize + d,
+        |d, l| {
+            let entries = offsets[d] as usize..offsets[d + 1] as usize;
+            let (cells, slots) = (&cells[entries.clone()], &slots[entries]);
+            let start = cells.partition_point(|&c| (c as usize) < e.first_cell);
+            for (&c, &slot) in cells[start..].iter().zip(&slots[start..]) {
+                let cell = c as usize - e.first_cell;
+                if cell >= e.num_cells {
+                    break;
+                }
+                let k = (slot & SLOT_INDEX_MASK) as usize;
+                for (w, l) in l.iter_mut().enumerate() {
+                    *l += signed(
+                        values[(k * width + w) * padded + cell],
+                        slot >> SIGN_BIT_SHIFT,
+                    );
+                }
             }
-            let k = (slot & SLOT_INDEX_MASK) as usize;
-            for (w, l) in l.iter_mut().enumerate() {
-                *l += signed(
-                    values[(k * width + w) * padded + cell],
-                    slot >> SIGN_BIT_SHIFT,
-                );
-            }
-        }
-    });
+        },
+    );
     Ok(())
 }
 
@@ -231,40 +238,49 @@ impl<F: NativeReal> Chunk for Faces<'_, '_, F> {
 
     #[inline(always)]
     fn run<A: SimdArch>(self, arch: A) {
-        let k = self.k_face;
-        let zero = F::V::<A>::splat(arch, F::default());
-        // One allocation each per worker job, reused by its steps.
-        let mut x = vec![zero; k];
-        let mut matrix = vec![zero; k * k];
+        // The loops of the lowest degrees are compiled for their number of DOFs.
+        match self.k_face {
+            2 => self.transform(arch, 2),
+            3 => self.transform(arch, 3),
+            6 => self.transform(arch, 6),
+            k => self.transform(arch, k),
+        }
+    }
+}
+
+impl<F: NativeReal> Faces<'_, '_, F> {
+    /// Transforms the faces, `k` DOFs each.
+    #[inline(always)]
+    fn transform<A: SimdArch>(self, arch: A, k: usize) {
+        // One allocation each per worker job, reused by its tiles.
+        let mut x = vec![F::V::<A>::splat(arch, F::default()); k];
+        // Entry `at` of the matrices of the cells of a tile.
+        let mut matrix = vec![[F::default(); VECTOR_PAD]; k * k];
         let lanes = F::V::<A>::LANES.min(self.lanes);
         for start in (0..self.rows[0].len()).step_by(VECTOR_PAD) {
-            for step in tile_steps(VECTOR_PAD, lanes, VECTOR_PAD) {
-                let cells = start + step.start..start + step.end;
-                for face in 0..TET_NUM_FACES {
-                    let shift = TET_NUM_EDGES + 3 * face as u32;
-                    let mut base = [0; VECTOR_PAD];
-                    let base = &mut base[..cells.len()];
-                    for (base, cell) in base.iter_mut().zip(cells.clone()) {
-                        let cell = (self.first + cell).min(self.last_cell);
-                        *base = ((self.perm[cell] >> shift) & 7) as usize * k * k;
+            for face in 0..TET_NUM_FACES {
+                let shift = TET_NUM_EDGES + 3 * face as u32;
+                for i in 0..VECTOR_PAD {
+                    let cell = (self.first + start + i).min(self.last_cell);
+                    let base = ((self.perm[cell] >> shift) & 7) as usize * k * k;
+                    for (entry, &m) in matrix.iter_mut().zip(&self.matrices[base..][..k * k]) {
+                        entry[i] = m;
                     }
-                    for (at, m) in matrix.iter_mut().enumerate() {
-                        let mut entry = [F::default(); VECTOR_PAD];
-                        for (entry, base) in entry.iter_mut().zip(&*base) {
-                            *entry = self.matrices[base + at];
-                        }
-                        *m = F::V::<A>::load_masked(arch, &entry[..base.len()]);
-                    }
-                    let slots = &self.slots[face * k..][..k];
+                }
+                let slots = &self.slots[face * k..][..k];
+                for step in tile_steps(VECTOR_PAD, lanes, VECTOR_PAD) {
+                    let cells = start + step.start..start + step.end;
+                    let entry =
+                        |m: &[F; VECTOR_PAD]| F::V::<A>::load_masked(arch, &m[step.clone()]);
                     for w in 0..self.width {
                         for (x, &slot) in x.iter_mut().zip(slots) {
                             let row = &self.rows[slot as usize * self.width + w];
                             *x = F::V::<A>::load_masked(arch, &row[cells.clone()]);
                         }
                         for (m, &slot) in matrix.chunks_exact(k).zip(slots) {
-                            let mut sum = m[0].mul(x[0]);
+                            let mut sum = entry(&m[0]).mul(x[0]);
                             for (m, x) in m.iter().zip(&x).skip(1) {
-                                sum = m.fma(*x, sum);
+                                sum = entry(m).fma(*x, sum);
                             }
                             let row = &mut self.rows[slot as usize * self.width + w];
                             sum.store_masked(&mut row[cells.clone()]);

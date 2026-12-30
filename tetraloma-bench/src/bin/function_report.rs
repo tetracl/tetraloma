@@ -1,6 +1,7 @@
 //! Applies the M15 function-evaluation decision rule (`decide_function`) to
-//! `docs/perf/data/m15-function-*.json`, writing `tetraloma-function/degree-policy.toml` and
-//! splicing the `BEGIN M15 GENERATED`..`END M15 GENERATED` section of `docs/perf/high-order.md`.
+//! `docs/perf/data/m15-function-*.json`, writing
+//! `tetraloma-bench/history/function-degree-policy-m15.toml` (whose `[Gpu]` is the live one;
+//! `native_report` writes the live `[Cpu]`) and splicing the `BEGIN M15 GENERATED`..`END M15 GENERATED` section of `docs/perf/high-order.md`.
 //!
 //! ```text
 //! cargo run -p tetraloma-bench --bin function_report -- [--data DIR] [--policy FILE]
@@ -8,7 +9,7 @@
 //! ```
 //!
 //! - `--data`: directory of `m15-function-*.json` records, default `docs/perf/data/`;
-//! - `--policy`: default `tetraloma-function/degree-policy.toml`;
+//! - `--policy`: default `tetraloma-bench/history/function-degree-policy-m15.toml`;
 //! - `--report`: default `docs/perf/high-order.md` (splices only between the M15 markers,
 //!   appending them if absent);
 //! - `--check`: writes nothing, and fails if either file differs from what it would write.
@@ -49,7 +50,7 @@ impl Args {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut parsed = Args {
             data: root.join("docs/perf/data"),
-            policy: root.join("tetraloma-function/degree-policy.toml"),
+            policy: root.join("tetraloma-bench/history/function-degree-policy-m15.toml"),
             report: root.join("docs/perf/high-order.md"),
             check: false,
         };

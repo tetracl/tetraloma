@@ -39,10 +39,15 @@ use super::degree::{
     MAX_CALL_S, MAX_COMPILE_S, box_cells, max_degree, points_per_cell, sample, stopped_status,
 };
 use super::mesh::nearest_side;
+use super::{FilePolicy, under_policy};
 use crate::protocol::{
     CANDIDATE_SIZES, MAX_CALLS_PER_RUN, MIN_RUN, calls_per_run, is_cpu, median, profile, sync,
 };
 use crate::record::{FunctionRecord, Scalar};
+
+mod grid;
+
+pub use grid::workload;
 
 /// Threshold in `(cells * points_per_cell * dim)` below which `FunctionEval` /
 /// `FunctionEvalComplex` warm-up checks call `reference_evaluate` over the entire block directly;
@@ -188,6 +193,8 @@ pub struct FunctionOptions {
     pub target: String,
     /// Job or local run identifier.
     pub run_id: String,
+    /// The vector policy to run under instead of the live one.
+    pub vector_policy: Option<FilePolicy>,
     /// Families to measure.
     pub families: Vec<FunctionFamily>,
     /// Cell types to measure.
@@ -216,20 +223,25 @@ pub struct FunctionOptions {
     pub stopped_after: Option<f64>,
 }
 
+/// The strategy name of a run at the live degree policy.
+pub const POLICY: &str = "policy";
+
 /// Runs `f` with `family` forced to `name` (one of `STRATEGIES`) and returns the strategy
 /// actually observed by `record_strategies` for `family`, or an error if no launch of `family`
-/// was recorded or launches disagreed on strategy.
+/// was recorded or launches disagreed on strategy. `policy` is the live policy, whatever the
+/// environment sets.
 fn under_strategy<R>(
     family: FunctionStrategyFamily,
     name: &str,
     f: impl FnOnce() -> R,
 ) -> (R, Result<&'static str, String>) {
-    let forced = Strategy::ALL
-        .into_iter()
-        .find(|s| s.name() == name)
-        .unwrap_or_else(|| panic!("unknown strategy {name}"));
-    let (result, ran) =
-        record_strategies(|| with_strategy(family, StrategyOverride::Fixed(forced), f));
+    let strategy = if name == POLICY {
+        StrategyOverride::Policy
+    } else {
+        let forced = Strategy::ALL.into_iter().find(|s| s.name() == name);
+        StrategyOverride::Fixed(forced.unwrap_or_else(|| panic!("unknown strategy {name}")))
+    };
+    let (result, ran) = record_strategies(|| with_strategy(family, strategy, f));
     let mut observed: Option<Strategy> = None;
     for (fam, strat) in ran {
         if fam != family {
@@ -285,7 +297,7 @@ pub fn function_sweep(
     if let Some(strategies) = &options.strategies
         && let Some(bad) = strategies
             .iter()
-            .find(|s| !Strategy::ALL.iter().any(|t| t.name() == *s))
+            .find(|s| *s != POLICY && !Strategy::ALL.iter().any(|t| t.name() == *s))
     {
         return Err(format!("unknown strategy {bad}"));
     }
@@ -487,8 +499,7 @@ impl PointCtx<'_> {
 
     fn needs_live_work(&self, family: FunctionFamily) -> bool {
         let p = self.point;
-        let policy_v =
-            VectorPolicy::for_client(self.client).vector_size(family.kind(), p.scalar.bytes());
+        let policy_v = self.policy_vector_size(family.kind(), p.scalar.bytes());
         for s in self.strategies(family) {
             if self.options.skip.contains(&(family, s.clone())) {
                 continue;
@@ -919,7 +930,29 @@ impl PointCtx<'_> {
         )
     }
 
+    fn policy_vector_size(&self, kind: KernelKind, bytes: usize) -> usize {
+        match &self.options.vector_policy {
+            Some(policy) => policy.config(self.machine, kind, bytes).vector_size,
+            None => VectorPolicy::for_client(self.client).vector_size(kind, bytes),
+        }
+    }
+
     fn run_family_records<'w>(
+        &mut self,
+        family: FunctionFamily,
+        build_work: impl FnOnce() -> Result<Work<'w>, String>,
+        on_record: &mut dyn FnMut(&FunctionRecord),
+    ) -> Vec<FunctionRecord> {
+        let entry = (family.kind(), self.point.scalar.bytes());
+        under_policy(
+            self.options.vector_policy.as_ref(),
+            self.machine,
+            entry,
+            || self.run_strategies(family, build_work, on_record),
+        )
+    }
+
+    fn run_strategies<'w>(
         &mut self,
         family: FunctionFamily,
         build_work: impl FnOnce() -> Result<Work<'w>, String>,
@@ -928,8 +961,7 @@ impl PointCtx<'_> {
         let p = self.point;
         let kind = family.kind();
         let bytes = p.scalar.bytes();
-        let policy = VectorPolicy::for_client(self.client);
-        let policy_v = policy.vector_size(kind, bytes);
+        let policy_v = self.policy_vector_size(kind, bytes);
         let strategies = self.strategies(family);
         let interleave = self.options.interleave && !self.options.launch_only;
         let runs = if interleave { 0 } else { self.options.runs };
@@ -1698,6 +1730,7 @@ mod tests {
             vec![Scalar::F32]
         };
         let base_opts = FunctionOptions {
+            vector_policy: None,
             target: "test".to_owned(),
             run_id: "smoke".to_owned(),
             families: FunctionFamily::ALL.to_vec(),
@@ -1717,6 +1750,7 @@ mod tests {
         // Restrict to Triangle p=1 (4 Lagrange families) and Tetrahedron p=2 (DofTransform only)
         // via two quick passes to keep the unit test fast.
         let tri_opts = FunctionOptions {
+            vector_policy: None,
             cells: vec![CellType::Triangle],
             degrees: Some(vec![1]),
             ..base_opts.clone()
@@ -1741,7 +1775,11 @@ mod tests {
                     assert_eq!(r.times_s.len(), 2);
                     assert_eq!(r.interleaved, is_cpu(machine.class));
                     assert!(r.median_s > 0.0);
-                    assert_eq!(r.strategy_ran, r.strategy);
+                    if client.is_native_cpu() {
+                        assert_eq!(r.strategy_ran, "loops");
+                    } else {
+                        assert_eq!(r.strategy_ran, r.strategy);
+                    }
                 }
             }
         }
@@ -1752,6 +1790,7 @@ mod tests {
 
         // Resume skips already-completed records; stopped_after marks missing ones.
         let resumed = FunctionOptions {
+            vector_policy: None,
             done: tri_records.clone(),
             ..tri_opts.clone()
         };
@@ -1761,6 +1800,7 @@ mod tests {
                 .is_empty()
         );
         let stopped = FunctionOptions {
+            vector_policy: None,
             done: tri_records[..1].to_vec(),
             stopped_after: Some(60.0),
             ..tri_opts
@@ -1775,6 +1815,7 @@ mod tests {
 
         // DofTransform on Tetrahedron p=2 (f32 and f64 where supported).
         let tet_opts = FunctionOptions {
+            vector_policy: None,
             families: vec![FunctionFamily::DofTransform],
             cells: vec![CellType::Tetrahedron],
             degrees: Some(vec![2]),
@@ -1788,7 +1829,12 @@ mod tests {
             assert_eq!(r.family, "DofTransform");
             assert_eq!(r.cell, "Tetrahedron");
             assert_eq!(r.degree, 2);
-            assert_eq!(r.strategy_ran, r.strategy);
+            let ran = if client.is_native_cpu() {
+                "loops"
+            } else {
+                r.strategy.as_str()
+            };
+            assert_eq!(r.strategy_ran, ran);
         }
     }
 
@@ -1954,7 +2000,10 @@ mod tests {
         let (ev, obs_g) = under_strategy(FunctionStrategyFamily::FunctionGather, "direct", || {
             gather(&space, &coeffs, 1).unwrap()
         });
-        assert_eq!(obs_g.as_deref(), Ok("direct"));
+        // The native CPU backend has one strategy, `loops`.
+        let native = client.is_native_cpu();
+        let direct = if native { "loops" } else { "direct" };
+        assert_eq!(obs_g.as_deref(), Ok(direct));
         let mut out = DeviceBuffer::<f32>::zeros(&client, space.index_map().num_local()).unwrap();
         let ((), obs_a) =
             under_strategy(FunctionStrategyFamily::FunctionAccumulate, "direct", || {
@@ -1976,11 +2025,15 @@ mod tests {
                 },
             );
         });
-        assert!(
-            err_mix
-                .as_ref()
-                .is_err_and(|m| m.contains("inconsistent recorded strategies")),
-            "expected inconsistent strategy error, got {err_mix:?}"
-        );
+        if native {
+            assert_eq!(err_mix.as_deref(), Ok("loops"));
+        } else {
+            assert!(
+                err_mix
+                    .as_ref()
+                    .is_err_and(|m| m.contains("inconsistent recorded strategies")),
+                "expected inconsistent strategy error, got {err_mix:?}"
+            );
+        }
     }
 }

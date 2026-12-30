@@ -18,6 +18,7 @@ use tetraloma_topology::Result;
 use crate::GeomLayout;
 use crate::field::ChunkPair;
 use crate::layout::Factor;
+use crate::native_pull_back::block_items;
 use crate::sumfact::native::{Tensor, block_2d, block_3d, block_prism};
 
 /// The buffers of a factor launch besides the chunk pair, as for `layout::factor_kernel`.
@@ -110,9 +111,15 @@ struct Task<'a, F> {
 }
 
 impl<F: NativeReal> Task<'_, F> {
+    /// The cells of one worker block. Cells with many values make small blocks, so that a few
+    /// thousand cells of high degree still keep every worker busy.
+    fn block_cells(&self, plan: &NativePlan) -> usize {
+        block_items(plan, self.l.num_points * self.f.len(&self.l), self.l.tile)
+    }
+
     fn run<const TD: usize, const GD: usize>(&self, plan: &NativePlan, out: &mut [F]) {
         let per_cell = self.l.num_points * self.f.len(&self.l);
-        let cells = plan.chunk_size().next_multiple_of(self.l.tile);
+        let cells = self.block_cells(plan);
         plan.for_each_grain_mut(out, cells * per_cell, |start, out| {
             plan.dispatch_simd(Tiles::<F, TD, GD> {
                 task: self,
@@ -139,7 +146,11 @@ impl<F: NativeReal, const TD: usize, const GD: usize> Chunk for Tiles<'_, F, TD,
         let (tile, len) = (task.l.tile, task.f.len(&task.l));
         // One allocation per worker block, reused by its tiles.
         let zero = F::V::<A>::splat(arch, F::default());
-        let mut scratch = vec![zero; task.tensor.as_ref().map_or(0, |t| t.scratch_len(GD))];
+        let scratch_len = match &task.tensor {
+            Some(tensor) => tensor.scratch_len(GD),
+            None => task.l.nodes_per_cell * GD,
+        };
+        let mut scratch = vec![zero; scratch_len];
         for (t, out) in self
             .out
             .chunks_exact_mut(tile * task.l.num_points * len)
@@ -172,7 +183,7 @@ impl<F: NativeReal, const TD: usize, const GD: usize> Chunk for Tiles<'_, F, TD,
                     f: task.f,
                 };
                 match &task.tensor {
-                    None => loops(&x, task.tab, &task.l, &mut sink),
+                    None => loops(&x, &mut scratch, task.l.num_points, task.tab, &mut sink),
                     Some(tensor) => {
                         for block in &tensor.blocks {
                             if tensor.prism {
@@ -211,35 +222,60 @@ impl<F: NativeReal> Nodes<'_, F> {
 /// K(t, g) at g · TD + t.
 pub(crate) type Matrix<V> = [V; 9];
 
-/// `layout_loops::factor_loops_body` for the cells of one step.
+/// `layout_loops::factor_loops_body` for the cells of one step. `nodes` holds one register per
+/// node coordinate.
 #[inline(always)]
 fn loops<F: NativeReal, A: SimdArch, const TD: usize, const GD: usize>(
     x: &Nodes<'_, F>,
+    nodes: &mut [F::V<A>],
+    points: usize,
     tab: &[F],
-    l: &GeomLayout,
+    sink: &mut Sink<'_, F, A, TD, GD>,
+) {
+    // The points read each coordinate again: from here, not from rows far apart.
+    for (row, node) in nodes.iter_mut().enumerate() {
+        *node = x.load(sink.arch, row);
+    }
+    let nodes = nodes.as_chunks::<GD>().0;
+    if sink.f.is_points() {
+        // X is the one column of a matrix with a single "direction", φ itself.
+        contract::<F, A, TD, GD, 1>(nodes, points, tab, sink);
+    } else {
+        contract::<F, A, TD, GD, TD>(nodes, points, tab, sink);
+    }
+}
+
+/// Σ_k x_k ⊗ w_k at every point, for the `D` weights `w_k` of node k. `D` is a constant so that
+/// the sums stay in registers.
+#[inline(always)]
+fn contract<F: NativeReal, A: SimdArch, const TD: usize, const GD: usize, const D: usize>(
+    nodes: &[[F::V<A>; GD]],
+    points: usize,
+    tab: &[F],
     sink: &mut Sink<'_, F, A, TD, GD>,
 ) {
     let arch = sink.arch;
-    let nodes = l.nodes_per_cell;
-    let zero = F::V::<A>::splat(arch, F::default());
-    for q in 0..l.num_points {
-        // X is the one column of a matrix with a single "direction", φ itself.
-        let dims = if sink.f.is_points() { 1 } else { TD };
-        let row = &tab[q * nodes * dims..][..nodes * dims];
-        let mut sum: Matrix<F::V<A>> = [zero; 9];
-        for (k, w) in row.chunks_exact(dims).enumerate() {
-            for g in 0..GD {
-                let x = x.load(arch, k * GD + g);
-                for d in 0..dims {
-                    let w = F::V::<A>::splat(arch, w[d]);
-                    let at = d * GD + g;
-                    // Start from the first product, as the CubeCL kernels do: 0 + x would turn
-                    // −0 into +0.
-                    sum[at] = if k == 0 { x.mul(w) } else { x.fma(w, sum[at]) };
+    let tab = tab.as_chunks::<D>().0;
+    let (first, rest) = nodes.split_first().expect("a cell has nodes");
+    for (q, row) in tab.chunks_exact(nodes.len()).take(points).enumerate() {
+        // Start from the first product, as the CubeCL kernels do: 0 + x would turn −0 into +0.
+        let mut sum: [[F::V<A>; GD]; D] = std::array::from_fn(|d| {
+            let w = F::V::<A>::splat(arch, row[0][d]);
+            std::array::from_fn(|g| first[g].mul(w))
+        });
+        for (x, w) in rest.iter().zip(&row[1..]) {
+            for d in 0..D {
+                let w = F::V::<A>::splat(arch, w[d]);
+                for g in 0..GD {
+                    sum[d][g] = x[g].fma(w, sum[d][g]);
                 }
             }
         }
-        sink.store(q, &sum);
+        let mut j: Matrix<F::V<A>> = [sum[0][0]; 9];
+        for d in 0..D {
+            j[d * GD..][..GD].copy_from_slice(&sum[d]);
+        }
+        sink.store(q, &j);
     }
 }
 
@@ -428,4 +464,51 @@ pub(crate) fn pinv<F: NativeReal, A: SimdArch, const TD: usize, const GD: usize>
         }
     }
     k
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tetraloma_device::CpuUnits;
+    use tetraloma_device::testing::{with_cpu_block_bytes, with_cpu_units};
+
+    #[test]
+    fn a_few_costly_cells_keep_every_worker_busy() {
+        // Degree 4 on hexahedra: 125 nodes and points.
+        let (cells, tile) = (8000, 16);
+        let client = Client::cpu_with_threads(4).unwrap();
+        let plan = with_cpu_block_bytes(64 << 10, || {
+            with_cpu_units(CpuUnits::All, || {
+                NativePlan::elementwise(&client, KernelKind::GeomFactors, cells, 8, tile, 2)
+            })
+        })
+        .unwrap();
+        assert_eq!(plan.threads(), 4);
+        let task = |f| Task::<f64> {
+            xe: &[],
+            x_first: 0,
+            x_stride: cells,
+            tab: &[],
+            extra: &[],
+            flags: &[],
+            first_cell: 0,
+            last_cell: cells - 1,
+            tensor: None,
+            width: plan.vector_size(),
+            l: GeomLayout {
+                tdim: 3,
+                gdim: 3,
+                nodes_per_cell: 125,
+                num_points: 125,
+                tile,
+            },
+            f,
+        };
+        for f in [Factor::Points, Factor::Jacobian, Factor::DetJ] {
+            let block = task(f).block_cells(&plan);
+            assert_eq!(block % tile, 0);
+            let jobs = cells.div_ceil(plan.job_size_for(cells, block));
+            assert_eq!(jobs, plan.threads(), "{block} cells a block");
+        }
+    }
 }

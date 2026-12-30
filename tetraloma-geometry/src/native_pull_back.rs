@@ -16,7 +16,7 @@ use tetraloma_topology::Result;
 
 use crate::basis_eval::native::{Map, Recurrences, expansion};
 use crate::native_factors::{Matrix, detj, pinv};
-use crate::pull_back::{BOX, CellPointFactor, centroid};
+use crate::pull_back::{BOX, centroid};
 use crate::sumfact::native_pull_back::{TensorSetUp, tensor_map};
 use crate::{GeomLayout, QuadChunk};
 
@@ -39,7 +39,7 @@ macro_rules! with_dims {
 
 /// The items (cells or points) of one worker block, whole tiles: about the plan's block of
 /// `values` numbers per item, so that costly items are shared out in small blocks.
-fn block_items(plan: &NativePlan, values: usize, tile: usize) -> usize {
+pub(crate) fn block_items(plan: &NativePlan, values: usize, tile: usize) -> usize {
     (plan.chunk_size() / values)
         .next_multiple_of(tile)
         .max(tile)
@@ -223,6 +223,7 @@ impl<F: NativeReal, const TD: usize, const GD: usize> Chunk for Tiles<'_, F, TD,
                     SetUp::Dense(c) => dense::<F, A, GD>(arch, c, &x, &mut a),
                     SetUp::Tensor(s) => s.apply::<A, TD, GD>(arch, &x, &mut a, &mut work),
                 }
+                drop_tiny::<F, A, GD>(arch, &mut a);
                 for q in 0..nq {
                     // The point relative to the origin.
                     let mut y = [zero; 3];
@@ -290,6 +291,38 @@ fn dense<F: NativeReal, A: SimdArch, const GD: usize>(
             }
         }
         *a = sum;
+    }
+}
+
+/// Sets the coefficients `[k][g]` to 0 that are close to the subnormal numbers and at the same
+/// time below ε² of the largest coefficient of their coordinate, far below its rounding error.
+/// Where the coordinates cancel in several directions, rounding leaves subnormal numbers, and
+/// every point multiplies by them in every iteration. That takes over 100 cycles each on Intel
+/// CPUs. The coefficients of a tiny or thin cell are small, but not beside each other, and stay.
+#[inline(always)]
+fn drop_tiny<F: NativeReal, A: SimdArch, const GD: usize>(arch: A, a: &mut [F::V<A>]) {
+    let (tiny, relative) = if size_of::<F>() == size_of::<f32>() {
+        (1e-30, f64::from(f32::EPSILON).powi(2))
+    } else {
+        (1e-300, f64::EPSILON.powi(2))
+    };
+    let zero = F::V::<A>::splat(arch, F::default());
+    let tiny = F::V::<A>::splat(arch, F::narrow(tiny));
+    let relative = F::V::<A>::splat(arch, F::narrow(relative));
+    let rows = a.as_chunks_mut::<GD>().0;
+    let mut limit = [zero; GD];
+    for row in &*rows {
+        for (limit, a) in limit.iter_mut().zip(row) {
+            *limit = limit.max(a.abs());
+        }
+    }
+    for limit in &mut limit {
+        *limit = limit.mul(relative).min(tiny);
+    }
+    for row in rows {
+        for (a, limit) in row.iter_mut().zip(limit) {
+            *a = F::V::<A>::select(a.abs().cmp_lt(limit), zero, *a);
+        }
     }
 }
 
@@ -496,7 +529,7 @@ pub(crate) fn gather<F: Real>(
     Ok(())
 }
 
-/// The buffers of [`factor`] besides its output.
+/// The buffers of [`factors`] besides its outputs.
 pub(crate) struct PointInputs<'a, F: Real> {
     /// The gathered coefficients, `[column][point]` with `points.padded` points per row.
     pub(crate) a: &'a DeviceBuffer<F>,
@@ -509,32 +542,37 @@ pub(crate) struct PointInputs<'a, F: Real> {
     pub(crate) points: PointRange,
 }
 
-/// `pull_back::cell_points_factors_kernel`: the factor `f` at each point, into the tiles of `out`
-/// from its point `out_first` on.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn factor<F: Real>(
+/// The outputs of [`factors`] for J, its pseudo-inverse K and det J: a chunk and its first point
+/// to write, or `None` for a factor that is not wanted.
+pub(crate) type FactorChunks<'a, F> = [Option<(&'a DeviceBuffer<F>, usize)>; 3];
+
+/// `pull_back::cell_points_factors_kernel` for all wanted factors at once: they share one basis
+/// evaluation per point.
+pub(crate) fn factors<F: Real>(
     plan: &NativePlan,
     cell: CellType,
     degree: u32,
     l: GeomLayout,
-    f: CellPointFactor,
     inputs: &PointInputs<'_, F>,
-    out: &DeviceBuffer<F>,
-    out_first: usize,
+    out: FactorChunks<'_, F>,
 ) -> Result<()> {
-    let mut target = out.share();
-    let [a, xi, cells, flags, mut out] = borrow([
+    let mut targets = out.map(|o| o.map(|(data, _)| data.share()));
+    // An output that is not wanted takes a second read of the coefficients, which is not used.
+    let [jac, pinv, det] = targets.each_mut().map(|t| match t {
+        Some(t) => Access::write(t),
+        None => Access::read(inputs.a),
+    });
+    let [a, xi, cells, flags, jac, pinv, det] = borrow([
         Access::read(inputs.a)?,
         Access::read(inputs.xi)?,
         Access::read(inputs.cells)?,
         Access::read(inputs.flags)?,
-        Access::write(&mut target)?,
+        jac?,
+        pinv?,
+        det?,
     ])?;
-    let len = if f == CellPointFactor::DetS {
-        1
-    } else {
-        l.tdim * l.gdim
-    };
+    let mut borrowed = [jac, pinv, det];
+    let matrix = l.tdim * l.gdim;
     with_native_real!(F, T => {
         let task = PointTask::<T> {
             a: a.slice::<T>(),
@@ -547,17 +585,32 @@ pub(crate) fn factor<F: Real>(
             cell,
             nodes: tetraloma_refcell::num_lagrange_nodes(cell, degree),
             tile: l.tile,
-            f,
             width: plan.vector_size(),
         };
-        let out = &mut out.slice_mut::<T>()[out_first * len..][..inputs.points.padded * len];
+        let (padded, sizes) = (inputs.points.padded, [matrix, matrix, 1]);
         let points = block_items(plan, task.nodes * l.gdim, l.tile);
+        let mut k = 0;
+        let mut blocks = borrowed.each_mut().map(|b| {
+            let (first, len) = (out[k].map(|(_, first)| first), sizes[k]);
+            k += 1;
+            let data = match first {
+                Some(first) => &mut b.slice_mut::<T>()[first * len..][..padded * len],
+                None => &mut [],
+            };
+            data.chunks_mut(points * len)
+        });
+        let mut jobs: Vec<_> = (0..padded)
+            .step_by(points)
+            .map(|first| (first, blocks.each_mut().map(|b| b.next().unwrap_or_default())))
+            .collect();
         with_dims!(l, TD, GD => {
-            plan.for_each_grain_mut(out, points * len, |start, out| {
+            plan.for_each_grain_mut(&mut jobs, 1, |_, job| {
+                let (first, out) = &mut job[0];
                 plan.dispatch_simd(PointTiles::<T, TD, GD> {
                     task: &task,
-                    first: start / len,
-                    out,
+                    first: *first,
+                    points: points.min(padded - *first),
+                    out: out.each_mut().map(|o| &mut **o),
                 });
             })
         });
@@ -565,7 +618,7 @@ pub(crate) fn factor<F: Real>(
     Ok(())
 }
 
-/// One launch of [`factor`], borrowed by its workers. Points count from the launch's first.
+/// One launch of [`factors`], borrowed by its workers. Points count from the launch's first.
 struct PointTask<'a, F> {
     a: &'a [F],
     xi: &'a [F],
@@ -577,15 +630,16 @@ struct PointTask<'a, F> {
     cell: CellType,
     nodes: usize,
     tile: usize,
-    f: CellPointFactor,
     width: usize,
 }
 
-/// The whole tiles of one worker block, from point `first` on.
+/// The whole tiles of one worker block of `points` points, from point `first` on. An output that
+/// is not wanted is empty.
 struct PointTiles<'a, F, const TD: usize, const GD: usize> {
     task: &'a PointTask<'a, F>,
     first: usize,
-    out: &'a mut [F],
+    points: usize,
+    out: [&'a mut [F]; 3],
 }
 
 impl<F: NativeReal, const TD: usize, const GD: usize> Chunk for PointTiles<'_, F, TD, GD> {
@@ -597,13 +651,10 @@ impl<F: NativeReal, const TD: usize, const GD: usize> Chunk for PointTiles<'_, F
         let zero = F::V::<A>::splat(arch, F::default());
         let mut a = vec![zero; t.nodes * GD];
         let mut scratch = vec![[zero; 4]; t.r.scratch_len(t.cell)];
-        let len = if t.f == CellPointFactor::DetS {
-            1
-        } else {
-            TD * GD
-        };
-        for (i, out) in self.out.chunks_exact_mut(t.tile * len).enumerate() {
+        let [jac, pinvs, dets] = self.out;
+        for i in 0..self.points / t.tile {
             let first = self.first + i * t.tile;
+            let matrix = i * t.tile * TD * GD;
             for lanes in tile_steps(t.tile, F::V::<A>::LANES.min(t.width), t.tile) {
                 let at = first + lanes.start;
                 let count = lanes.len();
@@ -620,29 +671,125 @@ impl<F: NativeReal, const TD: usize, const GD: usize> Chunk for PointTiles<'_, F
                     *a = F::V::<A>::load_masked(arch, from);
                 }
                 let e = expansion::<F, A, TD, GD>(arch, &t.r, t.cell, &xi, &a, &mut scratch);
-                let mut values = jacobian::<_, TD, GD>(&e);
-                match t.f {
-                    CellPointFactor::Jacobian => {}
-                    CellPointFactor::Pinv => values = pinv::<F, A, TD, GD>(arch, &values),
-                    CellPointFactor::DetS => {
-                        values[0] = detj::<F, A, TD, GD>(&values);
-                        if (TD, GD) == (2, 3) {
-                            let mut signs = [F::default(); VECTOR_PAD];
-                            for (i, s) in signs[..count].iter_mut().enumerate() {
-                                let c = t.cells[t.points.point(at + i)] as usize;
-                                let flag = t.flags[c.min(t.last_cell)] & 1;
-                                *s = F::narrow(1.0 - 2.0 * f64::from(flag));
-                            }
-                            let signs = F::V::<A>::load_masked(arch, &signs[..count]);
-                            values[0] = signs.mul(values[0]);
-                        }
+                let j = jacobian::<_, TD, GD>(&e);
+                let store = |out: &mut [F], values: &[F::V<A>], at: usize| {
+                    for (c, v) in values.iter().enumerate() {
+                        let row = at + c * t.tile;
+                        v.store_masked(&mut out[row + lanes.start..row + lanes.end]);
                     }
+                };
+                if !jac.is_empty() {
+                    store(jac, &j[..TD * GD], matrix);
                 }
-                for (c, v) in values[..len].iter().enumerate() {
-                    let row = c * t.tile;
-                    v.store_masked(&mut out[row + lanes.start..row + lanes.end]);
+                if !pinvs.is_empty() {
+                    let k = pinv::<F, A, TD, GD>(arch, &j);
+                    store(pinvs, &k[..TD * GD], matrix);
+                }
+                if !dets.is_empty() {
+                    let mut det = detj::<F, A, TD, GD>(&j);
+                    if (TD, GD) == (2, 3) {
+                        let mut signs = [F::default(); VECTOR_PAD];
+                        for (i, s) in signs[..count].iter_mut().enumerate() {
+                            let c = t.cells[t.points.point(at + i)] as usize;
+                            let flag = t.flags[c.min(t.last_cell)] & 1;
+                            *s = F::narrow(1.0 - 2.0 * f64::from(flag));
+                        }
+                        det = F::V::<A>::load_masked(arch, &signs[..count]).mul(det);
+                    }
+                    store(dets, &[det], i * t.tile);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tetraloma_device::native_simd::SimdTier;
+
+    use super::*;
+
+    /// The coefficients `[k][g]` of two cells, in alternating lanes.
+    struct Drop<'a, F>([&'a mut [F]; 2]);
+
+    impl<F: NativeReal> Chunk for Drop<'_, F> {
+        type Output = ();
+
+        #[inline(always)]
+        fn run<A: SimdArch>(self, arch: A) {
+            let mut lanes = vec![F::default(); F::V::<A>::LANES];
+            let mut a = Vec::new();
+            for k in 0..self.0[0].len() {
+                for (i, lane) in lanes.iter_mut().enumerate() {
+                    *lane = self.0[i % 2][k];
+                }
+                a.push(F::V::<A>::load(arch, &lanes));
+            }
+            drop_tiny::<F, A, 2>(arch, &mut a);
+            for (k, a) in a.into_iter().enumerate() {
+                a.store(&mut lanes);
+                for (i, &lane) in lanes.iter().enumerate() {
+                    assert_eq!(lane, lanes[i % 2]);
+                    self.0[i % 2][k] = lane;
+                }
+            }
+        }
+    }
+
+    /// Each of `cells` is a(k, g) as `[k][g]` and the same after the call.
+    fn check<F: NativeReal>(tier: SimdTier, cells: [[[f64; 6]; 2]; 2]) {
+        let narrow = |a: [f64; 6]| a.map(F::narrow);
+        // With one lane only the first cell runs.
+        for [(a, want_a), (b, want_b)] in [
+            cells.map(|[a, want]| (narrow(a), narrow(want))),
+            [cells[1], cells[0]].map(|[a, want]| (narrow(a), narrow(want))),
+        ] {
+            let (mut got_a, mut got_b) = (a, b);
+            tier.dispatch(Drop([&mut got_a, &mut got_b]));
+            assert_eq!(got_a, want_a, "{tier:?}");
+            assert!(got_b == want_b || got_b == b, "{tier:?} {got_b:?}");
+        }
+    }
+
+    /// The coefficients that slowed the pull-back on prisms at p = 8 down were about 10^−44. The
+    /// second coordinate spans a tiny length: its coefficients stay.
+    #[test]
+    fn rounding_errors_become_zero_and_thin_cells_stay() {
+        let plan = NativePlan::scalar(&Client::cpu().unwrap(), 1).unwrap();
+        let widest = match plan.register_bits() {
+            128 => SimdTier::Neon,
+            256 => SimdTier::Avx2Fma,
+            512 => SimdTier::Avx512,
+            _ => SimdTier::Scalar,
+        };
+        for tier in [SimdTier::Scalar, widest] {
+            check::<f32>(
+                tier,
+                [
+                    [
+                        [1.0, 1e-31, -9e-31, -2e-36, 1.5e-44, 2e-33],
+                        [1.0, 1e-31, 0.0, -2e-36, 0.0, 2e-33],
+                    ],
+                    // Below the first limit, and above and below the second.
+                    [
+                        [1e-20, 0.0, 1e-33, 0.0, -1e-35, 0.0],
+                        [1e-20, 0.0, 1e-33, 0.0, 0.0, 0.0],
+                    ],
+                ],
+            );
+            check::<f64>(
+                tier,
+                [
+                    [
+                        [1.0, 1e-301, -9e-301, -2e-306, 5e-324, 2e-303],
+                        [1.0, 1e-301, 0.0, -2e-306, 0.0, 2e-303],
+                    ],
+                    [
+                        [1e-270, 0.0, 1e-301, 0.0, -1e-302, 0.0],
+                        [1e-270, 0.0, 1e-301, 0.0, 0.0, 0.0],
+                    ],
+                ],
+            );
         }
     }
 }

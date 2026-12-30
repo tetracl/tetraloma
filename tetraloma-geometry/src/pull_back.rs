@@ -1655,19 +1655,19 @@ where
                         padded: sub_padded,
                     },
                 };
-                for (out, idx, f) in [
-                    (&jac, jac_idx, CellPointFactor::Jacobian),
-                    (&pinv, pinv_idx, CellPointFactor::Pinv),
-                    (&det_s, det_idx, CellPointFactor::DetS),
-                ] {
-                    if let (Some(out), Some(idx)) = (out, idx) {
-                        let out = &out[chunks[idx]];
-                        let first = sub_first - out.first_cell;
-                        native_pull_back::factor(
-                            &plan, cell, degree, layout, f, &inputs, &out.data, first,
-                        )?;
-                    }
-                }
+                let chunk = |out: &'_ Option<Vec<QuadChunk<F>>>, idx: Option<usize>| {
+                    let out = &out.as_ref()?[chunks[idx?]];
+                    Some((out.data.share(), sub_first - out.first_cell))
+                };
+                let out = [
+                    chunk(&jac, jac_idx),
+                    chunk(&pinv, pinv_idx),
+                    chunk(&det_s, det_idx),
+                ];
+                let out = out
+                    .each_ref()
+                    .map(|o| o.as_ref().map(|(data, first)| (data, *first)));
+                native_pull_back::factors(&plan, cell, degree, layout, &inputs, out)?;
                 off += sub_num;
                 continue;
             }
@@ -2249,6 +2249,44 @@ mod tests {
             );
             check_mesh_factors(&big, "multi-chunk tri p2 D2->D2");
         });
+    }
+
+    /// Every subset of J, K and det J has the values of all three together: the native backend
+    /// writes the wanted ones from one basis evaluation (M26.T2).
+    #[test]
+    fn cell_points_factors_of_every_subset_agree() {
+        fn check<F: Real, TD: TopoDim + EmbeddedIn<D3>>(mesh: &Mesh<F, TD, D3>) {
+            let grid = MeshAdapter::new(mesh);
+            let cells = grid.cell_blocks()[0].index_map.num_local();
+            let points = make_cp::<F, TD>(grid.client(), cells, 37);
+            let values = |chunks: &Option<Vec<QuadChunk<F>>>| -> Option<Vec<F>> {
+                let chunks = chunks.as_ref()?.iter();
+                Some(chunks.flat_map(|c| c.data.to_host().unwrap()).collect())
+            };
+            let all = cell_points_factors(&grid, &points, true, true, true).unwrap();
+            for wanted in 0..8 {
+                let [j, k, d] = [1, 2, 4].map(|bit| wanted & bit != 0);
+                let some = cell_points_factors(&grid, &points, j, k, d).unwrap();
+                for (wanted, some, all) in [
+                    (j, &some.jac, &all.jac),
+                    (k, &some.pinv, &all.pinv),
+                    (d, &some.det_s, &all.det_s),
+                ] {
+                    assert_eq!(values(some), values(all).filter(|_| wanted));
+                }
+            }
+        }
+        fn run<F: Real>(client: &Client) {
+            let solid = cube_box(Cell3::Tetrahedron, 2, 2).perturbed(0.02);
+            check::<F, D3>(&solid.build(client).unwrap());
+            let surface = sphere(1, 2).with_flipped_cells(5, 0.5);
+            check::<F, D2>(&surface.build(client).unwrap());
+        }
+        let client = test_client();
+        run::<f32>(&client);
+        if supports::<f64>(&client) {
+            run::<f64>(&client);
+        }
     }
 
     /// Named unit test for `tetraloma_geometry::cell_points_factors` (M15.T5).
