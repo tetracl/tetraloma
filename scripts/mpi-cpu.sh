@@ -17,9 +17,13 @@ mpi_performance_cores() {
 
 # Recompute from the caller's original environment for each rank count.
 mpi_auto_threads=
-if [[ ${TETRALOMA_TEST_DEVICE:-} == native-cpu && ! ${TETRALOMA_CPU_THREADS+set} && $(uname -s) == Darwin ]]; then
-    mpi_auto_threads=$(mpi_performance_cores || echo 1)
-fi
+case ${TETRALOMA_TEST_DEVICE:-cpu} in
+    cpu | native-cpu)
+        if [[ ! ${TETRALOMA_CPU_THREADS+set} && $(uname -s) == Darwin ]]; then
+            mpi_auto_threads=$(mpi_performance_cores || echo 1)
+        fi
+        ;;
+esac
 
 mpi_configure_threads() {
     local n=$1 threads

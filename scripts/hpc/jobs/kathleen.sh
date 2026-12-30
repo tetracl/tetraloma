@@ -27,7 +27,7 @@ esac
 # Open MPI's session directories in the node's RAM, never on Lustre; PSM2's expected-receive
 # (TID) path delivered wrong data between nodes (measured by the fmm project; ADR-0016).
 export OMPI_MCA_orte_tmpdir_base=/dev/shm PSM2_TID=0
-# Slurm gives the batch step every hardware thread (80 per node); the CPU runtime takes one
+# Slurm gives the batch step every hardware thread (80 per node); the CPU backend takes one
 # thread per CPU it may use, so the batch shell, and everything it starts, is bound to the
 # first hardware thread of each physical core (40 per node). mpirun binds its ranks itself.
 tetraloma_kathleen_cores=$(lscpu -p=CPU,CORE 2>/dev/null | grep -v '^#' | sort -t, -k2,2n -u |

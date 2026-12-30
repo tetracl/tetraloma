@@ -37,7 +37,12 @@ check_budget() {
 levels=unknown check_budget 1
 unset TETRALOMA_CPU_THREADS
 system=Linux check_budget unset
-TETRALOMA_TEST_DEVICE=cubecl-cpu check_budget unset
+TETRALOMA_TEST_DEVICE=metal-native check_budget unset
+# `cpu` and no name select the native backend too.
+TETRALOMA_TEST_DEVICE=cpu check_budget 2
+unset TETRALOMA_CPU_THREADS
+TETRALOMA_TEST_DEVICE='' check_budget 2
+unset TETRALOMA_CPU_THREADS
 TETRALOMA_CPU_THREADS=7 check_budget 7
 # Invalid explicit values must still reach the native client for validation.
 TETRALOMA_CPU_THREADS='' check_budget ''

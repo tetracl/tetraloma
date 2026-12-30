@@ -16,7 +16,7 @@
 # multi-node job, for example with TETRALOMA_MPIRUN_FLAGS="--map-by node"). A rank without it
 # would wait in the allreduce until the time limit.
 # Works under any MPI flavour; applies mpi-test.sh's launcher flags and its hwloc workaround
-# on Apple chips with three or more performance levels (ADR-0034). Runs on the CPU runtime
+# on Apple chips with three or more performance levels (ADR-0034). Runs on the native CPU
 # (TETRALOMA_TEST_DEVICE is unset).
 #
 # Options:

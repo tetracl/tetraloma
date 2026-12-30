@@ -2,8 +2,7 @@
 # usage: scripts/ci-cpu-shard.sh [--dry-run] <1|2|3>
 # Runs one of the three shares of hosted CI's job `cpu` (ADR-0103): the CPU tests of every workspace
 # crate but tetraloma, tetraloma-function and tetraloma-geometry's integration tests, which the jobs
-# cpu-tetraloma and cpu-function run. scripts/test-cpu.sh runs host-only crates in parallel and
-# CubeCL crates at `--test-threads=1` (C14).
+# cpu-tetraloma and cpu-function run.
 #   1. the host-only crates (the job also runs the lint and dependency checks);
 #   2. tetraloma-bench and the crates whose feature `bench` it enables: tetraloma-topology, and
 #      tetraloma-geometry's unit and doc tests;
@@ -37,7 +36,7 @@ case "$#:${1:-}" in
 1:2)
     for c in "${bench[@]}"; do args+=(-p "$c"); done
     scripts/test-cpu.sh ${dry[@]+"${dry[@]}"} "${args[@]}"
-    run cargo test -p tetraloma-geometry --features bench --lib -- --test-threads=1
+    run cargo test -p tetraloma-geometry --features bench --lib
     run cargo test -p tetraloma-geometry --features bench --doc
     ;;
 1:3)

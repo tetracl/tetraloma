@@ -117,7 +117,7 @@ fi
 # tetraloma-testing's runtime features (tetraloma-testing/Cargo.toml, TestBackend::ALL).
 features=mpi
 case ${TETRALOMA_TEST_DEVICE:-} in
-    "" | cpu | cubecl-cpu | native-cpu) ;;
+    "" | cpu | native-cpu) ;;
     cuda | hip | vulkan | metal | metal-native | wgpu)
         features+=",tetraloma-testing/$TETRALOMA_TEST_DEVICE"
         ;;

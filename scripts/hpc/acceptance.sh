@@ -4,9 +4,9 @@
 # through remote-test.sh, never more than one job at a time:
 #   turnaround  env-check x3 on one GPU (--expect-sm, --expect-cuda-major); queue wait and
 #               run time of each, and their medians; the host architecture of the reports.
-#               On myriad-cpu: the CPU runtime on a whole D node (--cores 36), no GPU;
-#               on kathleen: the CPU runtime on one whole node, no GPU
-#   nvrtc       env-check with the cuda-cpp feature (NVRTC path), plus the CPU runtime
+#               On myriad-cpu (a whole D node, --cores 36) and kathleen (one whole node),
+#               which have no GPU: env-check --host-only
+#   nvrtc       env-check with the cuda-cpp feature (NVRTC path)
 #   gpus2       --gpus 2 --ranks 2: mpi_allreduce_of_rank_ids, one GPU per rank (locust and a4000
 #               have one GPU, which the two ranks share)
 #   fail        a deliberately failing command: exit status 3 and its error as first failure
@@ -41,33 +41,34 @@ target_settings() {
     STEPS=$ALL_STEPS TURNAROUND_OPTS=""
     case $1 in
         myriad-cpu)
-            # CPU-only D node: no GPU steps, and the whole node, since the CPU runtime's
+            # CPU-only D node: no GPU steps, and the whole node, since the native CPU backend's
             # threads follow the job's slots.
-            SM="" CUDA_MAJOR="" FEATURES=cpu NVRTC_FEATURES="" MPI_GPUS="" ARCH=x86_64
+            SM="" CUDA_MAJOR="" FEATURES="" NVRTC_FEATURES="" MPI_GPUS="" ARCH=x86_64
             STEPS="turnaround fail max-wait" TURNAROUND_OPTS="--cores 36"
             ;;
         kathleen)
             # Whole nodes of 40 cores, no GPU (ADR-0016): no GPU steps; one node by default.
-            SM="" CUDA_MAJOR="" FEATURES=cpu NVRTC_FEATURES="" MPI_GPUS="" ARCH=x86_64
+            SM="" CUDA_MAJOR="" FEATURES="" NVRTC_FEATURES="" MPI_GPUS="" ARCH=x86_64
             STEPS="turnaround fail max-wait"
             ;;
         myriad-v100)
-            SM=70 CUDA_MAJOR=12 FEATURES=cuda NVRTC_FEATURES=cuda-cpp,cpu MPI_GPUS=2 ARCH=x86_64
+            SM=70 CUDA_MAJOR=12 FEATURES=cuda NVRTC_FEATURES=cuda-cpp MPI_GPUS=2 ARCH=x86_64
             ;;
         myriad-a100)
             # Myriad's newest CUDA module is 12.2.2 (no CUDA 13; docs/dev-environment.md).
-            SM=80 CUDA_MAJOR=12 FEATURES=cuda NVRTC_FEATURES=cuda-cpp,cpu MPI_GPUS=2 ARCH=x86_64
+            SM=80 CUDA_MAJOR=12 FEATURES=cuda NVRTC_FEATURES=cuda-cpp MPI_GPUS=2 ARCH=x86_64
             ;;
         locust)
-            SM=90 CUDA_MAJOR="" FEATURES=cuda,cpu NVRTC_FEATURES=cuda-cpp MPI_GPUS=1 ARCH=aarch64
+            SM=90 CUDA_MAJOR="" FEATURES=cuda NVRTC_FEATURES=cuda-cpp MPI_GPUS=1 ARCH=aarch64
             ;;
         a4000)
-            SM=86 CUDA_MAJOR=12 FEATURES=cuda,cpu NVRTC_FEATURES=cuda-cpp MPI_GPUS=1 ARCH=x86_64
+            SM=86 CUDA_MAJOR=12 FEATURES=cuda NVRTC_FEATURES=cuda-cpp MPI_GPUS=1 ARCH=x86_64
             ;;
         *) return 1 ;;
     esac
     CUDA_MAJOR=${TETRALOMA_ACCEPT_CUDA_MAJOR-$CUDA_MAJOR}
     EXPECT="${SM:+--expect-sm $SM}${CUDA_MAJOR:+ --expect-cuda-major $CUDA_MAJOR}"
+    [ -n "$FEATURES" ] || EXPECT=--host-only
 }
 
 # run_step <name> <expected status> <runner options and command ...>: one remote-test.sh
@@ -96,7 +97,7 @@ step_turnaround() {
         # A plain cargo command, so the job records build and command times separately.
         # shellcheck disable=SC2086 # EXPECT and TURNAROUND_OPTS are lists of options
         run_step "turnaround-$i" 0 $TURNAROUND_OPTS --max-wait "$MAX_WAIT" -- \
-            cargo run --release --manifest-path "$MANIFEST" --features "$FEATURES" -- $EXPECT || rc=1
+            cargo run --release --manifest-path "$MANIFEST" ${FEATURES:+--features "$FEATURES"} -- $EXPECT || rc=1
     done
     check_arch turnaround-1 turnaround-2 turnaround-3 || rc=1
     return "$rc"
@@ -256,12 +257,6 @@ if nvrtc:
     gpu = next((d for d in nvrtc["devices"] if d["runtime"] == "cuda"), None)
     if gpu:
         row("NVRTC path (`cuda-cpp`)", "compiler %s, passed %s" % (cuda.get("compiler"), gpu["passed"]))
-# The CPU runtime from the NVRTC run, or from the main runs where they include it (myriad-cpu).
-cpu_report = next((r for r in (nvrtc, main) if r and any(d["runtime"] == "cpu" for d in r["devices"])), None)
-if cpu_report:
-    cpu = next(d for d in cpu_report["devices"] if d["runtime"] == "cpu")
-    checks = ", ".join("%s %s x%d %s %s ms" % (c["kernel"], c["precision"], c["vector_size"], c["status"], c["millis"]) for c in cpu["checks"])
-    row("CPU runtime: `load_width`, vector registers, hardware threads", "%s bits, %s, %s (job slots); plane size %d; IO-optimized sizes f32 %s, f64 %s; %s" % (cpu["load_width"], cpu["vector_register_count"], cpu_report["host"]["hardware_threads"], cpu["plane_size_min"], cpu["io_vector_sizes_f32"], cpu["io_vector_sizes_f64"], checks))
 ranks = []
 mpi_dir = os.path.join(results, job("gpus2")) if job("gpus2") else ""
 for name in sorted(os.listdir(mpi_dir)) if os.path.isdir(mpi_dir) else []:

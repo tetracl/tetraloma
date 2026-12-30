@@ -289,7 +289,7 @@ main() {
         fi
         JOB_CORES=""
     elif [ "$TARGET" = myriad-cpu ] && [ -z "$OPT_CORES" ]; then
-        hpc_msg "note: myriad-cpu without --cores: the CPU runtime's threads follow the job's" \
+        hpc_msg "note: myriad-cpu without --cores: the CPU backend's threads follow the job's" \
             "slots (${OPT_RANKS:-1}); use --cores 36 for benchmarks and whole-suite runs"
     fi
     if [ "$CFG_SCHEDULER" = sge ] && [ -n "$OPT_CORES$OPT_RANKS" ]; then

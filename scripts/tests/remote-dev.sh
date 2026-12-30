@@ -419,6 +419,8 @@ assert_status "missing targets.env exits 125" 125 \
     env TETRALOMA_TARGETS_ENV="$TMP/nonexistent.env" "$SCRIPT" --dry-run -- cargo check
 
 # 4. Reject GPU, MPI, benchmark, fmt, run, grouped -qFcuda, and shell commands (Adv-F1/Adv-F6/Adv-F12/Fid-F4/Fid-F6)
+assert_status "reject --device cubecl-cpu" 2 \
+    env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --device cubecl-cpu --dry-run -- cargo test
 assert_status "reject --device cuda" 2 \
     env TETRALOMA_TARGETS_ENV="$ENV_A4000" "$SCRIPT" --device cuda --dry-run -- cargo test
 assert_status "reject --device metal" 2 \
@@ -475,11 +477,11 @@ out=$(
     FAKE_CARGO_DUMP_ENV=1 \
     TETRALOMA_TARGETS_ENV="$ENV_A4000" \
     TETRALOMA_VECTOR_SIZE=widest \
-    "$SCRIPT" --device cubecl-cpu -- cargo test -p tetraloma-dims -- "hello world" "--nocapture"
+    "$SCRIPT" --device native-cpu -- cargo test -p tetraloma-dims -- "hello world" "--nocapture"
 )
 assert_contains "remote target dir under .dev" "target=$REMOTE_NVME/hpc/.dev/target" "$out"
 assert_contains "remote build jobs 16" "jobs=16" "$out"
-assert_contains "remote device cubecl-cpu" "dev=cubecl-cpu" "$out"
+assert_contains "remote device native-cpu" "dev=native-cpu" "$out"
 assert_contains "forwarded TETRALOMA_VECTOR_SIZE (non-inherited)" "vec=widest" "$out"
 assert_contains "remote cpu threads 8" "cputhr=8" "$out"
 assert_contains "remote test threads 4" "testthr=4" "$out"

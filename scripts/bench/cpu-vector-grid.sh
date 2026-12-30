@@ -3,6 +3,9 @@
 # `vector_sweep --grid` processes on the CPU runtime, seeds 1 and 2, one after the other, each
 # writing `m10c-vector-cpu-<target>-s<seed>.json` into the output directory.
 #
+# Kept as the method of the M10c records: that runtime was CubeCL's, which M26 removed, so only
+# `annotate` still runs. The grid of the native CPU backend is `scripts/bench/m26-cpu.sh vector`.
+#
 # Usage: scripts/bench/cpu-vector-grid.sh --target NAME [--out-dir DIR] [--bind COMMAND]
 #            [--max-load L] [--seeds 1,2] [-- VECTOR_SWEEP_OPTIONS...]
 #        scripts/bench/cpu-vector-grid.sh annotate RESULTS_DIR DIR TARGET
@@ -31,6 +34,9 @@ die() {
     echo "cpu-vector-grid.sh: $*" >&2
     exit 2
 }
+
+[[ ${1:-} == annotate ]] ||
+    die "the CubeCL CPU runtime was removed in M26; use scripts/bench/m26-cpu.sh vector"
 
 bin=${CARGO_TARGET_DIR:-target}/release/vector_sweep
 

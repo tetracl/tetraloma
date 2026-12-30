@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # Runs the tetraloma-examples binaries (ADR-0060 item 6; ADR-0067, rule 5): the serial examples
-# directly, and the MPI examples (feature mpi) under mpirun. The book includes these programs.
+# directly, those that launch a CubeCL kernel only with a GPU feature, and the MPI examples (feature
+# mpi) under mpirun. The book includes these programs.
 #
 # Usage: scripts/run-examples.sh [--serial | --mpi] [--example NAME] [--ranks N]
 #                                [--features FEATURES]
-#   --serial             only the serial examples (hosted CI's cpu job, which has no MPI)
+#   --serial             only the serial and GPU examples (hosted CI's cpu job, which has no MPI)
 #   --mpi                only the MPI examples under mpirun
-#   --example NAME       only the example NAME (serial or MPI)
+#   --example NAME       only the example NAME (serial, GPU or MPI)
 #   --ranks N            ranks of the MPI examples (default 2); on CUDA they share the GPUs if
 #                        there are fewer than N
 #   --features FEATURES  cargo features of tetraloma-examples, for example metal-native, cuda or hdf5;
 #                        each example opens the first device of Listing B8 the build links
 #
 # Environment:
-#   TETRALOMA_TEST_DEVICE         native-cpu or cubecl-cpu to select the CPU backend
+#   TETRALOMA_TEST_DEVICE         cpu to select the native CPU backend in a build with a GPU feature
 #   TETRALOMA_CPU_THREADS         native workers per rank (shared performance cores on macOS)
 #   TETRALOMA_MPIRUN_FLAGS        extra mpirun flags, split on whitespace (as in mpi-test.sh)
 #   TETRALOMA_EXAMPLES_TIMEOUT    time limit of one example in seconds (default 600)
@@ -34,8 +35,10 @@ die() {
     exit 2
 }
 
-# The programs (scripts/doc_audit.py reads these two lists: the book may include only them).
-serial_examples="first_program devices build_mesh read_gmsh iterate_cells geometric_factors pull_back surface_submesh vtk_output custom_kernel"
+# The programs (scripts/doc_audit.py reads these three lists: the book may include only them).
+# `gpu_examples` run where the build has a GPU feature and TETRALOMA_TEST_DEVICE names no CPU.
+serial_examples="first_program devices build_mesh read_gmsh iterate_cells geometric_factors pull_back surface_submesh vtk_output"
+gpu_examples="custom_kernel"
 mpi_examples="halo_exchange distributed_mesh parallel_io"
 only=
 run_serial=1
@@ -73,14 +76,24 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 case ${TETRALOMA_TEST_DEVICE:-} in
-    "" | cpu | cubecl-cpu | native-cpu | cuda | hip | vulkan | metal | metal-native | wgpu) ;;
+    "" | cpu | native-cpu | cuda | hip | vulkan | metal | metal-native | wgpu) ;;
     *) die "unknown TETRALOMA_TEST_DEVICE '$TETRALOMA_TEST_DEVICE'" ;;
 esac
 [[ -n $run_serial || -n $run_mpi ]] || die "--serial and --mpi exclude each other"
+gpu=
+for feature in ${features//,/ }; do
+    case ${feature##*/} in
+        cuda | hip | vulkan | metal | metal-native | wgpu) gpu=1 ;;
+    esac
+done
+case ${TETRALOMA_TEST_DEVICE:-} in
+    cpu | native-cpu) gpu= ;;
+esac
 if [[ -n $only ]]; then
     case " $serial_examples " in
         *" $only "*)
             serial_examples=$only
+            gpu_examples=
             run_mpi=
             ;;
         *)
@@ -89,7 +102,14 @@ if [[ -n $only ]]; then
                     mpi_examples=$only
                     run_serial=
                     ;;
-                *) die "unknown example '$only' (serial: $serial_examples; MPI: $mpi_examples)" ;;
+                *)
+                    [[ " $gpu_examples " == *" $only "* ]] ||
+                        die "unknown example '$only' (serial: $serial_examples; GPU: $gpu_examples; MPI: $mpi_examples)"
+                    [[ -n $gpu ]] || die "example '$only' needs a GPU: add --features metal-native, cuda or vulkan"
+                    serial_examples=
+                    gpu_examples=$only
+                    run_mpi=
+                    ;;
             esac
             ;;
     esac
@@ -142,6 +162,11 @@ feature_flags=()
 [[ -z $features ]] || feature_flags=(--features "$features")
 
 if [[ -n $run_serial ]]; then
+    if [[ -n $gpu ]]; then
+        serial_examples="$serial_examples $gpu_examples"
+    else
+        echo "run-examples.sh: left out, no GPU selected: $gpu_examples"
+    fi
     echo "run-examples.sh: serial examples, features ${features:-default}, profile $profile"
     # One build of every serial example, so that each run below times the example alone.
     example_flags=()
