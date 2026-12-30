@@ -2,6 +2,7 @@
 
 use std::{
     any::Any,
+    ops::Range,
     rc::Rc,
     sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard, atomic::AtomicU32},
 };
@@ -120,6 +121,15 @@ impl NativePlan {
     /// `self.chunk_size()` boundaries, giving at most `self.threads()` jobs.
     pub fn job_size(&self, len: usize) -> usize {
         self.job_size_for(len, self.chunk_size())
+    }
+
+    /// The items of one block for kernels with `values` numbers per item, in whole tiles of `tile`
+    /// items: about [`chunk_size`](Self::chunk_size) numbers, so that costly items are shared out
+    /// in small blocks.
+    pub fn block_items(&self, values: usize, tile: usize) -> usize {
+        (self.chunk_size() / values.max(1))
+            .next_multiple_of(tile)
+            .max(tile)
     }
 
     /// Run `chunk` on the calling thread with the host's widest registers, or one lane at a time
@@ -245,36 +255,39 @@ impl NativePlan {
     }
 
     /// Runs `f(start, planes)` on ranges of whole `grain`s (the last may be shorter) that cover
-    /// `0..stride`, at most one range per worker. `planes[p]` is the range's part of plane `p`,
-    /// which is `data[p * stride..][..stride]`. For kernels that write every plane of an item at
-    /// once. Panics if `data` does not hold whole planes.
+    /// `items`, a range within `0..stride`; at most one range per worker, so a kernel can allocate
+    /// its scratch once per call. `planes[p]` is the range's part of plane `p`, which is
+    /// `data[p * stride..][..stride]`. For kernels that write every plane of an item at once.
+    /// Panics if `data` does not hold whole planes.
     pub fn for_each_planes_mut<T: Send>(
         &self,
         data: &mut [T],
         stride: usize,
+        items: Range<usize>,
         grain: usize,
         f: impl Fn(usize, &mut [&mut [T]]) + Sync,
     ) {
-        if data.is_empty() {
+        if data.is_empty() || items.is_empty() {
             return;
         }
         assert!(
             stride > 0 && data.len().is_multiple_of(stride),
             "output of whole planes"
         );
-        let size = self.job_size_for(stride, grain);
-        let mut jobs: Vec<(usize, Vec<&mut [T]>)> = (0..stride)
-            .step_by(size)
-            .map(|start| (start, Vec::with_capacity(data.len() / stride)))
+        let (planes, first) = (data.len() / stride, items.start);
+        let size = self.job_size_for(items.len(), grain);
+        let jobs = items.len().div_ceil(size);
+        let mut rest: Vec<_> = data
+            .chunks_exact_mut(stride)
+            .map(|plane| plane[items.clone()].chunks_mut(size))
             .collect();
-        for plane in data.chunks_exact_mut(stride) {
-            for (job, part) in jobs.iter_mut().zip(plane.chunks_mut(size)) {
-                job.1.push(part);
-            }
+        // One list for all jobs: the parts of a job's planes stand next to each other.
+        let mut parts = Vec::with_capacity(jobs * planes);
+        for _ in 0..jobs {
+            parts.extend(rest.iter_mut().filter_map(Iterator::next));
         }
-        self.for_each_grain_mut(&mut jobs, 1, |_, job| {
-            let (start, planes) = &mut job[0];
-            f(*start, planes);
+        self.for_each_grain_mut(&mut parts, planes, |at, parts| {
+            f(first + at / planes * size, parts);
         });
     }
 
@@ -636,20 +649,35 @@ mod tests {
     fn for_each_planes_mut_covers_every_plane_once() {
         let client = Client::cpu_with_threads(3).unwrap();
         let plan = NativePlan::scalar(&client, 100).unwrap();
-        for (planes, stride, grain) in [(1, 1, 16), (3, 16, 16), (4, 100, 16), (30, 257, 1)] {
+        for (planes, stride, range, grain) in [
+            (1, 1, 0..1, 16),
+            (3, 16, 0..16, 16),
+            (4, 100, 0..100, 16),
+            (30, 257, 0..257, 1),
+            (3, 100, 16..80, 16),
+            (5, 100, 7..100, 16),
+        ] {
             let mut data = vec![0usize; planes * stride];
-            plan.for_each_planes_mut(&mut data, stride, grain, |start, parts| {
+            let jobs = std::sync::atomic::AtomicUsize::new(0);
+            plan.for_each_planes_mut(&mut data, stride, range.clone(), grain, |start, parts| {
+                jobs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 assert_eq!(parts.len(), planes);
-                assert_eq!(start % grain, 0);
+                assert_eq!((start - range.start) % grain, 0);
                 for (p, part) in parts.iter_mut().enumerate() {
                     for (i, x) in part.iter_mut().enumerate() {
                         *x += p * stride + start + i + 1;
                     }
                 }
             });
-            assert!(data.into_iter().eq(1..=planes * stride));
+            assert!((1..=3).contains(&jobs.into_inner()));
+            // Only the items of the range are visited, each once.
+            assert!(data.iter().enumerate().all(|(i, &x)| {
+                let inside = range.contains(&(i % stride));
+                x == if inside { i + 1 } else { 0 }
+            }));
         }
-        plan.for_each_planes_mut(&mut [0u8; 0], 0, 1, |_, _| panic!("no items"));
+        plan.for_each_planes_mut(&mut [0u8; 0], 0, 0..0, 1, |_, _| panic!("no items"));
+        plan.for_each_planes_mut(&mut [0u8; 6], 3, 2..2, 1, |_, _| panic!("no items"));
     }
 
     #[test]
@@ -657,7 +685,24 @@ mod tests {
     fn for_each_planes_mut_rejects_a_partial_plane() {
         let client = Client::cpu_with_threads(1).unwrap();
         let plan = NativePlan::scalar(&client, 16).unwrap();
-        plan.for_each_planes_mut(&mut [0u8; 7], 3, 1, |_, _| {});
+        plan.for_each_planes_mut(&mut [0u8; 7], 3, 0..3, 1, |_, _| {});
+    }
+
+    #[test]
+    fn block_items_are_whole_tiles_of_about_a_block() {
+        let c = Client::cpu_with_threads(1).unwrap();
+        let plan = with_cpu_block_bytes(4096, || NativePlan::scalar(&c, 1).unwrap());
+        assert_eq!(plan.chunk_size(), 1024);
+        for (values, tile, want) in [
+            (0, 16, 1024),
+            (1, 16, 1024),
+            (100, 16, 16),
+            (30, 16, 48),
+            (30, 1, 34),
+            (5000, 8, 8),
+        ] {
+            assert_eq!(plan.block_items(values, tile), want, "{values} {tile}");
+        }
     }
 
     #[test]

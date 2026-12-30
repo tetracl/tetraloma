@@ -475,7 +475,7 @@ The issue "Full test runs" (#430, pinned) records the last pass of six runs. `sc
 | CUDA, gate degrees | `scripts/hpc/remote-test.sh locust --time 02:00:00 -- scripts/full-tests.sh gate <part>` with `workspace`, `tetraloma`, `degrees` |
 | MPI on two nodes | the row "MPI on two Kathleen nodes" above |
 | CUDA, MPI on 2 and 4 ranks | the row "MPI on CUDA on 2 and 4 ranks" above (ADR-0104) |
-| Native CPU with AVX-512 | `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh -- cargo test --release -p tetraloma-device -p tetraloma-parallel -p tetraloma-foundation-tests -p tetraloma-topology -p tetraloma-graph -p tetraloma-geometry -p tetraloma-function`, and the same with `-p tetraloma --test integration -- native_geometry:: native_cpu:: graph_coarsen::` |
+| Native CPU with AVX-512 | `TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh -- cargo test --release -p tetraloma-device -p tetraloma-parallel -p tetraloma-foundation-tests -p tetraloma-topology -p tetraloma-graph -p tetraloma-geometry -p tetraloma-function`, and the same with `-p tetraloma --test integration -- native_geometry:: native_cpu:: graph_coarsen:: high_order` |
 
 A gate also runs Metal: `TETRALOMA_TEST_DEVICE=metal-native scripts/full-tests.sh gate <part>` with `workspace` (debug, the command of the `full` tier) and `degrees`. It is not in the record, because every change runs Metal.
 

@@ -1,12 +1,11 @@
 //! Entity creation, steps 3–8: sort, unique, ownership (`crate::ownership`), renumbering,
 //! canonical vertex lists and global numbers; `EntityBlock` and `Connectivity` (Listing T1).
 
-use crate::native;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{
     DeviceBuffer, DeviceCsr, DeviceStrided, KernelKind, LaunchPlan, Unique, debug_assert_bindings,
     gather, radix_sort_owned, scatter, unique_by_key_runs,
@@ -584,7 +583,7 @@ fn finish_type(cx: &DimContext<'_>, plan: &EmissionPlan, s: Option<Staged>) -> R
             fast,
         };
         if client.is_native_cpu() {
-            let launch = native::scalar(client, count)?;
+            let launch = NativePlan::scalar(client, count)?;
             let [first, rows, ids, mapping, mut dst] = borrow([
                 Access::read(&unique.first)?,
                 Access::read(&rows.data)?,
@@ -931,7 +930,7 @@ pub(crate) fn create_dimension(
             };
             let offset1 = used.get(1).map_or(0, |&p1| types[p1].0.offset);
             if client.is_native_cpu() {
-                let launch = native::scalar(client, n)?;
+                let launch = NativePlan::scalar(client, n)?;
                 let [first, second, mut dst] = borrow([
                     Access::read(&types[p0].1)?,
                     Access::read(flat1)?,

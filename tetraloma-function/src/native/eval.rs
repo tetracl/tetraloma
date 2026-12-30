@@ -13,7 +13,7 @@ use tetraloma_device::{Client, DeviceBuffer, KernelKind, Real, VECTOR_PAD, with_
 use tetraloma_geometry::{ChunkRange, QuadChunk};
 use tetraloma_topology::Result;
 
-use super::{for_each_cell_job, job_items};
+use super::job_items;
 use crate::eval::{EvalLayout, EvalMode};
 
 /// `$body` with the constants `$td`, `$gd` and `$c`: the dimensions of the layout `$l` and its
@@ -339,10 +339,10 @@ impl<F: Real> Launch<'_, F> {
             let rows = self.dim * task.width;
             let out = &mut out.slice_mut::<T>()[..rows * self.e_stride];
             let values = &values.slice::<T>()[self.values.1 * self.num_points * self.comps()..];
-            let range = [self.e.1, self.padded_cells];
-            let tile = self.l.tile;
+            let range = self.e.1..self.e.1 + self.padded_cells;
+            let block = plan.block_items(rows, self.l.tile);
             with_dims!(self.l, TD, GD, C => {
-                for_each_cell_job(&plan, out, self.e_stride, range, tile, |cell, rows| {
+                plan.for_each_planes_mut(out, self.e_stride, range.clone(), block, |cell, rows| {
                     plan.dispatch_simd(Integrate::<T, TD, GD, C> {
                         task: &task,
                         values,

@@ -37,14 +37,6 @@ macro_rules! with_dims {
     };
 }
 
-/// The items (cells or points) of one worker block, whole tiles: about the plan's block of
-/// `values` numbers per item, so that costly items are shared out in small blocks.
-pub(crate) fn block_items(plan: &NativePlan, values: usize, tile: usize) -> usize {
-    (plan.chunk_size() / values)
-        .next_multiple_of(tile)
-        .max(tile)
-}
-
 /// A field or E-vector chunk with the first cell of the launch, counted from the chunk's start.
 pub(crate) struct Part<'a, F: Real> {
     data: &'a DeviceBuffer<F>,
@@ -117,7 +109,7 @@ pub(crate) fn pull_back<F: Real>(
         let xi = &mut xis.slice_mut::<T>()[xi.first * nq * l.tdim..]
             [..padded_cells * nq * l.tdim];
         let step = &mut steps.slice_mut::<T>()[step.first * nq..][..padded_cells * nq];
-        let cells = block_items(&plan, nq * l.tdim, l.tile);
+        let cells = plan.block_items(nq * l.tdim, l.tile);
         with_dims!(l, TD, GD => {
             let task = Task::<T, GD> {
                 x: &xs.slice::<T>()[x.first * nq * GD..],
@@ -462,7 +454,7 @@ pub(crate) fn set_up<F: Real>(
     with_native_real!(F, T => {
         let (x, c) = (x.slice::<T>(), c.slice::<T>());
         let out = &mut out.slice_mut::<T>()[..nodes * gd * padded];
-        plan.for_each_grain_mut(out, block_items(&plan, nodes, tile), |first, out| {
+        plan.for_each_grain_mut(out, plan.block_items(nodes, tile), |first, out| {
             plan.dispatch_simd(Run {
                 x,
                 c,
@@ -588,7 +580,7 @@ pub(crate) fn factors<F: Real>(
             width: plan.vector_size(),
         };
         let (padded, sizes) = (inputs.points.padded, [matrix, matrix, 1]);
-        let points = block_items(plan, task.nodes * l.gdim, l.tile);
+        let points = plan.block_items(task.nodes * l.gdim, l.tile);
         let mut k = 0;
         let mut blocks = borrowed.each_mut().map(|b| {
             let (first, len) = (out[k].map(|(_, first)| first), sizes[k]);

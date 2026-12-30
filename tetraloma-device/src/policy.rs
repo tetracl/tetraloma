@@ -72,7 +72,8 @@ pub enum KernelKind {
 }
 
 impl KernelKind {
-    /// The benchmarked kernel families that `vector-policy.toml` must list (ADR-0085).
+    /// The benchmarked kernel families that both classes of `vector-policy.toml` must list
+    /// (ADR-0085).
     pub(crate) const BENCHMARKED: [KernelKind; 13] = [
         KernelKind::Fill,
         KernelKind::Copy,
@@ -87,6 +88,15 @@ impl KernelKind {
         KernelKind::GeomFactors,
         KernelKind::PullBack,
         KernelKind::Scalar,
+    ];
+
+    /// The function-space families that `[Cpu]` must list as well (ADR-0106).
+    const CPU_FUNCTIONS: [KernelKind; 5] = [
+        KernelKind::FunctionGather,
+        KernelKind::DofTransform,
+        KernelKind::FunctionEval,
+        KernelKind::FunctionEvalComplex,
+        KernelKind::FunctionAccumulate,
     ];
 
     pub(crate) const ALL: [KernelKind; 19] = [
@@ -111,9 +121,10 @@ impl KernelKind {
         KernelKind::Scalar,
     ];
 
-    /// Whether `vector-policy.toml` must contain a row for `self` (ADR-0085).
-    fn is_required(self) -> bool {
-        Self::BENCHMARKED.contains(&self)
+    /// Whether the tables of `class` in `vector-policy.toml` must have a row for `self` (ADR-0085,
+    /// ADR-0106).
+    fn is_required(self, class: DeviceClass) -> bool {
+        Self::BENCHMARKED.contains(&self) || (class.is_cpu() && Self::CPU_FUNCTIONS.contains(&self))
     }
 
     /// The key of the family in vector-policy.toml.
@@ -419,8 +430,9 @@ impl VectorPolicy {
 
     // From the M3s benchmarks, docs/perf/vectorization.md.
     /// The preferred vector size of the kernel family `kind` for scalars of `elem_bytes` bytes; 1
-    /// for kinds and scalar sizes the policy does not list (including function-space families until
-    /// they are measured). A [`LaunchPlan`](crate::LaunchPlan) may choose a smaller one ([Compute
+    /// for kinds and scalar sizes the policy does not list: [`Interpolate`](KernelKind::Interpolate),
+    /// and on GPUs every function-space family, until they are measured. A
+    /// [`LaunchPlan`](crate::LaunchPlan) may choose a smaller one ([Compute
     /// devices](https://tetracl.github.io/tetraloma/devices.html#performance-settings)).
     ///
     /// # Example
@@ -558,7 +570,7 @@ impl VectorPolicy {
             let row = parse_kind_row(
                 sizes,
                 kind,
-                kind.is_required(),
+                kind.is_required(class),
                 &what,
                 integer(|n| {
                     if !is_vector_size(n) {
@@ -621,7 +633,7 @@ fn parse_cpu_table<T>(
             let mut out = HashMap::new();
             for kind in KernelKind::ALL {
                 let what = format!("[{c}.{key}] {}", kind.name());
-                let row = parse_kind_row(table, kind, kind.is_required(), &what, &check)?;
+                let row = parse_kind_row(table, kind, kind.is_required(class), &what, &check)?;
                 out.extend(row.into_iter().map(|(bytes, v)| ((kind, bytes), v)));
             }
             Ok(Some(out))
@@ -655,7 +667,7 @@ fn reject_unknown_kinds(table: &toml::Table, section: &str) -> Result<(), String
 }
 
 /// The row of `kind` in the per-kind table `table`, by scalar size, through `check`.
-/// Unbenchmarked function kinds (`!required`) are optional and return an empty map when absent.
+/// A kind that is not `required` returns an empty map when absent.
 fn parse_kind_row<T>(
     table: &toml::Table,
     kind: KernelKind,
@@ -699,9 +711,9 @@ mod tests {
     /// class has `vector_size` and per-size `quad_tile` entries, and every CPU class `cpu_block`
     /// and `cpu_units` entries; every numeric value is a power of two from 1 to 16, every
     /// `cpu_units` value is `all` or `performance` (ADR-0017), and `Scalar` runs at vector size 1.
-    /// The six function-space kinds are optional in `vector-policy.toml` and covered by
-    /// `unbenchmarked_function_kinds_default_and_plan` (ADR-0085); `[Cpu]` has five of them
-    /// (ADR-0106).
+    /// The function-space kinds that a class need not list are covered by
+    /// `unlisted_function_kinds_default_and_plan` (ADR-0085): all six in `[Gpu]`, and
+    /// `Interpolate` in `[Cpu]` (ADR-0106).
     #[test]
     fn policy_covers_every_kind_and_class() {
         let table: toml::Table = POLICY_TOML.parse().unwrap();
@@ -742,7 +754,7 @@ mod tests {
             for bytes in ["4", "8"] {
                 entry(&quad_tile, bytes, &format!("[{}] quad_tile", class.name()));
             }
-            for kind in KernelKind::BENCHMARKED {
+            for kind in KernelKind::ALL.into_iter().filter(|k| k.is_required(class)) {
                 let what = format!("[{}.vector_size] {}", class.name(), kind.name());
                 let row = sub(&sizes, kind.name(), &what);
                 for bytes in [4usize, 8] {
@@ -793,7 +805,7 @@ mod tests {
     fn uniform_toml() -> String {
         fn table(out: &mut String, class: DeviceClass, name: &str, value: &str) {
             out.push_str(&format!("[{}.{name}]\n", class.name()));
-            for kind in KernelKind::BENCHMARKED {
+            for kind in KernelKind::ALL.into_iter().filter(|k| k.is_required(class)) {
                 out.push_str(&format!(
                     "{} = {{ 4 = {value}, 8 = {value} }}\n",
                     kind.name()
@@ -838,6 +850,21 @@ mod tests {
         assert!(VectorPolicy::parse(&gpu_blocks, DeviceClass::Gpu).is_err());
         let missing = base.replacen("PullBack = { 4 = 1, 8 = 1 }\n", "", 1);
         assert!(VectorPolicy::parse(&missing, DeviceClass::Cpu).is_err());
+        // Every row that `[Cpu]` must have, in each of its tables; `Interpolate` is optional.
+        for kind in KernelKind::ALL {
+            let row = format!("\n{} = {{", kind.name());
+            let cpu = base.find("[Gpu]").unwrap();
+            let rows: Vec<usize> = base[..cpu].match_indices(&row).map(|(at, _)| at).collect();
+            let required = kind != KernelKind::Interpolate;
+            assert_eq!(rows.len(), if required { 3 } else { 0 }, "{kind:?}");
+            for at in rows {
+                let end = at + 1 + base[at + 1..].find('\n').unwrap();
+                let without = format!("{}{}", &base[..at], &base[end..]);
+                let e = VectorPolicy::parse(&without, DeviceClass::Cpu).unwrap_err();
+                assert!(e.ends_with(&format!("{}: missing", kind.name())), "{e}");
+                assert!(VectorPolicy::parse(&without, DeviceClass::Gpu).is_ok());
+            }
+        }
         let vector_scalar = base.replacen("Scalar = { 4 = 1", "Scalar = { 4 = 2", 1);
         assert!(VectorPolicy::parse(&vector_scalar, DeviceClass::Cpu).is_err());
         for (value, ok) in [
@@ -921,11 +948,12 @@ mod tests {
         }
     }
 
-    /// The six function-space kernel kinds (ADR-0071, ADR-0085) are optional in
-    /// `vector-policy.toml`; without an entry they default to vector size 1, 16 KiB CPU block and `CpuUnits::All`,
-    /// work with `LaunchPlan` and `with_kind_vector_size`, and are validated when present in TOML.
+    /// The six function-space kernel kinds (ADR-0071, ADR-0085) are optional in `[Gpu]`, and
+    /// `Interpolate` in `[Cpu]` (ADR-0106). Without an entry they default to vector size 1, 16 KiB
+    /// CPU block and `CpuUnits::All`; they work with `LaunchPlan` and `with_kind_vector_size`, and
+    /// are validated when present in TOML.
     #[test]
-    fn unbenchmarked_function_kinds_default_and_plan() {
+    fn unlisted_function_kinds_default_and_plan() {
         let function_kinds = [
             KernelKind::FunctionGather,
             KernelKind::DofTransform,
@@ -934,7 +962,7 @@ mod tests {
             KernelKind::FunctionAccumulate,
             KernelKind::Interpolate,
         ];
-        // `ALL` is the disjoint union of `BENCHMARKED` and the six unbenchmarked function kinds.
+        // `ALL` is the disjoint union of `BENCHMARKED` and the six function kinds.
         let all_set: std::collections::HashSet<KernelKind> = KernelKind::ALL.into_iter().collect();
         let bench_set: std::collections::HashSet<KernelKind> =
             KernelKind::BENCHMARKED.into_iter().collect();
@@ -970,10 +998,10 @@ mod tests {
             }
         }
 
-        // Without entries. The live `[Cpu]` has some (ADR-0106).
+        // Without entries.
         for class in DeviceClass::ALL {
             let policy = VectorPolicy::parse(&uniform_toml(), class).unwrap();
-            for kind in function_kinds {
+            for kind in function_kinds.into_iter().filter(|k| !k.is_required(class)) {
                 for bytes in [4usize, 8] {
                     assert_eq!(
                         policy.vector_size(kind, bytes),
@@ -1053,44 +1081,42 @@ mod tests {
         let with_opt = base
             .replacen(
                 "[Cpu.vector_size]\n",
-                "[Cpu.vector_size]\nFunctionGather = { 4 = 4, 8 = 2 }\n",
+                "[Cpu.vector_size]\nInterpolate = { 4 = 4, 8 = 2 }\n",
                 1,
             )
             .replacen(
                 "[Cpu.cpu_block]\n",
-                "[Cpu.cpu_block]\nFunctionGather = { 4 = 8, 8 = 2 }\n",
+                "[Cpu.cpu_block]\nInterpolate = { 4 = 8, 8 = 2 }\n",
                 1,
             )
             .replacen(
                 "[Cpu.cpu_units]\n",
-                "[Cpu.cpu_units]\nFunctionGather = { 4 = \"performance\", 8 = \"all\" }\n",
+                "[Cpu.cpu_units]\nInterpolate = { 4 = \"performance\", 8 = \"all\" }\n",
                 1,
             );
         let parsed = VectorPolicy::parse(&with_opt, DeviceClass::Cpu).unwrap();
-        assert_eq!(parsed.vector_size(KernelKind::FunctionGather, 4), 4);
-        assert_eq!(parsed.vector_size(KernelKind::FunctionGather, 8), 2);
+        assert_eq!(parsed.vector_size(KernelKind::Interpolate, 4), 4);
+        assert_eq!(parsed.vector_size(KernelKind::Interpolate, 8), 2);
         assert_eq!(
-            parsed.cpu_block_bytes(KernelKind::FunctionGather, 4),
+            parsed.cpu_block_bytes(KernelKind::Interpolate, 4),
             Some(32 << 10)
         );
         assert_eq!(
-            parsed.cpu_block_bytes(KernelKind::FunctionGather, 8),
+            parsed.cpu_block_bytes(KernelKind::Interpolate, 8),
             Some(8 << 10)
         );
         assert_eq!(
-            parsed.cpu_units(KernelKind::FunctionGather, 4),
+            parsed.cpu_units(KernelKind::Interpolate, 4),
             Some(CpuUnits::Performance)
         );
         assert_eq!(
-            parsed.cpu_units(KernelKind::FunctionGather, 8),
+            parsed.cpu_units(KernelKind::Interpolate, 8),
             Some(CpuUnits::All)
         );
-        // Unspecified optional kinds still default.
-        assert_eq!(parsed.vector_size(KernelKind::FunctionAccumulate, 4), 1);
 
         let bad_opt = base.replacen(
             "[Cpu.vector_size]\n",
-            "[Cpu.vector_size]\nFunctionGather = { 4 = 3, 8 = 1 }\n",
+            "[Cpu.vector_size]\nInterpolate = { 4 = 3, 8 = 1 }\n",
             1,
         );
         assert!(VectorPolicy::parse(&bad_opt, DeviceClass::Cpu).is_err());
@@ -1099,23 +1125,23 @@ mod tests {
         // kind keys in every per-kind table are rejected rather than silently ignored.
         let non_table = base.replacen(
             "[Cpu.vector_size]\n",
-            "[Cpu.vector_size]\nFunctionGather = 4\n",
+            "[Cpu.vector_size]\nInterpolate = 4\n",
             1,
         );
         assert!(
             VectorPolicy::parse(&non_table, DeviceClass::Cpu)
                 .unwrap_err()
-                .contains("not a table")
+                .contains("Interpolate: not a table")
         );
         let bad_block = base.replacen(
             "[Cpu.cpu_block]\n",
-            "[Cpu.cpu_block]\nFunctionGather = { 4 = 3, 8 = 4 }\n",
+            "[Cpu.cpu_block]\nInterpolate = { 4 = 3, 8 = 4 }\n",
             1,
         );
         assert!(VectorPolicy::parse(&bad_block, DeviceClass::Cpu).is_err());
         let bad_units = base.replacen(
             "[Cpu.cpu_units]\n",
-            "[Cpu.cpu_units]\nFunctionGather = { 4 = \"efficiency\", 8 = \"all\" }\n",
+            "[Cpu.cpu_units]\nInterpolate = { 4 = \"efficiency\", 8 = \"all\" }\n",
             1,
         );
         assert!(VectorPolicy::parse(&bad_units, DeviceClass::Cpu).is_err());
