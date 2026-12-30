@@ -493,8 +493,9 @@ jobs:
   # compilation, adapter binding compatibility, atomics and representative correctness across every
   # GPU kernel family (keeping the fast 1-4 rank foundation scatterer check while excluding
   # host-only crates, proptests, broader mesh/function multi-rank ThreadComm sweeps and full degree
-  # sweeps). The 6-buffer debug assertion (debug_assert_bindings) stays enforced by debug cpu jobs;
-  # full GPU matrices run on Metal (local Mac) and CUDA (Locust).
+  # sweeps). No hosted job checks the 6-buffer debug assertion (debug_assert_bindings): it needs a
+  # CubeCL launch in a debug build, which the full tier runs on Metal (local Mac). Full GPU matrices
+  # run on Metal and CUDA (Locust).
   vulkan:
     name: vulkan
     needs: select

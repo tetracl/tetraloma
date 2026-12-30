@@ -43,31 +43,28 @@ pub fn open(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>>
             .or_else(|_| Device::metal_msl(WgpuDeviceKind::DefaultDevice));
         return Ok(gpu.map_or_else(|_| tetraloma::Device::cpu(), tetraloma::Device::from));
     }
-    let device = named(name, gpu).ok_or_else(|| {
-        format!(
-            "unknown device '{name}': expected cpu, native-cpu, cuda, hip, vulkan, metal-native, \
-             metal or wgpu"
-        )
-    })?;
-    Ok(device?)
+    named(name, gpu)
 }
 
-// An unrecognised name differs from a recognised device that failed to open.
-pub(super) fn named(
-    name: &str,
-    gpu: usize,
-) -> Option<Result<tetraloma::Device, DeviceUnavailable>> {
+// The device of a name that is not empty; an unknown name is an error, not a default.
+pub(super) fn named(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>> {
     let device = match name {
-        "cpu" | "native-cpu" => return Some(Ok(tetraloma::Device::cpu())),
+        "cpu" | "native-cpu" => return Ok(tetraloma::Device::cpu()),
         "cuda" => share_gpu(Device::cuda, gpu),
         "hip" => share_gpu(Device::rocm, gpu),
         "vulkan" => Device::vulkan(WgpuDeviceKind::DefaultDevice),
         "metal" => Device::metal_msl(WgpuDeviceKind::DefaultDevice),
         "metal-native" => Device::metal(MetalDevice::DefaultDevice),
         "wgpu" => Device::wgpu(WgpuDeviceKind::DefaultDevice),
-        _ => return None,
+        _ => {
+            return Err(format!(
+                "unknown device '{name}': expected cpu, native-cpu, cuda, hip, vulkan, \
+                 metal-native, metal or wgpu"
+            )
+            .into());
+        }
     };
-    Some(device.map(tetraloma::Device::from_cubecl))
+    Ok(tetraloma::Device::from_cubecl(device?))
 }
 
 // Opens GPU `gpu`, or GPU `gpu % available` on a machine with fewer GPUs, so that MPI ranks share
@@ -286,9 +283,10 @@ mod tests {
             let client = open(name, 0).unwrap().client().unwrap();
             assert!(client.is_native_cpu(), "{name}");
         }
-        assert!(named("cubecl-cpu", 0).is_none());
-        let error = open("cubecl-cpu", 0).unwrap_err().to_string();
-        assert!(error.contains("unknown device 'cubecl-cpu'"), "{error}");
+        for opened in [open("cubecl-cpu", 0), crate::device_for("cubecl-cpu", 0)] {
+            let error = opened.unwrap_err().to_string();
+            assert!(error.contains("unknown device 'cubecl-cpu'"), "{error}");
+        }
     }
 
     /// Without a name, a build without a GPU runtime opens the native backend.

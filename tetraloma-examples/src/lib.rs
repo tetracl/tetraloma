@@ -70,8 +70,9 @@
 //! [Writing kernels]: https://tetracl.github.io/tetraloma/tutorials/kernels.html
 //! [Cargo features]: https://tetracl.github.io/tetraloma/features.html
 
+use std::error::Error;
+
 use cubecl::Device;
-use cubecl::device::DeviceUnavailable;
 use cubecl::prelude::CubeElement;
 use tetraloma::Client;
 
@@ -103,7 +104,7 @@ pub mod vtk_output;
 ///
 /// # Errors
 ///
-/// `DeviceUnavailable` if [`devices::DEVICE_VAR`] names a device that does not open. Without a
+/// If [`devices::DEVICE_VAR`] names an unknown device or one that does not open. Without a
 /// name it does not fail.
 ///
 /// # Example
@@ -114,16 +115,16 @@ pub mod vtk_output;
 /// println!("running on {}", client.name());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub fn device(gpu: usize) -> Result<tetraloma::Device, DeviceUnavailable> {
+pub fn device(gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>> {
     device_for(
         std::env::var(devices::DEVICE_VAR).as_deref().unwrap_or(""),
         gpu,
     )
 }
 
-fn device_for(name: &str, gpu: usize) -> Result<tetraloma::Device, DeviceUnavailable> {
-    if let Some(selected) = devices::named(name, gpu) {
-        return selected;
+fn device_for(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>> {
+    if !name.is_empty() {
+        return devices::named(name, gpu);
     }
     // One `cfg` per runtime feature: a runtime the build does not link is never tried.
     #[allow(unused_mut)]

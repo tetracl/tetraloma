@@ -997,10 +997,7 @@ mod tests {
     #[test]
     fn native_grid_measures_every_resolved_size_once() {
         let _guard = crate::device_test_lock();
-        let client = tetraloma_testing::test_client();
-        if !client.is_native_cpu() {
-            return;
-        }
+        let client = tetraloma_testing::cpu_client();
         let machine = Machine::new(&client);
         let options = GridOptions {
             target: "test".to_owned(),

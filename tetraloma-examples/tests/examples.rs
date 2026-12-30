@@ -163,9 +163,12 @@ fn custom_kernel_needs_cubecl() {
     let (result, launches) = tetraloma_device::testing::record_backend_launches(|| {
         tetraloma_examples::custom_kernel::integrate(&mesh, 2)
     });
-    assert_eq!(launches.native, 0, "{launches:?}");
+    assert_eq!((launches.native, launches.cubecl), (0, 0), "{launches:?}");
     let error = result.unwrap_err();
-    assert!(error.to_string().contains("CubeCL"), "{error}");
+    assert!(
+        matches!(error, tetraloma::GridError::UnsupportedBackend("CubeCL")),
+        "{error}"
+    );
 }
 
 #[test]

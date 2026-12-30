@@ -68,9 +68,9 @@ command -v timeout >/dev/null || die "timeout not found"
 
 device=${TETRALOMA_TEST_DEVICE:-cpu}
 case $device in
-    cpu) features=() ;;
+    cpu | native-cpu) features=() ;;
     cuda | metal | vulkan) features=(--features "tetraloma-testing/$device") ;;
-    *) die "TETRALOMA_TEST_DEVICE '$device' is not cpu, cuda, metal or vulkan" ;;
+    *) die "TETRALOMA_TEST_DEVICE '$device' is not cpu, native-cpu, cuda, metal or vulkan" ;;
 esac
 if [[ $device == cuda ]]; then
     export CUDA_CACHE_DISABLE=1
