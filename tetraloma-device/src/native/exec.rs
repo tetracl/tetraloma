@@ -125,8 +125,9 @@ impl NativePlan {
 
     /// The items of one block for kernels with `values` numbers per item, in whole tiles of `tile`
     /// items: about [`chunk_size`](Self::chunk_size) numbers, so that costly items are shared out
-    /// in small blocks.
+    /// in small blocks. Panics if `tile` is 0.
     pub fn block_items(&self, values: usize, tile: usize) -> usize {
+        assert!(tile > 0, "tile must be positive");
         (self.chunk_size() / values.max(1))
             .next_multiple_of(tile)
             .max(tile)
@@ -258,7 +259,7 @@ impl NativePlan {
     /// `items`, a range within `0..stride`; at most one range per worker, so a kernel can allocate
     /// its scratch once per call. `planes[p]` is the range's part of plane `p`, which is
     /// `data[p * stride..][..stride]`. For kernels that write every plane of an item at once.
-    /// Panics if `data` does not hold whole planes.
+    /// Panics if `data` does not hold whole planes, or if `items` is not within a plane.
     pub fn for_each_planes_mut<T: Send>(
         &self,
         data: &mut [T],
@@ -267,13 +268,21 @@ impl NativePlan {
         grain: usize,
         f: impl Fn(usize, &mut [&mut [T]]) + Sync,
     ) {
-        if data.is_empty() || items.is_empty() {
+        assert!(grain > 0, "grain must be positive");
+        if data.is_empty() {
             return;
         }
         assert!(
             stride > 0 && data.len().is_multiple_of(stride),
             "output of whole planes"
         );
+        assert!(
+            items.start <= items.end && items.end <= stride,
+            "items within a plane"
+        );
+        if items.is_empty() {
+            return;
+        }
         let (planes, first) = (data.len() / stride, items.start);
         let size = self.job_size_for(items.len(), grain);
         let jobs = items.len().div_ceil(size);
@@ -685,7 +694,23 @@ mod tests {
     fn for_each_planes_mut_rejects_a_partial_plane() {
         let client = Client::cpu_with_threads(1).unwrap();
         let plan = NativePlan::scalar(&client, 16).unwrap();
-        plan.for_each_planes_mut(&mut [0u8; 7], 3, 0..3, 1, |_, _| {});
+        // Also for an empty range.
+        plan.for_each_planes_mut(&mut [0u8; 7], 3, 2..2, 1, |_, _| {});
+    }
+
+    #[test]
+    #[should_panic(expected = "items within a plane")]
+    fn for_each_planes_mut_rejects_items_beyond_a_plane() {
+        let client = Client::cpu_with_threads(1).unwrap();
+        let plan = NativePlan::scalar(&client, 16).unwrap();
+        plan.for_each_planes_mut(&mut [0u8; 6], 3, 5..5, 1, |_, _| {});
+    }
+
+    #[test]
+    #[should_panic(expected = "tile must be positive")]
+    fn block_items_rejects_an_empty_tile() {
+        let client = Client::cpu_with_threads(1).unwrap();
+        NativePlan::scalar(&client, 16).unwrap().block_items(1, 0);
     }
 
     #[test]

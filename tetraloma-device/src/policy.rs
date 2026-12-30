@@ -848,8 +848,15 @@ mod tests {
         assert!(VectorPolicy::parse(&no_blocks, DeviceClass::Cpu).is_err());
         let gpu_blocks = format!("{base}[Gpu.cpu_block]\nFill = {{ 4 = 4, 8 = 4 }}\n");
         assert!(VectorPolicy::parse(&gpu_blocks, DeviceClass::Gpu).is_err());
-        let missing = base.replacen("PullBack = { 4 = 1, 8 = 1 }\n", "", 1);
-        assert!(VectorPolicy::parse(&missing, DeviceClass::Cpu).is_err());
+        // `[Gpu.vector_size]` is the last table of the file, and needs the benchmarked kinds.
+        let (head, tail) = base.split_at(base.find("[Gpu.vector_size]").unwrap());
+        for kind in KernelKind::BENCHMARKED {
+            let row = format!("{} = {{ 4 = 1, 8 = 1 }}\n", kind.name());
+            assert_eq!(tail.matches(&row).count(), 1, "{kind:?}");
+            let without = format!("{head}{}", tail.replace(&row, ""));
+            let e = VectorPolicy::parse(&without, DeviceClass::Gpu).unwrap_err();
+            assert!(e.ends_with(&format!("{}: missing", kind.name())), "{e}");
+        }
         // Every row that `[Cpu]` must have, in each of its tables; `Interpolate` is optional.
         for kind in KernelKind::ALL {
             let row = format!("\n{} = {{", kind.name());
@@ -1120,6 +1127,22 @@ mod tests {
             1,
         );
         assert!(VectorPolicy::parse(&bad_opt, DeviceClass::Cpu).is_err());
+
+        // On a GPU a function kind is optional; the others still default.
+        let gpu_row = |row: &str| {
+            let header = "[Gpu.vector_size]\n";
+            VectorPolicy::parse(
+                &base.replacen(header, &format!("{header}FunctionGather = {row}\n"), 1),
+                DeviceClass::Gpu,
+            )
+        };
+        let parsed = gpu_row("{ 4 = 4, 8 = 2 }").unwrap();
+        assert_eq!(parsed.vector_size(KernelKind::FunctionGather, 4), 4);
+        assert_eq!(parsed.vector_size(KernelKind::FunctionGather, 8), 2);
+        assert_eq!(parsed.vector_size(KernelKind::FunctionAccumulate, 4), 1);
+        for bad in ["{ 4 = 3, 8 = 1 }", "4"] {
+            assert!(gpu_row(bad).is_err(), "{bad}");
+        }
 
         // Non-table optional row, bad optional cpu_block and cpu_units, and misspelled optional
         // kind keys in every per-kind table are rejected rather than silently ignored.
