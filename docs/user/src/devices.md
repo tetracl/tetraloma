@@ -10,8 +10,7 @@ The table summarises the backends. The cubecl feature is the one you turn on in 
 
 | Backend | cubecl feature | Device | f64 | Tested |
 | --- | --- | --- | --- | --- |
-| Native CPU | none | `tetraloma::Device::cpu()` | yes | macOS, Linux |
-| CubeCL CPU runtime | `cpu` | `cubecl::Device::cpu()` | yes | on every change (macOS, Linux) |
+| Native CPU | none | `tetraloma::Device::cpu()` | yes | on every change (macOS, Linux) |
 | CUDA | `cuda` | `cubecl::Device::cuda(index)` | yes | NVIDIA data-centre GPUs, after every kernel change |
 | HIP | `hip` | `cubecl::Device::rocm(index)` | yes | by hand |
 | Vulkan | `vulkan` | `cubecl::Device::vulkan(kind)` | if the adapter has `shaderFloat64` | continuous integration, software Vulkan |
@@ -27,14 +26,15 @@ cargo run --release -p tetraloma-examples --example devices
 
 ## The CPU runtime
 
-The examples default to the CubeCL CPU runtime during the transition to native execution.
-The built-in CPU backend supports buffers and all `tetraloma-device` primitives, including
+The built-in CPU backend runs tetraloma on the host's processor, with no GPU and no CubeCL
+runtime. It is the default of the book's examples, and every test of a library operation runs on
+it, in `f32` and `f64`. It supports buffers and all `tetraloma-device` primitives, including
 reductions, prefix sums, histograms, stable radix sorting and grouping. You can also pass a
 native client to `IndexMap::scatterer` for forward and reverse
 [halo exchange](tutorials/halo-exchange.md#scatterers). With a native client you can build
 [mesh topology](concepts/meshes.md#cells-and-entities), create edges and faces, query
 connectivity, and match entities by their vertex indices. Cell orientation uses the same
-vertex origin IDs as on CubeCL.
+vertex origin IDs as on a GPU.
 
 On the native CPU, use `DeviceGraph::from_graph` to build a graph and
 `DeviceGraph::quality` to measure a partition's edge cut and part weights. On a
@@ -53,7 +53,7 @@ writing meshes.
 [Function spaces](fem/function-spaces.md) run on the native CPU too: their numbering, and the
 [evaluation and integration](fem/evaluation.md) of real and complex functions at quadrature points
 and at points inside cells. The results do not depend on the register width or the number of
-threads. Kernels that you write with CubeCL need a CubeCL client.
+threads. [Kernels that you write](tutorials/kernels.md) with CubeCL need a GPU.
 
 ```rust
 use tetraloma::{Client, DeviceBuffer};
@@ -86,20 +86,14 @@ because fresh memory from the operating system is slow. In use and kept together
 most as much as was in use at one time. The memory goes back to the system when the client, its
 clones and its buffers are dropped.
 
-The CubeCL CPU runtime runs kernels on the host's processor, so it needs no GPU. It is the
-reference backend: every test runs on it, in `f32` and `f64`. LLVM compiles each kernel for the
-host CPU the first time it is launched, which makes the first call of each tetraloma function
-slower than later ones.
+The kernels are compiled with your program, so the first call of a function is as fast as later
+ones. Each thread processes contiguous blocks of cells or elements. Results are bitwise
+reproducible, and kernels that compute each cell or point independently, such as the geometric
+factors, also give the same bits at every vector width.
 
-A kernel launch runs on one worker thread per hardware thread. Each thread processes contiguous
-blocks of cells or elements, and tetraloma's kernels use the CPU's SIMD registers through CubeCL's
-vector types (NEON on Apple silicon and Arm servers, AVX2 or AVX-512 on x86-64). The CPU runtime
-reports a plane size of 1 (a plane is a group of units that execute in lockstep, a warp on NVIDIA
-GPUs), and every tetraloma algorithm is correct with it.
-
-Results on the CPU runtime are bitwise reproducible. Kernels that compute each cell or point
-independently, such as the geometric factors, also give the same bits at every vector width.
-On macOS, some kernels run on the performance cores only, where that is faster.
+CubeCL has a CPU runtime of its own, which you can still link and wrap with
+`tetraloma::Device::from_cubecl`. tetraloma neither supports nor tests it. Use
+`tetraloma::Device::cpu()` instead.
 
 ## Metal
 
@@ -168,8 +162,8 @@ six buffers each and no 64-bit or floating-point atomics, so they fit WebGPU-cla
 Each `cubecl::Device` constructor exists in every build. When the build does not link a runtime, the
 constructor returns `DeviceUnavailable::NotLinked`; when the machine has no such device, it
 returns `DeviceUnavailable::NoSuchDevice`. A program can therefore try the devices it prefers in
-turn, and the same source works with any set of features. In a build with only the CPU runtime,
-this falls through to the CPU:
+turn, and the same source works with any set of features. In a build without a GPU runtime,
+this falls through to the native CPU:
 
 ```rust
 use cubecl::Device;
@@ -180,8 +174,8 @@ use cubecl::device::{MetalDevice, WgpuDeviceKind};
 let device = Device::cuda(0)
     .or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice))
     .or_else(|_| Device::metal(MetalDevice::DefaultDevice))
-    .or_else(|_| Device::cpu())?;
-let client = tetraloma::Device::from_cubecl(device).client()?;
+    .map_or_else(|_| tetraloma::Device::cpu(), tetraloma::Device::from_cubecl);
+let client = device.client()?;
 println!("running on {}", client.name());
 # Ok(())
 # }
@@ -189,8 +183,8 @@ println!("running on {}", client.name());
 
 If you already have a CubeCL client, wrap it with `tetraloma::Client::from_cubecl(raw)`.
 Cloning the wrapper shares the connection. Use `client.as_cubecl()` to borrow the underlying
-client for a [custom kernel](tutorials/kernels.md#the-launch). The CubeCL CPU runtime uses
-this same interface, so `client.is_native_cpu()` returns `false` on that runtime too.
+client for a [custom kernel](tutorials/kernels.md#the-launch). It returns `None` on the native
+CPU, where `client.is_native_cpu()` is `true`.
 
 For CubeCL, use the same client for all buffers in an operation. Mixing backends produces
 `DeviceError::BackendMismatch`. An operation that requires a different backend returns
@@ -258,9 +252,9 @@ fn length<F: Real>(client: &Client) -> tetraloma::Result<f64> {
 }
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 let has_f64 = client.properties().supports_type(<f64 as CubeElement>::cube_type());
-// The CPU runtime supports f64; Metal does not.
+// The CPU supports f64; Metal does not.
 assert!(has_f64);
 let total = if has_f64 { length::<f64>(&client)? } else { length::<f32>(&client)? };
 assert!((total - 2.0).abs() < 1e-12);
@@ -288,9 +282,10 @@ use tetraloma::prelude::*;
 let comm = Serial;
 let gpu = local_gpu_index(&comm);
 assert_eq!(gpu, 0);
-// GPU `gpu` of this node, or the CPU runtime where there is no CUDA GPU.
-let device = Device::cuda(gpu).or_else(|_| Device::cpu())?;
-let client = tetraloma::Device::from(device).client()?;
+// GPU `gpu` of this node, or the CPU where there is no CUDA GPU.
+let device = Device::cuda(gpu)
+    .map_or_else(|_| tetraloma::Device::cpu(), tetraloma::Device::from);
+let client = device.client()?;
 println!("rank {} runs on {}", comm.rank(), client.name());
 # Ok(())
 # }
@@ -320,10 +315,10 @@ exchanges copy the values to the host, send them with MPI and copy them back ([H
 exchange](tutorials/halo-exchange.md)). Sending directly from GPU memory, with a GPU-aware
 MPI, is planned but not yet available ([Reserved features](features.md#reserved-features)).
 
-On the CubeCL CPU runtime, each rank starts one thread per hardware thread that the rank may
-use. If you run several ranks per node, bind each rank to its share of the cores (Open MPI:
-`--map-by node:PE=<cores per rank> --bind-to core`), or the ranks' threads compete for the same
-cores.
+On the CPU, each rank starts one thread per hardware thread that the rank may use. If you run
+several ranks per node, bind each rank to its share of the cores (Open MPI:
+`--map-by node:PE=<cores per rank> --bind-to core`) or set `TETRALOMA_CPU_THREADS` to the number
+of threads per rank, or the ranks' threads compete for the same cores.
 
 ## Host–device transfers
 
@@ -362,7 +357,7 @@ Buffers are created, written and read like this:
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 // Host to device.
 let mut values = DeviceBuffer::from_host(&client, &[1.0f64, 2.0, 3.0])?;
 // Overwrite on the device from the host; the length must match.
@@ -400,7 +395,7 @@ panic that names the valid ones.
 The vector size is capped by what the device and the data allow, so a large value is safe. A
 strategy that does not apply to a cell type, degree or rule falls back to `loops`. These settings are
 meant to change speed; results agree within the rounding tolerances whatever you choose. On the
-CPU runtime, kernels that treat cells or points independently give the same bits at every vector
+CPU, kernels that treat cells or points independently give the same bits at every vector
 size, while sums such as `measure` add their terms in an order that depends on the vector size,
 and the strategies of the geometric factors round differently. For a fixed setting on one device,
 results are bitwise reproducible.
@@ -411,9 +406,8 @@ TETRALOMA_VECTOR_SIZE=scalar cargo run --release -p tetraloma-examples --example
 
 The six function-space kernel families of
 [`KernelKind`](api/tetraloma_device/enum.KernelKind.html) (`FunctionGather`, `DofTransform`,
-`FunctionEval`, `FunctionEvalComplex`, `FunctionAccumulate` and `Interpolate`) default to vector
-size 1 (and 16 KiB blocks across all threads on the CPU runtime) until their built-in policy
-entries are measured; `TETRALOMA_VECTOR_SIZE` overrides their vector width and
+`FunctionEval`, `FunctionEvalComplex`, `FunctionAccumulate` and `Interpolate`) follow the same
+policies: `TETRALOMA_VECTOR_SIZE` overrides their vector width and
 `TETRALOMA_FUNCTION_STRATEGY` overrides their evaluation strategy like `TETRALOMA_GEOM_STRATEGY`
 does for the geometric-factor kernels.
 

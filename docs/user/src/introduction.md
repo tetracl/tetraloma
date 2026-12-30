@@ -15,8 +15,8 @@ triangles, quadrilaterals, tetrahedra, hexahedra, prisms and pyramids. Numerical
 partial differential equations integrate over these cells. For that they need the cells'
 geometry at many points: positions, Jacobian matrices, their determinants and inverses, and
 normal vectors. tetraloma stores the mesh in device memory and computes these quantities there.
-On the native CPU backend it uses built-in SIMD kernels. On all other devices CubeCL compiles the
-kernels for the selected device.
+On the CPU it uses built-in SIMD kernels. On GPUs CubeCL compiles the kernels for the selected
+device.
 
 A mesh has two dimensions. Its topological dimension is the dimension of its cells: 2 for
 triangles. Its geometric dimension is the dimension of the space it lives in: 3 for a triangulated
@@ -27,15 +27,15 @@ A volume mesh has no unit normal field, so calling `normals` on it does not comp
 types and the polynomial degree of the geometry, in contrast, are values that the program reads
 at run time, for example from a file.
 
-The example below builds the unit square from two triangles on the CubeCL CPU runtime and checks its
+The example below builds the unit square from two triangles on the native CPU backend and checks its
 area. The chapter [A first program](getting-started/first-program.md) explains each line.
 
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-// A tetraloma client for the CubeCL CPU runtime.
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+// A tetraloma client for the native CPU backend.
+let client = tetraloma::Device::cpu().client()?;
 // The unit square as two triangles with straight sides.
 let p1 = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
 let mesh: PlanarMesh<f64> = MeshBuilder::new(&client)
@@ -66,7 +66,7 @@ assert!((mesh.measure(1)? - 1.0).abs() < 1e-12);
   orientation bits of every cell's edges and faces.
 - **Tags and submeshes.** Physical groups from Gmsh files, submeshes of cells, facets and edges,
   boundary meshes, and a consistent orientation of manifold meshes.
-- **Many devices.** Choose the native CPU backend or a CubeCL runtime (CPU, CUDA, HIP,
+- **Many devices.** Choose the native CPU backend or a CubeCL GPU runtime (CUDA, HIP,
   Vulkan, Metal or wgpu) at run time. See [Compute devices](devices.md) for supported
   operations and precisions.
 - **Distributed meshes.** Meshes spread over the ranks of an MPI program, with partitioners
@@ -76,7 +76,7 @@ assert!((mesh.measure(1)? - 1.0).abs() < 1e-12);
   cells for curved geometry.
 - **Reproducible results.** Every kernel gives bitwise identical results from run to run on the
   same device. Kernels that treat cells or points independently give the same bits on the CPU
-  runtime at every SIMD vector width ([Determinism](concepts/precision.md#determinism)).
+  at every SIMD vector width ([Determinism](concepts/precision.md#determinism)).
 
 ## Status
 
@@ -87,7 +87,7 @@ describes.
 
 This book and the API documentation describe the `main` branch of the repository. Versioned
 copies of the documentation will start with the first release. Every change is tested on the CPU
-runtime and on Metal. Continuous integration on Linux also tests MPICH, Open MPI and a software
+and on Metal. Continuous integration on Linux also tests MPICH, Open MPI and a software
 Vulkan driver. NVIDIA GPUs are tested through CUDA after every change to a kernel, and with MPI on 2
 and 4 ranks before a milestone is finished. Metal with MPI is not tested.
 

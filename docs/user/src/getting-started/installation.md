@@ -1,8 +1,8 @@
 # Installation
 
-Add tetraloma to your Rust project to use its built-in CPU backend. For the book's geometry
-and finite element examples, also enable a CubeCL runtime. The CubeCL CPU runtime lets you
-run these examples without a GPU. Optional features such as MPI and HDF5 need system libraries.
+Add tetraloma to your Rust project to use its built-in CPU backend, which runs all of the book's
+examples but the [custom kernel](../tutorials/kernels.md). To use a GPU, also enable a CubeCL
+runtime. Optional features such as MPI and HDF5 need system libraries.
 
 ## Toolchain
 
@@ -18,8 +18,8 @@ You also need a C compiler and linker: on macOS the Xcode command-line tools
 (`xcode-select --install`), on Linux the distribution's build tools (for example the Ubuntu package
 `build-essential`).
 
-The CPU runtime and the CUDA backend of CubeCL compile kernels with LLVM. CubeCL does not use a
-system LLVM: the build script of its `cubecl-llvm` crate downloads a prebuilt LLVM the first time it
+The CUDA and HIP backends of CubeCL compile kernels with LLVM; the native CPU backend and the
+other GPU backends do not need it. CubeCL does not use a system LLVM: the build script of its `cubecl-llvm` crate downloads a prebuilt LLVM the first time it
 builds, so this first build needs network access. The download is kept in the directory `tracel`
 under your user data directory (on Linux the directory that `XDG_DATA_HOME` names, by default
 `~/.local/share`), and later builds reuse it. On Linux this prebuilt LLVM needs glibc 2.34 or
@@ -28,21 +28,21 @@ locally and placed where the build script looks for it.
 
 ## Adding tetraloma to a project
 
-tetraloma is not on crates.io yet, so depend on its Git repository. For native CPU work,
-the `tetraloma` dependency alone is enough. Include both lines below to follow the book.
+tetraloma is not on crates.io yet, so depend on its Git repository. For work on the CPU,
+the `tetraloma` dependency alone is enough. Add the second line for a GPU, here an NVIDIA one:
 
 ```toml
 [dependencies]
 tetraloma = { git = "https://github.com/tetracl/tetraloma" }
-cubecl = { version = "=0.11.0", features = ["cpu"] }
+cubecl = { version = "=0.11.0", features = ["cuda"] }
 ```
 
-Both backends give you a `tetraloma::Client` to pass to mesh and buffer constructors.
+Both give you a `tetraloma::Client` to pass to mesh and buffer constructors.
 
 - `tetraloma::Device::cpu().client()?` opens the built-in CPU backend. It needs no CubeCL
   runtime feature. See [Compute devices](../devices.md#the-cpu-runtime) for supported operations.
-- `tetraloma::Device::from(cubecl::Device::cpu()?).client()?` opens the CubeCL CPU runtime
-  enabled by the `cpu` feature. If you already have a `cubecl::prelude::Client`, wrap it with
+- `tetraloma::Device::from(cubecl::Device::cuda(0)?).client()?` opens the first NVIDIA GPU
+  through the runtime that the `cuda` feature links. If you already have a `cubecl::prelude::Client`, wrap it with
   `tetraloma::Client::from_cubecl(raw)`. Pin CubeCL to `=0.11.0` so the device and raw client
   types match the ones the wrappers accept.
 
@@ -51,7 +51,7 @@ tetraloma's own optional features, such as `mpi` or `hdf5`, go on the tetraloma 
 ```toml
 [dependencies]
 tetraloma = { git = "https://github.com/tetracl/tetraloma", features = ["mpi", "hdf5"] }
-cubecl = { version = "=0.11.0", features = ["cpu", "cuda"] }
+cubecl = { version = "=0.11.0", features = ["cuda"] }
 mpi = { version = "=0.8.2", default-features = false }
 ```
 
@@ -60,15 +60,15 @@ depends on the [rsmpi](https://github.com/rsmpi/rsmpi) crate `mpi` as well, to i
 Use the version tetraloma uses, 0.8.2, so that both share one MPI environment type.
 
 In your code, the prelude brings the names most programs need into scope. The check below opens
-the CubeCL CPU runtime and confirms that your setup builds and runs:
+the native CPU backend and confirms that your setup builds and runs:
 
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 println!("tetraloma runs on {}", client.name());
-assert_eq!(client.name(), "cpu");
+assert_eq!(client.name(), "native-cpu");
 
 // A device buffer: three numbers copied to the device and back.
 let buffer = DeviceBuffer::from_host(&client, &[1.0f32, 2.0, 3.0])?;
@@ -82,13 +82,12 @@ much slower.
 
 ## Runtime features of CubeCL
 
-tetraloma's library crates enable no CubeCL runtime. To use CubeCL, your program sets features on the
+tetraloma's library crates enable no CubeCL runtime. To use a GPU, your program sets features on the
 `cubecl` dependency and chooses one of the linked runtimes when it runs. Each runtime is
 independent of the others, so you can link several and decide at run time which device to open.
 
 | cubecl feature | Backend | Device | Needs |
 | --- | --- | --- | --- |
-| `cpu` | the CubeCL CPU runtime | `cubecl::Device::cpu()` | LLVM, downloaded at build time |
 | `cuda` | CUDA, NVIDIA GPUs | `cubecl::Device::cuda(index)` | the CUDA toolkit at build time, the NVIDIA driver at run time |
 | `hip` | HIP, AMD GPUs | `cubecl::Device::rocm(index)` | ROCm |
 | `vulkan` | wgpu with SPIR-V on Vulkan | `cubecl::Device::vulkan(kind)` | a Vulkan driver |
@@ -96,8 +95,8 @@ independent of the others, so you can link several and decide at run time which 
 | `metal` | Metal through wgpu: not tested, [can give wrong results](../devices.md#metal) | `cubecl::Device::metal_msl(kind)` | macOS 15 or newer |
 | `wgpu` | wgpu with WGSL (DirectX 12, WebGPU, …) | `cubecl::Device::wgpu(kind)` | a graphics driver |
 
-The CPU runtime needs no GPU and supports `f64`, so it is the natural start and the runtime this
-book's examples use. Metal does not support `f64`. The chapter [Compute devices](../devices.md)
+The native CPU backend needs none of these features and supports `f64`, so it is the natural
+start and the backend this book's examples use. Metal does not support `f64`. The chapter [Compute devices](../devices.md)
 describes every backend, the CUDA toolkit and driver versions, and how to choose a device at run
 time.
 

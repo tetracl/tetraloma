@@ -20,7 +20,7 @@ arithmetic in the kernels. Some work always happens in f64, whatever the mesh's 
 f32 halves the memory of a mesh and its fields, and many GPUs compute in f32 much faster than in
 f64. Not every device supports f64: Metal has no f64 at all. Building an f64 mesh on a device
 without f64 fails with `GridError::UnsupportedPrecision` (see
-[Compute devices](../devices.md#f64-support)). The CPU runtime supports both.
+[Compute devices](../devices.md#f64-support)). The CPU supports both.
 
 Write code that works in both precisions as code generic over `F: Real`. Host arithmetic on
 values of type `F` goes through `widen()` to `f64` and `narrow()` back: the arithmetic methods
@@ -61,7 +61,7 @@ fn check<F: Real>(client: &Client, tol: f64) -> tetraloma::Result<()> {
 }
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 check::<f32>(&client, 1e-5)?;
 check::<f64>(&client, 1e-12)?;
 # Ok(()) }
@@ -121,7 +121,7 @@ stored relative to the origin, its area is correct to the f32 tolerance.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 
 let tri = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
@@ -151,7 +151,7 @@ the same device gives the same bits every time. The rules behind this:
 - **No float atomics.** Sums of floating-point numbers, such as `measure` and the orientation
   integrals, run in a fixed order on the device, so rounding is the same on every run.
 - **Element-wise kernels.** Geometric factors, the pull-back and the other kernels that compute
-  each cell independently give bitwise identical results whether the CPU runtime processes one
+  each cell independently give bitwise identical results whether the CPU processes one
   cell or many cells per vector instruction. On GPUs they agree within the tolerances above.
 - **Reductions.** A floating-point reduction combines partial results in a fixed order. The
   result may differ in the last bits between vector sizes, but tetraloma fixes the vector size
@@ -163,14 +163,14 @@ the same device gives the same bits every time. The rules behind this:
   depend on the number of ranks. Owners of shared vertices and entities are chosen from origin
   ids, so for a given input and partition they are the same on every run.
 
-Results on different devices, for example the CPU runtime and a GPU, agree within the
+Results on different devices, for example the CPU and a GPU, agree within the
 tolerances but not bit for bit: compilers and hardware may contract or reorder operations
 differently.
 
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+# let client = tetraloma::Device::cpu().client()?;
 # let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
 // mesh: the triangle (1, 0, 0), (3, 0, 0), (2, 2, 2), as above
 # let mesh: SurfaceMesh<f32> = MeshBuilder::new(&client)

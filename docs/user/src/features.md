@@ -2,8 +2,8 @@
 
 tetraloma's default build is serial and includes the native CPU backend, which runs every
 operation of the library: topology, geometry, orientation, submeshes and function spaces. For a
-GPU, or for kernels of your own, enable a runtime on the CubeCL dependency. See
-[Compute devices](devices.md#the-cpu-runtime) for the two CPU backends.
+GPU, and for kernels of your own, enable a runtime on the CubeCL dependency. See
+[Compute devices](devices.md#the-cpu-runtime) for the CPU backend.
 tetraloma's own features add MPI, VTKHDF output and external partitioners.
 
 | Feature of `tetraloma` | Adds | Implies | Needs |
@@ -22,24 +22,25 @@ Turn features on in the dependency, for example
 
 ## Runtime features
 
-A runtime feature links one CubeCL backend into your program. They are features of the `cubecl`
+A runtime feature links one of CubeCL's GPU backends into your program. They are features of the `cubecl`
 dependency, not of tetraloma: tetraloma's library code works with whichever runtimes the final
 program links, and you choose among them at run time.
 
 ```toml
 [dependencies]
-cubecl = { version = "=0.11.0", features = ["cpu", "cuda", "vulkan"] }
+cubecl = { version = "=0.11.0", features = ["cuda", "vulkan"] }
 ```
 
-The features are `cpu`, `cuda`, `hip` (also called `rocm`), `vulkan`, `metal-native`, `metal` and
+The features are `cuda`, `hip` (also called `rocm`), `vulkan`, `metal-native`, `metal` and
 `wgpu`; `cuda-cpp` switches CUDA to CubeCL's NVRTC compiler. `metal-native` is the feature for Apple
-GPUs; `metal` reaches them through wgpu and [can give wrong results](devices.md#metal). Each adds build time and, for the GPU
-backends, a dependency on their drivers, so turn on only the ones you use.
+GPUs; `metal` reaches them through wgpu and [can give wrong results](devices.md#metal). Each adds
+build time and a dependency on the GPU's driver, so turn on only the ones you use.
 [Compute devices](devices.md) describes each backend and the versions it needs.
 
 The crate `tetraloma-examples` of the repository, which holds this book's programs, has the
-features `cpu` (the default), `cuda`, `vulkan`, `metal-native` and `metal`, which turn on the cubecl
-features of the same names, and `hdf5`, which turns on tetraloma's. Its MPI programs need its feature `mpi`.
+features `cuda`, `vulkan`, `metal-native` and `metal`, which turn on the cubecl features of the
+same names, and `hdf5`, which turns on tetraloma's. Without a runtime feature the programs run on
+the native CPU. Its MPI programs need its feature `mpi`.
 
 ## MPI
 

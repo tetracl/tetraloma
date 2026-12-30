@@ -61,7 +61,7 @@ Both [`GridFunction`](../api/tetraloma/struct.GridFunction.html) and `GridFuncti
 the sealed trait [`Source`](../api/tetraloma/trait.Source.html), giving generic code uniform
 read-only access to `space()` and `coefficients()`.
 
-Evaluation and integration run on the native CPU backend and on every CubeCL runtime.
+Evaluation and integration run on the native CPU backend and on every GPU backend.
 Use the grid client for coefficients, point sets and field chunks. Mixing native CPU and
 CubeCL storage gives `GridError::BackendMismatch`. For a different CubeCL server,
 `FunctionFields::uninit`, quadrature evaluation and `FunctionSpace::integrate_basis` report
@@ -72,9 +72,9 @@ integration, a foreign coefficient buffer or either foreign buffer of a `CellPoi
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 
-// A unit square of two linear triangles on the CPU runtime.
+// A unit square of two linear triangles on the CPU.
 let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
 let tri = CoordinateElement::<D2> {
     cell: Cell2::Triangle,
@@ -148,7 +148,7 @@ when debugging or profiling (see [Performance settings](../devices.md#performanc
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 
 // A 1×1 unit square split into two linear triangles.
 let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
@@ -216,14 +216,14 @@ Complex grid functions use `num_complex::Complex<F>` as their
 vectors and evaluated [`FunctionFields`](../api/tetraloma/struct.FunctionFields.html) interleave
 real and imaginary parts innermost (`[block_comp][op_comp][part]`), so evaluating a complex
 function applies the same real arithmetic to each part in a fixed order and agrees with
-evaluating its real and imaginary parts separately (bitwise on the CPU runtime when both run the
+evaluating its real and imaginary parts separately (bitwise on the CPU when both run the
 same strategy).
 
 ```rust
 use num_complex::Complex;
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 
 // A shifted unit square: mesh.nodes() stores coordinates relative to mesh.origin().
 let coords = [10.0, 20.0, 11.0, 20.0, 10.0, 21.0, 11.0, 21.0];
@@ -306,7 +306,7 @@ deadlocking.
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 
 // A 1×1 unit square split into two linear triangles.
 let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
@@ -400,7 +400,7 @@ downloaded to the host, an out-of-range cell index yields unspecified (but memor
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 
 // A 1×1 unit square split into two linear triangles.
 let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];

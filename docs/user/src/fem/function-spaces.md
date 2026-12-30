@@ -51,9 +51,9 @@ entities, and then creates exactly the dimensions reported by `dof_dimensions`:
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 
-// A single linear tetrahedron on the CPU runtime.
+// A single linear tetrahedron on the CPU.
 let coords = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 let tet = CoordinateElement::<D3> {
     cell: Cell3::Tetrahedron,
@@ -129,7 +129,7 @@ and a tensor `block_shape`:
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 
 // Unit square split into two linear triangles (4 vertices, 5 edges, 2 cells).
 let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
@@ -196,7 +196,7 @@ arrays live in [`DeviceStrided`](../api/tetraloma/struct.DeviceStrided.html) buf
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 
 // Two triangles sharing the diagonal edge {1, 2}, traversed 1 -> 2 in cell 0 and 2 -> 1 in cell 1.
 let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
@@ -272,7 +272,7 @@ coordinates or their derivatives without copying (see
 ```rust
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 
 // A single quadratic (degree-2) curved triangle with 6 coordinate nodes:
 // vertices (0, 1, 2) followed by midpoints of edges (0,1), (0,2), (1,2) in tetraloma's order.
@@ -340,7 +340,7 @@ either real (`f32`, `f64`, with `T::PARTS = 1`) or complex (`num_complex::Comple
 use num_complex::Complex;
 use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 
 // Unit square split into two linear triangles (4 vertices).
 let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];

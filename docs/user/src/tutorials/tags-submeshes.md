@@ -30,7 +30,7 @@ physical tags, the name table and the size of each group.
 # use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh");
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 // path: tetraloma-examples/data/two_regions.msh
 let any: AnyMesh<f64> = gmsh::read(&client, Serial, path, GmshOptions::default())?;
 let head: VolumeMesh<f64> = any.try_into()?;
@@ -71,7 +71,7 @@ a triple (name, dimension, value).
 ```rust
 # use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 // The unit square as two triangles, nodes with origin ids 10 to 13.
 let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
 let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
@@ -108,7 +108,7 @@ addresses the cells of a curve, a surface or a volume mesh. (The codimension $g 
 # use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh");
-# let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+# let client = tetraloma::Device::cpu().client()?;
 # let any: AnyMesh<f64> = gmsh::read(&client, Serial, path, GmshOptions::default())?;
 // head: two_regions.msh, read as in "Physical groups"
 # let head: VolumeMesh<f64> = any.try_into()?;
@@ -141,7 +141,7 @@ surface mesh is a curve mesh, and the compiler rejects the boundary of a curve.
 # use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh");
-# let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+# let client = tetraloma::Device::cpu().client()?;
 # let any: AnyMesh<f64> = gmsh::read(&client, Serial, path, GmshOptions::default())?;
 // head: two_regions.msh, read as in "Physical groups"
 # let mut head: VolumeMesh<f64> = any.try_into()?;
@@ -184,7 +184,7 @@ Often only part of the boundary matters: the scalp of a head model, or the wall 
 ```rust
 # use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 // The unit cube as one hexahedron, vertices in tensor order; the face z = 0 is "bottom".
 let coords = [
     0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0,
@@ -246,7 +246,7 @@ between the two regions, so each of its faces has two cells, and the call fails:
 # use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/two_regions.msh");
-# let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+# let client = tetraloma::Device::cpu().client()?;
 # let any: AnyMesh<f64> = gmsh::read(&client, Serial, path, GmshOptions::default())?;
 // head: two_regions.msh, read as in "Physical groups"
 # let head: VolumeMesh<f64> = any.try_into()?;
@@ -279,7 +279,7 @@ triangles of an octahedron come with mixed vertex orders:
 ```rust
 # use tetraloma::prelude::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let client = tetraloma::Device::from(cubecl::Device::cpu()?).client()?;
+let client = tetraloma::Device::cpu().client()?;
 // The octahedron with vertices ±e_x, ±e_y and ±e_z.
 let coords = [
     1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0,

@@ -61,8 +61,8 @@ If the user named a target, use it.
 - The full runs of ADR-0103 (gate degrees and full range on CUDA): one job per part of
   `scripts/full-tests.sh`, with the options, times and rules for the record issue of
   `docs/dev-environment.md`, "Full test runs".
-- `myriad-cpu`: always `--cores 36`. The CPU runtime's threads follow the job's slots, so a
-  smaller request runs the CPU runtime on fewer threads (and shares the node with other jobs).
+- `myriad-cpu`: always `--cores 36`. The CPU backend's threads follow the job's slots, so a
+  smaller request runs the tests on fewer threads (and shares the node with other jobs).
 - MPI on CUDA on 2 and 4 ranks (ADR-0104): at a gate when `scripts/full-tests-due.sh gate` reports it
   due, and once before the pull request of a task that changes tetraloma-comm or
   tetraloma-parallel is ready. The ranks share the one GPU:
@@ -96,11 +96,10 @@ If the user named a target, use it.
 
 **Private VM tests.** Follow "Private AVX-512 VM" in `docs/dev-environment.md`. Verify
 the selected host with `--dry-run` and check readiness with
-`TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --check`. Use the plan's CPU backend
-and command, for example
+`TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --check`. Use the plan's command, for example
 
 ```sh
-TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh --device native-cpu -- cargo test --release -p tetraloma-device --lib --test integration simd::
+TETRALOMA_AVX512_VM=1 scripts/remote-dev.sh -- cargo test --release -p tetraloma-device --lib --test integration simd::
 ```
 
 The VM profile sets `TETRALOMA_EXPECT_SIMD_TIER=avx512` remotely. The runner holds
