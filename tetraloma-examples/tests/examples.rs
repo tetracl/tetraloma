@@ -1,5 +1,6 @@
 //! M10 bullet 6 (ADR-0060 item 6) and D1 (ADR-0067): every example's `run` on the test device
-//! (`TETRALOMA_TEST_DEVICE`): the CPU runtime here and in CI, Metal and CUDA on the GPU targets.
+//! (`TETRALOMA_TEST_DEVICE`): the native CPU backend, Vulkan, Metal and CUDA. The program
+//! `custom_kernel` launches a CubeCL kernel, so its tests are in GPU builds only.
 //! The book's programs run in f32 and, where the device supports it, f64. Also: the committed
 //! figures of the book are what the generator writes.
 
@@ -9,9 +10,9 @@ use std::path::PathBuf;
 use tetraloma::Client;
 use tetraloma::Serial;
 use tetraloma_examples::{
-    build_mesh, custom_kernel, devices, distributed_mesh, figures, first_program,
-    geometric_factors, halo_exchange, has_f64, iterate_cells, parallel_io, pull_back, read_gmsh,
-    surface_submesh, vtk_output,
+    build_mesh, devices, distributed_mesh, figures, first_program, geometric_factors,
+    halo_exchange, has_f64, iterate_cells, parallel_io, pull_back, read_gmsh, surface_submesh,
+    vtk_output,
 };
 use tetraloma_testing::test_client;
 
@@ -138,17 +139,27 @@ fn pull_back_runs_f64() {
     }
 }
 
-#[test]
-fn custom_kernel_runs_f32() {
-    let client = test_client();
-    custom_kernel::run::<f32>(&client).expect("custom_kernel");
+tetraloma_testing::gpu_tests! {
+    #[test]
+    fn custom_kernel_runs_f32() {
+        let client = test_client();
+        tetraloma_examples::custom_kernel::run::<f32>(&client).expect("custom_kernel");
+    }
+
+    #[test]
+    fn custom_kernel_runs_f64() {
+        if let Some(client) = f64_client("custom_kernel_runs_f64") {
+            tetraloma_examples::custom_kernel::run::<f64>(&client).expect("custom_kernel");
+        }
+    }
 }
 
+/// On the native CPU backend the program fails with a typed error, before any launch.
 #[test]
-fn custom_kernel_runs_f64() {
-    if let Some(client) = f64_client("custom_kernel_runs_f64") {
-        custom_kernel::run::<f64>(&client).expect("custom_kernel");
-    }
+fn custom_kernel_needs_cubecl() {
+    let client = Client::cpu().expect("the native CPU backend");
+    let error = tetraloma_examples::custom_kernel::run::<f32>(&client).unwrap_err();
+    assert!(error.to_string().contains("CubeCL"), "{error}");
 }
 
 #[test]

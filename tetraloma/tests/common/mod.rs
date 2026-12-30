@@ -285,18 +285,18 @@ pub fn flat_f64<F: Real, S: FieldShape>(fields: &BlockFields<F, S>) -> Vec<Vec<f
         .collect()
 }
 
-/// Asserts `got` equals `want` bitwise up to the sign of zero on the CPU runtime, and within
+/// Asserts `got` equals `want` bitwise up to the sign of zero on the CPU backend, and within
 /// the tolerance of `F` (relative to the largest |want|) elsewhere. A separately written
 /// reference kernel may fuse multiply-adds differently, which can flip the sign of a zero
 /// (ADR-0013); every nonzero value must match in every bit. Under a `TETRALOMA_GEOM_STRATEGY`
 /// that reorders the sums of the node-order references ([`environment_reorders_sums`]), the
-/// CPU runtime is held to the tolerance too.
+/// CPU backend is held to the tolerance too.
 pub fn assert_matches<F: Real>(got: &[F], want: &[F], what: &str) {
     assert_matches_if(got, want, what, !environment_reorders_sums());
 }
 
 /// [`assert_matches`] for a launch whose strategies `ran` were recorded
-/// (`testing::record_strategies`): bitwise on the CPU runtime only where every strategy that
+/// (`testing::record_strategies`): bitwise on the CPU backend only where every strategy that
 /// ran sums in the node order of the references ([`reorders_sums`]), within the tolerance
 /// otherwise (ADR-0054).
 pub fn assert_matches_ran<F: Real>(
@@ -309,7 +309,7 @@ pub fn assert_matches_ran<F: Real>(
     assert_matches_if(got, want, &format!("{what}, ran {ran:?}"), in_order);
 }
 
-/// Bitwise up to the sign of zero if `bitwise` and the device is the CPU runtime, else within
+/// Bitwise up to the sign of zero if `bitwise` and the device is the CPU backend, else within
 /// the tolerance of `F`.
 fn assert_matches_if<F: Real>(got: &[F], want: &[F], what: &str, bitwise: bool) {
     assert_eq!(got.len(), want.len(), "{what}: lengths");
@@ -753,7 +753,7 @@ pub fn assert_scaled<F: Real>(got: &[f64], want: &[f64], scale: f64, what: &str)
     );
 }
 
-/// Asserts `got` equals `want` bitwise on the CPU runtime (up to the sign of zero) and within
+/// Asserts `got` equals `want` bitwise on the CPU backend (up to the sign of zero) and within
 /// the tolerance of `F` times `scale` elsewhere, both read back and widened to f64.
 pub fn assert_invariant<F: Real>(got: &[f64], want: &[f64], scale: f64, what: &str) {
     assert_eq!(got.len(), want.len(), "{what}: lengths");

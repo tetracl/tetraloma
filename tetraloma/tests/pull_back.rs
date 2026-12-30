@@ -1,6 +1,6 @@
 //! M9 acceptance of the pull-back (docs/plans/M9.md, acceptance coverage; ADR-0039, items 13
 //! and 14): it recovers the reference points of Gauss points on every cell type and (TD, GD)
-//! pair, and gives the same reference points at every vector size, bitwise on the CPU runtime.
+//! pair, and gives the same reference points at every vector size, bitwise on the CPU backend.
 
 use crate::common;
 
@@ -17,7 +17,7 @@ fn default_tolerance<F: Real>() -> f64 {
     if size_of::<F>() == 8 { 1e-13 } else { 1e-5 }
 }
 
-/// Asserts the last steps `got` match `want`: as `assert_matches` on the CPU runtime, and
+/// Asserts the last steps `got` match `want`: as `assert_matches` on the CPU backend, and
 /// within the default tolerance, absolute, elsewhere. A converged step is rounding noise of
 /// the order of ε, so its relative error between vector sizes says nothing (ADR-0039, item 14
 /// sets the GPU tolerance for ξ).

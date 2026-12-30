@@ -1,9 +1,9 @@
 // Design: "Summary", "Architecture", "API walkthrough", "Cargo features"; the user book's
 // chapters "Introduction" and "A first program" (ADR-0067).
-//! Unstructured meshes on GPUs and CPUs, through CubeCL, for finite and boundary element codes.
+//! Unstructured meshes on GPUs and CPUs for finite and boundary element codes.
 //!
-//! tetraloma keeps a mesh in the memory of a compute device (a GPU, or the CPU through CubeCL's
-//! CPU runtime) and computes its geometry there: physical points, Jacobians, their determinants
+//! tetraloma keeps a mesh in the memory of a compute device (a GPU through CubeCL, or the CPU with
+//! tetraloma's own SIMD kernels) and computes its geometry there: physical points, Jacobians, their determinants
 //! and pseudo-inverses, normals and measures at the points of a quadrature rule. It reads and
 //! writes Gmsh files, writes VTK files, and distributes meshes over the ranks of an MPI program.
 //!
@@ -19,7 +19,7 @@
 //! ```
 //! use tetraloma::prelude::*;
 //!
-//! // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+//! // A client from `tetraloma::Device::cpu().client()?`.
 //! # let client = tetraloma_testing::test_client();
 //! // Node coordinates [node][2] in f64, and three node indices per triangle.
 //! let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];

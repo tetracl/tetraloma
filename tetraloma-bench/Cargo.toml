@@ -12,9 +12,7 @@ publish = false
 workspace = true
 
 [features]
-default = ["cpu"]
 # Runtime features, as in tetraloma-testing.
-cpu = ["cubecl/cpu", "tetraloma-testing/cpu"]
 cuda = ["cubecl/cuda", "tetraloma-testing/cuda"]
 hip = ["cubecl/hip", "tetraloma-testing/hip"]
 vulkan = ["cubecl/vulkan", "tetraloma-testing/vulkan"]
@@ -41,7 +39,7 @@ tetraloma-geometry = { path = "../tetraloma-geometry", features = ["bench", "tes
 tetraloma-dims = { path = "../tetraloma-dims" }
 tetraloma-partition = { path = "../tetraloma-partition" }
 tetraloma-refcell = { path = "../tetraloma-refcell" }
-tetraloma-testing = { path = "../tetraloma-testing", default-features = false }
+tetraloma-testing = { path = "../tetraloma-testing" }
 # The hidden bench hooks of TopologyKeys and PermutationInfo (ADR-0015, item 4).
 tetraloma-topology = { path = "../tetraloma-topology", features = ["bench"] }
 mpi = { workspace = true, optional = true }

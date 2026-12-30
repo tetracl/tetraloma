@@ -25,7 +25,7 @@
 //! CUDA's first use of the hexahedron set-up and step took 820 s at p = 8 (6 s at p = 4), against
 //! under 0.4 s for `loops` (Locust, docs/plans/M9h.md, T8). Every sum starts from the runtime zero
 //! and runs in ascending order, and every lane performs the same operations, so the results are
-//! bitwise equal across vector sizes on the CPU runtime.
+//! bitwise equal across vector sizes on the CPU backend.
 
 use cubecl::prelude::*;
 use tetraloma_dims::CellType;

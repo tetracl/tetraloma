@@ -1,6 +1,6 @@
 //! M3 acceptance: f32 results agree with f64 to 1e-5 relative: measures, and the X, J, det J and
 //! K fields as relative max norms per field. Where the test device lacks f64, the f64 run uses
-//! the CPU runtime (docs/plans/M3.md, question 15).
+//! the CPU backend (docs/plans/M3.md, question 15).
 
 use crate::common;
 

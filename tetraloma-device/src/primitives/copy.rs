@@ -41,7 +41,7 @@ fn copy_kernel<N: Size>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, copy};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let src = DeviceBuffer::from_host(&client, &[1.0f64, 2.0, 3.0]).unwrap();
 /// let mut dst = DeviceBuffer::<f64>::uninit(&client, 3).unwrap();

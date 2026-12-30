@@ -41,8 +41,9 @@
 //! binary `figures` writes them), and a `#[cfg(doctest)]` module runs the Rust blocks of every
 //! book chapter as doctests.
 //!
-//! The features `cpu` (the default), `cuda`, `vulkan`, `metal-native` and `metal` choose the CubeCL
-//! runtimes the programs can open. On a Mac use `metal-native`; `metal` reaches the GPU through
+//! The programs run on the native CPU backend by default. The features `cuda`, `vulkan`,
+//! `metal-native` and `metal` choose the CubeCL GPU runtimes they can open instead;
+//! [`custom_kernel`] needs one of them. On a Mac use `metal-native`; `metal` reaches the GPU through
 //! wgpu, which [can give wrong results]. `mpi` builds the MPI programs (`halo_exchange`,
 //! `distributed_mesh`, `parallel_io`) and `hdf5` the VTKHDF part of `parallel_io`. See [Cargo
 //! features]. To run a program:
@@ -93,9 +94,8 @@ pub mod vtk_output;
 
 /// The device of Listing B8 among the runtimes this build links: CUDA GPU `gpu` (feature
 /// `cuda`), then Vulkan (`vulkan`), then the native Metal runtime (`metal-native`), then Metal
-/// through wgpu (`metal`), then the CPU runtime (`cpu`, the default); the first that opens. A
-/// device name from [`devices::DEVICE_VAR`] overrides this order, including `native-cpu` and
-/// `cubecl-cpu`.
+/// through wgpu (`metal`); the first that opens, else the native CPU backend. A device name from
+/// [`devices::DEVICE_VAR`] overrides this order.
 ///
 /// `gpu` is the node-local GPU index, `local_gpu_index(&comm)` under MPI and 0 otherwise; only
 /// CUDA and HIP use it. On a machine with fewer GPUs than ranks, the ranks share them: the program
@@ -103,13 +103,13 @@ pub mod vtk_output;
 ///
 /// # Errors
 ///
-/// The error of the last runtime tried if none opens, or `NotLinked` if the build links no
-/// runtime.
+/// `DeviceUnavailable` if [`devices::DEVICE_VAR`] names a device that does not open. Without a
+/// name it does not fail.
 ///
 /// # Example
 ///
 /// ```
-/// // The default build links the CPU runtime only.
+/// // The default build runs on the native CPU backend.
 /// let client = tetraloma_examples::device(0)?.client()?;
 /// println!("running on {}", client.name());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -127,32 +127,28 @@ fn device_for(name: &str, gpu: usize) -> Result<tetraloma::Device, DeviceUnavail
     }
     // One `cfg` per runtime feature: a runtime the build does not link is never tried.
     #[allow(unused_mut)]
-    let mut device = Err(DeviceUnavailable::NotLinked(cubecl::device::RuntimeId::Cpu));
+    let mut device: Option<Device> = None;
     #[cfg(feature = "cuda")]
     {
-        device = device.or_else(|_| devices::share_gpu(Device::cuda, gpu));
+        device = device.or_else(|| devices::share_gpu(Device::cuda, gpu).ok());
     }
     #[cfg(feature = "vulkan")]
     {
         use cubecl::device::WgpuDeviceKind;
-        device = device.or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice));
+        device = device.or_else(|| Device::vulkan(WgpuDeviceKind::DefaultDevice).ok());
     }
     // Also with `metal` alone: another crate of the build may link the native runtime.
     #[cfg(any(feature = "metal-native", feature = "metal"))]
     {
         use cubecl::device::MetalDevice;
-        device = device.or_else(|_| Device::metal(MetalDevice::DefaultDevice));
+        device = device.or_else(|| Device::metal(MetalDevice::DefaultDevice).ok());
     }
     #[cfg(feature = "metal")]
     {
         use cubecl::device::WgpuDeviceKind;
-        device = device.or_else(|_| Device::metal_msl(WgpuDeviceKind::DefaultDevice));
+        device = device.or_else(|| Device::metal_msl(WgpuDeviceKind::DefaultDevice).ok());
     }
-    #[cfg(feature = "cpu")]
-    {
-        device = device.or_else(|_| Device::cpu());
-    }
-    device.map(Into::into)
+    Ok(device.map_or_else(tetraloma::Device::cpu, Into::into))
 }
 
 /// Keep MPI calls and job aborts on the initialising thread. When MPI

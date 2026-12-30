@@ -1,66 +1,14 @@
 //! Backend interoperability across the workspace.
 
+use tetraloma::DeviceBuffer;
 use tetraloma::prelude::*;
-use tetraloma::{AllocationId, CubeclBufferView, DeviceBuffer};
 use tetraloma_device::{ServerError, testing::foreign_client};
 use tetraloma_graph::DeviceGraph;
 use tetraloma_partition::Graph;
 use tetraloma_testing::{square_box, test_client};
 
-#[test]
-fn owned_client_device_and_cubecl_buffer_view_interop() {
-    let native = std::env::var("TETRALOMA_TEST_DEVICE").as_deref() == Ok("native-cpu");
-    let raw_device = if native {
-        cubecl::Device::cpu().unwrap()
-    } else {
-        tetraloma_testing::cubecl_test_device()
-    };
-    let device: Device = tetraloma::Device::from_cubecl(raw_device.clone());
-    let opened = device.client().unwrap();
-    let converted = Device::from(raw_device).client().unwrap();
-    assert!(opened.same_backend_domain(&converted));
-    let selected: Client = if native {
-        tetraloma_testing::cubecl_cpu_client()
-    } else {
-        test_client()
-    };
-    assert!(opened.same_backend_domain(&selected));
-    let raw = selected.as_cubecl().unwrap();
-    let client = tetraloma::Client::from_cubecl(raw.clone());
-    assert_eq!(client.name(), raw.name());
-    assert!(client.properties().memory.max_page_size > 0);
-    assert!(!client.is_native_cpu());
-
-    let b = DeviceBuffer::from_host(&client, &[1u32, 2, 3]).unwrap();
-    let id: AllocationId = b.allocation_id();
-    assert_eq!(id, b.share().allocation_id());
-    assert_ne!(id, b.deep_clone().unwrap().allocation_id());
-    let view: CubeclBufferView<'_, u32> = b.as_cubecl().unwrap();
-    assert_eq!((view.len(), view.padded_len()), (3, 16));
-    assert_eq!(view.handle().size_in_used(), 64);
-    // SAFETY: neither argument is passed to a kernel, and 4 divides the padded length.
-    unsafe {
-        let _ = view.arg();
-        let _ = view.vector_arg(4);
-    }
-
-    let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(&client).unwrap();
-    let grid_client: &Client = DeviceGrid::client(&mesh);
-    assert!(grid_client.same_backend_domain(&client));
-    let space = FunctionSpace::geometry(&mesh).unwrap();
-    assert_eq!(space.num_global_dofs(), 4);
-    let graph = DeviceGraph::from_graph(
-        grid_client,
-        &Graph {
-            xadj: vec![0, 1, 2],
-            adjncy: vec![1, 0],
-            vwgt: None,
-            adjwgt: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(graph.index_map().num_owned(), 2);
-    client.sync().unwrap();
+tetraloma_testing::gpu_tests! {
+    mod gpu;
 }
 
 #[track_caller]
@@ -153,7 +101,7 @@ fn native_buffer_contract_and_exhaustive_error_wiring() {
 
     let client = Client::cpu().unwrap();
     let other = Client::cpu_with_threads(2).unwrap();
-    let reference = tetraloma_testing::cubecl_cpu_client();
+    let server = foreign_client();
     assert!(client.is_native_cpu() && client.as_cubecl().is_none());
     assert!(client.same_backend_domain(&other));
     assert_eq!(VECTOR_PAD, 16);
@@ -198,7 +146,7 @@ fn native_buffer_contract_and_exhaustive_error_wiring() {
         );
         assert_eq!(alias.read_padded_host().unwrap()[n..], vec![0; padded - n]);
         assert_eq!(independent.to_host().unwrap(), data);
-        let mut foreign = DeviceBuffer::from_host(&reference, &data).unwrap();
+        let mut foreign = DeviceBuffer::from_host(&server, &data).unwrap();
         let (_, counts) = record_backend_launches(|| {
             assert!(matches!(
                 copy(&original, &mut foreign),
@@ -311,7 +259,7 @@ fn native_topology_graph_and_tags_zero_cubecl_launches() {
     let default = Client::cpu().unwrap();
     let (_, _, graph) = build_spec(3);
     // Equal edge weights force hash tie-breaking. Compare the assignments, not
-    // just the number of pairs, with CubeCL at a wrapping seed and high level.
+    // just the number of pairs, at a wrapping seed and high level.
     let cycle = Graph {
         xadj: (0..=1024).map(|i| 2 * i).collect(),
         adjncy: (0..1024)
@@ -327,9 +275,13 @@ fn native_topology_graph_and_tags_zero_cubecl_launches() {
             .to_host()
             .unwrap()
     };
-    let reference = tetraloma_testing::cubecl_cpu_client();
-    let expected = matching(&reference);
-    let expected_topo = topology_snapshot::<f32>(&reference);
+    let one = Client::cpu_with_threads(1).unwrap();
+    let expected = matching(&one);
+    let expected_topo = topology_snapshot::<f32>(&one);
+    if let Some(gpu) = tetraloma_testing::selected_gpu() {
+        assert_eq!(matching(&gpu), expected);
+        assert_eq!(topology_snapshot::<f32>(&gpu), expected_topo);
+    }
     let mut baseline = None;
     for threads in [
         None,
@@ -385,37 +337,40 @@ fn native_m24_mpi_check_suite() {
 }
 
 // Isolate the rank pool so a hung exchange cannot strand later ThreadComm tests.
-fn orientation_ranks(name: &str, empty: bool, mixed: bool) {
+fn orientation_ranks(name: &str, empty: bool, rank0: fn() -> Client) {
     use std::time::Duration;
     use tetraloma_testing::{native_m24_mpi::check_orientation, run_isolated_thread_ranks};
 
     run_isolated_thread_ranks(name, 2, Duration::from_secs(60), |comm| {
-        let client = if mixed && comm.rank() == 0 {
-            tetraloma_testing::cubecl_cpu_client()
+        let first = rank0();
+        let double = tetraloma_testing::supports::<f64>(&first);
+        let client = if comm.rank() == 0 {
+            first
         } else {
             Client::cpu().unwrap()
         };
         check_orientation::<f32>(&comm, &client, empty);
-        check_orientation::<f64>(&comm, &client, empty);
+        if double {
+            check_orientation::<f64>(&comm, &client, empty);
+        }
     });
 }
 
 #[test]
 fn native_orientation_uneven_ranks() {
-    orientation_ranks("native_cpu::native_orientation_uneven_ranks", false, false);
+    orientation_ranks(
+        "native_cpu::native_orientation_uneven_ranks",
+        false,
+        tetraloma_testing::cpu_client,
+    );
 }
 
 #[test]
 fn native_orientation_all_empty() {
-    orientation_ranks("native_cpu::native_orientation_all_empty", true, false);
-}
-
-#[test]
-fn native_orientation_works_with_cubecl_peer() {
     orientation_ranks(
-        "native_cpu::native_orientation_works_with_cubecl_peer",
-        false,
+        "native_cpu::native_orientation_all_empty",
         true,
+        tetraloma_testing::cpu_client,
     );
 }
 
@@ -531,14 +486,24 @@ fn orient_and_submesh_words<F: Real, C: Comm>(comm: &C, client: &Client) -> Vec<
     out
 }
 
-/// Every array of an oriented surface and of the four submeshes is the CubeCL one, word by word,
-/// for every number of workers and with launches split into many blocks, on one rank and three.
+/// Every array of an oriented surface and of the four submeshes is that of one worker, word by word,
+/// for every number of workers and with launches split into many blocks, on one rank and three; and
+/// that of the GPU the run selects.
 #[test]
-fn native_orient_and_submeshes_equal_cubecl_at_every_thread_count() {
+fn native_orient_and_submeshes_are_equal_at_every_thread_count() {
     use tetraloma_device::testing::{record_backend_launches, with_cpu_block_bytes};
 
     fn check<F: Real, C: Comm>(comm: &C) {
-        let want = orient_and_submesh_words::<F, C>(comm, &tetraloma_testing::cubecl_cpu_client());
+        let one = Client::cpu_with_threads(1).unwrap();
+        let want = orient_and_submesh_words::<F, C>(comm, &one);
+        let gpu = tetraloma_testing::selected_gpu();
+        if let Some(gpu) = gpu.filter(tetraloma_testing::supports::<F>) {
+            let got = orient_and_submesh_words::<F, C>(comm, &gpu);
+            assert_eq!(got.len(), want.len());
+            for (i, (got, want)) in got.iter().zip(&want).enumerate() {
+                assert!(got == want, "array {i} on {}", gpu.name());
+            }
+        }
         let all = std::thread::available_parallelism().unwrap().get();
         for threads in [1, 2, 4, all] {
             let client = Client::cpu_with_threads(threads).unwrap();
@@ -555,89 +520,4 @@ fn native_orient_and_submeshes_equal_cubecl_at_every_thread_count() {
     check::<f32, _>(&Serial);
     check::<f64, _>(&Serial);
     tetraloma_testing::run_thread_ranks(3, |comm| check::<f64, _>(&comm));
-}
-
-#[test]
-fn cubecl_reference_handles_native_cpu_grid() {
-    use crate::common::reference::{self, RefFactor};
-    use tetraloma::{FacetQuadRule, QuadRule};
-    use tetraloma_testing::{cubecl_cpu_client, cubecl_reference_client, mixed_surface, supports};
-
-    fn check<F: Real>() {
-        let native = Client::cpu().unwrap();
-        let candidate = cubecl_reference_client();
-        let cubecl = if supports::<F>(&candidate) {
-            candidate
-        } else {
-            cubecl_cpu_client()
-        };
-
-        let host_sq = square_box(Cell2::Triangle, 2, 2).perturbed(0.03);
-        let m_nat: Mesh<F, D2, D2> = host_sq.build(&native).unwrap();
-        let m_cub: Mesh<F, D2, D2> = host_sq.build(&cubecl).unwrap();
-        let r_nat = QuadRule::for_grid(&m_nat, 2).unwrap();
-        let r_cub = QuadRule::for_grid(&m_cub, 2).unwrap();
-        let pts_nat = r_nat.get(Cell2::Triangle).unwrap();
-        let pts_cub = r_cub.get(Cell2::Triangle).unwrap();
-
-        let to_bits = |v: Vec<F>| {
-            v.into_iter()
-                .map(|x| x.widen().to_bits())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            to_bits(reference::points(&m_nat, 0, pts_nat)),
-            to_bits(reference::points(&m_cub, 0, pts_cub))
-        );
-        for factor in [RefFactor::Jacobian, RefFactor::DetJ, RefFactor::Pinv] {
-            assert_eq!(
-                to_bits(reference::factor(&m_nat, 0, pts_nat, factor)),
-                to_bits(reference::factor(&m_cub, 0, pts_cub, factor)),
-                "{} {factor:?}",
-                std::any::type_name::<F>()
-            );
-        }
-
-        let fr_nat = FacetQuadRule::for_grid(&m_nat, 2).unwrap();
-        let fr_cub = FacetQuadRule::for_grid(&m_cub, 2).unwrap();
-        assert_eq!(
-            to_bits(reference::facet_normals(
-                &m_nat,
-                0,
-                fr_nat.get(Cell2::Triangle).unwrap()
-            )),
-            to_bits(reference::facet_normals(
-                &m_cub,
-                0,
-                fr_cub.get(Cell2::Triangle).unwrap()
-            ))
-        );
-
-        let host_surf = mixed_surface(1, 2);
-        let s_nat: Mesh<F, D2, D3> = host_surf.build(&native).unwrap();
-        let s_cub: Mesh<F, D2, D3> = host_surf.build(&cubecl).unwrap();
-        let sr_nat = QuadRule::for_grid(&s_nat, 2).unwrap();
-        let sr_cub = QuadRule::for_grid(&s_cub, 2).unwrap();
-        for (b, blk) in s_nat.cell_blocks().iter().enumerate() {
-            assert_eq!(
-                to_bits(reference::factor(
-                    &s_nat,
-                    b,
-                    sr_nat.get(blk.cell).unwrap(),
-                    RefFactor::Normals
-                )),
-                to_bits(reference::factor(
-                    &s_cub,
-                    b,
-                    sr_cub.get(blk.cell).unwrap(),
-                    RefFactor::Normals
-                )),
-                "{} surface block {b}",
-                std::any::type_name::<F>()
-            );
-        }
-    }
-
-    check::<f32>();
-    check::<f64>();
 }

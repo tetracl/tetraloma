@@ -1874,17 +1874,21 @@ mod tests {
 
     #[test]
     fn equispaced_nodes_rejects_foreign_grid_before_copying() {
-        // Only CubeCL has servers to tell apart.
-        let client = tetraloma_testing::cubecl_reference_client();
+        let client = tetraloma_testing::test_client();
         let mesh: Mesh<f32, D1, D1> = interval_box(1, 1).build(&client).unwrap();
         let mut grid = MeshAdapter::new(&mesh);
         grid.client = tetraloma_device::testing::foreign_client();
-        assert!(matches!(
-            crate::equispaced_nodes(&grid),
-            Err(GridError::Server(
-                tetraloma_device::ServerError::ForeignHandle { .. }
-            ))
-        ));
+        let err = crate::equispaced_nodes(&grid).err();
+        if client.is_native_cpu() {
+            assert!(matches!(err, Some(GridError::BackendMismatch)));
+        } else {
+            assert!(matches!(
+                err,
+                Some(GridError::Server(
+                    tetraloma_device::ServerError::ForeignHandle { .. }
+                ))
+            ));
+        }
     }
 
     fn unpack_chunks<F: Real>(
@@ -2598,8 +2602,8 @@ mod tests {
     fn cell_points_factors_validates_custom_grid_surface_flags_before_dispatch() {
         use tetraloma::{GhostMode, MeshBuilder, NodeFamily};
         use tetraloma_device::ServerError;
-        use tetraloma_device::testing::{foreign_client, record_backend_launches};
-        use tetraloma_testing::cubecl_cpu_client;
+        use tetraloma_device::testing::record_backend_launches;
+        use tetraloma_testing::mismatched_clients;
 
         struct SurfaceFlagGrid<'a> {
             inner: MeshAdapter<'a, f32, D2, D3>,
@@ -2695,23 +2699,13 @@ mod tests {
             CellPoints::<f32, D2>::new(client, 0, cells, pts).unwrap()
         };
 
-        let selected = test_client();
-        let cube = if selected.is_native_cpu() {
-            cubecl_cpu_client()
-        } else {
-            selected
-        };
         let native = Client::cpu_with_threads(1).unwrap();
         let native_other = Client::cpu_with_threads(2).unwrap();
-        let foreign = foreign_client();
 
         use crate::{PointSet, normals_block};
 
-        for (client, other, is_foreign) in [
-            (&native, &cube, false),
-            (&cube, &native, false),
-            (&cube, &foreign, true),
-        ] {
+        for (client, other, is_foreign) in mismatched_clients() {
+            let (client, other) = (&client, &other);
             for (empty_cells, n_pts) in [(true, 0usize), (false, 0usize), (false, 1usize)] {
                 let mesh = build_surface(client, empty_cells);
                 let n_cells = usize::from(!empty_cells);
@@ -2764,10 +2758,11 @@ mod tests {
         }
 
         // Shape error (short flags) stays SpaceMismatch with zero launches.
-        let mesh_cube = build_surface(&cube, false);
-        let short_flags = DeviceBuffer::<u32>::zeros(&cube, 0).unwrap();
-        let short_grid = SurfaceFlagGrid::new(&mesh_cube, short_flags);
-        let cp_one = make_cp(&cube, 1);
+        let selected = test_client();
+        let mesh = build_surface(&selected, false);
+        let short_flags = DeviceBuffer::<u32>::zeros(&selected, 0).unwrap();
+        let short_grid = SurfaceFlagGrid::new(&mesh, short_flags);
+        let cp_one = make_cp(&selected, 1);
         let (res, counts) = record_backend_launches(|| {
             cell_points_factors(&short_grid, &cp_one, false, false, true).err()
         });
@@ -2897,11 +2892,8 @@ mod tests {
             }
         }
 
-        for (grid_client, geom_client, is_foreign) in [
-            (&native, &cube, false),
-            (&cube, &native, false),
-            (&cube, &foreign, true),
-        ] {
+        for (grid_client, geom_client, is_foreign) in mismatched_clients() {
+            let (grid_client, geom_client) = (&grid_client, &geom_client);
             for empty_cells in [true, false] {
                 let host_mesh = build_surface(grid_client, empty_cells);
                 let mut adapter = MeshAdapter::new(&host_mesh);
@@ -3086,14 +3078,16 @@ mod tests {
                 tetraloma::DeviceGrid::permutation_info(self.mesh, b)
             }
         }
-        let cube_adapter = MeshAdapter::new(&mesh_cube);
-        let _ = cube_adapter.geometry.evector(0).unwrap();
-        let cb_cube = &cube_adapter.cell_blocks()[0];
+        // A grid on a server that runs nothing, with the E-vector of a grid on the test device.
+        let foreign = tetraloma_device::testing::foreign_client();
+        let adapter = MeshAdapter::new(&mesh);
+        let _ = adapter.geometry.evector(0).unwrap();
+        let cb = &adapter.cell_blocks()[0];
         let ev_grid = ForeignEVectorGrid {
             client: foreign.clone(),
             cell_blocks: vec![CellBlock::new(
-                cb_cube.cell,
-                cb_cube.index_map.clone(),
+                cb.cell,
+                cb.index_map.clone(),
                 DeviceStrided {
                     data: DeviceBuffer::<u32>::zeros(&foreign, 3).unwrap(),
                     stride: 3,
@@ -3102,11 +3096,16 @@ mod tests {
                 DeviceBuffer::<u32>::zeros(&foreign, 1).unwrap(),
             )],
             local_geom: make_geom(&foreign, false),
-            other_geom: cube_adapter.geometry,
-            mesh: &mesh_cube,
+            other_geom: adapter.geometry,
+            mesh: &mesh,
             evector_reads: std::cell::Cell::new(0),
         };
-        with_properties(cube.properties().clone(), || {
+        let props = if selected.is_native_cpu() {
+            tetraloma_testing::gpu_properties()
+        } else {
+            selected.properties().clone()
+        };
+        with_properties(props, || {
             let pts_for =
                 PointSet::<f32, D2>::new(&foreign, Cell2::Triangle, vec![0.25, 0.25], vec![0.5])
                     .unwrap();
@@ -3142,13 +3141,15 @@ mod tests {
                     }),
                 ),
             ] {
-                assert!(
+                let refused = if selected.is_native_cpu() {
+                    matches!(res, Some(GridError::BackendMismatch))
+                } else {
                     matches!(
                         res,
                         Some(GridError::Server(ServerError::ForeignHandle { .. }))
-                    ),
-                    "foreign evector {name}: {res:?}"
-                );
+                    )
+                };
+                assert!(refused, "foreign evector {name}: {res:?}");
                 assert_eq!((counts.native, counts.cubecl), (0, 0));
             }
             assert_eq!(ev_grid.evector_reads.get(), 3);

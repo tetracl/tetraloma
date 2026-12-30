@@ -143,7 +143,7 @@ fn check_a12_case<F, T>(
 }
 
 /// M15 A12: evaluation is bitwise identical with 1 and 7 chunks and at vector sizes `Scalar` and
-/// `Widest` on the CPU runtime (and within section 16 tolerances on GPUs) for every M15 strategy,
+/// `Widest` on the CPU backend (and within section 16 tolerances on GPUs) for every M15 strategy,
 /// real and complex, including tetrahedral dense transforms.
 #[test]
 fn evaluation_bitwise_across_chunks_and_vector_sizes() {

@@ -305,8 +305,9 @@ mod tests {
 
     #[test]
     fn shared_capacity_and_fits_respect_limit() {
-        let client = tetraloma_testing::test_client();
-        let mut props = (*device_properties(&client)).clone();
+        // Plans only: a client that runs nothing, under the properties of a GPU.
+        let client = tetraloma_device::testing::foreign_client();
+        let mut props = tetraloma_testing::gpu_properties();
         props.hardware.max_shared_memory_size = 256;
         tetraloma_device::testing::with_properties(props, || {
             assert_eq!(capacity(64, 4, 256), Some(64));

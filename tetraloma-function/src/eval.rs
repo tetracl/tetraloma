@@ -2124,9 +2124,7 @@ mod tests {
     use tetraloma_device::Client;
     use tetraloma_device::{
         DeviceBuffer, FieldScalar, KernelKind, Real, VECTOR_PAD, VectorSizeOverride,
-        testing::{
-            record_plans, with_kind_vector_size, with_properties, with_quad_tile, with_vector_size,
-        },
+        testing::{record_plans, with_kind_vector_size, with_properties, with_quad_tile},
     };
     use tetraloma_dims::{CellType, Dim, EmbeddedIn, TopoDim};
     use tetraloma_element::{Family, MapType, Variant};
@@ -2134,10 +2132,9 @@ mod tests {
         QuadChunk, alloc_chunks, chunk_cells, coop,
         policy::{Strategy, StrategyOverride},
     };
-    use tetraloma_testing::cubecl_reference_client;
     use tetraloma_testing::{
-        TOL_F32, TOL_F64, bitwise_device, cube_box, interval_box, mixed_surface, sphere,
-        square_box, supports, test_client,
+        TOL_F32, TOL_F64, bitwise_device, cube_box, gpu_properties, interval_box, mixed_surface,
+        sphere, square_box, supports, test_client,
     };
     use tetraloma_topology::GridError;
 
@@ -2989,46 +2986,58 @@ mod tests {
 
     #[test]
     fn foreign_rule_is_rejected_before_value_dispatch_even_on_empty_blocks() {
-        let client = cubecl_reference_client();
-        let other = tetraloma_device::testing::foreign_client();
+        for (client, other, servers) in tetraloma_testing::mismatched_clients() {
+            check_foreign_rule(&client, &other, servers);
+        }
+    }
+
+    fn check_foreign_rule(client: &Client, other: &Client, servers: bool) {
         // The dummy server accepts uploads but advertises no arithmetic types.
         let rule = with_properties(client.properties().clone(), || {
-            QuadRule::<f32, D2>::gauss(&other, &[Cell2::Triangle], 1).unwrap()
+            QuadRule::<f32, D2>::gauss(other, &[Cell2::Triangle], 1).unwrap()
         });
+        let refused = |e: Option<GridError>| {
+            if servers {
+                matches!(e, Some(GridError::SpaceMismatch(_)))
+            } else {
+                matches!(e, Some(GridError::BackendMismatch))
+            }
+        };
         for n in [0, 1] {
             let mesh = square_box(Cell2::Triangle, 1, 1)
                 .first_cells(n)
-                .build::<f32, D2, D2>(&client)
+                .build::<f32, D2, D2>(client)
                 .unwrap();
             let space = FunctionSpace::geometry(&mesh).unwrap();
             let u = GridFunction::<_, f32>::zeros(&space).unwrap();
             let (result, plans) = record_plans(|| u.evaluate(&rule, Op::Value));
-            assert!(matches!(result, Err(GridError::SpaceMismatch(_))));
+            assert!(refused(result.err()));
             assert!(plans.is_empty());
-            assert!(matches!(
-                crate::FunctionFields::uninit(&mesh, &rule, 1),
-                Err(GridError::SpaceMismatch(_))
+            assert!(refused(
+                crate::FunctionFields::uninit(&mesh, &rule, 1).err()
             ));
             let local_rule = QuadRule::for_grid(&mesh, 1).unwrap();
             #[cfg(feature = "bench")]
             {
                 use crate::bench::EvalBench;
-                assert!(matches!(
-                    EvalBench::new(&space, u.coefficients(), 1, &rule, Op::Value),
-                    Err(GridError::SpaceMismatch(_))
-                ));
-                let foreign = DeviceBuffer::uninit(&other, 0).unwrap();
-                assert!(matches!(
-                    EvalBench::new(&space, &foreign, 1, &local_rule, Op::Value),
-                    Err(GridError::Server(
-                        tetraloma_device::ServerError::ForeignHandle { .. }
-                    ))
-                ));
+                let bench = EvalBench::new(&space, u.coefficients(), 1, &rule, Op::Value);
+                assert!(refused(bench.err()));
+                let foreign = DeviceBuffer::uninit(other, 0).unwrap();
+                let error = EvalBench::new(&space, &foreign, 1, &local_rule, Op::Value).err();
+                assert!(if servers {
+                    matches!(
+                        error,
+                        Some(GridError::Server(
+                            tetraloma_device::ServerError::ForeignHandle { .. }
+                        ))
+                    )
+                } else {
+                    matches!(error, Some(GridError::BackendMismatch))
+                });
             }
             let values = u.evaluate(&local_rule, Op::Value).unwrap();
-            assert!(matches!(
-                space.integrate_basis(&rule, &values, Op::Value),
-                Err(GridError::SpaceMismatch(_))
+            assert!(refused(
+                space.integrate_basis(&rule, &values, Op::Value).err()
             ));
         }
     }
@@ -3766,299 +3775,6 @@ mod tests {
         }
     }
 
-    /// Forward `cooperative` invariance across `units_per_group ∈ {1, 2, 4, 8}` (capped by the
-    /// device's cube unit limit for C21 safety), multi-slot cubes with inactive trailing slots,
-    /// and multi-round `group_sum` (`g.round == 1 < comps == 3`), real and complex.
-    #[test]
-    fn function_eval_cooperative_units_per_group_invariance() {
-        fn run<F: Real + FieldScalar<Real = F>>(client: &Client)
-        where
-            Complex<F>: FieldScalar<Real = F>,
-        {
-            let orig = client.properties();
-            let own = 1u32
-                << orig
-                    .hardware
-                    .max_units_per_cube
-                    .min(orig.hardware.max_cube_dim.0)
-                    .ilog2();
-            // Curved 3D tetrahedra (17 cells): Lagrange p = 2 has dim = 10 (L = 8 leaves),
-            // N1curl p = 2 has dim = 20 (L = 16 leaves, exercising dense transforms too).
-            let tet = build_mesh_with_entities::<F, D3, D3>(
-                cube_box(Cell3::Tetrahedron, 2, 2)
-                    .perturbed(0.03)
-                    .first_cells(17),
-                client,
-            );
-            let rule = QuadRule::for_grid(&tet, 2).unwrap();
-            let sp_lag = FunctionSpace::new(
-                &tet,
-                ef(Family::Lagrange, 2, Variant::Nodal(NodeFamily::Gll), None),
-                Continuity::Continuous,
-                &[2],
-            )
-            .unwrap();
-            let sp_n1 = FunctionSpace::new(
-                &tet,
-                ef(Family::N1curl, 2, Variant::Legendre, None),
-                Continuity::Continuous,
-                &[],
-            )
-            .unwrap();
-            let u_lag_r = GridFunction::<_, F>::from_coefficients(
-                &sp_lag,
-                DeviceBuffer::from_host(client, &det_vec(sp_lag.index_map().num_local() * 2, 601))
-                    .unwrap(),
-            )
-            .unwrap();
-            let u_lag_c = GridFunction::<_, Complex<F>>::from_coefficients(
-                &sp_lag,
-                DeviceBuffer::from_host(client, &det_vec(sp_lag.index_map().num_local() * 4, 602))
-                    .unwrap(),
-            )
-            .unwrap();
-            let u_n1_c = GridFunction::<_, Complex<F>>::from_coefficients(
-                &sp_n1,
-                DeviceBuffer::from_host(client, &det_vec(sp_n1.index_map().num_local() * 2, 603))
-                    .unwrap(),
-            )
-            .unwrap();
-
-            let run_cfg = |cube: u32,
-                           limit_shared: Option<(usize, usize)>,
-                           vec_ov: VectorSizeOverride,
-                           want_upg: u32,
-                           multi_slot_cells: Option<usize>,
-                           kind: KernelKind,
-                           f: &dyn Fn() -> Vec<F>| {
-                let fam = if kind == KernelKind::FunctionEval {
-                    FunctionStrategyFamily::FunctionEval
-                } else {
-                    FunctionStrategyFamily::FunctionEvalComplex
-                };
-                let mut props = orig.clone();
-                props.hardware.num_cpu_cores = None;
-                props.hardware.max_units_per_cube = cube;
-                props.hardware.max_cube_dim.0 = cube;
-                if let Some((lim, max_vec)) = limit_shared {
-                    props.hardware.max_vector_size = max_vec.min(orig.hardware.max_vector_size);
-                    props.hardware.max_shared_memory_size =
-                        lim.min(orig.hardware.max_shared_memory_size);
-                }
-                let ((out, plans), ran) = with_properties(props, || {
-                    with_vector_size(vec_ov, || {
-                        hook::recording(|| {
-                            hook::with(fam, StrategyOverride::Fixed(Strategy::Cooperative), || {
-                                record_plans(f)
-                            })
-                        })
-                    })
-                });
-                assert!(
-                    ran.contains(&(fam, Strategy::Cooperative)),
-                    "cube={cube} {vec_ov:?}: {ran:?}"
-                );
-                let matching: Vec<_> = plans.iter().filter(|(k, _)| *k == kind).collect();
-                assert!(!matching.is_empty(), "no {kind:?} plan for cube={cube}");
-                for (_, p) in &matching {
-                    assert_eq!(p.units_per_group, want_upg, "cube={cube} {vec_ov:?}");
-                    if let Some((lim, _)) = limit_shared {
-                        let per_comp =
-                            (p.cube_dim.num_elems() as usize) * p.vector_size * size_of::<F>();
-                        let round = (lim / per_comp).min(3);
-                        assert!(
-                            round < 3,
-                            "expected multi-round group_sum (round < 3), got round={round} for {p:?}"
-                        );
-                    }
-                    if let Some(active_cells) = multi_slot_cells {
-                        let slots = (p.cube_dim.num_elems() / p.units_per_group) as usize;
-                        assert!(slots >= 2, "expected multi-slot cube: {p:?}");
-                        let actual_vecs = active_cells / p.vector_size;
-                        assert_ne!(
-                            actual_vecs % slots,
-                            0,
-                            "expected trailing inactive slot(s) in cube: actual_vecs={actual_vecs}, slots={slots}, {p:?}"
-                        );
-                    }
-                }
-                out
-            };
-
-            type CaseFn<'a, F> = Box<dyn Fn() -> Vec<F> + 'a>;
-            let cases: [(&str, KernelKind, CaseFn<'_, F>); 4] = [
-                (
-                    "tet lag2 Value real",
-                    KernelKind::FunctionEval,
-                    Box::new(|| {
-                        u_lag_r
-                            .evaluate(&rule, Op::Value)
-                            .unwrap()
-                            .to_host_cell_major(0)
-                            .unwrap()
-                    }),
-                ),
-                (
-                    "tet lag2 Grad real",
-                    KernelKind::FunctionEval,
-                    Box::new(|| {
-                        u_lag_r
-                            .evaluate(&rule, Op::Grad)
-                            .unwrap()
-                            .to_host_cell_major(0)
-                            .unwrap()
-                    }),
-                ),
-                (
-                    "tet lag2 Grad cx",
-                    KernelKind::FunctionEvalComplex,
-                    Box::new(|| {
-                        u_lag_c
-                            .evaluate(&rule, Op::Grad)
-                            .unwrap()
-                            .to_host_cell_major(0)
-                            .unwrap()
-                    }),
-                ),
-                (
-                    "tet n1curl2 Curl cx",
-                    KernelKind::FunctionEvalComplex,
-                    Box::new(|| {
-                        u_n1_c
-                            .evaluate(&rule, Op::Curl)
-                            .unwrap()
-                            .to_host_cell_major(0)
-                            .unwrap()
-                    }),
-                ),
-            ];
-            let unit_list: Vec<u32> = [1u32, 2, 4, 8].into_iter().filter(|&u| u <= own).collect();
-            for (tag, kind, eval_fn) in &cases {
-                let fam = if *kind == KernelKind::FunctionEval {
-                    FunctionStrategyFamily::FunctionEval
-                } else {
-                    FunctionStrategyFamily::FunctionEvalComplex
-                };
-                let loops = hook::with(fam, StrategyOverride::Fixed(Strategy::Loops), eval_fn);
-                let one = run_cfg(1, None, VectorSizeOverride::Scalar, 1, None, *kind, eval_fn);
-                assert_slices_close(&format!("{tag} coop u=1 vs Loops"), &one, &loops);
-                for &u in &unit_list {
-                    for vec_ov in [VectorSizeOverride::Scalar, VectorSizeOverride::Widest] {
-                        let got = run_cfg(u, None, vec_ov, u, None, *kind, eval_fn);
-                        assert_slices_match(&format!("{tag} u={u} {vec_ov:?}"), &got, &one);
-                    }
-                }
-            }
-
-            // Multi-round `group_sum` (`g.round == 1 < comps == 3`) on 3D `Op::Grad` when shared
-            // memory fits exactly one component per cube unit at the forced vector size `chosen_n`.
-            assert!(
-                own >= 2,
-                "expected at least 2 cube units for multi-round group_sum check (own={own})"
-            );
-            {
-                let cube = own.min(8);
-                let chosen_n = (*vector_sizes(client, size_of::<F>()).last().unwrap())
-                    .min(orig.hardware.max_vector_size);
-                let one_comp = (cube as usize) * chosen_n * size_of::<F>();
-                assert!(
-                    one_comp <= orig.hardware.max_shared_memory_size,
-                    "one_comp={one_comp} exceeds max_shared_memory_size={}",
-                    orig.hardware.max_shared_memory_size
-                );
-                let grad_fn = || {
-                    with_quad_tile(16, || {
-                        u_lag_r
-                            .evaluate(&rule, Op::Grad)
-                            .unwrap()
-                            .to_host_cell_major(0)
-                            .unwrap()
-                    })
-                };
-                let ref1 = run_cfg(
-                    1,
-                    None,
-                    VectorSizeOverride::Scalar,
-                    1,
-                    None,
-                    KernelKind::FunctionEval,
-                    &grad_fn,
-                );
-                let multi_round = run_cfg(
-                    cube,
-                    Some((one_comp, chosen_n)),
-                    VectorSizeOverride::Fixed(chosen_n),
-                    cube,
-                    None,
-                    KernelKind::FunctionEval,
-                    &grad_fn,
-                );
-                assert_slices_match("eval multi-round group_sum", &multi_round, &ref1);
-            }
-
-            // Multi-slot cube (`g.slots >= 2`) with trailing inactive slots (`5` cells at `tile = 1`
-            // and `Scalar` gives kernel `num_vectors = 5`, while `cube_dim = own.min(8) >= 4` and
-            // P1 interval `dim = 2` gives `leaves = 2`, `slots ∈ {2, 4}`, `5 % slots == 1 != 0`).
-            assert!(
-                own >= 4,
-                "expected at least 4 cube units for multi-slot check (own={own})"
-            );
-            {
-                let int5 = build_mesh_with_entities::<F, D1, D1>(interval_box(5, 1), client);
-                let r1 = QuadRule::for_grid(&int5, 2).unwrap();
-                let sp1 = FunctionSpace::new(
-                    &int5,
-                    ef(
-                        Family::Lagrange,
-                        1,
-                        Variant::Nodal(NodeFamily::Equispaced),
-                        None,
-                    ),
-                    Continuity::Continuous,
-                    &[],
-                )
-                .unwrap();
-                let u1 = GridFunction::<_, F>::from_coefficients(
-                    &sp1,
-                    DeviceBuffer::from_host(client, &det_vec(sp1.index_map().num_local(), 611))
-                        .unwrap(),
-                )
-                .unwrap();
-                let eval1 = || {
-                    with_quad_tile(1, || {
-                        let fields = u1.evaluate(&r1, Op::Grad).unwrap();
-                        assert_eq!(fields.tile(), 1, "expected tile = 1 for multi-slot check");
-                        fields.to_host_cell_major(0).unwrap()
-                    })
-                };
-                let ref1 = run_cfg(
-                    1,
-                    None,
-                    VectorSizeOverride::Scalar,
-                    1,
-                    None,
-                    KernelKind::FunctionEval,
-                    &eval1,
-                );
-                let multi_slot = run_cfg(
-                    own.min(8),
-                    None,
-                    VectorSizeOverride::Scalar,
-                    2,
-                    Some(5),
-                    KernelKind::FunctionEval,
-                    &eval1,
-                );
-                assert_slices_match("eval multi-slot trailing inactive", &multi_slot, &ref1);
-            }
-        }
-        let client = cubecl_reference_client();
-        run::<f32>(&client);
-        if supports::<f64>(&client) {
-            run::<f64>(&client);
-        }
-    }
-
     #[test]
     fn validate_values_chunks_rejects_usize_max_without_panic() {
         let client = test_client();
@@ -4177,8 +3893,8 @@ mod tests {
             }
 
             // Native chunks under a CubeCL client: the conversion after the plan fails, and nothing is
-            // recorded.
-            let cubecl = cubecl_reference_client();
+            // recorded. Nothing runs, so a client without kernels does.
+            let cubecl = tetraloma_device::testing::foreign_client();
             let cubecl_e = vec![QuadChunk {
                 first_cell: 0,
                 num_cells,
@@ -4191,26 +3907,28 @@ mod tests {
                 Strategy::Shared,
                 Strategy::Cooperative,
             ] {
-                let (((res, plans), counts), ran) = hook::recording(|| {
-                    record_backend_launches(|| {
-                        record_plans(|| {
-                            hook::with(family, StrategyOverride::Fixed(strat), || {
-                                eval_block(
-                                    &cubecl,
-                                    CellType::Triangle,
-                                    1,
-                                    dim,
-                                    layout,
-                                    1,
-                                    num_cells,
-                                    num_points,
-                                    &cubecl_e,
-                                    &cubecl_tab,
-                                    None,
-                                    None,
-                                    None,
-                                    &mut out_chunks,
-                                )
+                let (((res, plans), counts), ran) = with_properties(gpu_properties(), || {
+                    hook::recording(|| {
+                        record_backend_launches(|| {
+                            record_plans(|| {
+                                hook::with(family, StrategyOverride::Fixed(strat), || {
+                                    eval_block(
+                                        &cubecl,
+                                        CellType::Triangle,
+                                        1,
+                                        dim,
+                                        layout,
+                                        1,
+                                        num_cells,
+                                        num_points,
+                                        &cubecl_e,
+                                        &cubecl_tab,
+                                        None,
+                                        None,
+                                        None,
+                                        &mut out_chunks,
+                                    )
+                                })
                             })
                         })
                     })
@@ -4308,66 +4026,46 @@ mod tests {
     #[test]
     fn mixed_and_foreign_point_set_clients_are_rejected_across_entry_points() {
         use crate::FunctionFields;
-        use tetraloma_device::testing::{foreign_client, record_backend_launches};
-        use tetraloma_testing::cubecl_reference_client;
+        use tetraloma_device::testing::record_backend_launches;
 
-        let cubecl = cubecl_reference_client();
-        let foreign = foreign_client();
-        let native = Client::cpu().unwrap();
+        for (client, other, servers) in tetraloma_testing::mismatched_clients() {
+            let refused = |e: Option<GridError>| {
+                if servers {
+                    matches!(e, Some(GridError::SpaceMismatch(_)))
+                } else {
+                    matches!(e, Some(GridError::BackendMismatch))
+                }
+            };
+            let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(&client).unwrap();
+            let space = FunctionSpace::geometry(&mesh).unwrap();
+            let gf = GridFunction::<_, f32>::zeros(&space).unwrap();
+            let rule = QuadRule::for_grid(&mesh, 2).unwrap();
+            let fields = FunctionFields::<f32>::uninit(&mesh, &rule, space.block_size()).unwrap();
+            let other_rule = with_properties(client.properties().clone(), || {
+                QuadRule::<f32, D2>::gauss(&other, &[Cell2::Triangle], 2).unwrap()
+            });
 
-        let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(&cubecl).unwrap();
-        let space = FunctionSpace::geometry(&mesh).unwrap();
-        let gf = GridFunction::<_, f32>::zeros(&space).unwrap();
-        let good_rule = QuadRule::for_grid(&mesh, 2).unwrap();
-        let fields = FunctionFields::<f32>::uninit(&mesh, &good_rule, space.block_size()).unwrap();
+            let uninit = FunctionFields::<f32>::uninit(&mesh, &other_rule, 1);
+            assert!(refused(uninit.err()));
+            // Nothing is launched or recorded.
+            let ((evaluated, counts), ran) = hook::recording(|| {
+                record_backend_launches(|| gf.evaluate(&other_rule, Op::Value).err())
+            });
+            assert!(refused(evaluated));
+            assert!(ran.is_empty());
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+            let ((integrated, counts), ran) = hook::recording(|| {
+                record_backend_launches(|| {
+                    space.integrate_basis(&other_rule, &fields, Op::Value).err()
+                })
+            });
+            assert!(refused(integrated));
+            assert!(ran.is_empty());
+            assert_eq!((counts.native, counts.cubecl), (0, 0));
+        }
+    }
 
-        let native_mesh: Mesh<f32, D2, D2> =
-            square_box(Cell2::Triangle, 1, 1).build(&native).unwrap();
-        let native_rule = QuadRule::for_grid(&native_mesh, 2).unwrap();
-        let foreign_rule = with_properties(cubecl.properties().clone(), || {
-            QuadRule::<f32, D2>::gauss(&foreign, &[Cell2::Triangle], 2).unwrap()
-        });
-
-        // FunctionFields::uninit rejects mixed-backend (both directions) and foreign CubeCL rules.
-        assert!(matches!(
-            FunctionFields::<f32>::uninit(&mesh, &native_rule, 1),
-            Err(GridError::BackendMismatch)
-        ));
-        assert!(matches!(
-            FunctionFields::<f32>::uninit(&native_mesh, &good_rule, 1),
-            Err(GridError::BackendMismatch)
-        ));
-        assert!(matches!(
-            FunctionFields::<f32>::uninit(&mesh, &foreign_rule, 1),
-            Err(GridError::SpaceMismatch(_))
-        ));
-
-        // GridFunction::evaluate rejects mixed-backend and foreign CubeCL rules with zero launches.
-        let ((res_mix, counts_mix), ran_mix) =
-            hook::recording(|| record_backend_launches(|| gf.evaluate(&native_rule, Op::Value)));
-        assert!(matches!(res_mix, Err(GridError::BackendMismatch)));
-        assert!(ran_mix.is_empty());
-        assert_eq!((counts_mix.native, counts_mix.cubecl), (0, 0));
-
-        let ((res_for, counts_for), ran_for) =
-            hook::recording(|| record_backend_launches(|| gf.evaluate(&foreign_rule, Op::Value)));
-        assert!(matches!(res_for, Err(GridError::SpaceMismatch(_))));
-        assert!(ran_for.is_empty());
-        assert_eq!((counts_for.native, counts_for.cubecl), (0, 0));
-
-        // FunctionSpace::integrate_basis rejects mixed-backend and foreign CubeCL rules with zero launches.
-        let ((res_imix, counts_imix), ran_imix) = hook::recording(|| {
-            record_backend_launches(|| space.integrate_basis(&native_rule, &fields, Op::Value))
-        });
-        assert!(matches!(res_imix, Err(GridError::BackendMismatch)));
-        assert!(ran_imix.is_empty());
-        assert_eq!((counts_imix.native, counts_imix.cubecl), (0, 0));
-
-        let ((res_ifor, counts_ifor), ran_ifor) = hook::recording(|| {
-            record_backend_launches(|| space.integrate_basis(&foreign_rule, &fields, Op::Value))
-        });
-        assert!(matches!(res_ifor, Err(GridError::SpaceMismatch(_))));
-        assert!(ran_ifor.is_empty());
-        assert_eq!((counts_ifor.native, counts_ifor.cubecl), (0, 0));
+    tetraloma_testing::gpu_tests! {
+        mod gpu;
     }
 }

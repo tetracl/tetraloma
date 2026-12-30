@@ -21,8 +21,8 @@ use tetraloma_device::Client;
 use tetraloma_device::{CpuUnits, DeviceClass, KernelKind, check_precision};
 
 use crate::candidates::{
-    TILED_KINDS, VectorConfig, candidate_kinds, cpu_grid, grid_omitted, native_grid, native_kinds,
-    native_tiles, table_config, vector_candidates,
+    VectorConfig, candidate_kinds, native_grid, native_kinds, native_tiles, table_config,
+    vector_candidates,
 };
 use crate::protocol::{
     self, Config, Measured, Workload, bandwidth_ratio, is_cpu, measure, timed_run, with_config,
@@ -393,12 +393,12 @@ pub fn candidate_sweep(
     Ok(records)
 }
 
-/// What the M10c grid sweep runs (ADR-0065 items 1, 2 and 4).
+/// What the grid sweep runs (ADR-0065 items 1, 2 and 4; ADR-0106).
 #[derive(Clone, Debug)]
 pub struct GridOptions {
     /// Machine: `macmini`, `locust`, `kathleen` (or `myriad-cpu` as Kathleen's fallback).
     pub target: String,
-    /// Kinds to measure, of [`candidate_kinds`].
+    /// Kinds to measure, of [`native_kinds`].
     pub families: Vec<KernelKind>,
     /// Scalar types to keep; `None` measures every type of each kind.
     pub scalars: Option<Vec<Scalar>>,
@@ -412,15 +412,8 @@ pub struct GridOptions {
     pub fallback_reason: Option<String>,
 }
 
-/// The `[Cpu]` vector entries of the grid, in the order of `vector-policy.toml`: each candidate
-/// kind with an element size and its member scalars of that size (13 four-byte and 8 eight-byte
-/// entries). The index of an entry in this list seeds its shuffle.
-pub fn grid_entries() -> Vec<(KernelKind, usize, Vec<Scalar>)> {
-    entries(candidate_kinds())
-}
-
-/// The `[Cpu]` vector entries of the native CPU grid (ADR-0106): those of [`grid_entries`], then
-/// the function kinds.
+/// The `[Cpu]` vector entries of the grid (ADR-0106): each kind of [`native_kinds`] with an element
+/// size and its member scalars of that size. The index of an entry in this list seeds its shuffle.
 pub fn native_entries() -> Vec<(KernelKind, usize, Vec<Scalar>)> {
     entries(native_kinds())
 }
@@ -496,8 +489,8 @@ fn under_policy<R>(
         .expect("performance cores only with their count")
 }
 
-/// The workload of the native CPU grid and of its comparison: PullBack covers
-/// `cell_points_factors` too, every other kind is [`workload`]'s.
+/// The workload of the CPU grid: PullBack covers `cell_points_factors` too, every other kind is
+/// [`workload`]'s.
 fn native_workload(
     client: &Client,
     kind: KernelKind,
@@ -570,22 +563,19 @@ struct Slot {
     positions: Vec<usize>,
 }
 
-/// Runs the M10c grid (ADR-0065 items 1, 2 and 4) on a CPU device and passes each record to
-/// `on_record` once its entry is measured.
+/// Runs the grid (ADR-0065 items 1, 2 and 4; ADR-0106) on the native CPU backend and passes each
+/// record to `on_record` once its entry is measured.
 ///
-/// Per `[Cpu]` vector entry of [`grid_entries`] (kind and element size): every member scalar,
-/// size and configuration of [`cpu_grid`] (a performance-core configuration on a device without
-/// a performance-core count runs on all threads and counts for both, ADR-0017; the cases of
-/// [`crate::candidates::GRID_OMITTED`] for the target left out) is one slot. Each slot is
-/// warmed up, checked and calibrated (the protocol's [`measure`] with zero runs); then come
-/// `rounds` rounds, each one batched run of every slot in an order shuffled from the seed and
-/// the entry's index ([`round_orders`]). A record's `positions` give its slot's place in each
-/// round. The inputs of every member and size of an entry stay alive until its rounds end. The
-/// bandwidth reference is a u32 copy of each size, measured once per process as in [`sweep`].
-///
-/// On the native CPU backend the entries are [`native_entries`] and the configurations those of
-/// [`native_grid`] at every tile of the kind (ADR-0106). Requested vector sizes that resolve to
-/// the same size there are one slot, and the record's `vector_size` is the resolved size.
+/// Per `[Cpu]` vector entry of [`native_entries`] (kind and element size): every member scalar,
+/// size, tile of the kind and configuration of [`native_grid`] (a performance-core configuration on
+/// a device without a performance-core count runs on all threads and counts for both, ADR-0017) is
+/// one slot. Requested vector sizes that resolve to the same size are one slot, and the record's
+/// `vector_size` is the resolved size. Each slot is warmed up, checked and calibrated (the
+/// protocol's [`measure`] with zero runs); then come `rounds` rounds, each one batched run of every
+/// slot in an order shuffled from the seed and the entry's index ([`round_orders`]). A record's
+/// `positions` give its slot's place in each round. The inputs of every member and size of an entry
+/// stay alive until its rounds end. The bandwidth reference is a u32 copy of each size, measured
+/// once per process as in [`sweep`].
 ///
 /// # Errors
 ///
@@ -602,30 +592,15 @@ pub fn grid_sweep(
             machine.device, machine.class
         ));
     }
-    let has_f64 = check_precision::<f64>(client).is_ok();
     let mut copy_reference: BTreeMap<usize, (usize, f64)> = BTreeMap::new();
     let mut records = Vec::new();
-    let native = client.is_native_cpu();
-    let entries = if native {
-        native_entries()
-    } else {
-        grid_entries()
-    };
-    let make = if native { native_workload } else { workload };
-    for (entry, (kind, bytes, members)) in entries.into_iter().enumerate() {
+    for (entry, (kind, bytes, members)) in native_entries().into_iter().enumerate() {
         if !options.families.contains(&kind) {
             continue;
         }
         let members: Vec<Scalar> = members
             .into_iter()
             .filter(|s| options.scalars.as_ref().is_none_or(|keep| keep.contains(s)))
-            .filter(|&s| {
-                let keep = s != Scalar::F64 || has_f64;
-                if !keep {
-                    eprintln!("vector_sweep: {kind:?} f64 skipped: the device has no f64");
-                }
-                keep
-            })
             .collect();
         if members.is_empty() {
             continue;
@@ -633,20 +608,8 @@ pub fn grid_sweep(
         let mut works: Vec<Box<dyn Workload>> = Vec::new();
         let mut slots: Vec<Slot> = Vec::new();
         for &scalar in &members {
-            let tiles = if native {
-                native_tiles(kind)
-            } else {
-                vec![None]
-            };
+            let tiles = native_tiles(kind);
             for &size in &options.sizes {
-                if !native && grid_omitted(&options.target, kind, scalar, size) {
-                    eprintln!(
-                        "vector_sweep: {kind:?} {} at {size} left out on {} (GRID_OMITTED)",
-                        scalar.name(),
-                        options.target
-                    );
-                    continue;
-                }
                 if let std::collections::btree_map::Entry::Vacant(e) = copy_reference.entry(size) {
                     e.insert(measure_copy_reference(
                         client,
@@ -658,14 +621,12 @@ pub fn grid_sweep(
                     // The inputs of a pull-back or an evaluation have the tile of its outputs;
                     // GeomFactors reads a mesh, which serves every tile.
                     if kind != KernelKind::GeomFactors || tile == tiles[0] {
-                        works.push(with_tile(tile, || make(client, kind, scalar, size))?);
+                        works.push(with_tile(tile, || {
+                            native_workload(client, kind, scalar, size)
+                        })?);
                     }
                     let work = works.len() - 1;
-                    let grid = if native {
-                        native_grid(kind, tile)
-                    } else {
-                        cpu_grid(kind, scalar)
-                    };
+                    let grid = native_grid(kind, tile);
                     // The first request of every size that ran, and the later ones that resolve
                     // to the same size.
                     let mut ran: BTreeMap<usize, usize> = BTreeMap::new();
@@ -682,14 +643,12 @@ pub fn grid_sweep(
                             })
                             .and_then(|m| m)
                             .map_err(|e| format!("{what}: {e}"))?;
-                        if native {
-                            let resolved = measured.vector_size_ran;
-                            if *ran.entry(resolved).or_insert(requested) != requested {
-                                same.insert(requested);
-                                continue;
-                            }
-                            config.vector_size = resolved;
+                        let resolved = measured.vector_size_ran;
+                        if *ran.entry(resolved).or_insert(requested) != requested {
+                            same.insert(requested);
+                            continue;
                         }
+                        config.vector_size = resolved;
                         slots.push(Slot {
                             scalar,
                             size,
@@ -742,83 +701,6 @@ pub fn grid_sweep(
             record.positions = Some(slot.positions);
             on_record(&record);
             records.push(record);
-        }
-    }
-    Ok(records)
-}
-
-/// The configuration the live `[Cpu]` policy gives (`kind`, `scalar`), as a protocol
-/// configuration.
-fn policy_config(client: &Client, kind: KernelKind, scalar: Scalar) -> Config {
-    let policy = tetraloma_device::VectorPolicy::for_client(client);
-    let bytes = scalar.bytes();
-    Config {
-        vector_size: policy.vector_size(kind, bytes),
-        block_bytes: policy.cpu_block_bytes(kind, bytes),
-        tile: TILED_KINDS.contains(&kind).then(|| policy.quad_tile(bytes)),
-        cube_dim: match policy.cpu_units(kind, bytes) {
-            Some(CpuUnits::Performance) => CubeDimMode::PerformanceCores,
-            _ => CubeDimMode::Plan,
-        },
-    }
-}
-
-/// Times every kind of [`native_entries`] at the live policy's configuration, `rounds` runs each
-/// (ADR-0106 item 5: CubeCL CPU at its own policies, as a comparison without a vote). `seed` is
-/// not used.
-///
-/// # Errors
-///
-/// A GPU device, or the first failed measurement, naming its configuration.
-pub fn policy_sweep(
-    client: &Client,
-    machine: &Machine,
-    options: &GridOptions,
-    on_record: &mut dyn FnMut(&SweepRecord),
-) -> Result<Vec<SweepRecord>, String> {
-    if !is_cpu(machine.class) {
-        return Err(format!("{} is not a CPU device", machine.device));
-    }
-    let mut copy_reference: BTreeMap<usize, (usize, f64)> = BTreeMap::new();
-    let mut records = Vec::new();
-    for (kind, _, members) in native_entries() {
-        if !options.families.contains(&kind) {
-            continue;
-        }
-        for scalar in members {
-            if options
-                .scalars
-                .as_ref()
-                .is_some_and(|keep| !keep.contains(&scalar))
-            {
-                continue;
-            }
-            let mut config = policy_config(client, kind, scalar);
-            if machine.cores.performance.is_none() {
-                config.cube_dim = CubeDimMode::Plan;
-            }
-            for &size in &options.sizes {
-                if let std::collections::btree_map::Entry::Vacant(e) = copy_reference.entry(size) {
-                    e.insert(measure_copy_reference(client, size, options.rounds)?);
-                }
-                let mut work = native_workload(client, kind, scalar, size)?;
-                let measured = with_config(kind, &config, machine.cores.performance, || {
-                    measure(client, kind, options.rounds, work.as_mut())
-                })
-                .and_then(|m| m)
-                .map_err(|e| format!("{kind:?} {} n = {size} {config:?}: {e}", scalar.name()))?;
-                let record = sweep_record(
-                    machine,
-                    (&options.target, &options.fallback_reason),
-                    (kind, scalar, size),
-                    work.as_ref(),
-                    &config,
-                    &measured,
-                    copy_reference[&size],
-                );
-                on_record(&record);
-                records.push(record);
-            }
         }
     }
     Ok(records)
@@ -1024,12 +906,12 @@ mod tests {
         assert!(round_orders(1, 0, 0, 2).iter().all(Vec::is_empty));
     }
 
-    /// 13 four-byte and 8 eight-byte entries, each with its member scalars of that size.
+    /// 18 four-byte and 13 eight-byte entries, each with its member scalars of that size.
     #[test]
-    fn grid_entries_are_the_typed_cpu_entries() {
-        let e = grid_entries();
-        assert_eq!(e.iter().filter(|(_, b, _)| *b == 4).count(), 13);
-        assert_eq!(e.iter().filter(|(_, b, _)| *b == 8).count(), 8);
+    fn native_entries_are_the_typed_cpu_entries() {
+        let e = native_entries();
+        assert_eq!(e.iter().filter(|(_, b, _)| *b == 4).count(), 18);
+        assert_eq!(e.iter().filter(|(_, b, _)| *b == 8).count(), 13);
         for (kind, bytes, members) in &e {
             assert!(!members.is_empty());
             assert!(members.iter().all(|s| s.bytes() == *bytes), "{kind:?}");
@@ -1064,21 +946,18 @@ mod tests {
             assert!(grid_sweep(&client, &machine, &options, &mut |_| ()).is_err());
             return;
         }
-        if client.is_native_cpu() {
-            return; // `native_grid_measures_every_resolved_size_once`
-        }
         let mut seen = 0;
         let records = grid_sweep(&client, &machine, &options, &mut |_| seen += 1).unwrap();
         assert_eq!(seen, records.len());
         let performance = machine.cores.performance.is_some();
-        let per = |n: usize| if performance { n } else { n / 2 };
-        for (kind, members, configs) in [
-            (KernelKind::Fill, 2, 24),
-            (KernelKind::GeomFactors, 1, 24),
-            (KernelKind::Scalar, 1, 6),
+        for (kind, members) in [
+            (KernelKind::Fill, 2),
+            (KernelKind::GeomFactors, 1),
+            (KernelKind::Scalar, 1),
         ] {
             let of: Vec<&SweepRecord> = records.iter().filter(|r| r.family == kind).collect();
-            assert_eq!(of.len(), members * per(configs), "{kind:?}");
+            let scalars: BTreeSet<&str> = of.iter().map(|r| r.scalar.name()).collect();
+            assert_eq!(scalars.len(), members, "{kind:?}");
             for round in 0..2 {
                 let mut at: Vec<usize> = of
                     .iter()
@@ -1104,7 +983,7 @@ mod tests {
             assert_eq!(r.times_s.len(), 2, "{r:?}");
             assert_eq!(r.positions.as_ref().map(Vec::len), Some(2), "{r:?}");
             assert_eq!(r.nominal_n, 1000);
-            assert!(r.vector_size_ran <= r.vector_size, "{r:?}");
+            assert_eq!(r.vector_size_ran, r.vector_size, "{r:?}");
             assert!(
                 r.median_s > 0.0 && r.units > 0 && r.calls_per_run > 0,
                 "{r:?}"
@@ -1150,28 +1029,11 @@ mod tests {
         }
     }
 
-    /// Every native entry once at the live policy, and the entries of a policy file.
+    /// The entries of a policy file, on a CPU.
     #[test]
-    fn policy_sweep_and_policy_files() {
+    fn policy_files_give_their_entries() {
         let _guard = crate::device_test_lock();
-        let client = tetraloma_testing::test_client();
-        let machine = Machine::new(&client);
-        let options = GridOptions {
-            target: "test".to_owned(),
-            families: native_kinds().into_iter().map(|(k, _)| k).collect(),
-            scalars: None,
-            sizes: vec![1000],
-            rounds: 1,
-            seed: 0,
-            fallback_reason: None,
-        };
-        let records = policy_sweep(&client, &machine, &options, &mut |_| ());
-        if !is_cpu(machine.class) {
-            assert!(records.is_err());
-            return;
-        }
-        let entries: usize = native_kinds().iter().map(|(_, s)| s.len()).sum();
-        assert_eq!(records.unwrap().len(), entries);
+        let machine = Machine::new(&tetraloma_testing::cpu_client());
 
         // A file without the function kinds is refused; with them, its values are used.
         let text = include_str!("../../history/vector-policy-m10c.toml");

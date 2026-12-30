@@ -143,8 +143,8 @@ fn million_bin_histogram_and_sparse_scatter() {
 #[test]
 fn mixed_arguments_fail_before_dispatch_even_when_empty() {
     let native = Client::cpu().unwrap();
-    let reference = tetraloma_testing_base::cubecl_cpu_client();
-    for (a, b) in [(&native, &reference), (&reference, &native)] {
+    let cubecl = foreign_client();
+    for (a, b) in [(&native, &cubecl), (&cubecl, &native)] {
         for len in [0, 1] {
             let x = DeviceBuffer::<u32>::uninit(a, len).unwrap();
             let other = DeviceBuffer::<u32>::uninit(b, len).unwrap();

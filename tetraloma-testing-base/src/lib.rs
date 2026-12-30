@@ -51,6 +51,51 @@ pub fn run_thread_ranks<R: Send>(n: usize, f: impl Fn(ThreadComm) -> R + Sync) -
     })
 }
 
+/// Keeps its items in a build with a GPU runtime feature of this crate, and drops them otherwise.
+///
+/// It holds the tests that need a GPU: GPU strategies, cooperating units, deferred buffer errors
+/// and kernels of the test's own. A CPU build does not compile them, so none passes there without
+/// running. The features are this crate's, whatever crate the tests are in. In a build with a GPU
+/// feature, `TETRALOMA_TEST_DEVICE` must name that GPU.
+///
+/// rustfmt does not look inside the macro. Longer tests go into a file of their own:
+/// `gpu_tests! { mod strategies; }`.
+///
+/// ```
+/// tetraloma_testing_base::gpu_tests! {
+///     fn gpu() -> tetraloma_device::Client {
+///         tetraloma_testing_base::cubecl_reference_client()
+///     }
+/// }
+/// ```
+#[cfg(any(
+    feature = "cuda",
+    feature = "hip",
+    feature = "vulkan",
+    feature = "metal",
+    feature = "metal-native",
+    feature = "wgpu"
+))]
+#[macro_export]
+macro_rules! gpu_tests {
+    ($($items:tt)*) => { $($items)* };
+}
+
+/// Keeps its items in a build with a GPU runtime feature of this crate, and drops them otherwise.
+/// This build has none.
+#[cfg(not(any(
+    feature = "cuda",
+    feature = "hip",
+    feature = "vulkan",
+    feature = "metal",
+    feature = "metal-native",
+    feature = "wgpu"
+)))]
+#[macro_export]
+macro_rules! gpu_tests {
+    ($($items:tt)*) => {};
+}
+
 /// The environment variable that names the test device.
 pub const TEST_DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 
@@ -58,8 +103,7 @@ pub const TEST_DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 ///
 /// | `TETRALOMA_TEST_DEVICE` | Device | Feature of tetraloma-testing-base |
 /// | --- | --- | --- |
-/// | unset, empty, `cpu` or `cubecl-cpu` | `Device::cpu()` | `cpu` (default) |
-/// | `native-cpu` | `Client::cpu()` | built in |
+/// | unset, empty, `cpu` or `native-cpu` | `Client::cpu()` | built in |
 /// | `cuda` | `Device::cuda(0)` | `cuda` |
 /// | `hip` | `Device::rocm(0)` | `hip` |
 /// | `vulkan` | `Device::vulkan(WgpuDeviceKind::DefaultDevice)` | `vulkan` |
@@ -86,21 +130,24 @@ pub fn test_client() -> Client {
     test_client_at(0)
 }
 
-/// Select the CubeCL backend for reference, raw kernel and deferred-error
-/// tests. Use the CPU runtime when the selected backend is native.
-pub fn cubecl_reference_client() -> Client {
-    let backend = match selected_backend() {
-        TestBackend::NativeCpu => TestBackend::CubeclCpu,
-        backend => backend,
-    };
-    Client::from_cubecl(backend.open_cubecl(0).client())
+gpu_tests! {
+    /// The GPU that [`TEST_DEVICE_VAR`] names, for tests that need CubeCL: GPU strategies, raw kernels
+    /// and deferred errors. It exists only in builds with a GPU runtime feature, as the items of
+    /// [`gpu_tests!`] do.
+    ///
+    /// # Panics
+    ///
+    /// As [`test_client`], and if the variable names the CPU.
+    pub fn cubecl_reference_client() -> Client {
+        Client::from_cubecl(cubecl_test_device().client())
+    }
 }
 
 /// The CubeCL device selected by [`test_client`], for testing device conversions.
 ///
 /// # Panics
 ///
-/// As [`test_client`] when unavailable, and for `native-cpu` which has no CubeCL device.
+/// As [`test_client`] when unavailable, and for the CPU, which has no CubeCL device.
 ///
 /// # Example
 ///
@@ -140,35 +187,95 @@ fn selected_backend() -> TestBackend {
 pub fn test_client_at(index: usize) -> Client {
     match selected_backend() {
         TestBackend::NativeCpu => Client::cpu()
-            .unwrap_or_else(|e| panic!("{TEST_DEVICE_VAR}=native-cpu: DeviceUnavailable: {e}")),
+            .unwrap_or_else(|e| panic!("{TEST_DEVICE_VAR}=cpu: DeviceUnavailable: {e}")),
         backend => Client::from_cubecl(backend.open_cubecl(index).client()),
     }
 }
 
-/// The client of the CPU runtime, whatever `TETRALOMA_TEST_DEVICE` says: the f64 side of f32-vs-f64
-/// comparisons on devices without f64 (docs/plans/M3.md, question 15).
+/// The device `TETRALOMA_TEST_DEVICE` names, if it is a GPU: for tests that run on the native CPU
+/// backend in every build and on a GPU too where there is one.
+///
+/// # Panics
+///
+/// As [`test_client`].
+///
+/// # Example
+///
+/// ```
+/// let gpu = tetraloma_testing_base::selected_gpu();
+/// assert_eq!(gpu.is_none(), tetraloma_testing_base::test_client().is_native_cpu());
+/// ```
+pub fn selected_gpu() -> Option<Client> {
+    let client = test_client();
+    (!client.is_native_cpu()).then_some(client)
+}
+
+/// Pairs of clients whose buffers do not mix, for tests of the errors: the client to build on,
+/// which runs kernels, the other one, and whether both are CubeCL servers. Two servers give
+/// `ServerError::ForeignHandle`, and the native CPU backend and a server `BackendMismatch`.
+///
+/// A CPU build has the native backend against
+/// [`foreign_client`](tetraloma_device::testing::foreign_client), which runs nothing. With a GPU
+/// selected, there are also both directions between it and the native backend, and the GPU against
+/// that other server.
+///
+/// ```
+/// for (client, other, servers) in tetraloma_testing_base::mismatched_clients() {
+///     assert!(!client.same_backend_domain(&other));
+///     assert_eq!(servers, !client.is_native_cpu() && !other.is_native_cpu());
+/// }
+/// ```
+pub fn mismatched_clients() -> Vec<(Client, Client, bool)> {
+    let foreign = tetraloma_device::testing::foreign_client();
+    let native = cpu_client();
+    let mut pairs = vec![(native.clone(), foreign.clone(), false)];
+    if let Some(gpu) = selected_gpu() {
+        pairs.extend([
+            (native.clone(), gpu.clone(), false),
+            (gpu.clone(), native, false),
+            (gpu, foreign, true),
+        ]);
+    }
+    pairs
+}
+
+/// The properties of a made-up GPU with 256 units per cube, 32 KiB of shared memory and the
+/// scalar types of the CPU: under
+/// [`with_properties`](tetraloma_device::testing::with_properties), a client that runs nothing
+/// plans as a GPU does.
+///
+/// ```
+/// use tetraloma_device::{DeviceClass, testing};
+///
+/// let client = testing::foreign_client();
+/// testing::with_properties(tetraloma_testing_base::gpu_properties(), || {
+///     assert_eq!(DeviceClass::for_client(&client), DeviceClass::Gpu);
+/// });
+/// ```
+pub fn gpu_properties() -> cubecl::ir::DeviceProperties {
+    let mut props = cpu_client().properties().clone();
+    let hw = &mut props.hardware;
+    hw.num_cpu_cores = None;
+    hw.vector_register_count = None;
+    hw.max_units_per_cube = 256;
+    hw.max_cube_dim = (256, 256, 256);
+    hw.max_cube_count = (65_535, 65_535, 65_535);
+    hw.max_shared_memory_size = 32 << 10;
+    props
+}
+
+/// The client of the native CPU backend, whatever `TETRALOMA_TEST_DEVICE` says: the f64 side of
+/// f32-vs-f64 comparisons on devices without f64 (docs/plans/M3.md, question 15).
 ///
 /// # Example
 ///
 /// ```
 /// let client = tetraloma_testing_base::cpu_client();
+/// assert!(client.is_native_cpu());
 /// assert!(tetraloma_testing_base::supports::<f64>(&client));
 /// ```
-#[cfg(feature = "cpu")]
 pub fn cpu_client() -> Client {
-    cubecl_cpu_client()
-}
-
-/// Explicit CubeCL CPU reference, independent of the selected test backend.
-///
-/// ```
-/// let reference = tetraloma_testing_base::cubecl_cpu_client();
-/// assert_eq!(reference.name(), "cpu");
-/// assert!(reference.as_cubecl().is_some());
-/// ```
-#[cfg(feature = "cpu")]
-pub fn cubecl_cpu_client() -> Client {
-    Client::from_cubecl(TestBackend::CubeclCpu.open_cubecl(0).client())
+    Client::cpu().unwrap_or_else(|e| panic!("the native CPU backend does not open: {e}"))
 }
 
 /// Relative tolerance of f32 results (docs/design.md, "Testing and validation").
@@ -177,23 +284,20 @@ pub const TOL_F32: f64 = 1e-5;
 /// Relative tolerance of f64 results (docs/design.md, "Testing and validation").
 pub const TOL_F64: f64 = 1e-12;
 
-/// Whether results on the test device are compared bitwise: true on the CPU runtime, where
-/// every lane computes exactly what the scalar kernel computes and nothing is contracted.
+/// Whether results on the test device are compared bitwise: true on the CPU backend, where
+/// every lane computes exactly what the scalar kernel computes.
 ///
 /// # Example
 ///
 /// ```
-/// // Unset TETRALOMA_TEST_DEVICE is the CPU runtime.
+/// // Unset TETRALOMA_TEST_DEVICE is the CPU backend.
 /// if std::env::var("TETRALOMA_TEST_DEVICE").unwrap_or_default().is_empty() {
 ///     assert!(tetraloma_testing_base::bitwise_device());
 /// }
 /// ```
 pub fn bitwise_device() -> bool {
     let value = std::env::var(TEST_DEVICE_VAR).ok();
-    matches!(
-        TestBackend::parse(value.as_deref()),
-        Ok(TestBackend::CubeclCpu | TestBackend::NativeCpu)
-    )
+    TestBackend::parse(value.as_deref()) == Ok(TestBackend::NativeCpu)
 }
 
 /// Whether the device supports `T` in any way (`DeviceProperties::supports_type`).
@@ -241,7 +345,7 @@ fn buffer_too_big_failure_id(err: &ServerError) -> Option<u64> {
 ///
 /// # Panics
 ///
-/// If `size_of::<T>()` is smaller than 4 bytes or if CubeCL does not propagate the exact
+/// If `buf` is not on a GPU, if `size_of::<T>()` is smaller than 4 bytes, or if CubeCL does not propagate the exact
 /// `IoError::BufferTooBig` failure ID from the unallocated source handle onto `buf`.
 ///
 /// # Example
@@ -249,10 +353,12 @@ fn buffer_too_big_failure_id(err: &ServerError) -> Option<u64> {
 /// ```
 /// use tetraloma_device::DeviceBuffer;
 ///
-/// let client = tetraloma_testing_base::cubecl_reference_client();
-/// let mut buf = DeviceBuffer::<f32>::zeros(&client, 4).unwrap();
-/// tetraloma_testing_base::taint_buffer(&mut buf);
-/// assert!(buf.to_host().is_err());
+/// let client = tetraloma_testing_base::test_client();
+/// if !client.is_native_cpu() {
+///     let mut buf = DeviceBuffer::<f32>::zeros(&client, 4).unwrap();
+///     tetraloma_testing_base::taint_buffer(&mut buf);
+///     assert!(buf.to_host().is_err());
+/// }
 /// ```
 pub fn taint_buffer<T: CubeElement>(buf: &mut DeviceBuffer<T>) {
     assert!(
@@ -305,7 +411,6 @@ pub fn taint_buffer<T: CubeElement>(buf: &mut DeviceBuffer<T>) {
 /// A backend `TETRALOMA_TEST_DEVICE` can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TestBackend {
-    CubeclCpu,
     NativeCpu,
     Cuda,
     Hip,
@@ -316,8 +421,7 @@ enum TestBackend {
 }
 
 impl TestBackend {
-    const ALL: [TestBackend; 8] = [
-        TestBackend::CubeclCpu,
+    const ALL: [TestBackend; 7] = [
         TestBackend::NativeCpu,
         TestBackend::Cuda,
         TestBackend::Hip,
@@ -330,7 +434,6 @@ impl TestBackend {
     /// The value of `TETRALOMA_TEST_DEVICE`.
     fn name(self) -> &'static str {
         match self {
-            TestBackend::CubeclCpu => "cubecl-cpu",
             TestBackend::NativeCpu => "native-cpu",
             TestBackend::Cuda => "cuda",
             TestBackend::Hip => "hip",
@@ -341,11 +444,11 @@ impl TestBackend {
         }
     }
 
-    /// The backend `value` names; unset or empty is the CPU runtime.
+    /// The backend `value` names; unset, empty or `cpu` is the native CPU backend.
     fn parse(value: Option<&str>) -> Result<TestBackend, String> {
         let value = value.unwrap_or("");
         if matches!(value, "" | "cpu") {
-            return Ok(TestBackend::CubeclCpu);
+            return Ok(TestBackend::NativeCpu);
         }
         TestBackend::ALL
             .into_iter()
@@ -367,10 +470,9 @@ impl TestBackend {
     /// The first device of this backend.
     fn device(self) -> Result<Device, DeviceUnavailable> {
         match self {
-            TestBackend::CubeclCpu => Device::cpu(),
-            TestBackend::NativeCpu => {
-                panic!("{TEST_DEVICE_VAR}=native-cpu: DeviceUnavailable: no CubeCL device")
-            }
+            TestBackend::NativeCpu => panic!(
+                "{TEST_DEVICE_VAR} names the CPU: DeviceUnavailable: no CubeCL device; name a GPU"
+            ),
             TestBackend::Cuda => Device::cuda(0),
             TestBackend::Hip => Device::rocm(0),
             TestBackend::Vulkan => Device::vulkan(WgpuDeviceKind::DefaultDevice),
@@ -392,11 +494,10 @@ impl TestBackend {
     /// The panic message when the device cannot be opened.
     fn unavailable(self, error: DeviceUnavailable) -> String {
         let name = self.name();
-        let feature = if self == Self::CubeclCpu { "cpu" } else { name };
         match error {
             DeviceUnavailable::NotLinked(_) => format!(
-                "{TEST_DEVICE_VAR}={name} needs --features tetraloma-testing-base/{feature} \
-                 (or tetraloma-testing/{feature}, which forwards to it) \
+                "{TEST_DEVICE_VAR}={name} needs --features tetraloma-testing-base/{name} \
+                 (or tetraloma-testing/{name}, which forwards to it) \
                  (DeviceUnavailable: {error})"
             ),
             DeviceUnavailable::NoSuchDevice { .. } => {
@@ -412,15 +513,34 @@ mod tests {
     use cubecl::device::RuntimeId;
 
     #[test]
-    fn unset_and_empty_are_the_cpu_runtime() {
-        assert_eq!(TestBackend::parse(None), Ok(TestBackend::CubeclCpu));
-        for name in ["", "cpu", "cubecl-cpu"] {
-            assert_eq!(TestBackend::parse(Some(name)), Ok(TestBackend::CubeclCpu));
+    fn unset_empty_and_cpu_are_the_native_backend() {
+        assert_eq!(TestBackend::parse(None), Ok(TestBackend::NativeCpu));
+        for name in ["", "cpu", "native-cpu"] {
+            assert_eq!(TestBackend::parse(Some(name)), Ok(TestBackend::NativeCpu));
         }
-        assert_eq!(
-            TestBackend::parse(Some("native-cpu")),
-            Ok(TestBackend::NativeCpu)
-        );
+    }
+
+    #[test]
+    fn gpu_tests_are_compiled_only_with_a_gpu_feature() {
+        let gpu_feature = cfg!(feature = "cuda")
+            || cfg!(feature = "hip")
+            || cfg!(feature = "vulkan")
+            || cfg!(feature = "metal")
+            || cfg!(feature = "metal-native")
+            || cfg!(feature = "wgpu");
+        // The macro's constant, where it exists, hides the one of the glob import.
+        mod kept_or_not {
+            pub mod none {
+                #[allow(dead_code)]
+                pub const COMPILED: bool = false;
+            }
+            super::super::gpu_tests! {
+                pub const COMPILED: bool = true;
+            }
+            #[allow(unused_imports)]
+            pub use none::*;
+        }
+        assert_eq!(kept_or_not::COMPILED, gpu_feature);
     }
 
     #[test]
@@ -436,7 +556,7 @@ mod tests {
 
     #[test]
     fn unknown_names_are_device_unavailable() {
-        for value in ["gpu", "CUDA", " cpu", "rocm", "metal_native"] {
+        for value in ["gpu", "CUDA", " cpu", "rocm", "metal_native", "cubecl-cpu"] {
             let message = TestBackend::parse(Some(value)).expect_err(value);
             assert!(message.contains("DeviceUnavailable"), "{message}");
             assert!(
@@ -483,9 +603,13 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "cpu")]
-    fn the_cpu_device_opens() {
-        assert!(TestBackend::CubeclCpu.device().is_ok());
+    fn the_cpu_client_is_native() {
+        assert!(cpu_client().is_native_cpu());
+        assert_eq!(
+            bitwise_device(),
+            test_client().is_native_cpu(),
+            "bitwise comparisons are for the CPU backend"
+        );
     }
 
     #[test]
@@ -502,13 +626,15 @@ mod tests {
         assert_eq!(ThreadComm::run(3, |_| units()), [available; 3]);
     }
 
-    #[test]
-    fn taint_buffer_marks_target_without_poisoning_device() {
-        let client = cubecl_reference_client();
-        let mut bad = DeviceBuffer::<f32>::zeros(&client, 4).unwrap();
-        taint_buffer(&mut bad);
-        assert!(bad.to_host().is_err());
-        let good = DeviceBuffer::from_host(&client, &[1.0f32, 2.0, 3.0, 4.0]).unwrap();
-        assert_eq!(good.to_host().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
+    gpu_tests! {
+        #[test]
+        fn taint_buffer_marks_target_without_poisoning_device() {
+            let client = cubecl_reference_client();
+            let mut bad = DeviceBuffer::<f32>::zeros(&client, 4).unwrap();
+            taint_buffer(&mut bad);
+            assert!(bad.to_host().is_err());
+            let good = DeviceBuffer::from_host(&client, &[1.0f32, 2.0, 3.0, 4.0]).unwrap();
+            assert_eq!(good.to_host().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
+        }
     }
 }

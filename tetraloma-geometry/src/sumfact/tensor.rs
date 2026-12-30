@@ -13,7 +13,7 @@
 //! table offsets are read from the table at run time, and no loop over nodes or points is
 //! unrolled. Every sum starts from the product of its first term and runs in ascending order,
 //! with the same operations in every lane, so the results are bitwise equal across vector sizes
-//! on the CPU runtime.
+//! on the CPU backend.
 
 use cubecl::prelude::*;
 use tetraloma_dims::CellType;

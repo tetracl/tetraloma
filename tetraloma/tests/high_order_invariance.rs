@@ -13,9 +13,9 @@
 //! - **tiles:** tile widths 1 and 16;
 //! - **determinism:** two builds and runs give bitwise identical arrays, on every device.
 //!
-//! Comparisons are bitwise on the CPU runtime (up to the sign of zero) and within the tolerance
+//! Comparisons are bitwise on the CPU backend (up to the sign of zero) and within the tolerance
 //! of the precision scaled by max(1, A / A_ref) on GPUs; the pull-back's last step is compared
-//! on the CPU runtime only (on GPUs a converged step is rounding noise, see pull_back.rs). Every
+//! on the CPU backend only (on GPUs a converged step is rounding noise, see pull_back.rs). Every
 //! check runs under the degree policy and every distinct strategy ([`for_each_strategy!`],
 //! skipping `Fixed(s)` when `Policy` ran `s` uniformly and `Fixed(SumFactorised)` on meshes with
 //! no tensor cell); each run

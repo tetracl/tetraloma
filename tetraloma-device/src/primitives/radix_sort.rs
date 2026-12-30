@@ -1,23 +1,18 @@
 //! Stable LSD radix sort with 8-bit digits; SortDigits is generic over the vector size.
 //!
-//! One partition, from the SortDigits plan: a unit owns `items_per_unit · vector_size`
+//! The native CPU backend sorts in `native_pass`. The rest of this text describes the GPU kernels.
+//!
+//! One partition, from the SortDigits plan: a unit owns `vector_size`
 //! consecutive keys and a cube `cube_dim` times as many. Each pass sorts by one 8-bit digit,
 //! from the last word's lowest digit to word 0's highest, in three launches:
 //!
-//! 1. **SortDigits** counts the digits of each cube in shared memory and writes the counts
-//!    digit-major, `counts[digit · cubes + cube]`. Under the blocks scheme each unit counts
-//!    into its own shared column and the columns are summed in unit order; under the split
-//!    scheme the cube's units share 256 atomic counters.
+//! 1. **SortDigits** counts the digits of each cube through 256 shared atomic counters and writes
+//!    the counts digit-major, `counts[digit · cubes + cube]`.
 //! 2. The exclusive scan of the counts gives each (digit, cube) its first output position.
 //! 3. A stable scatter ranks the keys of each cube with the same digit in input order and
-//!    writes each key and its payload to its offset plus its rank. The ranking scheme is
-//!    chosen from the plan:
-//!    - **Blocks** (`items_per_unit > 1`, CPUs): each unit counts the digits of its block in
-//!      shared memory, the counts are scanned across the units of the cube, and each unit
-//!      walks its block again. The digits are processed in chunks that fit in shared memory.
-//!    - **Split** (`items_per_unit = 1`, GPUs): the cube sorts its digits stably in shared
-//!      memory by eight 1-bit splits; a key's rank is its position minus the first position
-//!      of its digit.
+//!    writes each key and its payload to its offset plus its rank: the cube sorts its digits
+//!    stably in shared memory by eight 1-bit splits, and a key's rank is its position minus the
+//!    first position of its digit.
 //!
 //! The counts are integers and every rank follows the input order, so the result is bitwise
 //! deterministic. The passes ping-pong between two buffers; no cube waits for another.
@@ -34,7 +29,7 @@ const RADIX: usize = 256;
 /// Bits of a packed split slot that hold the key's position in its cube; the digit is above.
 const SLOT_BITS: u32 = 16;
 
-/// The split scheme's digit counts of the cube's keys, through 256 shared atomic counters,
+/// The digit counts of the cube's keys, through 256 shared atomic counters,
 /// written to `counts[digit · cubes + CUBE_POS]`. Reads the
 /// plane of the pass's word, which starts at vector `plane`; lanes at index >= `len` are not
 /// counted.
@@ -90,67 +85,6 @@ fn sort_digits_kernel<N: Size>(
     }
 }
 
-/// The blocks scheme's digit counts, without atomics: per digit chunk, each unit counts the
-/// digits of its `items_per_unit` vectors into its own column of shared memory, and the
-/// columns are summed in unit order into `counts[digit · cubes + CUBE_POS]`. A column holds
-/// one unit's `chunk_digits` counters contiguously, so units that are threads (CPUs) do not
-/// write the same cache lines. Lanes outside the chunk or at index >= `len` add 0.
-#[cube(launch_unchecked)]
-fn sort_digits_blocks_kernel<N: Size>(
-    words: &[Vector<u32, N>],
-    counts: &mut [u32],
-    plane: u32,
-    shift: u32,
-    len: u32,
-    num_vectors: u32,
-    items_per_unit: u32,
-    cubes: u32,
-    #[comptime] cube_dim: u32,
-    #[comptime] chunk_digits: u32,
-) {
-    let lanes = N::value();
-    let units = cube_dim as usize;
-    let chunk = chunk_digits as usize;
-    let mut columns = Shared::<[u32]>::new_slice(chunk * units);
-    let column = UNIT_POS as usize * chunk;
-    let len = len as usize;
-    let first = ABSOLUTE_POS * items_per_unit as usize;
-    let mut d0 = 0u32;
-    while d0 < RADIX as u32 {
-        for d in 0..chunk {
-            columns[column + d] = 0u32;
-        }
-        for i in 0..items_per_unit as usize {
-            let v = first + i;
-            if v < num_vectors as usize {
-                let start = v * lanes;
-                let digits = (words[plane as usize + v] >> Vector::<u32, N>::broadcast(shift))
-                    & Vector::<u32, N>::broadcast(255u32);
-                #[unroll]
-                for l in 0..lanes {
-                    // Digits below d0 wrap to large values and fall outside the chunk.
-                    let d = digits.extract(l) - d0;
-                    let inside = d < chunk_digits && start + l < len;
-                    let slot = column + select(inside, d, 0u32) as usize;
-                    columns[slot] += select(inside, 1u32, 0u32);
-                }
-            }
-        }
-        sync_cube();
-        let mut d = UNIT_POS as usize;
-        while d < chunk {
-            let mut sum = 0u32;
-            for u in 0..units {
-                sum += columns[u * chunk + d];
-            }
-            counts[(d0 as usize + d) * cubes as usize + CUBE_POS] = sum;
-            d += units;
-        }
-        sync_cube();
-        d0 += chunk_digits;
-    }
-}
-
 /// Writes key `j` (every word) and its payload to position `dest`.
 #[cube]
 fn move_key(
@@ -169,90 +103,7 @@ fn move_key(
     payload_out[dest] = payload_in[j];
 }
 
-/// The blocks scheme (`items_per_unit > 1`): each unit owns `span` consecutive keys. Per digit
-/// chunk, each unit counts its block's digits in its column of `counts`, the columns are
-/// scanned across the units in order, and each unit walks its block again, taking ranks from
-/// its column.
-#[cube(launch_unchecked)]
-fn scatter_blocks_kernel(
-    keys_in: &[u32],
-    payload_in: &[u32],
-    offsets: &[u32],
-    keys_out: &mut [u32],
-    payload_out: &mut [u32],
-    len: u32,
-    pad: u32,
-    num_words: u32,
-    plane: u32,
-    shift: u32,
-    span: u32,
-    cubes: u32,
-    #[comptime] cube_dim: u32,
-    #[comptime] chunk_digits: u32,
-) {
-    let u = UNIT_POS as usize;
-    let units = cube_dim as usize;
-    let mut counts = Shared::<[u32]>::new_slice(chunk_digits as usize * units);
-    let len = len as usize;
-    let pad = pad as usize;
-    let plane = plane as usize;
-    let first = ABSOLUTE_POS * span as usize;
-    let mut d0 = 0u32;
-    while d0 < RADIX as u32 {
-        for d in 0..chunk_digits as usize {
-            counts[d * units + u] = 0u32;
-        }
-        for i in 0..span as usize {
-            let j = first + i;
-            if j < len {
-                let d = ((keys_in[plane + j] >> shift) & 255u32) - d0;
-                if d < chunk_digits {
-                    counts[d as usize * units + u] += 1u32;
-                }
-            }
-        }
-        sync_cube();
-        // Exclusive scan of each digit's row across the units, in unit order.
-        let mut d = u;
-        while d < chunk_digits as usize {
-            let mut acc = 0u32;
-            for v in 0..units {
-                let c = counts[d * units + v];
-                counts[d * units + v] = acc;
-                acc += c;
-            }
-            d += units;
-        }
-        sync_cube();
-        for i in 0..span as usize {
-            let j = first + i;
-            if j < len {
-                let digit = (keys_in[plane + j] >> shift) & 255u32;
-                let d = digit - d0;
-                if d < chunk_digits {
-                    let slot = d as usize * units + u;
-                    let rank = counts[slot];
-                    counts[slot] = rank + 1u32;
-                    let dest = offsets[digit as usize * cubes as usize + CUBE_POS] + rank;
-                    move_key(
-                        keys_in,
-                        payload_in,
-                        keys_out,
-                        payload_out,
-                        j,
-                        dest as usize,
-                        pad,
-                        num_words,
-                    );
-                }
-            }
-        }
-        sync_cube();
-        d0 += chunk_digits;
-    }
-}
-
-/// The split scheme (`items_per_unit = 1`): each unit owns `N` consecutive keys. The cube's
+/// The scatter: each unit owns `N` consecutive keys. The cube's
 /// `num_slots = cube_dim · N` slots hold `digit << SLOT_BITS | position`; eight stable 1-bit splits
 /// sort them by digit, and a key's rank is its sorted slot minus the first slot of its digit. Keys
 /// at index >= `len` take digit 255 and sort after every real key, so they change no rank.
@@ -369,15 +220,6 @@ fn scatter_split_kernel<N: Size>(
     }
 }
 
-/// How the scatter ranks the keys of a cube.
-#[derive(Clone, Copy, Debug)]
-enum Scheme {
-    /// Per-unit counters in shared memory, `chunk_digits` digits at a time.
-    Blocks { chunk_digits: u32 },
-    /// Eight 1-bit splits in shared memory.
-    Split,
-}
-
 /// Sorts `keys` in ascending order, word 0 most significant, and permutes `payload` with them:
 /// a stable least-significant-digit radix sort with 8-bit digits. Equal keys keep their input
 /// order.
@@ -399,7 +241,7 @@ enum Scheme {
 /// ```
 /// use tetraloma_device::{DeviceBuffer, SortKeys, radix_sort};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// // Keys of two words, key-major: (1, 5), (0, 9), (1, 2), (0, 9).
 /// let keys = SortKeys::from_host(&client, &[1, 5, 0, 9, 1, 2, 0, 9], 2).unwrap();
@@ -430,7 +272,7 @@ pub fn radix_sort(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, SortKeys, radix_sort_owned};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let keys = SortKeys::from_host(&client, &[1, 5, 0, 9, 1, 2, 0, 9], 2).unwrap();
 /// let payload = DeviceBuffer::from_host(&client, &[0u32, 1, 2, 3]).unwrap();
@@ -524,13 +366,9 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
     let num_words_u32 = to_u32(num_words)?;
     let cubes_u32 = to_u32(cubes)?;
     let n_u32 = to_u32(n)?;
-    let block = plan
-        .items_per_unit
-        .checked_mul(n_u32)
-        .ok_or(DeviceError::TooLarge)?;
     let slots = cube_dim.checked_mul(n_u32).ok_or(DeviceError::TooLarge)?;
     let shared = testing::properties(client).hardware.max_shared_memory_size;
-    let scheme = scheme(&plan, shared)?;
+    check_split(&plan, shared)?;
 
     // Pass p writes out[p mod 2] and reads out[(p + 1) mod 2], or the borrowed input in pass 0.
     let (input, out) = match source {
@@ -553,103 +391,59 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
 
         let counts = DeviceBuffer::<u32>::uninit(client, num_counts)?;
         debug_assert_bindings(client, 2);
-        // SAFETY (both kernels): the words buffer holds num_words · pad elements, pad / n whole
-        // vectors per plane; the kernels read vector plane / n + v only for v < num_vectors =
-        // pad / n, so within the plane of `word`. `counts` holds 256 · cubes elements, and each
-        // cube writes counts[b · cubes + CUBE_POS] for b < 256 and CUBE_POS < cubes. Split:
-        // the shared array has 256 entries, indexed by digits (< 256) and by b < 256. Blocks:
-        // it has chunk_digits · cube_dim entries, indexed by UNIT_POS · chunk_digits + d with
-        // d < chunk_digits, and the chunks d0 + d (d0 a multiple of chunk_digits, which
-        // divides 256) stay below 256.
+        // SAFETY: the words buffer holds num_words · pad elements, pad / n whole vectors per
+        // plane; the kernel reads vector plane / n + v only for v < num_vectors = pad / n, so
+        // within the plane of `word`. `counts` holds 256 · cubes elements, and each cube writes
+        // counts[b · cubes + CUBE_POS] for b < 256 and CUBE_POS < cubes. The shared array has
+        // 256 entries, indexed by digits (< 256) and by b < 256.
         unsafe {
-            match scheme {
-                Scheme::Blocks { chunk_digits } => sort_digits_blocks_kernel::launch_unchecked(
-                    client.cubecl()?,
-                    plan.cube_count.clone(),
-                    plan.cube_dim,
-                    n,
-                    src_keys.words().as_cubecl()?.vector_arg(n),
-                    counts.as_cubecl()?.arg(),
-                    plane / n_u32,
-                    shift,
-                    len_u32,
-                    plan.num_vectors,
-                    plan.items_per_unit,
-                    cubes_u32,
-                    cube_dim,
-                    chunk_digits,
-                ),
-                Scheme::Split => sort_digits_kernel::launch_unchecked(
-                    client.cubecl()?,
-                    plan.cube_count.clone(),
-                    plan.cube_dim,
-                    n,
-                    src_keys.words().as_cubecl()?.vector_arg(n),
-                    counts.as_cubecl()?.arg(),
-                    plane / n_u32,
-                    shift,
-                    len_u32,
-                    plan.num_vectors,
-                    plan.items_per_unit,
-                    cubes_u32,
-                    cube_dim,
-                ),
-            }
+            sort_digits_kernel::launch_unchecked(
+                client.cubecl()?,
+                plan.cube_count.clone(),
+                plan.cube_dim,
+                n,
+                src_keys.words().as_cubecl()?.vector_arg(n),
+                counts.as_cubecl()?.arg(),
+                plane / n_u32,
+                shift,
+                len_u32,
+                plan.num_vectors,
+                plan.items_per_unit,
+                cubes_u32,
+                cube_dim,
+            );
         }
         crate::native_exec::record_cubecl_launch();
         let offsets = exclusive_scan(&counts)?;
         debug_assert_bindings(client, 5);
-        // SAFETY (both schemes): the kernels read key j and payload j only for j < len, at
-        // w · pad + j < num_words · pad for w < num_words, and write them at dest = offsets of
+        // SAFETY: the kernel reads key j and payload j only for j < len, at
+        // w · pad + j < num_words · pad for w < num_words, and writes them at dest = offsets of
         // (digit, cube) plus the key's rank. The rank counts the cube's earlier keys with the
         // same digit, and the offsets are the exclusive scan of those counts, so dest < len
         // and every dest is written once. `offsets` holds 256 · cubes + 1 elements and is read
-        // at digit · cubes + CUBE_POS. Blocks: the shared array has chunk_digits · cube_dim
-        // entries, indexed by d < chunk_digits and units < cube_dim. Split: the slots hold
-        // cube_dim · n entries, indexed below that by positions and by the destinations of
-        // the split (a permutation of the slots); `totals` has cube_dim entries and `starts`
-        // 256, indexed by digits.
+        // at digit · cubes + CUBE_POS. The slots hold cube_dim · n entries, indexed below that by
+        // positions and by the destinations of the split (a permutation of the slots); `totals`
+        // has cube_dim entries and `starts` 256, indexed by digits.
         unsafe {
-            match scheme {
-                Scheme::Blocks { chunk_digits } => scatter_blocks_kernel::launch_unchecked(
-                    client.cubecl()?,
-                    plan.cube_count.clone(),
-                    plan.cube_dim,
-                    src_keys.words().as_cubecl()?.arg(),
-                    src_payload.as_cubecl()?.arg(),
-                    offsets.as_cubecl()?.arg(),
-                    dst_keys.words().as_cubecl()?.arg(),
-                    dst_payload.as_cubecl()?.arg(),
-                    len_u32,
-                    pad_u32,
-                    num_words_u32,
-                    plane,
-                    shift,
-                    block,
-                    cubes_u32,
-                    cube_dim,
-                    chunk_digits,
-                ),
-                Scheme::Split => scatter_split_kernel::launch_unchecked(
-                    client.cubecl()?,
-                    plan.cube_count.clone(),
-                    plan.cube_dim,
-                    n,
-                    src_keys.words().as_cubecl()?.arg(),
-                    src_payload.as_cubecl()?.arg(),
-                    offsets.as_cubecl()?.arg(),
-                    dst_keys.words().as_cubecl()?.arg(),
-                    dst_payload.as_cubecl()?.arg(),
-                    len_u32,
-                    pad_u32,
-                    num_words_u32,
-                    plane,
-                    shift,
-                    cubes_u32,
-                    cube_dim,
-                    slots,
-                ),
-            }
+            scatter_split_kernel::launch_unchecked(
+                client.cubecl()?,
+                plan.cube_count.clone(),
+                plan.cube_dim,
+                n,
+                src_keys.words().as_cubecl()?.arg(),
+                src_payload.as_cubecl()?.arg(),
+                offsets.as_cubecl()?.arg(),
+                dst_keys.words().as_cubecl()?.arg(),
+                dst_payload.as_cubecl()?.arg(),
+                len_u32,
+                pad_u32,
+                num_words_u32,
+                plane,
+                shift,
+                cubes_u32,
+                cube_dim,
+                slots,
+            );
         }
         crate::native_exec::record_cubecl_launch();
     }
@@ -657,36 +451,25 @@ fn sort(source: Source<'_>) -> Result<(SortKeys, DeviceBuffer<u32>)> {
     Ok(if (passes - 1) % 2 == 0 { even } else { odd })
 }
 
-/// The ranking scheme of `plan` on a device with `shared` bytes of shared memory per cube.
-fn scheme(plan: &LaunchPlan, shared: usize) -> Result<Scheme> {
-    let units = plan.cube_dim.num_elems() as usize;
-    if plan.items_per_unit > 1 {
-        // The largest power-of-two chunk of digits whose per-unit counters fit.
-        let per_digit = units
-            .checked_mul(size_of::<u32>())
-            .ok_or(DeviceError::TooLarge)?;
-        let fit = shared / per_digit;
-        if fit == 0 {
-            return Err(DeviceError::TooLarge);
-        }
-        let chunk_digits = (1usize << fit.ilog2()).min(RADIX);
-        Ok(Scheme::Blocks {
-            chunk_digits: chunk_digits as u32,
-        })
-    } else {
-        let slots = units
-            .checked_mul(plan.vector_size)
-            .ok_or(DeviceError::TooLarge)?;
-        let bytes = slots
-            .checked_add(units)
-            .and_then(|w| w.checked_add(RADIX))
-            .and_then(|w| w.checked_mul(size_of::<u32>()))
-            .ok_or(DeviceError::TooLarge)?;
-        if slots > 1 << SLOT_BITS || bytes > shared {
-            return Err(DeviceError::TooLarge);
-        }
-        Ok(Scheme::Split)
+/// Checks that a cube of `plan` can rank its keys in `shared` bytes of shared memory. The scatter
+/// takes one vector per unit, as every GPU plan has.
+fn check_split(plan: &LaunchPlan, shared: usize) -> Result<()> {
+    if plan.items_per_unit != 1 {
+        return Err(DeviceError::UnsupportedBackend("CubeCL"));
     }
+    let units = plan.cube_dim.num_elems() as usize;
+    let slots = units
+        .checked_mul(plan.vector_size)
+        .ok_or(DeviceError::TooLarge)?;
+    let bytes = slots
+        .checked_add(units)
+        .and_then(|w| w.checked_add(RADIX))
+        .and_then(|w| w.checked_mul(size_of::<u32>()))
+        .ok_or(DeviceError::TooLarge)?;
+    if slots > 1 << SLOT_BITS || bytes > shared {
+        return Err(DeviceError::TooLarge);
+    }
+    Ok(())
 }
 
 // Reusable scratch shared across all 4 * num_words digit passes: each pass

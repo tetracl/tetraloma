@@ -142,7 +142,7 @@ impl<TD: TopoDim> Topology<TD> {
     /// use tetraloma_parallel::{IndexMap, Serial};
     /// use tetraloma_topology::{CellBlock, Topology, encode_origin_ids};
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // Two triangles sharing the edge (1, 2).
     /// let block = CellBlock::<D2>::new(

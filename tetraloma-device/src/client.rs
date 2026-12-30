@@ -38,9 +38,9 @@ impl AllocationId {
 /// # Example
 ///
 /// ```
-/// let device = tetraloma_device::Device::from(cubecl::Device::cpu().unwrap());
+/// let device = tetraloma_device::Device::cpu();
 /// let client = device.client().unwrap();
-/// assert!(!client.is_native_cpu());
+/// assert!(client.is_native_cpu());
 /// ```
 #[non_exhaustive]
 #[derive(Clone, Debug)]
@@ -65,8 +65,11 @@ impl Device {
     /// # Example
     ///
     /// ```
-    /// let device = tetraloma_device::Device::from_cubecl(cubecl::Device::cpu().unwrap());
-    /// assert!(device.client().is_ok());
+    /// // `cuda` fails where the program has no CUDA runtime or the machine no such GPU.
+    /// if let Ok(gpu) = cubecl::Device::cuda(0) {
+    ///     let client = tetraloma_device::Device::from_cubecl(gpu).client().unwrap();
+    ///     assert!(client.as_cubecl().is_some());
+    /// }
     /// ```
     pub fn from_cubecl(device: cubecl::Device) -> Self {
         device.into()
@@ -83,8 +86,8 @@ impl Device {
     /// # Example
     ///
     /// ```
-    /// let device = tetraloma_device::Device::from(cubecl::Device::cpu().unwrap());
-    /// assert!(device.client().unwrap().as_cubecl().is_some());
+    /// let device = tetraloma_device::Device::cpu();
+    /// assert_eq!(device.client().unwrap().name(), "native-cpu");
     /// ```
     pub fn client(&self) -> Result<Client> {
         match self {
@@ -134,7 +137,7 @@ enum Backend {
 /// # Example
 ///
 /// ```
-/// let client = tetraloma_device::Client::from_cubecl(cubecl::Device::cpu().unwrap().client());
+/// let client = tetraloma_device::Device::cpu().client().unwrap();
 /// assert_eq!(client.clone().name(), client.name());
 /// ```
 #[derive(Clone)]
@@ -196,7 +199,8 @@ impl Client {
     /// # Example
     ///
     /// ```
-    /// let raw = cubecl::Device::cpu().unwrap().client();
+    /// // The connection of a GPU, from `cubecl::Device::cuda(0)?.client()`.
+    /// # let raw = tetraloma_device::testing::foreign_client().as_cubecl().unwrap().clone();
     /// let client = tetraloma_device::Client::from_cubecl(raw.clone());
     /// assert_eq!(client.name(), raw.name());
     /// ```
@@ -210,7 +214,8 @@ impl Client {
     /// # Example
     ///
     /// ```
-    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
+    /// // The client of a GPU, from `tetraloma_device::Device::from(cubecl::Device::cuda(0)?).client()?`.
+    /// # let client = tetraloma_device::testing::foreign_client();
     /// assert_eq!(client.as_cubecl().unwrap().name(), client.name());
     /// ```
     pub fn as_cubecl(&self) -> Option<&CubeClient> {
@@ -232,14 +237,14 @@ impl Client {
             .ok_or(DeviceError::UnsupportedBackend("CubeCL"))
     }
 
-    /// Whether work runs directly on the host. The [CubeCL CPU runtime](https://tetracl.github.io/tetraloma/devices.html#choosing-a-device-at-run-time)
-    /// returns `false` here.
+    /// Whether work runs directly on the host, on tetraloma's own
+    /// [CPU backend](https://tetracl.github.io/tetraloma/devices.html#the-cpu-runtime).
     ///
     /// # Example
     ///
     /// ```
-    /// # let client = tetraloma_testing_base::cubecl_cpu_client();
-    /// assert!(!client.is_native_cpu());
+    /// let client = tetraloma_device::Client::cpu().unwrap();
+    /// assert!(client.is_native_cpu());
     /// ```
     pub fn is_native_cpu(&self) -> bool {
         matches!(*self.0, Backend::NativeCpu(_))
@@ -367,16 +372,12 @@ pub(crate) fn test_client() -> Client {
     }
 }
 
-// Keep tests of CubeCL server IDs and raw handles
-// on the selected CubeCL device, or the explicit CPU reference when native.
 #[cfg(test)]
-pub(crate) fn cubecl_test_client() -> Client {
-    let client = test_client();
-    if client.is_native_cpu() {
-        let raw = tetraloma_testing_base::cubecl_cpu_client();
-        Client::from_cubecl(raw.as_cubecl().unwrap().clone())
-    } else {
-        client
+tetraloma_testing_base::gpu_tests! {
+    /// The selected GPU as this crate's `Client`.
+    pub(crate) fn gpu_test_client() -> Client {
+        let gpu = tetraloma_testing_base::cubecl_reference_client();
+        Client::from_cubecl(gpu.as_cubecl().unwrap().clone())
     }
 }
 
@@ -385,9 +386,10 @@ mod tests {
     use super::*;
     use crate::{ServerError, testing::foreign_client};
 
+    /// Buffers of `other`, a CubeCL server that is not `client`'s, are refused, empty ones too.
     #[test]
     fn check_buffer_enforces_backend_and_server_identity() {
-        let client = cubecl_test_client();
+        let client = test_client();
         let other = foreign_client();
         let empty = DeviceBuffer::<u32>::uninit(&other, 0).unwrap();
         other.check_buffer(&empty).unwrap();
@@ -401,55 +403,62 @@ mod tests {
             Err(DeviceError::BackendMismatch)
         ));
         let mut dst = DeviceBuffer::<u32>::uninit(&client, 0).unwrap();
-        assert!(matches!(
-            crate::copy(&empty, &mut dst),
-            Err(DeviceError::Server(ServerError::ForeignHandle { .. }))
-        ));
-        assert!(matches!(
-            client.check_buffer(&empty),
-            Err(DeviceError::Server(ServerError::ForeignHandle { .. }))
-        ));
+        for err in [
+            crate::copy(&empty, &mut dst).unwrap_err(),
+            client.check_buffer(&empty).unwrap_err(),
+            client.sync_buffer(&empty).unwrap_err(),
+        ] {
+            if client.is_native_cpu() {
+                assert!(matches!(err, DeviceError::BackendMismatch), "{err}");
+            } else {
+                let foreign = matches!(err, DeviceError::Server(ServerError::ForeignHandle { .. }));
+                assert!(foreign, "{err}");
+            }
+        }
     }
 
     #[test]
     fn same_backend_domain_matches_rules() {
-        let client = cubecl_test_client();
-        let alias = Client::from_cubecl(client.as_cubecl().unwrap().clone());
-        assert!(client.same_backend_domain(&alias));
-        assert_eq!(client.domain_key(), alias.domain_key());
-        assert!(!client.same_backend_domain(&foreign_client()));
+        let foreign = foreign_client();
+        let alias = Client::from_cubecl(foreign.as_cubecl().unwrap().clone());
+        assert!(foreign.same_backend_domain(&alias));
+        assert_eq!(foreign.domain_key(), alias.domain_key());
+        assert!(!test_client().same_backend_domain(&foreign));
+        let native = Client::cpu().unwrap();
+        assert!(!native.same_backend_domain(&foreign));
+        assert!(native.same_backend_domain(&Client::cpu_with_threads(2).unwrap()));
     }
 
     #[test]
     fn sync_buffer_drains_work() {
-        let client = cubecl_test_client();
+        let client = test_client();
         let b = DeviceBuffer::<u32>::zeros(&client, 1).unwrap();
         client.sync_buffer(&b).unwrap();
         assert_eq!(b.to_host().unwrap(), [0]);
-        let foreign = DeviceBuffer::<u32>::uninit(&foreign_client(), 0).unwrap();
-        assert!(matches!(
-            client.sync_buffer(&foreign),
-            Err(DeviceError::Server(ServerError::ForeignHandle { .. }))
-        ));
     }
 
     #[test]
     fn memory_usage_and_cleanup_track_allocations() {
-        let client = cubecl_test_client();
-        let b = DeviceBuffer::from_host(&client, &[1u32; 16]).unwrap();
-        client.sync().unwrap();
-        let (used, reserved) = client.memory_usage_bytes();
-        assert!(used >= b.footprint_bytes());
-        assert!(reserved >= used);
-        assert_eq!(b.to_host().unwrap(), [1; 16]);
-        drop(b);
-        client.memory_cleanup();
-
         let native = Client::cpu().unwrap();
         let b = DeviceBuffer::from_host(&native, &[1u32; 16]).unwrap();
         assert_eq!(native.memory_usage_bytes(), (64, 64));
         drop(b);
         native.memory_cleanup();
         assert_eq!(native.memory_usage_bytes(), (0, 0));
+    }
+
+    tetraloma_testing_base::gpu_tests! {
+        #[test]
+        fn gpu_memory_usage_and_cleanup_track_allocations() {
+            let client = gpu_test_client();
+            let b = DeviceBuffer::from_host(&client, &[1u32; 16]).unwrap();
+            client.sync().unwrap();
+            let (used, reserved) = client.memory_usage_bytes();
+            assert!(used >= b.footprint_bytes());
+            assert!(reserved >= used);
+            assert_eq!(b.to_host().unwrap(), [1; 16]);
+            drop(b);
+            client.memory_cleanup();
+        }
     }
 }

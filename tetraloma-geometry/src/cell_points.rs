@@ -24,7 +24,7 @@ use tetraloma_topology::{GridError, Result};
 /// use tetraloma_dims::D2;
 /// use tetraloma_geometry::CellPoints;
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// let cells = DeviceBuffer::from_host(&client, &[0u32, 1]).unwrap();
 /// let coords = DeviceBuffer::from_host(&client, &[0.25f32, 0.25, 0.5, 0.25]).unwrap();
@@ -65,7 +65,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D2;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[0u32, 0, 1]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.1f32, 0.2, 0.3, 0.4, 0.5, 0.1]).unwrap();
@@ -109,7 +109,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D2;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[0u32]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.25f32, 0.25]).unwrap();
@@ -132,7 +132,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D1;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[0u32, 2]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.25f32, 0.75]).unwrap();
@@ -155,7 +155,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D2;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::<u32>::from_host(&client, &[]).unwrap();
     /// let points = DeviceBuffer::<f32>::from_host(&client, &[]).unwrap();
@@ -178,7 +178,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D1;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[1u32, 3]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.2f32, 0.8]).unwrap();
@@ -201,7 +201,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D2;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[0u32]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.25f32, 0.5]).unwrap();
@@ -224,7 +224,7 @@ impl<F: Real, TD: TopoDim> CellPoints<F, TD> {
     /// use tetraloma_dims::D1;
     /// use tetraloma_geometry::CellPoints;
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let cells = DeviceBuffer::from_host(&client, &[0u32]).unwrap();
     /// let points = DeviceBuffer::from_host(&client, &[0.5f32]).unwrap();
@@ -332,11 +332,8 @@ mod tests {
 
     #[test]
     fn cell_points_rejects_mixed_backend_and_foreign_server_buffers() {
-        use tetraloma_device::{ServerError, testing::foreign_client};
-        use tetraloma_testing::cubecl_reference_client;
+        use tetraloma_device::{ServerError, testing::with_properties};
 
-        let cubecl = cubecl_reference_client();
-        let foreign = foreign_client();
         let native = Client::cpu().unwrap();
         let native_other = Client::cpu_with_threads(2).unwrap();
 
@@ -350,41 +347,34 @@ mod tests {
         .unwrap();
         assert_eq!(ok_native.len(), 1);
 
-        // Both empty and non-empty buffers must reject mixed backends in either direction.
-        for len in [0usize, 2] {
-            let c_cells = DeviceBuffer::<u32>::zeros(&cubecl, len).unwrap();
-            let c_pts = DeviceBuffer::<f32>::zeros(&cubecl, len * 2).unwrap();
-            let n_cells = DeviceBuffer::<u32>::zeros(&native, len).unwrap();
-            let n_pts = DeviceBuffer::<f32>::zeros(&native, len * 2).unwrap();
-            let f_cells = DeviceBuffer::<u32>::zeros(&foreign, len).unwrap();
-            let f_pts = DeviceBuffer::<f32>::zeros(&foreign, len * 2).unwrap();
-
-            assert!(matches!(
-                CellPoints::<f32, D2>::new(&cubecl, 0, n_cells.share(), c_pts.share()),
-                Err(GridError::BackendMismatch)
-            ));
-            assert!(matches!(
-                CellPoints::<f32, D2>::new(&cubecl, 0, c_cells.share(), n_pts.share()),
-                Err(GridError::BackendMismatch)
-            ));
-            assert!(matches!(
-                CellPoints::<f32, D2>::new(&native, 0, c_cells.share(), n_pts.share()),
-                Err(GridError::BackendMismatch)
-            ));
-            assert!(matches!(
-                CellPoints::<f32, D2>::new(&native, 0, n_cells.share(), c_pts.share()),
-                Err(GridError::BackendMismatch)
-            ));
-
-            // Foreign CubeCL server buffers fail with ForeignHandle even when empty.
-            assert!(matches!(
-                CellPoints::<f32, D2>::new(&cubecl, 0, f_cells.share(), c_pts.share()),
-                Err(GridError::Server(ServerError::ForeignHandle { .. }))
-            ));
-            assert!(matches!(
-                CellPoints::<f32, D2>::new(&cubecl, 0, c_cells.share(), f_pts.share()),
-                Err(GridError::Server(ServerError::ForeignHandle { .. }))
-            ));
+        // Empty and non-empty buffers are refused alike, the cells and the points each.
+        for (client, other, servers) in tetraloma_testing::mismatched_clients() {
+            let props = client.properties().clone();
+            for len in [0usize, 2] {
+                let cells = |c: &Client| DeviceBuffer::<u32>::zeros(c, len).unwrap();
+                let points = |c: &Client| DeviceBuffer::<f32>::zeros(c, len * 2).unwrap();
+                for (cells, points) in [
+                    (cells(&other), points(&client)),
+                    (cells(&client), points(&other)),
+                ] {
+                    let err = CellPoints::<f32, D2>::new(&client, 0, cells, points).err();
+                    if servers {
+                        assert!(matches!(
+                            err,
+                            Some(GridError::Server(ServerError::ForeignHandle { .. }))
+                        ));
+                    } else {
+                        assert!(matches!(err, Some(GridError::BackendMismatch)));
+                    }
+                }
+                // A client that is of another backend than both buffers.
+                if !servers {
+                    let err = with_properties(props.clone(), || {
+                        CellPoints::<f32, D2>::new(&other, 0, cells(&client), points(&client)).err()
+                    });
+                    assert!(matches!(err, Some(GridError::BackendMismatch)));
+                }
+            }
         }
     }
 }

@@ -4,6 +4,7 @@ mod buffer_limits;
 mod common;
 mod determinism;
 mod field_scalar;
+tetraloma_testing_base::gpu_tests! { mod group_tree; }
 mod launch_plan;
 mod native_hooks;
 mod pack;

@@ -42,9 +42,10 @@ pub use meshes::{
 pub use tetraloma_testing_base::{
     EXPECT_RANKS_VAR, ISOLATED_TEST_CHILD_VAR, IsolatedRunError, TEST_DEVICE_VAR, TOL_F32, TOL_F64,
     ThreadComm, bitwise_device, check_world_size, check_world_size_against, comm_checks,
-    cubecl_reference_client, cubecl_test_device, each_scalar, primitive_checks,
-    run_isolated_thread_ranks, run_thread_ranks, scatter_checks, supports, taint_buffer,
-    test_client, test_client_at, try_run_isolated_case,
+    cpu_client, cubecl_test_device, each_scalar, gpu_properties, gpu_tests, mismatched_clients,
+    primitive_checks, run_isolated_thread_ranks, run_thread_ranks, scatter_checks, selected_gpu,
+    supports, taint_buffer, test_client, test_client_at, try_run_isolated_case,
 };
-#[cfg(feature = "cpu")]
-pub use tetraloma_testing_base::{cpu_client, cubecl_cpu_client};
+gpu_tests! {
+    pub use tetraloma_testing_base::cubecl_reference_client;
+}

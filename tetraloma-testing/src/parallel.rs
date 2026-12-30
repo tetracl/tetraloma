@@ -2674,7 +2674,7 @@ where
 }
 
 /// Asserts that every local cell of `got` has the values of the cell with its origin id in
-/// `want`: bitwise on the CPU runtime, else within the tolerance of `F` times each quantity's
+/// `want`: bitwise on the CPU backend, else within the tolerance of `F` times each quantity's
 /// scale, relative per quantity and block (ADR-0042, items 2 and 9).
 fn compare_per_cell<F: Real>(got: &[BlockValues], want: &[BlockValues], at: &str) {
     for g in got {
@@ -2843,7 +2843,7 @@ where
 /// The M9h parallel-invariance check of `case` on `comm` (ADR-0042, item 9): X, J, det J, K,
 /// facet normals (codimension 0) or normals (codimension 1) at the Gauss points of degree 2p,
 /// and the pull-back ξ of X, per (cell origin id, point) of every local cell, owned or ghost,
-/// equal those of a one-rank build: bitwise on the CPU runtime, and within the tolerance of the
+/// equal those of a one-rank build: bitwise on the CPU backend, and within the tolerance of the
 /// precision scaled by max(1, A / A_ref) on GPUs. The factors run under the degree policy
 /// (or `TETRALOMA_GEOM_STRATEGY`).
 ///

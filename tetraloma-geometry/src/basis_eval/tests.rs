@@ -386,39 +386,42 @@ fn values_and_derivatives_match_the_host() {
     }
 }
 
-/// `loops` agrees with `direct` at p ≤ 4 to the tolerance. The native CPU backend has one
-/// evaluator, so there `direct` runs on the CubeCL reference client. Not bitwise: `direct`'s recurrence
-/// constants are comptime literals and `loops`' are runtime values, and the backends fuse
-/// multiply-adds around them differently (one f32 ulp on a triangle at p = 3).
-fn loops_like_direct<F: Real>(client: &Client, tol: f64) {
-    let reference = tetraloma_testing::cubecl_reference_client();
+tetraloma_testing::gpu_tests! {
+/// `loops`, on the GPU and on the native CPU backend, agrees with `direct` at p ≤ 4 to the
+/// tolerance; only a GPU runs `direct`. Not bitwise: `direct`'s recurrence constants are comptime
+/// literals and `loops`' are runtime values, and the backends fuse multiply-adds around them
+/// differently (one f32 ulp on a triangle at p = 3).
+fn loops_like_direct<F: Real>(gpu: &Client, tol: f64) {
+    let native = tetraloma_testing::cpu_client();
     for (cell, p, family) in elements(Strategy::Direct) {
         let points: Vec<F> = sample(cell, 37, 9).into_iter().map(F::narrow).collect();
-        let direct = evaluate::<F>(&reference, cell, p, family, &points, Strategy::Direct).unwrap();
-        let loops = evaluate::<F>(client, cell, p, family, &points, Strategy::Loops).unwrap();
-        for (i, (a, b)) in direct.iter().zip(&loops).enumerate() {
-            let (a, b) = (a.widen(), b.widen());
-            assert!(
-                (a - b).abs() <= tol * a.abs().max(1.0),
-                "{cell:?} p = {p}, entry {i}: {a} vs {b}"
-            );
+        let direct = evaluate::<F>(gpu, cell, p, family, &points, Strategy::Direct).unwrap();
+        for client in [gpu, &native] {
+            let loops = evaluate::<F>(client, cell, p, family, &points, Strategy::Loops).unwrap();
+            for (i, (a, b)) in direct.iter().zip(&loops).enumerate() {
+                let (a, b) = (a.widen(), b.widen());
+                assert!(
+                    (a - b).abs() <= tol * a.abs().max(1.0),
+                    "{cell:?} p = {p}, entry {i}, {}: {a} vs {b}",
+                    client.name()
+                );
+            }
         }
     }
 }
 
 #[test]
 fn loops_agrees_with_direct() {
-    let client = tetraloma_testing::test_client();
-    loops_like_direct::<f32>(&client, tetraloma_testing::TOL_F32);
-    if tetraloma_testing::supports::<f64>(&client) {
-        loops_like_direct::<f64>(&client, tetraloma_testing::TOL_F64);
-    } else {
-        eprintln!("loops_agrees_with_direct: f64 is not supported; skipped");
+    let gpu = tetraloma_testing::cubecl_reference_client();
+    loops_like_direct::<f32>(&gpu, tetraloma_testing::TOL_F32);
+    if tetraloma_testing::supports::<f64>(&gpu) {
+        loops_like_direct::<f64>(&gpu, tetraloma_testing::TOL_F64);
     }
+}
 }
 
 /// Every vector size the device offers gives the scalar result under strategy `s`: bitwise on
-/// the CPU runtime, to the tolerance (times [`scales`]) elsewhere. The plans are
+/// the CPU, to the tolerance (times [`scales`]) elsewhere. The plans are
 /// `KernelKind::PullBack` at the forced size.
 fn vector_size_independent<F: Real>(client: &Client, tol: f64, s: Strategy) {
     let widest = client

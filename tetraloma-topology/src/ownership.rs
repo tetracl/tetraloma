@@ -591,7 +591,7 @@ mod tests {
     use tetraloma_testing::{HostMesh, ThreadComm};
 
     #[test]
-    fn native_candidate_compaction_matches_cubecl() {
+    fn native_candidate_compaction_matches_the_host() {
         use tetraloma_device::Client;
         use tetraloma_device::testing::{record_backend_launches, with_cpu_block_bytes};
 
@@ -614,8 +614,27 @@ mod tests {
             )
             .unwrap()
         };
-        let expected = run(&tetraloma_testing::cubecl_cpu_client());
+        // An entity is a candidate if both of its vertices are shared.
+        let kept = |i: &usize| flags[*i] & flags[*i + 1] == 1;
+        let entities: Vec<usize> = (0..count).filter(kept).collect();
+        let expected = Candidates {
+            words: 2,
+            in_owned: entities.iter().map(|i| i % 2 == 0).collect(),
+            vertices: entities
+                .iter()
+                .flat_map(|&i| keys[2 * i..][..2].to_vec())
+                .collect(),
+            // The origin ids descend.
+            keys: entities
+                .iter()
+                .flat_map(|&i| [ids[i + 1], ids[i]])
+                .collect(),
+            entities: entities.iter().map(|&i| i as u32).collect(),
+        };
         assert_eq!(expected.entities.last(), Some(&(count as u32 - 1)));
+        if let Some(gpu) = tetraloma_testing::selected_gpu() {
+            assert_eq!(run(&gpu), expected);
+        }
         for threads in [1, 2, 4, std::thread::available_parallelism().unwrap().get()] {
             let client = Client::cpu_with_threads(threads).unwrap();
             let (got, counts) =

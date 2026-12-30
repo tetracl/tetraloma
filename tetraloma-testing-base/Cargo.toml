@@ -12,9 +12,7 @@ publish = false
 workspace = true
 
 [features]
-default = ["cpu"]
 # Runtime features, each the cubecl feature of the same name (docs/design.md, "Cargo features").
-cpu = ["cubecl/cpu"]
 cuda = ["cubecl/cuda"]
 hip = ["cubecl/hip"]
 vulkan = ["cubecl/vulkan"]

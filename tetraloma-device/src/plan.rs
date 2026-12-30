@@ -36,7 +36,7 @@ const MAX_KERNEL_BUFFERS: u32 = 6;
 /// ```
 /// use tetraloma_device::{KernelKind, LaunchPlan};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let plan = LaunchPlan::elementwise(&client, KernelKind::Fill, 1_000_000, 4, 16, 1).unwrap();
 /// let cubes = match plan.cube_count {
@@ -100,7 +100,7 @@ impl LaunchPlan {
     /// ```
     /// use tetraloma_device::{KernelKind, LaunchPlan, VECTOR_PAD};
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma_device::Device::cpu().client()?`.
     /// # let client = tetraloma_testing_base::test_client();
     /// // 100 items pad to 112 = 7 · VECTOR_PAD scalars, whatever the vector size.
     /// let plan = LaunchPlan::elementwise(&client, KernelKind::Copy, 100, 4, VECTOR_PAD, 2).unwrap();
@@ -128,8 +128,8 @@ impl LaunchPlan {
         Ok(plan)
     }
 
-    // ADR-0042 (cooperative groups), ADR-0045 (CPU threads), ADR-0017 (performance cores).
-    /// The plan of a kernel over `groups` independent work groups (a cell or a tile of cells), each
+    // ADR-0042 (cooperative groups), ADR-0106 (item 6: no cube runs on a CPU).
+    /// The plan of a GPU kernel over `groups` independent work groups (a cell or a tile of cells), each
     /// run by `units_per_group` cooperating units: the largest power of two ≤ min(`units`,
     /// `max_units_per_cube`). `shared_bytes` is the shared memory each cube needs; the other
     /// arguments are those of [`elementwise`](Self::elementwise). [Compute
@@ -144,17 +144,9 @@ impl LaunchPlan {
     /// `UNIT_POS − s · units_per_group` cooperate on each of them in turn; vectors at or past
     /// `num_vectors` are padding of the launch.
     ///
-    /// - **GPUs:** a cube holds `units_per_group` × (groups per cube) units, at most 256 (or
+    /// - A cube holds `units_per_group` × (groups per cube) units, at most 256 (or
     ///   `max_units_per_cube`, at most `max_cube_dim.0`, if that is smaller), so
     ///   `units_per_group` is at most that too; `items_per_unit` is 1.
-    /// - **CPUs:** a cube holds `units_per_group` × (groups per cube) units, as many as
-    ///   `elementwise`'s CPU units U (the hardware threads, or the performance cores where
-    ///   the vector policy says so) allow: `units_per_group` × ⌊U /
-    ///   `units_per_group`⌋, so `units_per_group` is at most U. Each group slot visits blocks
-    ///   of `items_per_unit` consecutive vectors of groups, sized as `elementwise`'s blocks
-    ///   (whole 128-byte lines of about `VectorPolicy::cpu_block_bytes`). The CPU runtime
-    ///   runs one thread per unit of a cube, so a CPU plan uses the threads `elementwise`
-    ///   uses.
     /// - `shared_bytes` per cube is checked against the device's shared-memory limit
     ///   (`hardware.max_shared_memory_size`), along with `max_cube_dim`,
     ///   `max_units_per_cube` and `max_cube_count`, with `usize` overflow checks.
@@ -167,6 +159,8 @@ impl LaunchPlan {
     /// `sync_cube` is called only in uniform control flow.
     ///
     /// # Errors
+    ///
+    /// `UnsupportedBackend` on a CPU: the native backend runs no cooperating units.
     ///
     /// `TooLarge` if `shared_bytes` exceeds the shared-memory limit, if the padded group
     /// count, the vector count or the launched units overflow u32, or if no cube count within
@@ -182,8 +176,10 @@ impl LaunchPlan {
     /// ```
     /// use tetraloma_device::{KernelKind, LaunchPlan};
     ///
-    /// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
-    /// # let client = tetraloma_testing_base::test_client();
+    /// // The client of a GPU, from `tetraloma_device::Device::from(cubecl::Device::cuda(0)?).client()?`.
+    /// # let client = tetraloma_device::testing::foreign_client();
+    /// # let props = tetraloma_testing_base::gpu_properties();
+    /// # tetraloma_device::testing::with_properties(props, || {
     /// // 1000 cells, up to 48 units per cell, 1 KiB of shared memory per cube.
     /// let plan = LaunchPlan::per_group(&client, KernelKind::GeomFactors, 1000, 48, 4, 16, 2, 1024)
     ///     .unwrap();
@@ -191,6 +187,7 @@ impl LaunchPlan {
     /// assert!(upg.is_power_of_two() && upg <= 32);
     /// assert_eq!(plan.cube_dim.num_elems() % upg, 0);
     /// assert!(plan.num_vectors as usize * plan.vector_size >= 1000);
+    /// # });
     /// ```
     #[allow(clippy::too_many_arguments)] // The signature of Listing S2 (ADR-0042).
     pub fn per_group(
@@ -299,6 +296,9 @@ fn per_group_for(
     assert!(g.units > 0, "units is 0");
     let hw = &props.hardware;
     let class = DeviceClass::from_properties(props);
+    if class == DeviceClass::Cpu {
+        return Err(DeviceError::UnsupportedBackend("CubeCL"));
+    }
     let (n, num_vectors) = vectors(
         props, class, kind, g.groups, elem_bytes, max_vector, live, vector,
     )?;
@@ -306,35 +306,18 @@ fn per_group_for(
         return Err(DeviceError::TooLarge);
     }
 
-    let policy = VectorPolicy::for_class(class);
-    let cpu_block = policy.cpu_block_bytes(kind, elem_bytes);
-    // GPUs: cubes of at most 256 units; CPUs: `elementwise`'s units (ADR-0045).
-    let cap = match cpu_block {
-        Some(_) => cpu_units(props, policy, kind, elem_bytes),
-        None => hw
-            .max_units_per_cube
-            .min(hw.max_cube_dim.0)
-            .min(GPU_CUBE_DIM),
-    }
-    .max(1);
+    let cap = hw
+        .max_units_per_cube
+        .min(hw.max_cube_dim.0)
+        .clamp(1, GPU_CUBE_DIM);
     // At most `cap`, so it fits u32; at least 1, since `units` is.
     let units = g.units.min(cap as usize) as u32;
     let units_per_group = 1 << units.ilog2();
     let cube_dim = units_per_group * (cap / units_per_group);
-    let items_per_unit = match cpu_block {
-        Some(block) => {
-            let bytes = n.checked_mul(elem_bytes).ok_or(DeviceError::TooLarge)?;
-            cpu_items_per_unit(bytes, block)
-        }
-        None => 1,
-    };
-    let per_cube = ((cube_dim / units_per_group) as usize)
-        .checked_mul(items_per_unit)
-        .ok_or(DeviceError::TooLarge)?;
     let shape = Shape {
         cube_dim,
-        items_per_unit,
-        per_cube,
+        items_per_unit: 1,
+        per_cube: (cube_dim / units_per_group) as usize,
         units_per_group,
     };
     shape.plan(props, n, num_vectors)
@@ -503,7 +486,7 @@ fn spread_cubes(cubes: usize, max: (u32, u32, u32)) -> Result<(u32, u32, u32)> {
 /// ```
 /// use tetraloma_device::debug_assert_bindings;
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// debug_assert_bindings(&client, 4);
 /// ```
@@ -964,39 +947,25 @@ mod tests {
             assert_eq!(plan.cube_dim.num_elems(), cap / want * want, "{what}");
             assert_eq!(plan.items_per_unit, 1, "{what}");
             assert_groups_covered(&plan, &what);
-
-            // CPUs: as many whole groups as fit `elementwise`'s units, with no cap of 256
-            // (ADR-0045).
-            let mut cpu = cpu16();
-            cpu.hardware.max_units_per_cube = max_units;
-            cpu.hardware.max_cube_dim = (max_dim, max_dim, 64);
-            let what = format!("CPU: {what}");
-            for cpu_units in [CpuUnits::All, CpuUnits::Performance] {
-                let (plan, all) = testing::with_performance_cores(Some(12), || {
-                    testing::with_cpu_units(cpu_units, || {
-                        let all = plan_for(
-                            &cpu,
-                            KernelKind::GeomFactors,
-                            1000,
-                            4,
-                            16,
-                            1,
-                            VectorSizeOverride::Scalar,
-                        )
-                        .unwrap()
-                        .cube_dim
-                        .num_elems();
-                        (group_plan(&cpu, 1000, units).unwrap(), all)
-                    })
-                });
-                let what = format!("{what}, {cpu_units:?}");
-                let limit = units.min(all as usize);
-                let want = 1 << limit.ilog2();
-                assert_eq!(plan.units_per_group, want, "{what}");
-                assert_eq!(plan.cube_dim.num_elems(), all / want * want, "{what}");
-                assert_groups_covered(&plan, &what);
-            }
         }
+    }
+
+    /// No cube of cooperating units runs on a CPU, whatever the arguments (ADR-0106, item 6).
+    #[test]
+    fn per_group_is_unsupported_on_a_cpu() {
+        let cpu = cpu16();
+        for (groups, units) in [(0, 1), (1000, 1), (1000, 8), (usize::MAX, 8)] {
+            assert!(matches!(
+                group_plan(&cpu, groups, units),
+                Err(DeviceError::UnsupportedBackend("CubeCL"))
+            ));
+        }
+        let native = Client::cpu().unwrap();
+        let plan = LaunchPlan::per_group(&native, KernelKind::GeomFactors, 10, 4, 4, 16, 1, 0);
+        assert!(matches!(
+            plan,
+            Err(DeviceError::UnsupportedBackend("CubeCL"))
+        ));
     }
 
     /// `elementwise` plans have one unit per group.
@@ -1012,7 +981,7 @@ mod tests {
     /// The shared memory per cube may equal the device's limit, not exceed it.
     #[test]
     fn shared_memory_above_the_limit_is_too_large() {
-        for props in [cpu16(), gpu(1024, 1024)] {
+        for props in [gpu(1024, 1024), gpu(64, 64)] {
             let max = props.hardware.max_shared_memory_size;
             let plan = |shared_bytes| {
                 let g = Groups {
@@ -1041,7 +1010,7 @@ mod tests {
     /// `max_cube_count`, are `TooLarge`.
     #[test]
     fn overflowing_group_counts_are_too_large() {
-        for props in [cpu16(), gpu(1024, 1024)] {
+        for props in [gpu(1024, 1024), gpu(64, 64)] {
             for groups in [usize::MAX, 1 << 33] {
                 assert!(matches!(
                     group_plan(&props, groups, 4),
@@ -1065,54 +1034,6 @@ mod tests {
             group_plan(&wide, (u32::MAX - 15) as usize, 1),
             Err(DeviceError::TooLarge)
         ));
-    }
-
-    /// On CPUs each group slot visits a block of consecutive vectors of groups, whole
-    /// 128-byte lines of the block target; a cube holds as many slots as fit the CPU's units
-    /// (ADR-0045), and the cubes cover the vectors with at most one partial cube.
-    #[test]
-    fn cpu_cubes_visit_blocks_of_consecutive_groups() {
-        let mut props = cpu16();
-        // Whatever the test device allows (Metal: 4), so every n below runs as asked.
-        props.hardware.max_vector_size = 16;
-        for kib in [4usize, 16, 64] {
-            for elem_bytes in [4usize, 8] {
-                for n in [1usize, 4, 16] {
-                    for groups in [1usize, 1000, 1_000_003] {
-                        let g = Groups {
-                            groups,
-                            units: 8,
-                            shared_bytes: 0,
-                        };
-                        let plan = testing::with_cpu_units(CpuUnits::All, || {
-                            testing::with_cpu_block_bytes(kib << 10, || {
-                                per_group_for(
-                                    &props,
-                                    KernelKind::GeomFactors,
-                                    g,
-                                    elem_bytes,
-                                    16,
-                                    1,
-                                    VectorSizeOverride::Fixed(n),
-                                )
-                            })
-                        })
-                        .unwrap();
-                        let what = format!("{kib} KiB, {groups} groups of {n} × {elem_bytes}");
-                        assert_eq!(plan.vector_size, n, "{what}");
-                        let block = plan.items_per_unit as usize * n * elem_bytes;
-                        assert_eq!(block, kib << 10, "{what}");
-                        // Two slots of 8 units fill the 16 units.
-                        assert_eq!(plan.cube_dim.num_elems(), 16, "{what}");
-                        assert_eq!(plan.units_per_group, 8, "{what}");
-                        let ipu = plan.items_per_unit as usize;
-                        let vectors = plan.num_vectors as usize;
-                        assert_eq!(plan.num_cubes(), vectors.div_ceil(2 * ipu), "{what}");
-                        assert_groups_covered(&plan, &what);
-                    }
-                }
-            }
-        }
     }
 
     #[test]

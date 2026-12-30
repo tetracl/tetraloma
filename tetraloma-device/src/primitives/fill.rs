@@ -36,7 +36,7 @@ fn fill_kernel<T: Numeric + LaunchArg<RuntimeArg = T>, N: Size>(
 /// ```
 /// use tetraloma_device::{DeviceBuffer, fill};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let mut x = DeviceBuffer::<i32>::uninit(&client, 5).unwrap();
 /// fill(&mut x, -3).unwrap();

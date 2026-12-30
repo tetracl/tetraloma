@@ -52,7 +52,7 @@ thread_local! {
 /// ```
 /// use tetraloma_device::device_properties;
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let props = device_properties(&client);
 /// assert_eq!(props.memory.max_page_size, client.properties().memory.max_page_size);
@@ -755,18 +755,20 @@ fn overrides_are_clear_tracks_every_scope() {
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::*;
-    use crate::{DeviceBuffer, copy, fill, histogram, native_exec::*};
+    use crate::{DeviceBuffer, copy, fill, native_exec::*};
+    tetraloma_testing_base::gpu_tests! { use crate::histogram; }
 
+    /// Plans, empty launches and rejected ones do not count, and an inner scope's launches count in
+    /// the outer one too.
     #[test]
     fn record_backend_launches_counts_actual_dispatches_only() {
         let native = Client::cpu_with_threads(2).unwrap();
-        let raw = tetraloma_testing_base::cubecl_cpu_client();
-        let reference = Client::from_cubecl(raw.as_cubecl().unwrap().clone());
+        let foreign = foreign_client();
         let mut empty = DeviceBuffer::<u32>::uninit(&native, 0).unwrap();
-        let mut other = DeviceBuffer::<u32>::uninit(&reference, 0).unwrap();
+        let mut other = DeviceBuffer::<u32>::uninit(&foreign, 0).unwrap();
         let (_, counts) = record_backend_launches(|| {
             NativePlan::elementwise(&native, KernelKind::Copy, 8, 4, 16, 1).unwrap();
-            LaunchPlan::elementwise(&reference, KernelKind::Fill, 8, 4, 16, 1).unwrap();
+            LaunchPlan::elementwise(&foreign, KernelKind::Fill, 8, 4, 16, 1).unwrap();
             fill(&mut empty, 1).unwrap();
             copy(&empty.share(), &mut empty).unwrap();
             assert!(matches!(
@@ -785,15 +787,24 @@ mod tests {
             let (_, inner) = record_backend_launches(|| copy(&b.share(), &mut b).unwrap());
             assert_eq!((inner.native, inner.cubecl), (1, 0));
             assert_eq!(b.deep_clone().unwrap().to_host().unwrap(), [3.; 17]);
-            let values = DeviceBuffer::from_host(&reference, &[0u32, 2, 4]).unwrap();
-            let mut props = reference.properties().clone();
-            props.hardware.max_shared_memory_size = 8;
-            let bins = with_properties(props, || histogram(&values, 5)).unwrap();
-            assert_eq!(bins.to_host().unwrap(), [1, 0, 1, 0, 1]);
         });
-        // Native zeros, fill, aliased copy and deep clone. CubeCL zeros and
-        // three launches of the same two-bin histogram plan.
-        assert_eq!((counts.native, counts.cubecl), (4, 4));
+        // Zeros, fill, aliased copy and deep clone.
+        assert_eq!((counts.native, counts.cubecl), (4, 0));
+    }
+
+    tetraloma_testing_base::gpu_tests! {
+        /// Three launches of the same two-bin plan and the zeros of the bins.
+        #[test]
+        fn record_backend_launches_counts_every_launch_of_a_gpu_plan() {
+            let gpu = crate::client::gpu_test_client();
+            let values = DeviceBuffer::from_host(&gpu, &[0u32, 2, 4]).unwrap();
+            let mut props = gpu.properties().clone();
+            props.hardware.max_shared_memory_size = 8;
+            let (bins, counts) =
+                record_backend_launches(|| with_properties(props, || histogram(&values, 5)));
+            assert_eq!(bins.unwrap().to_host().unwrap(), [1, 0, 1, 0, 1]);
+            assert_eq!((counts.native, counts.cubecl), (0, 4));
+        }
     }
 
     #[test]

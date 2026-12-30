@@ -165,7 +165,7 @@ fn offsets_kernel(starts: &[u32], offsets: &mut [u32], len: u32, items_per_unit:
 /// ```
 /// use tetraloma_device::{Runs, SortKeys, run_length};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let Runs { keys, offsets } = run_length(&SortKeys::from_host(&client, &[7, 7, 9], 1).unwrap()).unwrap();
 /// assert_eq!(keys.to_host().unwrap(), vec![7, 9]);
@@ -194,7 +194,7 @@ pub struct Runs {
 /// ```
 /// use tetraloma_device::{SortKeys, run_length};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let keys = SortKeys::from_host(&client, &[4, 4, 4, 1, 4, 4], 1).unwrap();
 /// let runs = run_length(&keys).unwrap();
@@ -257,7 +257,7 @@ pub fn run_length(keys: &SortKeys) -> Result<Runs> {
 /// ```
 /// use tetraloma_device::{DeviceBuffer, SortKeys, Unique, unique_by_key};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let sorted = SortKeys::from_host(&client, &[1, 1, 5, 5, 5, 8], 1).unwrap();
 /// let payload = DeviceBuffer::from_host(&client, &[10u32, 11, 12, 13, 14, 15]).unwrap();
@@ -294,7 +294,7 @@ pub struct Unique {
 /// ```
 /// use tetraloma_device::{DeviceBuffer, SortKeys, unique_by_key};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let keys = SortKeys::from_host(&client, &[2, 2, 5, 7, 7, 7], 1).unwrap();
 /// let payload = DeviceBuffer::from_host(&client, &[10u32, 11, 12, 13, 14, 15]).unwrap();
@@ -320,7 +320,7 @@ pub fn unique_by_key(sorted: &SortKeys, payload: &DeviceBuffer<u32>) -> Result<U
 /// ```
 /// use tetraloma_device::{DeviceBuffer, SortKeys, unique_by_key_runs};
 ///
-/// // A client from `tetraloma_device::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma_device::Device::cpu().client()?`.
 /// # let client = tetraloma_testing_base::test_client();
 /// let keys = SortKeys::from_host(&client, &[2, 2, 5, 7, 7, 7], 1).unwrap();
 /// let payload = DeviceBuffer::from_host(&client, &[10u32, 11, 12, 13, 14, 15]).unwrap();

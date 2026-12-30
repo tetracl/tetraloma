@@ -135,7 +135,7 @@ struct BlockInput<TD: TopoDim> {
 /// ```
 /// use tetraloma::prelude::*;
 ///
-/// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+/// // A client from `tetraloma::Device::cpu().client()?`.
 /// # let client = tetraloma_testing::test_client();
 /// // Two triangles of degree 1 that make up the unit square.
 /// let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
@@ -184,7 +184,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let builder = MeshBuilder::<f32, D1, D1>::new(&client);
     /// // The interval [0, 2] as two cells.
@@ -226,7 +226,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // One triangle, corners (0, 0), (2, 0) and (0, 2), node origin ids 10, 20 and 30.
     /// let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
@@ -271,7 +271,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // The rectangle [0, 2] × [0, 1]: a quadrilateral on [0, 1] × [0, 1] and two triangles.
     /// let quad = CoordinateElement::<D2> { cell: Cell2::Quadrilateral, degree: 1, family: NodeFamily::Equispaced };
@@ -320,7 +320,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // The interval [0, 2] as two cells; the nodes have the origin ids 10, 11 and 12.
     /// let seg = CoordinateElement::<D1> { cell: Cell1::Interval, degree: 1, family: NodeFamily::Equispaced };
@@ -438,7 +438,7 @@ where
     ///
     /// // Two ranks, one interval each, sharing the node with id 1.
     /// let ghosts = ThreadComm::run(2, |comm| -> Result<usize> {
-    ///     // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    ///     // A client from `tetraloma::Device::cpu().client()?`.
     ///     # let client = tetraloma_testing::test_client();
     ///     let r = comm.rank() as i64;
     ///     let seg = CoordinateElement::<D1> { cell: Cell1::Interval, degree: 1, family: NodeFamily::Equispaced };
@@ -487,7 +487,7 @@ where
     ///
     /// // Two ranks; rank 0 passes the four intervals of [0, 4], rank 1 none.
     /// let lengths = ThreadComm::run(2, |comm| {
-    ///     // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    ///     // A client from `tetraloma::Device::cpu().client()?`.
     ///     # let client = tetraloma_testing::test_client();
     ///     let element = CoordinateElement::<D1> { cell: Cell1::Interval, degree: 1, family: NodeFamily::Equispaced };
     ///     let (coords, ids, cells): (&[f64], &[i64], &[i64]) = if comm.rank() == 0 {
@@ -516,11 +516,14 @@ where
     /// # fn main() -> tetraloma::Result<()> {
     /// use tetraloma::prelude::*;
     ///
-    /// let (universe, _provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
+    /// let (universe, provided) = mpi::initialize_with_threading(mpi::Threading::Funneled)
     ///     .expect("MPI is not initialised yet");
-    /// // Native CPU work needs a one-worker limit if MPI supplies only Threading::Single.
-    /// // Here measure needs CubeCL, so use the CubeCL CPU runtime.
-    /// let client = Device::from(cubecl::Device::cpu().unwrap()).client()?;
+    /// let device = if provided == mpi::Threading::Single {
+    ///     Device::cpu_with_threads(1)
+    /// } else {
+    ///     Device::cpu()
+    /// };
+    /// let client = device.client()?;
     /// let comm = Mpi::world(&universe);
     /// // Rank r passes the intervals [2r, 2r + 1] and [2r + 1, 2r + 2], and their nodes from 2r on
     /// // (the last rank also the final node).
@@ -557,7 +560,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// // The interval [0, 4] as four cells, listed out of order.
     /// let seg = CoordinateElement::<D1> { cell: Cell1::Interval, degree: 1, family: NodeFamily::Equispaced };
@@ -603,7 +606,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     /// let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
@@ -641,7 +644,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     /// let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };
@@ -697,7 +700,7 @@ where
     ///
     /// // Two ranks, one interval each, sharing the node with id 1.
     /// let lengths = ThreadComm::run(2, |comm| {
-    ///     // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    ///     // A client from `tetraloma::Device::cpu().client()?`.
     ///     # let client = tetraloma_testing::test_client();
     ///     let r = comm.rank() as i64;
     ///     let element = CoordinateElement::<D1> { cell: Cell1::Interval, degree: 1, family: NodeFamily::Equispaced };
@@ -756,7 +759,7 @@ where
     /// ```
     /// use tetraloma::prelude::*;
     ///
-    /// // A client from `tetraloma::Device::from(cubecl::Device::cpu()?).client()?`.
+    /// // A client from `tetraloma::Device::cpu().client()?`.
     /// # let client = tetraloma_testing::test_client();
     /// let coords = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     /// let tri = CoordinateElement::<D2> { cell: Cell2::Triangle, degree: 1, family: NodeFamily::Equispaced };

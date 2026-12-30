@@ -109,8 +109,8 @@ opt-level = 3
 [profile.dev.package.tetraloma-partition]
 opt-level = 3
 
-# Dependencies (not workspace members) optimised in debug builds: the CPU runtime's kernel
-# compilation and execution dominate debug test times (docs/plans/M3.md, question 20, step 2).
+# Dependencies (not workspace members) optimised in debug builds: CubeCL's kernel compilation and
+# the native kernels' worker pool dominate debug test times (docs/plans/M3.md, question 20, step 2).
 # Workspace crates keep opt-level 0, debug assertions and overflow checks.
 [profile.dev.package."*"]
 opt-level = 2

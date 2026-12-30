@@ -985,61 +985,66 @@ mod tests {
 
     #[test]
     fn bench_guards_reject_mixed_backend_and_foreign_server_buffers() {
+        for (client, other, servers) in tetraloma_testing::mismatched_clients() {
+            check_bench_guards(&client, &other, servers);
+        }
+    }
+
+    /// Every entry point refuses a buffer, E-vector or point set of `other` on a space of `client`,
+    /// and launches and records nothing.
+    fn check_bench_guards(client: &Client, other: &Client, servers: bool) {
         use tetraloma_device::{
             ServerError,
-            testing::{foreign_client, record_backend_launches, with_properties},
+            testing::{record_backend_launches, with_properties},
         };
-        use tetraloma_testing::cubecl_reference_client;
 
-        let cubecl = cubecl_reference_client();
-        let foreign = foreign_client();
-        let native = Client::cpu().unwrap();
-
-        let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(&cubecl).unwrap();
+        let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(client).unwrap();
         let space = FunctionSpace::geometry(&mesh).unwrap();
         let rule = QuadRule::for_grid(&mesh, 2).unwrap();
         let n_scalars = space.index_map().num_local() * space.block_size();
-        let coeffs = DeviceBuffer::<f32>::zeros(&cubecl, n_scalars).unwrap();
-        let mut l_vec = DeviceBuffer::<f32>::zeros(&cubecl, n_scalars).unwrap();
+        let coeffs = DeviceBuffer::<f32>::zeros(client, n_scalars).unwrap();
+        let mut l_vec = DeviceBuffer::<f32>::zeros(client, n_scalars).unwrap();
         let mut ev_ok = BenchEVector::uninit(&space, 1).unwrap();
         let num_cells = mesh.cell_blocks()[0].index_map.num_local();
         let ev_chunk_len = ev_ok.block(0)[0].data.len();
 
-        // Native-client buffers (for mixed-backend checks) and foreign-CubeCL buffers/E-vectors.
-        let native_mesh: Mesh<f32, D2, D2> =
-            square_box(Cell2::Triangle, 1, 1).build(&native).unwrap();
-        let native_rule = QuadRule::for_grid(&native_mesh, 2).unwrap();
-        let native_coeffs = DeviceBuffer::<f32>::zeros(&native, n_scalars).unwrap();
-        let mut native_lvec = DeviceBuffer::<f32>::zeros(&native, n_scalars).unwrap();
-        let mut native_ev = BenchEVector {
+        // The same of the other client.
+        let chunk = |client: &Client, len: usize| BenchEVector {
             inner: FunctionEVector {
                 blocks: vec![vec![QuadChunk {
                     first_cell: 0,
                     num_cells,
-                    data: DeviceBuffer::<f32>::zeros(&native, ev_chunk_len).unwrap(),
+                    data: DeviceBuffer::<f32>::zeros(client, len).unwrap(),
                 }]],
             },
             parts: 1,
         };
-
-        let foreign_rule = with_properties(cubecl.properties().clone(), || {
-            QuadRule::<f32, D2>::gauss(&foreign, &[Cell2::Triangle], 2).unwrap()
+        let other_rule = with_properties(client.properties().clone(), || {
+            QuadRule::<f32, D2>::gauss(other, &[Cell2::Triangle], 2).unwrap()
         });
-        let foreign_coeffs = DeviceBuffer::<f32>::zeros(&foreign, n_scalars).unwrap();
-        let mut foreign_lvec = DeviceBuffer::<f32>::zeros(&foreign, n_scalars).unwrap();
-        let mut foreign_ev = BenchEVector {
-            inner: FunctionEVector {
-                blocks: vec![vec![QuadChunk {
-                    first_cell: 0,
-                    num_cells,
-                    data: DeviceBuffer::<f32>::zeros(&foreign, ev_chunk_len).unwrap(),
-                }]],
-            },
-            parts: 1,
-        };
+        let other_coeffs = DeviceBuffer::<f32>::zeros(other, n_scalars).unwrap();
+        let mut other_lvec = DeviceBuffer::<f32>::zeros(other, n_scalars).unwrap();
+        let mut other_ev = chunk(other, ev_chunk_len);
 
+        // Buffers and point sets of another server are refused by the space or by the buffer.
+        let refused = |e: &GridError| {
+            if servers {
+                matches!(
+                    e,
+                    GridError::SpaceMismatch(_)
+                        | GridError::Server(ServerError::ForeignHandle { .. })
+                )
+            } else {
+                matches!(e, GridError::BackendMismatch)
+            }
+        };
+        let foreign_handle =
+            |e: &GridError| refused(e) && !(servers && matches!(e, GridError::SpaceMismatch(_)));
+        let foreign_space =
+            |e: &GridError| refused(e) && !(servers && matches!(e, GridError::Server(_)));
+        let wrong_shape = |e: &GridError| matches!(e, GridError::SpaceMismatch(_));
         let assert_clean_err =
-            |f: &mut dyn FnMut() -> Result<()>, check: fn(&GridError) -> bool, label: &str| {
+            |f: &mut dyn FnMut() -> Result<()>, check: &dyn Fn(&GridError) -> bool, label: &str| {
                 let ((res, counts), ran) =
                     crate::policy::hook::recording(|| record_backend_launches(f));
                 let err = res.expect_err(label);
@@ -1048,92 +1053,45 @@ mod tests {
                 assert_eq!((counts.native, counts.cubecl), (0, 0), "{label}");
             };
 
-        // gather & gather_into input/output guards.
         assert_clean_err(
-            &mut || gather(&space, &native_coeffs, 1).map(|_| ()),
-            |e| matches!(e, GridError::BackendMismatch),
-            "gather native coeffs",
+            &mut || gather(&space, &other_coeffs, 1).map(|_| ()),
+            &foreign_space,
+            "gather coeffs",
         );
         assert_clean_err(
-            &mut || gather(&space, &foreign_coeffs, 1).map(|_| ()),
-            |e| matches!(e, GridError::SpaceMismatch(_)),
-            "gather foreign coeffs",
+            &mut || gather_into(&space, &other_coeffs, &mut ev_ok),
+            &foreign_space,
+            "gather_into coeffs",
         );
         assert_clean_err(
-            &mut || gather_into(&space, &native_coeffs, &mut ev_ok),
-            |e| matches!(e, GridError::BackendMismatch),
-            "gather_into native coeffs",
+            &mut || gather_into(&space, &coeffs, &mut other_ev),
+            &foreign_space,
+            "gather_into output",
         );
         assert_clean_err(
-            &mut || gather_into(&space, &foreign_coeffs, &mut ev_ok),
-            |e| matches!(e, GridError::SpaceMismatch(_)),
-            "gather_into foreign coeffs",
+            &mut || dof_transform(&space, &mut other_ev),
+            &foreign_handle,
+            "dof_transform e_vec",
         );
         assert_clean_err(
-            &mut || gather_into(&space, &coeffs, &mut native_ev),
-            |e| matches!(e, GridError::BackendMismatch),
-            "gather_into native output",
+            &mut || accumulate_into(&space, &ev_ok, &mut other_lvec),
+            &foreign_handle,
+            "accumulate_into l_vec",
         );
         assert_clean_err(
-            &mut || gather_into(&space, &coeffs, &mut foreign_ev),
-            |e| matches!(e, GridError::SpaceMismatch(_)),
-            "gather_into foreign output",
-        );
-
-        // dof_transform input guards.
-        assert_clean_err(
-            &mut || dof_transform(&space, &mut native_ev),
-            |e| matches!(e, GridError::BackendMismatch),
-            "dof_transform native e_vec",
+            &mut || accumulate_into(&space, &other_ev, &mut l_vec),
+            &foreign_handle,
+            "accumulate_into e_vec",
         );
         assert_clean_err(
-            &mut || dof_transform(&space, &mut foreign_ev),
-            |e| matches!(e, GridError::Server(ServerError::ForeignHandle { .. })),
-            "dof_transform foreign e_vec",
-        );
-
-        // accumulate_into input & output guards.
-        assert_clean_err(
-            &mut || accumulate_into(&space, &ev_ok, &mut native_lvec),
-            |e| matches!(e, GridError::BackendMismatch),
-            "accumulate_into native l_vec",
+            &mut || EvalBench::new(&space, &other_coeffs, 1, &rule, Op::Value).map(|_| ()),
+            &foreign_handle,
+            "EvalBench::new coeffs",
         );
         assert_clean_err(
-            &mut || accumulate_into(&space, &ev_ok, &mut foreign_lvec),
-            |e| matches!(e, GridError::Server(ServerError::ForeignHandle { .. })),
-            "accumulate_into foreign l_vec",
-        );
-        assert_clean_err(
-            &mut || accumulate_into(&space, &native_ev, &mut l_vec),
-            |e| matches!(e, GridError::BackendMismatch),
-            "accumulate_into native e_vec",
-        );
-        assert_clean_err(
-            &mut || accumulate_into(&space, &foreign_ev, &mut l_vec),
-            |e| matches!(e, GridError::Server(ServerError::ForeignHandle { .. })),
-            "accumulate_into foreign e_vec",
-        );
-
-        // EvalBench::new coefficient & point-set guards.
-        assert_clean_err(
-            &mut || EvalBench::new(&space, &native_coeffs, 1, &rule, Op::Value).map(|_| ()),
-            |e| matches!(e, GridError::BackendMismatch),
-            "EvalBench::new native coeffs",
-        );
-        assert_clean_err(
-            &mut || EvalBench::new(&space, &foreign_coeffs, 1, &rule, Op::Value).map(|_| ()),
-            |e| matches!(e, GridError::Server(ServerError::ForeignHandle { .. })),
-            "EvalBench::new foreign coeffs",
-        );
-        assert_clean_err(
-            &mut || EvalBench::new(&space, &coeffs, 1, &native_rule, Op::Value).map(|_| ()),
-            |e| matches!(e, GridError::BackendMismatch),
-            "EvalBench::new native rule",
-        );
-        assert_clean_err(
-            &mut || EvalBench::new(&space, &coeffs, 1, &foreign_rule, Op::Value).map(|_| ()),
-            |e| matches!(e, GridError::SpaceMismatch(_)),
-            "EvalBench::new foreign rule",
+            &mut || EvalBench::new(&space, &coeffs, 1, &other_rule, Op::Value).map(|_| ()),
+            &foreign_space,
+            "EvalBench::new rule",
         );
 
         // EvalBench::run_into shape & output buffer guards.
@@ -1141,119 +1099,73 @@ mod tests {
         let mut wrong_comps = FunctionFields::<f32>::uninit(&mesh, &rule, 1).unwrap();
         assert_clean_err(
             &mut || bench.run_into(&mut wrong_comps),
-            |e| matches!(e, GridError::SpaceMismatch(_)),
+            &wrong_shape,
             "EvalBench::run_into wrong components",
         );
-        let mut native_out = bench.alloc_output().unwrap();
-        let chunk_len = native_out.block(0)[0].data.len();
-        native_out.block_mut(0)[0].data = DeviceBuffer::<f32>::zeros(&native, chunk_len).unwrap();
+        let mut other_out = bench.alloc_output().unwrap();
+        let chunk_len = other_out.block(0)[0].data.len();
+        other_out.block_mut(0)[0].data = DeviceBuffer::<f32>::zeros(other, chunk_len).unwrap();
         assert_clean_err(
-            &mut || bench.run_into(&mut native_out),
-            |e| matches!(e, GridError::BackendMismatch),
-            "EvalBench::run_into native output chunk",
-        );
-        let mut foreign_out = bench.alloc_output().unwrap();
-        foreign_out.block_mut(0)[0].data = DeviceBuffer::<f32>::zeros(&foreign, chunk_len).unwrap();
-        assert_clean_err(
-            &mut || bench.run_into(&mut foreign_out),
-            |e| matches!(e, GridError::Server(ServerError::ForeignHandle { .. })),
-            "EvalBench::run_into foreign output chunk",
+            &mut || bench.run_into(&mut other_out),
+            &foreign_handle,
+            "EvalBench::run_into output chunk",
         );
 
-        // Reverse mixed-backend direction: an empty native FunctionSpace rejects CubeCL inputs.
-        let empty_native_mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1)
+        // An empty space refuses them too, before it returns early.
+        let empty_mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1)
             .first_cells(0)
-            .build(&native)
+            .build(client)
             .unwrap();
-        let empty_native_space = FunctionSpace::geometry(&empty_native_mesh).unwrap();
-        let empty_native_rule = QuadRule::for_grid(&empty_native_mesh, 2).unwrap();
-        let empty_native_coeffs = DeviceBuffer::<f32>::zeros(&native, 0).unwrap();
-        let mut empty_native_lvec = DeviceBuffer::<f32>::zeros(&native, 0).unwrap();
-        let mut empty_native_ev = BenchEVector::uninit(&empty_native_space, 1).unwrap();
-        let empty_cubecl_coeffs = DeviceBuffer::<f32>::zeros(&cubecl, 0).unwrap();
-        let mut empty_cubecl_lvec = DeviceBuffer::<f32>::zeros(&cubecl, 0).unwrap();
-        let mut cubecl_ev_nonempty = BenchEVector::uninit(&space, 1).unwrap();
+        let empty_space = FunctionSpace::geometry(&empty_mesh).unwrap();
+        let empty_rule = QuadRule::for_grid(&empty_mesh, 2).unwrap();
+        let empty_coeffs = DeviceBuffer::<f32>::zeros(client, 0).unwrap();
+        let mut empty_lvec = DeviceBuffer::<f32>::zeros(client, 0).unwrap();
+        let mut empty_ev = BenchEVector::uninit(&empty_space, 1).unwrap();
+        let other_empty = DeviceBuffer::<f32>::uninit(other, 0).unwrap();
+        let mut other_empty_lvec = DeviceBuffer::<f32>::uninit(other, 0).unwrap();
         assert_clean_err(
-            &mut || gather(&empty_native_space, &empty_cubecl_coeffs, 1).map(|_| ()),
-            |e| matches!(e, GridError::BackendMismatch),
-            "native gather cubecl coeffs",
+            &mut || gather(&empty_space, &other_empty, 1).map(|_| ()),
+            &refused,
+            "empty gather coeffs",
+        );
+        assert_clean_err(
+            &mut || gather_into(&empty_space, &other_empty, &mut empty_ev),
+            &refused,
+            "empty gather_into coeffs",
+        );
+        assert_clean_err(
+            &mut || gather_into(&empty_space, &empty_coeffs, &mut other_ev),
+            &refused,
+            "empty gather_into output",
+        );
+        assert_clean_err(
+            &mut || dof_transform(&empty_space, &mut other_ev),
+            &refused,
+            "empty dof_transform e_vec",
+        );
+        assert_clean_err(
+            &mut || accumulate_into(&empty_space, &empty_ev, &mut other_empty_lvec),
+            &refused,
+            "empty accumulate_into l_vec",
+        );
+        assert_clean_err(
+            &mut || accumulate_into(&empty_space, &other_ev, &mut empty_lvec),
+            &refused,
+            "empty accumulate_into e_vec",
         );
         assert_clean_err(
             &mut || {
-                gather_into(
-                    &empty_native_space,
-                    &empty_cubecl_coeffs,
-                    &mut empty_native_ev,
-                )
+                EvalBench::new(&empty_space, &other_empty, 1, &empty_rule, Op::Value).map(|_| ())
             },
-            |e| matches!(e, GridError::BackendMismatch),
-            "native gather_into cubecl coeffs",
+            &refused,
+            "empty EvalBench::new coeffs",
         );
         assert_clean_err(
             &mut || {
-                gather_into(
-                    &empty_native_space,
-                    &empty_native_coeffs,
-                    &mut cubecl_ev_nonempty,
-                )
+                EvalBench::new(&empty_space, &empty_coeffs, 1, &other_rule, Op::Value).map(|_| ())
             },
-            |e| matches!(e, GridError::BackendMismatch),
-            "native gather_into cubecl output",
-        );
-        assert_clean_err(
-            &mut || dof_transform(&empty_native_space, &mut cubecl_ev_nonempty),
-            |e| matches!(e, GridError::BackendMismatch),
-            "native dof_transform cubecl e_vec",
-        );
-        assert_clean_err(
-            &mut || {
-                accumulate_into(
-                    &empty_native_space,
-                    &empty_native_ev,
-                    &mut empty_cubecl_lvec,
-                )
-            },
-            |e| matches!(e, GridError::BackendMismatch),
-            "native accumulate_into cubecl l_vec",
-        );
-        assert_clean_err(
-            &mut || {
-                accumulate_into(
-                    &empty_native_space,
-                    &cubecl_ev_nonempty,
-                    &mut empty_native_lvec,
-                )
-            },
-            |e| matches!(e, GridError::BackendMismatch),
-            "native accumulate_into cubecl e_vec",
-        );
-        assert_clean_err(
-            &mut || {
-                EvalBench::new(
-                    &empty_native_space,
-                    &empty_cubecl_coeffs,
-                    1,
-                    &empty_native_rule,
-                    Op::Value,
-                )
-                .map(|_| ())
-            },
-            |e| matches!(e, GridError::BackendMismatch),
-            "native EvalBench::new cubecl coeffs",
-        );
-        assert_clean_err(
-            &mut || {
-                EvalBench::new(
-                    &empty_native_space,
-                    &empty_native_coeffs,
-                    1,
-                    &rule,
-                    Op::Value,
-                )
-                .map(|_| ())
-            },
-            |e| matches!(e, GridError::BackendMismatch),
-            "native EvalBench::new cubecl rule",
+            &refused,
+            "empty EvalBench::new rule",
         );
     }
 
@@ -1261,11 +1173,11 @@ mod tests {
     fn eval_bench_validates_custom_grid_flags_and_block_count() {
         use std::cell::Cell;
         use tetraloma::{CommDyn, CoordinateElement, GhostMode, MeshBuilder};
-        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+        use tetraloma_device::testing::record_backend_launches;
         use tetraloma_device::{DeviceStrided, ServerError};
         use tetraloma_geometry::{DeviceGrid, EVector, GeometryBlock};
         use tetraloma_parallel::IndexMap;
-        use tetraloma_testing::cubecl_reference_client;
+        use tetraloma_testing::{mismatched_clients, test_client};
         use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock};
 
         struct BenchFlagGrid {
@@ -1358,9 +1270,7 @@ mod tests {
             }
         }
 
-        let cube = cubecl_reference_client();
-        let native = Client::cpu_with_threads(1).unwrap();
-        let foreign = foreign_client();
+        let client = test_client();
         let rt1 = ElementFamily {
             family: Family::RaviartThomas,
             degree: 1,
@@ -1369,10 +1279,11 @@ mod tests {
         };
 
         // Short flags on codimension-1 surface (shape check runs before client check and dispatch).
+        let foreign = tetraloma_device::testing::foreign_client();
         let short_grid =
-            BenchFlagGrid::new(&cube, DeviceBuffer::<u32>::zeros(&foreign, 0).unwrap());
+            BenchFlagGrid::new(&client, DeviceBuffer::<u32>::uninit(&foreign, 0).unwrap());
         let space = FunctionSpace::new(&short_grid, rt1, Continuity::Continuous, &[]).unwrap();
-        let coeffs = DeviceBuffer::<f32>::zeros(&cube, space.index_map().num_local()).unwrap();
+        let coeffs = DeviceBuffer::<f32>::zeros(&client, space.index_map().num_local()).unwrap();
         let rule = QuadRule::for_grid(&short_grid, 1).unwrap();
         short_grid.mode.set(1);
         let (res, counts) =
@@ -1382,10 +1293,11 @@ mod tests {
 
         // Mismatched backend and foreign server flags in `EvalBench::new` and `EvalBench::run_into`,
         // plus shrunk `cell_blocks()` in `run_into`.
-        for (other, is_foreign) in [(&native, false), (&foreign, true)] {
-            let grid = BenchFlagGrid::new(&cube, DeviceBuffer::<u32>::zeros(other, 1).unwrap());
+        for (client, other, is_foreign) in mismatched_clients() {
+            let grid = BenchFlagGrid::new(&client, DeviceBuffer::<u32>::zeros(&other, 1).unwrap());
             let space = FunctionSpace::new(&grid, rt1, Continuity::Continuous, &[]).unwrap();
-            let coeffs = DeviceBuffer::<f32>::zeros(&cube, space.index_map().num_local()).unwrap();
+            let coeffs =
+                DeviceBuffer::<f32>::zeros(&client, space.index_map().num_local()).unwrap();
             let rule = QuadRule::for_grid(&grid, 1).unwrap();
 
             grid.mode.set(1);
@@ -1428,11 +1340,11 @@ mod tests {
     fn eval_bench_validates_custom_grid_geom_perm_and_cell_count() {
         use std::cell::Cell;
         use tetraloma::{CommDyn, CoordinateElement, GhostMode, MeshBuilder};
-        use tetraloma_device::testing::{foreign_client, record_backend_launches};
+        use tetraloma_device::testing::record_backend_launches;
         use tetraloma_device::{DeviceStrided, ServerError};
         use tetraloma_geometry::{DeviceGrid, EVector, GeometryBlock};
         use tetraloma_parallel::{IndexMap, Serial};
-        use tetraloma_testing::cubecl_reference_client;
+        use tetraloma_testing::{mismatched_clients, test_client};
         use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock};
 
         struct TetBenchGrid {
@@ -1447,7 +1359,7 @@ mod tests {
             perm_reads: Cell<usize>,
         }
         impl TetBenchGrid {
-            fn new(client: &Client, other: &Client, foreign: &Client) -> Self {
+            fn new(client: &Client, other: &Client) -> Self {
                 let elem = CoordinateElement {
                     cell: Cell3::Tetrahedron,
                     degree: 1,
@@ -1480,7 +1392,7 @@ mod tests {
                     &mesh.permutation_info(0).unwrap().to_host().unwrap(),
                 )
                 .unwrap();
-                let short_perm = DeviceBuffer::<u32>::uninit(foreign, 0).unwrap();
+                let short_perm = DeviceBuffer::<u32>::uninit(other, 0).unwrap();
                 Self {
                     mesh,
                     alt_nodes,
@@ -1553,9 +1465,7 @@ mod tests {
             }
         }
 
-        let cube = cubecl_reference_client();
-        let native = Client::cpu_with_threads(1).unwrap();
-        let foreign = foreign_client();
+        let client = test_client();
         let n1curl2 = ElementFamily {
             family: Family::N1curl,
             degree: 2,
@@ -1563,11 +1473,12 @@ mod tests {
             map: None,
         };
 
-        for (other, is_foreign) in [(&native, false), (&foreign, true)] {
-            let grid = TetBenchGrid::new(&cube, other, &foreign);
+        for (client, other, is_foreign) in mismatched_clients() {
+            let grid = TetBenchGrid::new(&client, &other);
             let space = FunctionSpace::new(&grid, n1curl2, Continuity::Continuous, &[]).unwrap();
             assert!(space.dofmap(0).dense_transforms);
-            let coeffs = DeviceBuffer::<f32>::zeros(&cube, space.index_map().num_local()).unwrap();
+            let coeffs =
+                DeviceBuffer::<f32>::zeros(&client, space.index_map().num_local()).unwrap();
             let rule = QuadRule::for_grid(&grid, 2).unwrap();
 
             // 1. Mismatched `nodes()` fails before gather, transform, or cache population.
@@ -1622,7 +1533,7 @@ mod tests {
             assert_eq!(grid.perm_reads.get(), 1);
             assert!(space.dense_transform_cache(0).get().is_none());
 
-            // 4. Missing or short `permutation_info(0)` (even on foreign client) gives SpaceMismatch.
+            // 4. Missing or short `permutation_info(0)` (even on another client) gives SpaceMismatch.
             for mode in [2u8, 3u8] {
                 grid.perm_reads.set(0);
                 grid.perm_mode.set(mode);
@@ -1760,9 +1671,9 @@ mod tests {
             variant: Variant::Legendre,
             map: None,
         };
-        let mixed = MixedSurfaceBenchGrid::new(&cube);
+        let mixed = MixedSurfaceBenchGrid::new(&client);
         let space = FunctionSpace::new(&mixed, rt1, Continuity::Continuous, &[]).unwrap();
-        let coeffs = DeviceBuffer::<f32>::zeros(&cube, space.index_map().num_local()).unwrap();
+        let coeffs = DeviceBuffer::<f32>::zeros(&client, space.index_map().num_local()).unwrap();
         let rule = QuadRule::for_grid(&mixed, 1).unwrap();
         let bench = EvalBench::new(&space, &coeffs, 1, &rule, Op::Value).unwrap();
         let mut out = bench.alloc_output().unwrap();

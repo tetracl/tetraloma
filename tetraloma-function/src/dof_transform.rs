@@ -2022,28 +2022,18 @@ mod tests {
         use tetraloma_device::testing::{foreign_client, record_backend_launches};
         use tetraloma_geometry::{CoordinateElement, EVector, GeometryBlock};
         use tetraloma_parallel::IndexMap;
-        use tetraloma_testing::cubecl_cpu_client;
+        use tetraloma_testing::mismatched_clients;
         use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock};
 
         let el = ef(Family::N1curl, 2, Variant::Legendre)
             .element(CellType::Tetrahedron)
             .unwrap();
         let selected = test_client();
-        let cube = if selected.is_native_cpu() {
-            cubecl_cpu_client()
-        } else {
-            selected
-        };
         let native = Client::cpu_with_threads(1).unwrap();
         let native_other = Client::cpu_with_threads(2).unwrap();
-        let foreign = foreign_client();
 
         // 1. Direct `apply_dof_transform_chunks` audit: empty (&[] and 0-cell chunk) + populated.
-        for (client, other, is_foreign) in [
-            (&native, &cube, false),
-            (&cube, &native, false),
-            (&cube, &foreign, true),
-        ] {
+        for (client, other, is_foreign) in &mismatched_clients() {
             for mode in 0..3 {
                 // mode 0: empty slice `&[]` with bad perm
                 // mode 1: 0-cell chunk with bad perm or bad chunk
@@ -2083,7 +2073,7 @@ mod tests {
                             )
                         })
                     });
-                    if is_foreign {
+                    if *is_foreign {
                         assert!(
                             matches!(
                                 res,
@@ -2210,7 +2200,7 @@ mod tests {
             degree: 1,
             family: NodeFamily::Equispaced,
         };
-        let mut mesh = MeshBuilder::new(&cube)
+        let mut mesh = MeshBuilder::new(&selected)
             .nodes(
                 &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
                 None,
@@ -2222,7 +2212,7 @@ mod tests {
         mesh.create_entities(1).unwrap();
         mesh.create_entities(2).unwrap();
         let grid = SwappingPermGrid {
-            bad_perm: DeviceBuffer::<u32>::zeros(&foreign, 1).unwrap(),
+            bad_perm: DeviceBuffer::<u32>::zeros(&foreign_client(), 1).unwrap(),
             mesh,
             swap: Cell::new(false),
         };
@@ -2234,16 +2224,20 @@ mod tests {
         )
         .unwrap();
         assert!(space.dofmap(0).dense_transforms);
-        let u = DeviceBuffer::<f32>::zeros(&cube, space.index_map().num_local()).unwrap();
+        let u = DeviceBuffer::<f32>::zeros(&selected, space.index_map().num_local()).unwrap();
         let mut ev = gather_to_evector(&space, &u, 1).unwrap();
         grid.swap.set(true);
         let (res, counts) = record_backend_launches(|| {
             apply_dof_transform(&space, &mut ev, 1, TransformDirection::Forward)
         });
-        assert!(matches!(
-            res,
-            Err(GridError::Server(ServerError::ForeignHandle { .. }))
-        ));
+        if selected.is_native_cpu() {
+            assert!(matches!(res, Err(GridError::BackendMismatch)));
+        } else {
+            assert!(matches!(
+                res,
+                Err(GridError::Server(ServerError::ForeignHandle { .. }))
+            ));
+        }
         assert!(space.dense_transform_cache(0).get().is_none());
         assert_eq!((counts.native, counts.cubecl), (0, 0));
     }

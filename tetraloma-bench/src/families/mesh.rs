@@ -865,7 +865,7 @@ impl<F: Real> Workload for PullBacks<F> {
     }
 }
 
-/// PullBack of the native CPU grid and of its comparison (ADR-0106): the pull-back, then J, its
+/// PullBack of the CPU grid (ADR-0106): the pull-back, then J, its
 /// pseudo-inverse K and det J at every point through `cell_points_factors`, which shares the
 /// kind's configuration.
 struct PullBackFactors<F: Real> {
@@ -973,7 +973,7 @@ impl<F: Real> Workload for PullBackFactors<F> {
     }
 }
 
-/// The PullBack workload of the native CPU grid and of its comparison with CubeCL CPU.
+/// The PullBack workload of the CPU grid.
 pub fn pull_back_factors(
     client: &Client,
     scalar: Scalar,

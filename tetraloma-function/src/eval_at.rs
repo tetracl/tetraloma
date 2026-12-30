@@ -2074,14 +2074,12 @@ mod tests {
     }
 
     #[test]
-    fn eval_at_failed_conversions_and_invalid_args_record_no_strategy() {
+    fn eval_at_records_each_step_and_invalid_args_record_no_strategy() {
         use crate::policy::{FunctionStrategyFamily, hook};
         use tetraloma_device::testing::{record_backend_launches, record_plans};
         use tetraloma_geometry::testing::Strategy;
-        use tetraloma_testing::cubecl_reference_client;
 
         let native = Client::cpu().unwrap();
-        let cubecl = cubecl_reference_client();
         let cell = CellType::Triangle;
         let superdeg = 1u32;
         let dim = 3usize;
@@ -2146,62 +2144,6 @@ mod tests {
             assert_eq!(ran, [(family, Strategy::Loops); 2], "parts={parts}");
             assert!(counts.native > 0 && counts.cubecl == 0, "{counts:?}");
 
-            // Step 2b failed conversion (`eval_at_kernel`): Step 2a launches once and records one
-            // strategy; Step 2b builds its plan and then fails `out_ch.data.as_cubecl()?` without
-            // adding a second strategy or a third CubeCL launch.
-            let cubecl_e = vec![QuadChunk {
-                first_cell: 0,
-                num_cells,
-                data: DeviceBuffer::<f32>::zeros(&cubecl, VECTOR_PAD * dim * parts).unwrap(),
-            }];
-            let cubecl_c = DeviceBuffer::<f32>::zeros(&cubecl, poly_dim * dim).unwrap();
-            let cubecl_cells = DeviceBuffer::<u32>::zeros(&cubecl, num_points).unwrap();
-            let cubecl_pts = DeviceBuffer::<f32>::zeros(&cubecl, num_points * 2).unwrap();
-            let (((res_2b, plans_2b), counts_2b), ran_2b) = hook::recording(|| {
-                record_backend_launches(|| {
-                    record_plans(|| {
-                        eval_at_block(
-                            &cubecl,
-                            cell,
-                            superdeg,
-                            dim,
-                            layout,
-                            1,
-                            num_cells,
-                            num_points,
-                            &cubecl_e,
-                            &cubecl_c,
-                            &cubecl_cells,
-                            &cubecl_pts,
-                            None,
-                            None,
-                            &mut native_out,
-                        )
-                    })
-                })
-            });
-            assert!(
-                matches!(res_2b, Err(GridError::UnsupportedBackend("CubeCL"))),
-                "step 2b parts={parts}: {res_2b:?}"
-            );
-            let eval_kind = if parts == 1 {
-                KernelKind::FunctionEval
-            } else {
-                KernelKind::FunctionEvalComplex
-            };
-            let eval_plans = plans_2b.iter().filter(|(k, _)| *k == eval_kind).count();
-            assert_eq!(
-                eval_plans, 2,
-                "step 2b parts={parts}: expected plans for both Step 2a and Step 2b"
-            );
-            assert_eq!(
-                ran_2b,
-                vec![(family, Strategy::Loops)],
-                "step 2b parts={parts}: failed Step 2b must not record a second strategy"
-            );
-            // Step 2a coefficient kernel + gather_cell_a_to_points scalar kernel = 2 CubeCL launches.
-            assert_eq!((counts_2b.native, counts_2b.cubecl), (0, 2));
-
             // Invalid launch arguments record neither strategies nor backend launches.
             let bad_tile = EvalLayout { tile: 3, ..layout };
             let ((res_bad, counts_bad), ran_bad) = hook::recording(|| {
@@ -2236,50 +2178,37 @@ mod tests {
         use crate::policy::hook;
         use tetraloma_device::{
             ServerError,
-            testing::{foreign_client, record_backend_launches, with_properties},
+            testing::{record_backend_launches, with_properties},
         };
-        use tetraloma_testing::cubecl_reference_client;
 
-        let cubecl = cubecl_reference_client();
-        let foreign = foreign_client();
-        let native = Client::cpu().unwrap();
-        let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(&cubecl).unwrap();
-        let space = FunctionSpace::geometry(&mesh).unwrap();
-        let gf = GridFunction::<_, f32>::zeros(&space).unwrap();
-
-        for len in [0usize, 1] {
-            let native_cp = CellPoints::<f32, D2>::new(
-                &native,
-                0,
-                DeviceBuffer::<u32>::zeros(&native, len).unwrap(),
-                DeviceBuffer::<f32>::zeros(&native, len * 2).unwrap(),
-            )
-            .unwrap();
-            let ((res_mix, counts_mix), ran_mix) = hook::recording(|| {
-                record_backend_launches(|| gf.evaluate_at(&native_cp, Op::Value))
-            });
-            assert!(matches!(res_mix, Err(GridError::BackendMismatch)));
-            assert!(ran_mix.is_empty());
-            assert_eq!((counts_mix.native, counts_mix.cubecl), (0, 0));
-
-            let foreign_cp = with_properties(cubecl.properties().clone(), || {
-                CellPoints::<f32, D2>::new(
-                    &foreign,
-                    0,
-                    DeviceBuffer::<u32>::zeros(&foreign, len).unwrap(),
-                    DeviceBuffer::<f32>::zeros(&foreign, len * 2).unwrap(),
-                )
-                .unwrap()
-            });
-            let ((res_for, counts_for), ran_for) = hook::recording(|| {
-                record_backend_launches(|| gf.evaluate_at(&foreign_cp, Op::Value))
-            });
-            assert!(matches!(
-                res_for,
-                Err(GridError::Server(ServerError::ForeignHandle { .. }))
-            ));
-            assert!(ran_for.is_empty());
-            assert_eq!((counts_for.native, counts_for.cubecl), (0, 0));
+        for (client, other, servers) in tetraloma_testing::mismatched_clients() {
+            let mesh: Mesh<f32, D2, D2> = square_box(Cell2::Triangle, 1, 1).build(&client).unwrap();
+            let space = FunctionSpace::geometry(&mesh).unwrap();
+            let gf = GridFunction::<_, f32>::zeros(&space).unwrap();
+            for len in [0usize, 1] {
+                let points = with_properties(client.properties().clone(), || {
+                    CellPoints::<f32, D2>::new(
+                        &other,
+                        0,
+                        DeviceBuffer::<u32>::zeros(&other, len).unwrap(),
+                        DeviceBuffer::<f32>::zeros(&other, len * 2).unwrap(),
+                    )
+                    .unwrap()
+                });
+                let ((error, counts), ran) = hook::recording(|| {
+                    record_backend_launches(|| gf.evaluate_at(&points, Op::Value).err())
+                });
+                if servers {
+                    assert!(matches!(
+                        error,
+                        Some(GridError::Server(ServerError::ForeignHandle { .. }))
+                    ));
+                } else {
+                    assert!(matches!(error, Some(GridError::BackendMismatch)));
+                }
+                assert!(ran.is_empty());
+                assert_eq!((counts.native, counts.cubecl), (0, 0));
+            }
         }
     }
 
@@ -2290,7 +2219,7 @@ mod tests {
         use tetraloma_device::{DeviceStrided, ServerError};
         use tetraloma_geometry::{DeviceGrid, EVector, GeometryBlock};
         use tetraloma_parallel::IndexMap;
-        use tetraloma_testing::cubecl_reference_client;
+        use tetraloma_testing::mismatched_clients;
         use tetraloma_topology::{CellBlock, ConnKey, Connectivity, EntityBlock};
 
         struct SurfaceFlagsGrid {
@@ -2376,9 +2305,7 @@ mod tests {
             }
         }
 
-        let cube = cubecl_reference_client();
-        let native = Client::cpu_with_threads(1).unwrap();
-        let foreign = foreign_client();
+        let selected = test_client();
         let rt1 = ElementFamily {
             family: Family::RaviartThomas,
             degree: 1,
@@ -2398,14 +2325,14 @@ mod tests {
 
         // Short flags on populated surface fail with SpaceMismatch before gather/cache/dispatch.
         let short_grid = SurfaceFlagsGrid::new(
-            &cube,
-            DeviceBuffer::<u32>::zeros(&foreign, 0).unwrap(),
+            &selected,
+            DeviceBuffer::<u32>::uninit(&foreign_client(), 0).unwrap(),
             false,
         );
         let space = FunctionSpace::new(&short_grid, rt1, Continuity::Continuous, &[]).unwrap();
         let gf = GridFunction::<_, f32>::zeros(&space).unwrap();
         for n in [0usize, 1usize] {
-            let cp = make_cp(&cube, n);
+            let cp = make_cp(&selected, n);
             let (res, counts) = record_backend_launches(|| gf.evaluate_at(&cp, Op::Value).err());
             assert!(matches!(res, Some(GridError::SpaceMismatch(_))), "{res:?}");
             assert_eq!((counts.native, counts.cubecl), (0, 0));
@@ -2413,11 +2340,7 @@ mod tests {
         }
 
         // Mixed-backend and foreign-server flags fail before empty return, gather or cache write.
-        for (client, other, is_foreign) in [
-            (&native, &cube, false),
-            (&cube, &native, false),
-            (&cube, &foreign, true),
-        ] {
+        for (client, other, is_foreign) in &mismatched_clients() {
             for (empty_cells, n_pts) in [(true, 0usize), (false, 0usize), (false, 1usize)] {
                 let n_cells = usize::from(!empty_cells);
                 let grid = SurfaceFlagsGrid::new(
@@ -2430,7 +2353,7 @@ mod tests {
                 let cp = make_cp(client, n_pts);
                 let (res, counts) =
                     record_backend_launches(|| gf.evaluate_at(&cp, Op::Value).err());
-                if is_foreign {
+                if *is_foreign {
                     assert!(matches!(
                         res,
                         Some(GridError::Server(ServerError::ForeignHandle { .. }))
@@ -2442,5 +2365,9 @@ mod tests {
                 assert!(space.element_coeffs_cache(0).get().is_none());
             }
         }
+    }
+
+    tetraloma_testing::gpu_tests! {
+        mod gpu;
     }
 }

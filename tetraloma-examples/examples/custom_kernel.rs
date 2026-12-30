@@ -1,7 +1,8 @@
-//! A downstream CubeCL kernel over a mesh (the book, tutorial "Writing kernels").
+//! A downstream CubeCL kernel over a mesh (the book, tutorial "Writing kernels"). It needs a GPU,
+//! so build it with the feature of yours: `metal-native`, `cuda` or `vulkan`.
 //!
 //! ```sh
-//! cargo run --release -p tetraloma-examples --example custom_kernel
+//! cargo run --release -p tetraloma-examples --features metal-native --example custom_kernel
 //! ```
 
 use tetraloma_examples::{custom_kernel, device, has_f64};

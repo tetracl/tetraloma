@@ -266,12 +266,16 @@ fn snapshot(client: &Client, mesh: &HostMesh) -> Vec<Vec<u32>> {
     result
 }
 
+/// One thread and whole launches give the reference; a GPU build also compares it with the GPU.
 #[test]
-fn native_topology_matches_cubecl_across_threads() {
+fn native_topology_is_the_same_across_threads() {
     use tetraloma_device::testing::{record_backend_launches, with_cpu_block_bytes};
 
     let mesh = tetraloma_testing::hex_prism_pyramid_box(8, 1).with_shuffled_ids(29);
-    let expected = snapshot(&tetraloma_testing::cubecl_cpu_client(), &mesh);
+    let expected = snapshot(&Client::cpu_with_threads(1).unwrap(), &mesh);
+    if let Some(gpu) = tetraloma_testing::selected_gpu() {
+        assert_eq!(snapshot(&gpu, &mesh), expected, "{}", gpu.name());
+    }
     for threads in [1, 2, 4, std::thread::available_parallelism().unwrap().get()] {
         let client = Client::cpu_with_threads(threads).unwrap();
         let (got, counts) =

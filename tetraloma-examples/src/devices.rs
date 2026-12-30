@@ -11,15 +11,15 @@ use cubecl::prelude::CubeElement;
 use tetraloma::Client;
 use tetraloma::prelude::*;
 
-/// The environment variable that names the device of the `devices` program: `native-cpu`, `cpu`, `cubecl-cpu`, `cuda`,
-/// `hip`, `vulkan`, `metal-native`, `metal` or `wgpu`, or unset for the first device the build
-/// can open. tetraloma's own tests read the same variable.
+/// The environment variable that names the device of the `devices` program: `cpu` (or
+/// `native-cpu`), `cuda`, `hip`, `vulkan`, `metal-native`, `metal` or `wgpu`, or unset for the
+/// first device the build can open. tetraloma's own tests read the same variable.
 pub const DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 
 // ANCHOR: open
 /// The device `name` selects; `gpu` is the GPU index of CUDA and HIP, counted round again from 0
-/// if the machine has fewer GPUs. An empty name tries CUDA, HIP, Vulkan, native Metal, Metal
-/// through wgpu and the CPU runtime in turn and takes the first that opens.
+/// if the machine has fewer GPUs. An empty name tries CUDA, HIP, Vulkan, native Metal and Metal
+/// through wgpu in turn and takes the first that opens, else the native CPU backend.
 ///
 /// # Errors
 ///
@@ -30,24 +30,23 @@ pub const DEVICE_VAR: &str = "TETRALOMA_TEST_DEVICE";
 ///
 /// ```
 /// let client = tetraloma_examples::devices::open("cpu", 0)?.client()?;
-/// assert_eq!(client.name(), "cpu");
+/// assert!(client.is_native_cpu());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn open(name: &str, gpu: usize) -> Result<tetraloma::Device, Box<dyn Error>> {
     if name.is_empty() {
         // Each constructor returns NotLinked when its runtime is absent.
-        let device = share_gpu(Device::cuda, gpu)
+        let gpu = share_gpu(Device::cuda, gpu)
             .or_else(|_| share_gpu(Device::rocm, gpu))
             .or_else(|_| Device::vulkan(WgpuDeviceKind::DefaultDevice))
             .or_else(|_| Device::metal(MetalDevice::DefaultDevice))
-            .or_else(|_| Device::metal_msl(WgpuDeviceKind::DefaultDevice))
-            .or_else(|_| Device::cpu())?;
-        return Ok(device.into());
+            .or_else(|_| Device::metal_msl(WgpuDeviceKind::DefaultDevice));
+        return Ok(gpu.map_or_else(|_| tetraloma::Device::cpu(), tetraloma::Device::from));
     }
     let device = named(name, gpu).ok_or_else(|| {
         format!(
-            "unknown device '{name}': expected native-cpu, cpu, cubecl-cpu, cuda, hip, vulkan, \
-                 metal-native, metal or wgpu"
+            "unknown device '{name}': expected cpu, native-cpu, cuda, hip, vulkan, metal-native, \
+             metal or wgpu"
         )
     })?;
     Ok(device?)
@@ -59,8 +58,7 @@ pub(super) fn named(
     gpu: usize,
 ) -> Option<Result<tetraloma::Device, DeviceUnavailable>> {
     let device = match name {
-        "native-cpu" => return Some(Ok(tetraloma::Device::cpu())),
-        "cpu" | "cubecl-cpu" => Device::cpu(),
+        "cpu" | "native-cpu" => return Some(Ok(tetraloma::Device::cpu())),
         "cuda" => share_gpu(Device::cuda, gpu),
         "hip" => share_gpu(Device::rocm, gpu),
         "vulkan" => Device::vulkan(WgpuDeviceKind::DefaultDevice),
@@ -91,8 +89,7 @@ pub(super) fn share_gpu<D>(
 /// limits tetraloma respects, the widest vector size for `F`), and builds a small mesh in `F`
 /// on it.
 ///
-/// The mesh is the unit square as two triangles. On the native CPU, `run` checks the cell
-/// and vertex counts. On CubeCL it checks that the area is 1. On a device
+/// The mesh is the unit square as two triangles, and `run` checks that its area is 1. On a device
 /// without f64 it also checks that an f64 mesh is refused with `UnsupportedPrecision`. It checks
 /// that the device offers at least the six buffers per kernel that tetraloma's kernels use.
 ///
@@ -171,17 +168,6 @@ pub fn run<F: Real>(client: &Client) -> tetraloma::Result<()> {
         .nodes(&coords, None)
         .cell_block(p1, &triangles, None)
         .build()?;
-    if client.is_native_cpu() {
-        // Geometry kernels currently require CubeCL.
-        let cells = mesh.cell_blocks()[0].index_map.num_owned();
-        let vertices = mesh.vertex_index_map().num_owned();
-        assert_eq!((cells, vertices), (2, 4));
-        println!(
-            "a mesh in {}: {cells} cells, {vertices} vertices",
-            std::any::type_name::<F>()
-        );
-        return Ok(());
-    }
     let area = mesh.measure(1)?;
     println!("a mesh in {}: area {area}", std::any::type_name::<F>());
 
@@ -251,13 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn devices_example_on_native_cpu() {
-        let client = open("native-cpu", 0).unwrap().client().unwrap();
-        run::<f32>(&client).unwrap();
-        run::<f64>(&client).unwrap();
-    }
-
-    #[test]
     fn explicit_metal_never_falls_back_to_cpu() {
         let selected = crate::device_for("metal", 0);
         assert_eq!(
@@ -285,7 +264,7 @@ mod tests {
     }
 
     /// Without a name, the native Metal runtime comes before Metal through wgpu and the CPU
-    /// runtime in a build that links all three (docs/dev-environment.md, "Test commands").
+    /// backend in a build that links both (docs/dev-environment.md, "Test commands").
     #[cfg(all(target_os = "macos", feature = "metal-native", feature = "metal"))]
     #[test]
     fn native_metal_comes_before_wgpu_metal() {
@@ -295,28 +274,35 @@ mod tests {
         assert!(native(crate::device_for("", 0).unwrap()));
     }
 
+    /// `cpu` and `native-cpu` are the native backend; `cubecl-cpu`, the name of the CubeCL CPU
+    /// runtime until M26, is an unknown device.
     #[test]
-    fn cpu_names_select_distinct_backends() {
-        use tetraloma::Device as Backend;
+    fn cpu_names_select_the_native_backend() {
+        for name in ["cpu", "native-cpu"] {
+            assert!(matches!(
+                crate::device_for(name, 0),
+                Ok(tetraloma::Device::Cpu)
+            ));
+            let client = open(name, 0).unwrap().client().unwrap();
+            assert!(client.is_native_cpu(), "{name}");
+        }
+        assert!(named("cubecl-cpu", 0).is_none());
+        let error = open("cubecl-cpu", 0).unwrap_err().to_string();
+        assert!(error.contains("unknown device 'cubecl-cpu'"), "{error}");
+    }
 
+    /// Without a name, a build without a GPU runtime opens the native backend.
+    #[cfg(not(any(
+        feature = "cuda",
+        feature = "vulkan",
+        feature = "metal-native",
+        feature = "metal"
+    )))]
+    #[test]
+    fn the_default_device_is_the_native_cpu() {
         assert!(matches!(
-            crate::device_for("native-cpu", 0),
-            Ok(Backend::Cpu)
+            crate::device_for("", 0),
+            Ok(tetraloma::Device::Cpu)
         ));
-        #[cfg(feature = "cpu")]
-        for name in ["cpu", "cubecl-cpu", ""] {
-            assert!(matches!(crate::device_for(name, 0), Ok(Backend::CubeCl(_))));
-        }
-        assert!(
-            open("native-cpu", 0)
-                .unwrap()
-                .client()
-                .unwrap()
-                .is_native_cpu()
-        );
-        #[cfg(feature = "cpu")]
-        for name in ["cpu", "cubecl-cpu"] {
-            assert!(!open(name, 0).unwrap().client().unwrap().is_native_cpu());
-        }
     }
 }

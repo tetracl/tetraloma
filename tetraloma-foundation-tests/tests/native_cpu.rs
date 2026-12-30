@@ -1,12 +1,13 @@
-//! Native primitives and per-rank dispatch, with independent host and CubeCL references.
+//! Native primitives and per-rank dispatch against independent host references, and against the
+//! GPU the run selects.
 
 use tetraloma_device::{
     testing::{record_backend_launches, with_cpu_block_bytes},
     *,
 };
 use tetraloma_testing_base::{
-    cubecl_cpu_client, cubecl_reference_client, primitive_checks::*, run_thread_ranks,
-    scatter_checks, supports,
+    mismatched_clients, primitive_checks::*, run_thread_ranks, scatter_checks, selected_gpu,
+    supports,
 };
 
 fn native_only<R>(f: impl FnOnce() -> R) -> R {
@@ -181,7 +182,8 @@ fn cancellation<T: TestScalar + tetraloma_parallel::ScatterNumeric>(
     }
 }
 
-fn scatter_ranks(client: &Client, double: &Client, block_bytes: Option<usize>) {
+fn scatter_ranks(client: &Client, block_bytes: Option<usize>) {
+    let double = supports::<f64>(client);
     for n in 1..=4 {
         run_thread_ranks(n, |comm| {
             let layout = scatter_checks::Layout::new(&comm, 17, 48);
@@ -194,17 +196,23 @@ fn scatter_ranks(client: &Client, double: &Client, block_bytes: Option<usize>) {
                     large_halo::<u32>(&comm, client);
                     large_halo::<i32>(&comm, client);
                     large_halo::<f32>(&comm, client);
-                    large_halo::<f64>(&comm, double);
+                    if double {
+                        large_halo::<f64>(&comm, client);
+                    }
                 }
                 if n == 3 {
                     cancellation::<f32>(&comm, client);
-                    cancellation::<f64>(&comm, double);
+                    if double {
+                        cancellation::<f64>(&comm, client);
+                    }
                 }
                 for block in [1, 3] {
                     scatter_checks::check::<u32>(&comm, client, &layout, block);
                     scatter_checks::check::<i32>(&comm, client, &layout, block);
                     scatter_checks::check::<f32>(&comm, client, &layout, block);
-                    scatter_checks::check::<f64>(&comm, double, &layout, block);
+                    if double {
+                        scatter_checks::check::<f64>(&comm, client, &layout, block);
+                    }
                 }
             };
             if let Some(bytes) = block_bytes {
@@ -219,19 +227,17 @@ fn scatter_ranks(client: &Client, double: &Client, block_bytes: Option<usize>) {
 #[test]
 fn native_primitives_and_scatterer_parity_and_determinism() {
     let default = Client::cpu().unwrap();
-    let reference = cubecl_reference_client();
-    assert!(!reference.is_native_cpu());
-    ordering(&reference);
-    let double = if supports::<f64>(&reference) {
-        reference.clone()
-    } else {
-        cubecl_cpu_client()
-    };
-    scatter_ranks(&reference, &double, None);
-    let floats = numeric::<f32>(&reference);
-    let doubles = numeric::<f64>(&double);
-    let signed = numeric::<i32>(&reference);
-    let unsigned = numeric::<u32>(&reference);
+    // The GPU of the run, checked against the same host references.
+    let gpu = selected_gpu();
+    if let Some(gpu) = &gpu {
+        ordering(gpu);
+        scatter_ranks(gpu, None);
+    }
+    let double = gpu.as_ref().filter(|gpu| supports::<f64>(gpu));
+    let floats = gpu.as_ref().map(numeric::<f32>);
+    let doubles = double.map(numeric::<f64>);
+    let signed = gpu.as_ref().map(numeric::<i32>);
+    let unsigned = gpu.as_ref().map(numeric::<u32>);
     let mut baseline = None;
     for threads in [
         None,
@@ -247,38 +253,45 @@ fn native_primitives_and_scatterer_parity_and_determinism() {
                 let bits = with_cpu_block_bytes(bytes, || {
                     native_only(|| {
                         ordering(&client);
-                        assert_eq!(numeric::<i32>(&client), signed);
-                        assert_eq!(numeric::<u32>(&client), unsigned);
-                        let a = numeric::<f32>(&client);
-                        let b = numeric::<f64>(&client);
-                        compare(&a, &floats);
-                        compare(&b, &doubles);
-                        a.into_iter()
-                            .map(TestScalar::bits)
-                            .chain(b.into_iter().map(TestScalar::bits))
-                            .collect::<Vec<_>>()
+                        let mut out = words(&numeric::<i32>(&client), &signed);
+                        out.extend(words(&numeric::<u32>(&client), &unsigned));
+                        out.extend(words(&numeric::<f32>(&client), &floats));
+                        out.extend(words(&numeric::<f64>(&client), &doubles));
+                        out
                     })
                 });
                 assert_eq!(baseline.get_or_insert_with(|| bits.clone()), &bits);
-                scatter_ranks(&client, &client, Some(bytes));
+                scatter_ranks(&client, Some(bytes));
             }
         }
     }
 }
 
-fn compare<T: TestScalar>(actual: &[T], reference: &[T]) {
-    assert_eq!(actual.len(), reference.len());
-    for (&a, &b) in actual.iter().zip(reference) {
-        assert_value(a, b.host_f64(), b.host_f64().abs(), true, "CubeCL parity");
+/// The bits of `actual`, compared with the results of the GPU, if there is one: equal for integers,
+/// within the tolerance for floats.
+fn words<T: TestScalar>(actual: &[T], gpu: &Option<Vec<T>>) -> Vec<u64> {
+    if let Some(gpu) = gpu {
+        assert_eq!(actual.len(), gpu.len());
+        for (&a, &b) in actual.iter().zip(gpu) {
+            assert_value(
+                a,
+                b.host_f64(),
+                b.host_f64().abs(),
+                true,
+                "parity with the GPU",
+            );
+        }
     }
+    actual.iter().map(|v| v.bits()).collect()
 }
 
 #[test]
 fn scatterer_rejects_mixed_backends_before_exchange() {
     use tetraloma_parallel::{CommDyn, IndexMap, ParallelError, ReverseOp, Serial};
-    let native = Client::cpu().unwrap();
-    let reference = cubecl_cpu_client();
-    for (client, other) in [(&native, &reference), (&reference, &native)] {
+    for (client, other, servers) in &mismatched_clients() {
+        if *servers {
+            continue; // two CubeCL servers: `ForeignHandle`, a test of tetraloma-parallel
+        }
         let map = IndexMap::new(&Serial, 1).unwrap();
         let exchange = map.scatterer(client, 1).unwrap();
         let mut x = upload(other, &[1u32]);

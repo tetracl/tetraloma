@@ -20,16 +20,15 @@ pub use crate::strategy::{Strategy, StrategyFamily, StrategyOverride};
 ///     Strategy, StrategyFamily, StrategyOverride, record_strategies, with_strategy,
 /// };
 ///
-/// // `Direct` runs on CubeCL only; the native CPU backend would fall back to `Loops`.
-/// let client = tetraloma_testing::cubecl_reference_client();
+/// let client = tetraloma_testing::test_client();
 /// let mesh = tetraloma_testing::square_box(Cell2::Quadrilateral, 2, 2).build::<f32, D2, D2>(&client)?;
 /// let rule = QuadRule::for_grid(&mesh, 2)?;
-/// let fixed = StrategyOverride::Fixed(Strategy::Direct);
+/// let fixed = StrategyOverride::Fixed(Strategy::SumFactorised);
 /// let (x, ran) = record_strategies(|| with_strategy(StrategyFamily::Points, fixed, || {
 ///     mesh.physical_points(&rule)
 /// }));
 /// x?;
-/// assert!(ran.contains(&(StrategyFamily::Points, Strategy::Direct)));
+/// assert!(ran.contains(&(StrategyFamily::Points, Strategy::SumFactorised)));
 /// # Ok::<(), GridError>(())
 /// ```
 pub fn with_strategy<R>(family: StrategyFamily, s: StrategyOverride, f: impl FnOnce() -> R) -> R {
