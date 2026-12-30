@@ -86,7 +86,7 @@ fn shared_against_kernels<F: Real>(client: &tetraloma_device::Client, tol: f64) 
 /// 64 bytes of shared memory, against the device's own limit, under which they run `shared`.
 #[test]
 fn shared_falls_back_to_loops_above_the_limit() {
-    each_precision(shared_fallback::<f32>, shared_fallback::<f64>);
+    each_precision_on(&cubecl_reference_client(), shared_fallback::<f32>, shared_fallback::<f64>);
 }
 
 fn shared_fallback<F: Real>(client: &tetraloma_device::Client) {
@@ -127,7 +127,7 @@ fn shared_fallback<F: Real>(client: &tetraloma_device::Client) {
 /// size it runs.
 #[test]
 fn cooperative_falls_back_to_loops_above_the_limit() {
-    each_precision(cooperative_fallback::<f32>, cooperative_fallback::<f64>);
+    each_precision_on(&cubecl_reference_client(), cooperative_fallback::<f32>, cooperative_fallback::<f64>);
 }
 
 fn cooperative_fallback<F: Real>(client: &tetraloma_device::Client) {

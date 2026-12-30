@@ -46,6 +46,7 @@ if [[ $stage == annotate ]]; then
     for file in "$@"; do
         sweep=${file##*/}
         sweep=${sweep#m26-cpu-}
+        sweep=${sweep#cubecl-}
         "$bins/${sweep%%-*}_sweep" annotate --node-load "$results" "$file"
     done
     exit 0

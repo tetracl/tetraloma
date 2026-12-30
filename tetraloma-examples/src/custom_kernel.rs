@@ -181,6 +181,8 @@ where
 /// one launch, and allocation and device errors.
 pub fn integrate<G: DeviceGrid>(grid: &G, degree: u32) -> tetraloma::Result<[f64; 2]> {
     let client = grid.client();
+    // On every rank and before any launch, also where a rank owns no cells.
+    let cubecl = client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?;
     let gdim = <G::GD as Dim>::N;
     let rule = QuadRule::<G::F, G::TD>::for_grid(grid, degree)?;
     let origin = grid.origin();
@@ -220,7 +222,7 @@ pub fn integrate<G: DeviceGrid>(grid: &G, degree: u32) -> tetraloma::Result<[f64
             // 2 · owned.
             unsafe {
                 kernel::integrate_kernel::launch_unchecked::<G::F>(
-                    client.as_cubecl().ok_or(UnsupportedBackend("CubeCL"))?,
+                    cubecl,
                     cube_count,
                     cube_dim,
                     grid.nodes().as_cubecl()?.arg(),

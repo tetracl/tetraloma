@@ -36,6 +36,9 @@ tetraloma-function = { path = "../tetraloma-function" }
 tetraloma-testing = { path = "../tetraloma-testing" }
 mpi = { workspace = true, optional = true }
 
+[dev-dependencies]
+tetraloma-device = { path = "../tetraloma-device", features = ["testing"] }
+
 # Writes the book's figures to docs/user/src/figures/.
 [[bin]]
 name = "figures"

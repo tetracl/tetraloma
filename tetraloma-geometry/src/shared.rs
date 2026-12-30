@@ -18,7 +18,7 @@
 
 use cubecl::prelude::*;
 use tetraloma_device::Client;
-use tetraloma_device::{KernelKind, LaunchPlan, device_properties};
+use tetraloma_device::{DeviceClass, KernelKind, LaunchPlan, device_properties};
 use tetraloma_dims::CellType;
 use tetraloma_topology::Result;
 
@@ -47,12 +47,14 @@ pub fn capacity(len: usize, elem_bytes: usize, limit: usize) -> Option<usize> {
 
 // Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
 /// Whether a table of `len` entries of `elem_bytes` bytes fits `client`'s shared memory per
-/// cube (`hardware.max_shared_memory_size`, the injected properties in tests).
+/// cube (`hardware.max_shared_memory_size`, the injected properties in tests). Never on the Cpu
+/// class, where [`plan`] fails.
 ///
 /// Not part of the stable API.
 pub fn fits(client: &Client, len: usize, elem_bytes: usize) -> bool {
     let limit = device_properties(client).hardware.max_shared_memory_size;
-    capacity(len, elem_bytes, limit).is_some()
+    DeviceClass::for_client(client) == DeviceClass::Gpu
+        && capacity(len, elem_bytes, limit).is_some()
 }
 
 // Dependency rule 7: workspace helper shared with tetraloma-function (section 10; ADR-0087).
@@ -309,6 +311,10 @@ mod tests {
         let client = tetraloma_device::testing::foreign_client();
         let mut props = tetraloma_testing::gpu_properties();
         props.hardware.max_shared_memory_size = 256;
+        // A CPU runs no shared-memory launch, whatever its properties say.
+        let mut cpu = props.clone();
+        cpu.hardware.num_cpu_cores = Some(8);
+        tetraloma_device::testing::with_properties(cpu, || assert!(!fits(&client, 1, 4)));
         tetraloma_device::testing::with_properties(props, || {
             assert_eq!(capacity(64, 4, 256), Some(64));
             assert_eq!(capacity(65, 4, 256), None);

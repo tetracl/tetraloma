@@ -164,7 +164,7 @@ feature_flags=()
 if [[ -n $run_serial ]]; then
     if [[ -n $gpu ]]; then
         serial_examples="$serial_examples $gpu_examples"
-    else
+    elif [[ -n $gpu_examples ]]; then
         echo "run-examples.sh: left out, no GPU selected: $gpu_examples"
     fi
     echo "run-examples.sh: serial examples, features ${features:-default}, profile $profile"

@@ -129,36 +129,20 @@ check_no_mesh_crate() {
     report_hits "$crate depends on mesh crates (rule 9)" "$(grep -E "$mesh_re" <<<"$deps" || true)"
 }
 
-# The features of all workspace members except the implicit `default`, as MEMBER/FEATURE, without
-# those that reach a feature named cuda or hip: their CubeCL backends compile through LLVM.
+# The features of all workspace members except the implicit `default` and those named cuda or hip,
+# whose CubeCL backends compile through LLVM, as MEMBER/FEATURE. A feature of another name that turns
+# cuda or hip on is in the list, so that it fails.
 non_llvm_features() {
     cargo metadata --no-deps --format-version 1 "$@" | python3 -I -c '
 import json, sys
 meta = json.load(sys.stdin)
 members = set(meta["workspace_members"])
-pkgs = {p["name"]: p["features"] for p in meta["packages"] if p["id"] in members}
-
-def reaches_llvm(pkg, feature, seen):
-    if feature in ("cuda", "hip"):
-        return True
-    if (pkg, feature) in seen:
-        return False
-    seen.add((pkg, feature))
-    for item in pkgs.get(pkg, {}).get(feature, ()):
-        if item.startswith("dep:"):
-            continue
-        dep, slash, name = item.partition("/")
-        target = (dep.rstrip("?"), name) if slash else (pkg, item)
-        if reaches_llvm(*target, seen):
-            return True
-    return False
-
-print(",".join(
-    f"{pkg}/{feature}"
-    for pkg in sorted(pkgs)
-    for feature in sorted(pkgs[pkg])
-    if feature != "default" and not reaches_llvm(pkg, feature, set())
-))
+print(",".join(sorted(
+    package["name"] + "/" + feature
+    for package in meta["packages"] if package["id"] in members
+    for feature in package["features"]
+    if feature not in ("default", "cuda", "hip")
+)))
 '
 }
 
@@ -275,8 +259,9 @@ self_test_llvm() {
             export CARGO_HOME="$root/cargo-home"
             expect_llvm "$root" accept "$pkg" "cuda = [\"dep:$pkg\"]"
             expect_llvm "$root" accept "$pkg" "hip = [\"dep:$pkg\"]"
-            # A feature that turns cuda on may bring in what cuda needs.
-            expect_llvm "$root" accept "$pkg" "cuda = [\"dep:$pkg\"]\ngpu = [\"cuda\"]"
+            # No feature of another name may bring them in, not even by way of cuda.
+            expect_llvm "$root" reject "$pkg" "cuda = [\"dep:$pkg\"]\ngpu = [\"cuda\"]"
+            expect_llvm "$root" reject "$pkg" "cuda = [\"dep:$pkg\"]\nvulkan = [\"cuda\"]"
             expect_llvm "$root" reject "$pkg" "default = [\"cuda\"]\ncuda = [\"dep:$pkg\"]"
             expect_llvm "$root" reject "$pkg" "vulkan = [\"dep:$pkg\"]"
             expect_llvm "$root" reject "$pkg" "cuda = []\nmetal-native = [\"dep:$pkg\"]"

@@ -142,13 +142,14 @@ fn pull_back_runs_f64() {
 tetraloma_testing::gpu_tests! {
     #[test]
     fn custom_kernel_runs_f32() {
-        let client = test_client();
+        let client = tetraloma_testing::cubecl_reference_client();
         tetraloma_examples::custom_kernel::run::<f32>(&client).expect("custom_kernel");
     }
 
     #[test]
     fn custom_kernel_runs_f64() {
-        if let Some(client) = f64_client("custom_kernel_runs_f64") {
+        let client = tetraloma_testing::cubecl_reference_client();
+        if has_f64(&client) {
             tetraloma_examples::custom_kernel::run::<f64>(&client).expect("custom_kernel");
         }
     }
@@ -158,7 +159,12 @@ tetraloma_testing::gpu_tests! {
 #[test]
 fn custom_kernel_needs_cubecl() {
     let client = Client::cpu().expect("the native CPU backend");
-    let error = tetraloma_examples::custom_kernel::run::<f32>(&client).unwrap_err();
+    let mesh = build_mesh::unit_square::<f32>(&client).expect("unit_square");
+    let (result, launches) = tetraloma_device::testing::record_backend_launches(|| {
+        tetraloma_examples::custom_kernel::integrate(&mesh, 2)
+    });
+    assert_eq!(launches.native, 0, "{launches:?}");
+    let error = result.unwrap_err();
     assert!(error.to_string().contains("CubeCL"), "{error}");
 }
 
