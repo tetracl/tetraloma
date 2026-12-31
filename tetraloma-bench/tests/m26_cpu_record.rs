@@ -41,6 +41,9 @@ const CELLS: [&str; 7] = [
     "Prism",
     "Pyramid",
 ];
+/// The commit of the CubeCL CPU records and the turnaround times, the last measured before that
+/// backend was removed (#459).
+const BASELINE: &str = "04ad3f33cd099ce966d27e606157d73554338a09";
 const BYTES: [(usize, Scalar); 2] = [(4, Scalar::F32), (8, Scalar::F64)];
 const BEGIN: &str = "<!-- BEGIN GENERATED M26; do not edit -->";
 const END: &str = "<!-- END GENERATED M26 -->";
@@ -700,11 +703,11 @@ fn has_row(rows: &[Vec<String>], start: &[&str], what: &str) -> Vec<String> {
 }
 
 /// A2: the three Cpu platforms measured the whole grid in two interleaved processes, the
-/// strategies, the function kernels, and CubeCL CPU at its own policies at the same commit; the
-/// turnaround times are recorded; and both reports have a row for each of them.
+/// strategies and the function kernels at one commit, and CubeCL CPU at its own policies and the
+/// turnaround times at `BASELINE`; and both reports have a row for each of them.
 #[test]
 fn records_and_reports_cover_every_platform() {
-    let mut commits = BTreeSet::new();
+    let (mut commits, mut baseline) = (BTreeSet::new(), BTreeSet::new());
     let grid = grid();
     for r in &grid {
         check_sweep(r, "native-cpu", &mut commits);
@@ -789,7 +792,7 @@ fn records_and_reports_cover_every_platform() {
         })
         .collect::<Vec<_>>();
     for r in &cubecl {
-        check_sweep(r, "cpu", &mut commits);
+        check_sweep(r, "cpu", &mut baseline);
     }
     for (kind, scalars) in kinds() {
         for target in TARGETS {
@@ -819,14 +822,14 @@ fn records_and_reports_cover_every_platform() {
         .for_each(|r| check_degree(r, "native-cpu", &mut commits));
     reference
         .iter()
-        .for_each(|r| check_degree(r, "cpu", &mut commits));
+        .for_each(|r| check_degree(r, "cpu", &mut baseline));
     let (native_f, reference_f) = (function("function-"), function("cubecl-function-"));
     native_f
         .iter()
         .for_each(|r| check_function(r, "native-cpu", &mut commits));
     reference_f
         .iter()
-        .for_each(|r| check_function(r, "cpu", &mut commits));
+        .for_each(|r| check_function(r, "cpu", &mut baseline));
     // The native sweeps ran under the policy of this task, CubeCL CPU under those it had.
     let policy = table("tetraloma-device/vector-policy.toml");
     native.iter().for_each(|r| Ran::degree(r).under(&policy));
@@ -949,7 +952,7 @@ fn records_and_reports_cover_every_platform() {
             assert_eq!(of.len(), 1, "turnaround {what} {backend}: one record");
             let times = of[0]["times_s"].as_array().expect("times_s");
             assert!(times.iter().all(|t| t.as_f64().is_some_and(|t| t > 0.0)) && !times.is_empty());
-            commits.insert(of[0]["commit"].as_str().expect("a commit").to_owned());
+            baseline.insert(of[0]["commit"].as_str().expect("a commit").to_owned());
             has_row(
                 &high_order,
                 &["Turnaround", what, backend],
@@ -960,7 +963,11 @@ fn records_and_reports_cover_every_platform() {
     assert_eq!(
         commits.len(),
         1,
-        "all records come from one commit: {commits:?}"
+        "all native records come from one commit: {commits:?}"
+    );
+    assert!(
+        baseline.iter().eq([BASELINE]),
+        "CubeCL CPU and the turnaround come from {BASELINE}: {baseline:?}"
     );
 }
 

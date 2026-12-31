@@ -379,6 +379,22 @@ pub fn timed_run(client: &Client, work: &mut dyn Workload, calls: usize) -> Resu
     Ok(run.as_secs_f64() / calls.max(1) as f64)
 }
 
+/// A [`timed_run`] after one untimed call. Interleaved configurations of several sizes need it:
+/// the first call after a run of another size can take fresh memory, which the native backend
+/// otherwise reuses (ADR-0107), so its time would depend on the order of the round (#459).
+///
+/// # Errors
+///
+/// The error of any call.
+pub fn warm_timed_run(
+    client: &Client,
+    work: &mut dyn Workload,
+    calls: usize,
+) -> Result<f64, String> {
+    timed_call(client, work)?;
+    timed_run(client, work, calls)
+}
+
 /// One `run` after an untimed `prepare` and sync: the time of the `run` and its sync.
 fn timed_call(client: &Client, work: &mut dyn Workload) -> Result<Duration, String> {
     work.prepare()?;
@@ -572,6 +588,21 @@ mod tests {
         // run: on a loaded hosted runner two of three runs took 20 ms, and load only adds time.
         let least = m.times_s.iter().copied().fold(f64::INFINITY, f64::min);
         assert!(least < m.calibration_s, "{m:?}");
+    }
+
+    #[test]
+    fn a_warm_timed_run_leaves_out_its_first_call() {
+        let _guard = crate::device_test_lock();
+        let client = tetraloma_testing::test_client();
+        let fill = (KernelKind::Fill, crate::record::Scalar::F32);
+        let mut work = Delayed {
+            inner: crate::families::workload(&client, fill.0, fill.1, 1000).unwrap(),
+            delays: vec![Duration::from_secs(2)],
+            calls: 0,
+        };
+        let time = warm_timed_run(&client, &mut work, 3).unwrap();
+        assert_eq!(work.calls, 1 + 3, "one untimed call, then the timed ones");
+        assert!(time < 2.0 / 3.0, "{time} s a call contains the first call");
     }
 
     #[test]

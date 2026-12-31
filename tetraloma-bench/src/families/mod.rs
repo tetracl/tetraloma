@@ -25,7 +25,7 @@ use crate::candidates::{
     vector_candidates,
 };
 use crate::protocol::{
-    self, Config, Measured, Workload, bandwidth_ratio, is_cpu, measure, timed_run, with_config,
+    self, Config, Measured, Workload, bandwidth_ratio, is_cpu, measure, warm_timed_run, with_config,
 };
 use crate::record::{Cores, CubeDimMode, LegacyClass, Scalar, SweepRecord};
 
@@ -572,7 +572,8 @@ struct Slot {
 /// one slot. Requested vector sizes that resolve to the same size are one slot, and the record's
 /// `vector_size` is the resolved size. Each slot is warmed up, checked and calibrated (the
 /// protocol's [`measure`] with zero runs); then come `rounds` rounds, each one batched run of every
-/// slot in an order shuffled from the seed and the entry's index ([`round_orders`]). A record's
+/// slot, after one untimed call ([`warm_timed_run`]), in an order shuffled from the seed and the
+/// entry's index ([`round_orders`]). A record's
 /// `positions` give its slot's place in each round. The inputs of every member and size of an entry
 /// stay alive until its rounds end. The bandwidth reference is a u32 copy of each size, measured
 /// once per process as in [`sweep`].
@@ -667,7 +668,7 @@ pub fn grid_sweep(
                 let work = works[slot.work].as_mut();
                 let calls = slot.measured.calls_per_run;
                 let time = with_config(kind, &slot.config, machine.cores.performance, || {
-                    timed_run(client, work, calls)
+                    warm_timed_run(client, work, calls)
                 })
                 .and_then(|t| t)
                 .map_err(|e| {
