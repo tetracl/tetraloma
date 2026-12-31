@@ -6,7 +6,7 @@ use crate::native;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, SortKeys, debug_assert_bindings, fill, pad_len,
     radix_sort_owned, unique_by_key,
@@ -195,7 +195,7 @@ impl<TD: TopoDim> Topology<TD> {
         fit(combined.words().len())?;
         let mut payload = DeviceBuffer::<u32>::uninit(client, total)?;
         if client.is_native_cpu() {
-            let plan = native::scalar(client, plane)?;
+            let plan = NativePlan::scalar(client, plane)?;
             let tag_plane = pad_len(n)?;
             let [vertices, tags, mut dst, mut indices] = borrow([
                 Access::read(&block.vertices.data)?,
@@ -256,7 +256,7 @@ impl<TD: TopoDim> Topology<TD> {
         let (sorted, sorted_payload) = radix_sort_owned(combined, payload)?;
         let unique = unique_by_key(&sorted, &sorted_payload)?; // the count read
         if client.is_native_cpu() {
-            let plan = native::scalar(client, total)?;
+            let plan = NativePlan::scalar(client, total)?;
             let [payload, group, first, mut dst] = borrow([
                 Access::read(&sorted_payload)?,
                 Access::read(&unique.group)?,

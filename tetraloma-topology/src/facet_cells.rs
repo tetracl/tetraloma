@@ -14,7 +14,7 @@ use crate::{ConnKey, GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{
     DeviceBuffer, DeviceStrided, KernelKind, LaunchPlan, debug_assert_bindings, histogram,
 };
@@ -350,7 +350,7 @@ pub fn facet_cells_of_parts<TD: TopoDim>(
         let len = r.data.len();
         if len > 0 && num_facets > 0 {
             if client.is_native_cpu() {
-                let plan = native::scalar(&client, len)?;
+                let plan = NativePlan::scalar(&client, len)?;
                 let [rows, counts, mut cells, mut facets] = borrow([
                     Access::read(&r.data)?,
                     Access::read(&counts)?,

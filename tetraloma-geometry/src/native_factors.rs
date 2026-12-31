@@ -18,7 +18,6 @@ use tetraloma_topology::Result;
 use crate::GeomLayout;
 use crate::field::ChunkPair;
 use crate::layout::Factor;
-use crate::native_pull_back::block_items;
 use crate::sumfact::native::{Tensor, block_2d, block_3d, block_prism};
 
 /// The buffers of a factor launch besides the chunk pair, as for `layout::factor_kernel`.
@@ -114,7 +113,7 @@ impl<F: NativeReal> Task<'_, F> {
     /// The cells of one worker block. Cells with many values make small blocks, so that a few
     /// thousand cells of high degree still keep every worker busy.
     fn block_cells(&self, plan: &NativePlan) -> usize {
-        block_items(plan, self.l.num_points * self.f.len(&self.l), self.l.tile)
+        plan.block_items(self.l.num_points * self.f.len(&self.l), self.l.tile)
     }
 
     fn run<const TD: usize, const GD: usize>(&self, plan: &NativePlan, out: &mut [F]) {

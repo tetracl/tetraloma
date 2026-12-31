@@ -9,7 +9,7 @@ use tetraloma_geometry::native_basis::{Recurrences, expansion};
 use tetraloma_topology::Result;
 
 use super::eval::{Factors, Part, Push, Step, component, with_dims};
-use super::{for_each_cell_job, job_items};
+use super::job_items;
 use crate::eval::{EvalLayout, EvalMode};
 
 /// The arguments of [`coefficients`] besides its buffers.
@@ -51,8 +51,8 @@ pub(crate) fn coefficients<F: Real>(
         let e = &x.slice::<T>()[e.1..];
         let c = &c.slice::<T>()[..o.rows * o.dim];
         let out = &mut out.slice_mut::<T>()[..rows * o.padded_cells];
-        let range = [0, o.padded_cells];
-        for_each_cell_job(&plan, out, o.padded_cells, range, o.tile, |first, rows| {
+        let block = plan.block_items(rows, o.tile);
+        plan.for_each_planes_mut(out, o.padded_cells, 0..o.padded_cells, block, |first, rows| {
             plan.dispatch_simd(Coefficients::<T> {
                 e: &e[first..],
                 c,

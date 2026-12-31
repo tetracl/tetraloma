@@ -33,17 +33,6 @@ impl Plan {
     }
 }
 
-pub(crate) fn scalar(client: &Client, len: usize) -> Result<NativePlan> {
-    Ok(NativePlan::elementwise(
-        client,
-        KernelKind::Scalar,
-        len,
-        4,
-        1,
-        1,
-    )?)
-}
-
 pub(crate) fn map_words(
     src: &DeviceBuffer<u32>,
     dst: &mut DeviceBuffer<u32>,
@@ -51,7 +40,7 @@ pub(crate) fn map_words(
     len: usize,
     f: impl Fn(u32) -> u32 + Sync,
 ) -> Result<()> {
-    let plan = scalar(dst.client(), len)?;
+    let plan = NativePlan::scalar(dst.client(), len)?;
     let [src, mut dst] = borrow([Access::read(src)?, Access::write(dst)?])?;
     let src = src.slice::<u32>();
     plan.for_each_mut(

@@ -7,7 +7,6 @@ use tetraloma_device::{Client, DeviceBuffer, KernelKind, Real, VECTOR_PAD, with_
 use tetraloma_geometry::QuadChunk;
 use tetraloma_topology::Result;
 
-use super::{block_items, for_each_cell_job};
 use crate::dof_transform::{TET_NUM_EDGES, TET_NUM_FACES};
 use crate::transpose::{SIGN_BIT_SHIFT, SLOT_INDEX_MASK};
 
@@ -58,8 +57,8 @@ pub(crate) fn gather<F: Real>(
     let signs = dofs.signs.map(|(_, stride)| (signs.slice::<u32>(), stride));
     let rows = dofs.dim * width;
     let e = &mut e.slice_mut::<F>()[..rows * padded];
-    let block = block_items(&plan, rows, VECTOR_PAD);
-    for_each_cell_job(&plan, e, padded, [0, padded], VECTOR_PAD, |first, rows| {
+    let block = plan.block_items(rows, VECTOR_PAD);
+    plan.for_each_planes_mut(e, padded, 0..padded, block, |first, rows| {
         let cells = rows[0].len();
         for start in (0..cells).step_by(block) {
             for (k, rows) in rows.chunks_exact_mut(width).enumerate() {
@@ -201,7 +200,8 @@ pub(crate) fn transform<F: Real>(
         let (perm, slots) = (perm.slice::<u32>(), slots.slice::<u32>());
         let matrices = matrices.slice::<T>();
         let out = &mut out.slice_mut::<T>()[..e.data.len()];
-        for_each_cell_job(&plan, out, padded, [0, padded], VECTOR_PAD, |first, rows| {
+        let block = plan.block_items(out.len() / padded, VECTOR_PAD);
+        plan.for_each_planes_mut(out, padded, 0..padded, block, |first, rows| {
             plan.dispatch_simd(Faces::<T> {
                 perm,
                 matrices,

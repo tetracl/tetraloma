@@ -2,12 +2,11 @@
 //! radix sort of the entity ids with the flat cell index as payload; offsets from `histogram`
 //! and `exclusive_scan`. Deterministic without atomics.
 
-use crate::native;
 use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{
     DeviceBuffer, DeviceCsr, DeviceStrided, KernelKind, LaunchPlan, debug_assert_bindings,
     exclusive_scan, histogram, radix_sort,
@@ -70,7 +69,7 @@ pub(crate) fn upward(
         let k = d.stride as usize;
         if len > 0 {
             if client.is_native_cpu() {
-                let plan = native::scalar(client, len)?;
+                let plan = NativePlan::scalar(client, len)?;
                 let [rows, mut entities, mut cells] = borrow([
                     Access::read(&d.data)?,
                     Access::write(&mut entities)?,

@@ -7,7 +7,7 @@ use crate::{GridError, Result};
 use cubecl::prelude::*;
 use tetraloma_device::Client;
 use tetraloma_device::DeviceError::UnsupportedBackend;
-use tetraloma_device::native_exec::{Access, borrow};
+use tetraloma_device::native_exec::{Access, NativePlan, borrow};
 use tetraloma_device::{
     DeviceBuffer, KernelKind, LaunchPlan, ReduceOp, SortKeys, debug_assert_bindings, fill, gather,
     radix_sort, scatter, segmented_reduce,
@@ -36,7 +36,7 @@ pub(crate) fn iota(client: &Client, len: usize) -> Result<DeviceBuffer<u32>> {
     }
     let n = u32::try_from(len).map_err(|_| GridError::TooLarge)?;
     if client.is_native_cpu() {
-        let plan = native::scalar(client, len)?;
+        let plan = NativePlan::scalar(client, len)?;
         let [mut dst] = borrow([Access::write(&mut out)?])?;
         plan.for_each_mut(&mut dst.slice_mut::<u32>()[..len], |start, chunk| {
             for (i, x) in chunk.iter_mut().enumerate() {
@@ -161,7 +161,7 @@ pub(crate) fn touching_cells(
     fill(&mut values, u32::MAX)?;
     for range in plan.ranges.iter().filter(|r| r.cells > 0) {
         if client.is_native_cpu() {
-            let launch = native::scalar(client, len)?;
+            let launch = NativePlan::scalar(client, len)?;
             let [indices, mut dst] = borrow([Access::read(payload)?, Access::write(&mut values)?])?;
             let indices = indices.slice::<u32>();
             let base = cell_offsets[range.block];

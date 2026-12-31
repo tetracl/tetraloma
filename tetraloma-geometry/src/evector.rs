@@ -315,7 +315,7 @@ fn native_gather<F: Real>(
     let out = &mut out.slice_mut::<F>()[..stride * nodes_per_cell * gdim];
     let block = plan.chunk_size();
     // A worker writes all rows of its cells, so that each cell's nodes are read once.
-    plan.for_each_planes_mut(out, stride, VECTOR_PAD, |start, rows| {
+    plan.for_each_planes_mut(out, stride, 0..stride, VECTOR_PAD, |start, rows| {
         let cells = rows[0].len();
         for first in (0..cells).step_by(block) {
             let range = first..cells.min(first + block);
