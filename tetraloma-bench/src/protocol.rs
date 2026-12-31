@@ -597,12 +597,13 @@ mod tests {
         let fill = (KernelKind::Fill, crate::record::Scalar::F32);
         let mut work = Delayed {
             inner: crate::families::workload(&client, fill.0, fill.1, 1000).unwrap(),
-            delays: vec![Duration::from_secs(2)],
+            delays: vec![Duration::from_secs(1), Duration::from_millis(30)],
             calls: 0,
         };
         let time = warm_timed_run(&client, &mut work, 3).unwrap();
         assert_eq!(work.calls, 1 + 3, "one untimed call, then the timed ones");
-        assert!(time < 2.0 / 3.0, "{time} s a call contains the first call");
+        assert!(time < 1.0 / 3.0, "{time} s a call contains the first call");
+        assert!(time >= 0.03 / 3.0, "{time} s a call lacks the second call");
     }
 
     #[test]

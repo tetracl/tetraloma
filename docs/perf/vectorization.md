@@ -850,8 +850,8 @@ CubeCL CPU come from the clean commit `04ad3f3`, measured on 2026-12-29 on the s
   `DofTransform` in f32 misses it by a hair (1.2501, on the M3 Max).
 - **Against CubeCL CPU** the native backend takes 0.82 (M3 Max), 0.50 (Locust) and 0.46 (Kathleen) of
   the time in the geometric mean. It is slower in 70 of the 204 comparisons, and more than twice as
-  slow in three: `Gather` in f64 (2.27) and `ScanTile` in u32 (2.14), both at 10^6 on the M3 Max, and
-  `DofTransform` in f64 at 10^7 on Locust (2.13).
+  slow in four: `Gather` in f64 (2.26), `ScanTile` in u32 (2.14) and `DofTransform` in f64 (2.01), all
+  at 10^6 on the M3 Max, and `DofTransform` in f64 at 10^7 on Locust (2.13).
 - **Slower in the mean** over platforms, types and sizes are `FunctionGather` (1.24), `DofTransform`
   (1.17), `PermutationInfo` (1.14), `EVector` (1.05) and `Gather` (1.01).
 
