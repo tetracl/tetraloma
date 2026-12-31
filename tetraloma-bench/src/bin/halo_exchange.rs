@@ -583,15 +583,15 @@ mod tests {
         }
     }
 
-    /// One rank: the four device parts, forward's checks skipped; tiny sizes on the test
-    /// device.
+    /// One rank: the four device parts, forward's checks skipped; small sizes on the test device.
+    /// The halo is large enough that a copy takes longer than a tick of the Mac's clock (42 ns).
     #[test]
     fn one_rank_measures_the_device_parts() {
         let a = args(&[
             "--owned",
-            "1000",
+            "100000",
             "--halos",
-            "10",
+            "10000",
             "--runs",
             "3",
             "--warmups",
@@ -600,7 +600,8 @@ mod tests {
         .ok()
         .unwrap();
         let client = tetraloma_testing::test_client();
-        let parts = measure_halo::<f32>(&tetraloma::Serial, &client, &a, 10, |v| v as f32).unwrap();
+        let parts =
+            measure_halo::<f32>(&tetraloma::Serial, &client, &a, 10_000, |v| v as f32).unwrap();
         let names: Vec<_> = parts.iter().map(|(p, _)| *p).collect();
         assert_eq!(names, ["pack", "d2h", "h2d", "unpack"]);
         assert!(
