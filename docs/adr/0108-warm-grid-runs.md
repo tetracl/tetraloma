@@ -1,6 +1,6 @@
 # ADR-0108: Warm runs in the CPU grid and older comparison records
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-31
 Decision issue: #465
 Raised by: #459 (pull request #464)
@@ -24,7 +24,7 @@ The grid from `8b43191`, runs of GeomFactors at 10^6 items, time relative to the
 
 The seed of the shuffle therefore decided which of two times a median showed. The medians of two processes differed by up to 3.48, where the decision rule works with a bound of 1.25. M26's records have the same defect (up to 3.40).
 
-With one untimed call of the configuration before each timed run (commit `f3115e3`), no run of GeomFactors was above 1.5, and the two processes differ by at most 1.81 over all kinds. The entry of GeomFactors in f64 changed from vector size 4, 16 KiB blocks and all threads to vector size 8, 4 KiB blocks and performance cores. The grid took 46 min instead of 33 on the Mac, 22 instead of 20 on Locust, and about 76 on Kathleen.
+With one untimed call of the configuration before each timed run (commit `f3115e3`), 1 of the 1,620 runs of GeomFactors at 10^6 was above 1.5, and the two processes differ by at most 1.81 over all kinds. The entry of GeomFactors in f64 changed from vector size 4, 16 KiB blocks and all threads to vector size 8, 4 KiB blocks and performance cores. The grid took 46 min instead of 33 on the Mac, 22 instead of 20 on Locust, and about 76 on Kathleen.
 
 **2. The comparison cannot come from the same commit.** Section 8 says that M26 measures CubeCL CPU "on the same platforms, sizes and commit". M26 then removed that runtime (ADR-0096). Every later measurement of the native backend is newer than the records it is compared with.
 
@@ -50,7 +50,7 @@ Option 2.
 Each edit of the design carries `(ADR-0108)`.
 
 - **Design sections:** 8, "Benchmarks": **Native CPU backend**, *Vectors* (the untimed call) and *Comparison* (the baseline); **What it reports** (the untimed call).
-- **Markers of ADR-0106** that the gate of M26 found missing (finding G6, `docs/reviews/M26.md`; the maintainer decided there to add them with the next ADR): section 7, `Device limits` (**Units per cube**, **Plane size**) and `Device primitives` (no plane operations); section 17, **Remote dev offload**; section 29, **Strategies**. No other word changes there.
+- **Markers of ADR-0106** that the gate of M26 found missing (finding G6, `docs/reviews/M26.md`; the maintainer decided there to add them with the next ADR): section 7, `Device limits` (**Units per cube**, **Plane size**) and `Device primitives` (no plane operations); section 17, **Remote dev offload**; section 29, **Strategies** (the cooperative strategy) and **Determinism**. No other word changes there.
 - **Roadmap:** none.
 - **Earlier ADRs:** amends ADR-0065 (item 1, timing) for the native CPU backend, and ADR-0106 (item 5, comparison).
 - **Interfaces and tests:** none beyond #464, which has the untimed call (`protocol::warm_timed_run`) and the check of the two commits (`m26_cpu_record`).
@@ -58,3 +58,7 @@ Each edit of the design carries `(ADR-0108)`.
 - **New tasks:** none.
 
 ## Decision
+
+> When drafted accept the ADR as recommended and admin merge it, 2026-12-31, said to the agent in a session.
+
+Option 2 applies as recommended.
