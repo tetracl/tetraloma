@@ -24,30 +24,30 @@ Pyramid = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 [Cpu.Points]
 Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 Triangle = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Quadrilateral = { 4 = [[1, "loops"], [8, "sumfact"]], 8 = [[1, "loops"], [7, "sumfact"]] }
+Quadrilateral = { 4 = [[1, "loops"], [7, "sumfact"]], 8 = [[1, "loops"], [6, "sumfact"]] }
 Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Hexahedron = { 4 = [[1, "loops"], [4, "sumfact"]], 8 = [[1, "loops"], [3, "sumfact"]] }
-Prism = { 4 = [[1, "loops"]], 8 = [[1, "loops"], [6, "sumfact"]] }
+Hexahedron = { 4 = [[1, "loops"], [3, "sumfact"]], 8 = [[1, "loops"], [3, "sumfact"]] }
+Prism = { 4 = [[1, "loops"], [6, "sumfact"]], 8 = [[1, "loops"], [6, "sumfact"]] }
 Pyramid = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 
 [Cpu.Jacobian]
 Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 Triangle = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+Quadrilateral = { 4 = [[1, "loops"], [7, "sumfact"]], 8 = [[1, "loops"], [6, "sumfact"]] }
 Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Hexahedron = { 4 = [[1, "loops"], [4, "sumfact"]], 8 = [[1, "loops"], [4, "sumfact"]] }
-Prism = { 4 = [[1, "loops"]], 8 = [[1, "loops"], [7, "sumfact"]] }
+Hexahedron = { 4 = [[1, "loops"], [3, "sumfact"]], 8 = [[1, "loops"], [3, "sumfact"]] }
+Prism = { 4 = [[1, "loops"], [7, "sumfact"]], 8 = [[1, "loops"], [7, "sumfact"]] }
 Pyramid = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 
 [Cpu.Normals]
 Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 Triangle = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
+Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"], [8, "sumfact"]] }
 
 [Cpu.FacetNormals]
 Interval = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 Triangle = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
-Quadrilateral = { 4 = [[1, "loops"]], 8 = [[1, "loops"], [8, "sumfact"]] }
+Quadrilateral = { 4 = [[1, "loops"], [7, "sumfact"]], 8 = [[1, "loops"], [6, "sumfact"]] }
 Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 Hexahedron = { 4 = [[1, "loops"], [4, "sumfact"]], 8 = [[1, "loops"], [3, "sumfact"]] }
 Prism = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
@@ -59,7 +59,7 @@ Triangle = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 Quadrilateral = { 4 = [[1, "loops"], [3, "sumfact"]], 8 = [[1, "loops"], [3, "sumfact"]] }
 Tetrahedron = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 Hexahedron = { 4 = [[1, "loops"], [2, "sumfact"]], 8 = [[1, "loops"], [2, "sumfact"]] }
-Prism = { 4 = [[1, "loops"], [4, "sumfact"]], 8 = [[1, "loops"], [4, "sumfact"]] }
+Prism = { 4 = [[1, "loops"], [3, "sumfact"]], 8 = [[1, "loops"], [3, "sumfact"]] }
 Pyramid = { 4 = [[1, "loops"]], 8 = [[1, "loops"]] }
 
 [Gpu.EVector]
