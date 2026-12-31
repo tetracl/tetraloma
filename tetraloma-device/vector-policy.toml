@@ -11,19 +11,19 @@
 # M10's records. Do not edit by hand.
 
 [Cpu]
-quad_tile = { 4 = 16, 8 = 16 }
+quad_tile = { 4 = 16, 8 = 8 }
 [Cpu.vector_size]
 Fill = { 4 = 1, 8 = 1 }
 Copy = { 4 = 1, 8 = 1 }
 Reduce = { 4 = 16, 8 = 1 }
 ScanTile = { 4 = 4, 8 = 1 }
-SortDigits = { 4 = 1, 8 = 1 }
-Gather = { 4 = 1, 8 = 1 }
+SortDigits = { 4 = 4, 8 = 1 }
+Gather = { 4 = 4, 8 = 1 }
 Pack = { 4 = 1, 8 = 1 }
-TopologyKeys = { 4 = 8, 8 = 1 }
-PermutationInfo = { 4 = 16, 8 = 1 }
+TopologyKeys = { 4 = 16, 8 = 1 }
+PermutationInfo = { 4 = 4, 8 = 1 }
 EVector = { 4 = 1, 8 = 1 }
-GeomFactors = { 4 = 8, 8 = 8 }
+GeomFactors = { 4 = 16, 8 = 8 }
 PullBack = { 4 = 16, 8 = 8 }
 Scalar = { 4 = 1, 8 = 1 }
 FunctionGather = { 4 = 1, 8 = 1 }
@@ -34,21 +34,21 @@ FunctionAccumulate = { 4 = 1, 8 = 1 }
 [Cpu.cpu_block]
 Fill = { 4 = 1, 8 = 16 }
 Copy = { 4 = 4, 8 = 4 }
-Reduce = { 4 = 1, 8 = 1 }
-ScanTile = { 4 = 4, 8 = 4 }
-SortDigits = { 4 = 4, 8 = 4 }
+Reduce = { 4 = 4, 8 = 1 }
+ScanTile = { 4 = 1, 8 = 4 }
+SortDigits = { 4 = 16, 8 = 4 }
 Gather = { 4 = 4, 8 = 16 }
 Pack = { 4 = 1, 8 = 4 }
 TopologyKeys = { 4 = 1, 8 = 4 }
 PermutationInfo = { 4 = 1, 8 = 4 }
 EVector = { 4 = 1, 8 = 1 }
-GeomFactors = { 4 = 16, 8 = 16 }
-PullBack = { 4 = 4, 8 = 4 }
+GeomFactors = { 4 = 1, 8 = 1 }
+PullBack = { 4 = 1, 8 = 4 }
 Scalar = { 4 = 16, 8 = 1 }
 FunctionGather = { 4 = 1, 8 = 4 }
-DofTransform = { 4 = 1, 8 = 4 }
-FunctionEval = { 4 = 1, 8 = 1 }
-FunctionEvalComplex = { 4 = 1, 8 = 1 }
+DofTransform = { 4 = 4, 8 = 4 }
+FunctionEval = { 4 = 1, 8 = 4 }
+FunctionEvalComplex = { 4 = 1, 8 = 4 }
 FunctionAccumulate = { 4 = 1, 8 = 1 }
 [Cpu.cpu_units]
 Fill = { 4 = "all", 8 = "all" }
@@ -61,14 +61,14 @@ Pack = { 4 = "all", 8 = "all" }
 TopologyKeys = { 4 = "performance", 8 = "all" }
 PermutationInfo = { 4 = "performance", 8 = "all" }
 EVector = { 4 = "performance", 8 = "all" }
-GeomFactors = { 4 = "all", 8 = "performance" }
-PullBack = { 4 = "all", 8 = "performance" }
+GeomFactors = { 4 = "performance", 8 = "performance" }
+PullBack = { 4 = "performance", 8 = "performance" }
 Scalar = { 4 = "performance", 8 = "performance" }
 FunctionGather = { 4 = "performance", 8 = "performance" }
-DofTransform = { 4 = "all", 8 = "performance" }
+DofTransform = { 4 = "all", 8 = "all" }
 FunctionEval = { 4 = "performance", 8 = "performance" }
 FunctionEvalComplex = { 4 = "performance", 8 = "performance" }
-FunctionAccumulate = { 4 = "all", 8 = "all" }
+FunctionAccumulate = { 4 = "all", 8 = "performance" }
 
 [Gpu]
 quad_tile = { 4 = 16, 8 = 16 }
