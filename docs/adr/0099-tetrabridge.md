@@ -57,3 +57,5 @@ Choose option 2. Keep native CPU storage and existing allocation policies. Adapt
 > I accept option 2 of the Tetrabridge ADR.
 
 2026-12-22, said to the agent in a session. Option 2 applies as written.
+
+Amended by [ADR-0109](0109-tetrabridge-adapter.md): the CubeCL version, and the mechanism of `bridge_view_mut`.

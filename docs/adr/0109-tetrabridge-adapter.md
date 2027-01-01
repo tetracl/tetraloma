@@ -1,6 +1,6 @@
 # ADR-0109: CubeCL 0.11.4 and the rules of the Tetrabridge adapter
 
-Status: Proposed
+Status: Accepted
 Date: 2027-01-01
 Decision issue: #467
 Raised by: proposal from Tetrabridge for the plan of M27
@@ -75,4 +75,6 @@ Each edit of the design carries `(ADR-0109)`.
 
 ## Decision
 
-Open.
+> accept ADR-0109 as written
+
+2027-01-01, said to the agent in a session. Option 2 applies as written, with rules 1 to 11. No independent reviewer had read the ADR.
