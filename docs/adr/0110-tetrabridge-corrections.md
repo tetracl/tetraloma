@@ -84,3 +84,12 @@ Each edit of the design carries `(ADR-0110)`.
 > accept adr 110
 
 2027-01-01, said to the agent in a session. Option 2 applies with rules 1 to 8. Rule 5 is the version that the maintainer had agreed to just before: the GPU part of the study runs, instead of no study. No independent reviewer had read the ADR.
+
+## Additions proposed after the review of the plan
+
+Not decided yet. The review of the plan of M27 (#470) found four more places that the design has to name. They do not change rules 1 to 8.
+
+9. **The API on the site.** Section 14 lists the features with which the API documentation is built. `tetraloma/tetrabridge` joins them, so that the three functions are on the site and `scripts/check-user-docs.sh` audits them. `scripts/build-site.sh`, `scripts/check-user-docs.sh`, `scripts/check-docs.sh` and the docs job of hosted CI follow in T2.
+10. **Workspace tests.** tetraloma-testing-base turns on the feature `tetrabridge` of tetraloma-device, as it does `testing`, and hosted CI also checks the library without it. Section 18 says so in the row of tetraloma-testing-base and under "Cargo features".
+11. **When `interop/` runs.** On Metal and on CUDA, at a gate when tetraloma-device, `interop/` or the CubeCL pin has changed since its last recorded pass, and after every change of the CubeCL pin. Otherwise the gate cites that pass. Sections 16 and 25 (**Standing matrix**) say so; `AGENTS.md` follows in T4.
+12. **M21.** Section 34 leaves it to M21 how the host adapter of `DeviceMultilevel` handles `BackendMismatch` and `UnsupportedBackend`. The sentence also names `ConflictingAccess` and `Bridge(String)`.
