@@ -1,6 +1,6 @@
 # ADR-0110: Corrections to ADR-0109 and gaps found while planning M27
 
-Status: Proposed
+Status: Accepted
 Date: 2027-01-01
 Decision issue: none (no task exists yet that it blocks)
 Raised by: the plan of M27, and Tetrabridge's ADR-0003
@@ -81,4 +81,6 @@ Each edit of the design carries `(ADR-0110)`.
 
 ## Decision
 
-Not decided yet.
+> accept adr 110
+
+2027-01-01, said to the agent in a session. Option 2 applies with rules 1 to 8. Rule 5 is the version that the maintainer had agreed to just before: the GPU part of the study runs, instead of no study. No independent reviewer had read the ADR.
