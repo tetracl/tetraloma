@@ -56,7 +56,7 @@ Option 2, with these rules.
 6. `bridge_view` and `bridge_view_mut` refuse a buffer whose client does not come from `from_bridge` with `UnsupportedBackend`, as they do for a native one.
 7. `bridge_view_mut` refuses unless `Handle::can_mut` holds. The caller drops its aliases first. Earlier work on the buffer needs no wait, because it is on the same ordered stream.
 8. Launch arguments are not counted. Making one is `unsafe`, and the safety section of `arg` and `vector_arg` gets the sentence that no argument of a buffer may be launched while a writable view of it exists.
-9. Refusals of Tetrabridge and of rule 7 are returned as a new variant `DeviceError::Bridge(tetrabridge::Error)`, which exists only with the feature. Rule 7 gives `ConflictingAccess`.
+9. `DeviceError` gets two variants: `ConflictingAccess` for rule 7, and `Bridge(String)` with the message of any other refusal by Tetrabridge. They exist without the feature too, and `GridError` gets the same two: its conversion from `DeviceError` covers every variant and panics on an unknown one, and tetraloma-topology does not know the feature.
 10. With the feature, a `DeviceBuffer` carries a Tetrabridge `AllocationId` from its creation, and `share()` keeps it. tetraloma's own `AllocationId` does not change.
 11. Lifetime: a view borrows its buffer, and a queued launch holds its allocation until it has run. After a failed completion the context refuses all further views. The owner then drops the client and its buffers and starts again with a new context. tetraloma adds no mechanism of its own for this.
 
@@ -68,7 +68,7 @@ Each edit of the design carries `(ADR-0109)`.
 
 - **Design sections:** 2 (fixed decision 2); 7 (**Checked Tetrabridge GPU views**: rules 3 to 11; `DeviceError`); 11 (the comment of Listing S2b); 16 (**GPU interoperability**: the tests below); 18 (rule 10: the feature also needs `cubecl-environment`, for the stream); 22 and 23 (the pins, with the two in `tetraloma-device/Cargo.toml` and the one in `tools/env-check`); 19 (the two rows that name the pin). The API caveat in section 1 says that the sketches follow 0.11.0 and that the pin is 0.11.4.
 - **Roadmap, M27:** bullet 1 names 0.11.4. Bullet 2 names the runtimes of rule 3. Bullet 4 says "refuses writes whenever an alias exists, and keeps all work of the client on the context's stream" instead of "whenever an alias or outstanding work conflicts". The last bullet does not change; the order agreed on #467 (adapter first, then Tetrabridge M3, then the gate) goes under Runs.
-- **Interfaces and tests:** `DeviceError::Bridge`. Tests on Metal and CUDA: a wrapping server is accepted; the names `cpu`, `hip` and wgpu's are refused; a call from another thread is refused; a buffer made on another thread is on the context's stream; `bridge_view_mut` is refused with a `share()` and with a raw handle clone, and accepted after they are dropped.
+- **Interfaces and tests:** the two variants of rule 9 in `DeviceError` and `GridError`, with their conversion. Tests on Metal and CUDA: a wrapping server is accepted; the names `cpu`, `hip` and wgpu's are refused; a call from another thread is refused; a buffer made on another thread is on the context's stream; `bridge_view_mut` is refused with a `share()` and with a raw handle clone, and accepted after they are dropped.
 - **Earlier ADRs:** amends ADR-0099 (the version, and the mechanism of `bridge_view_mut`).
 - **Plans and tasks affected:** the plan of M27, which does not exist yet. No open task.
 - **New tasks:** none beyond those of M27.
