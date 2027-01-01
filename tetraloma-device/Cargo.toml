@@ -24,8 +24,8 @@ testing = ["dep:cubecl-runtime", "dep:cubecl-common", "dep:cubecl-environment"]
 bytemuck.workspace = true
 rayon.workspace = true
 cubecl.workspace = true
-cubecl-common = { version = "=0.11.0", optional = true }
-cubecl-environment = { version = "=0.11.0", optional = true }
+cubecl-common = { version = "=0.11.4", optional = true }
+cubecl-environment = { version = "=0.11.4", optional = true }
 cubecl-runtime = { workspace = true, optional = true }
 num-complex = { workspace = true, features = ["bytemuck"] }
 tetraloma-comm = { path = "../tetraloma-comm" }

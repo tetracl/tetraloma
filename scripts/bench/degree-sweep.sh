@@ -75,8 +75,8 @@ command -v timeout >/dev/null || die "timeout not found"
 device=${TETRALOMA_TEST_DEVICE:-cpu}
 case $device in
     cpu | native-cpu) features=() ;;
-    cuda | metal | vulkan) features=(--features "tetraloma-testing/$device") ;;
-    *) die "TETRALOMA_TEST_DEVICE '$device' is not cpu, native-cpu, cuda, metal or vulkan" ;;
+    cuda | metal-native | metal | vulkan) features=(--features "tetraloma-testing/$device") ;;
+    *) die "TETRALOMA_TEST_DEVICE '$device' is not cpu, native-cpu, cuda, metal-native, metal or vulkan" ;;
 esac
 if [[ -n "${TETRALOMA_HPC_COMMIT:-}" && -z "${TETRALOMA_BENCH_COMMIT:-}" ]]; then
     [[ "${TETRALOMA_HPC_DIRTY:-}" == no ]] || die "the job's tree is dirty; record a clean commit"
