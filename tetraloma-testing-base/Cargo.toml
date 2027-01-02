@@ -26,5 +26,5 @@ mpi = ["tetraloma-comm-testing/mpi", "tetraloma-parallel/mpi"]
 [dependencies]
 cubecl.workspace = true
 tetraloma-comm-testing = { path = "../tetraloma-comm-testing" }
-tetraloma-device = { path = "../tetraloma-device", features = ["testing"] }
+tetraloma-device = { path = "../tetraloma-device", features = ["testing", "tetrabridge"] }
 tetraloma-parallel = { path = "../tetraloma-parallel" }

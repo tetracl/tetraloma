@@ -122,6 +122,10 @@ jobs:
         run: scripts/check-name.sh
       - if: matrix.shard == 1
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Every workspace test turns on the feature `tetrabridge`; this is the library without it
+      # (ADR-0110, point 10).
+      - if: matrix.shard == 1
+        run: cargo clippy -p tetraloma-device -p tetraloma --lib -- -D warnings
       # Rustdoc without warnings and every public item documented (ADR-0060 item 7); the
       # partitioner and I/O features in ptscotch.yml.
       - if: matrix.shard == 1
@@ -535,7 +539,7 @@ jobs:
       # As in the mpi jobs: the one-process MPI doctests must not pick an unusable RDMA device.
       UCX_TLS: self,sm,tcp
       # The site's features (scripts/build-site.sh).
-      DOCTEST_FEATURES: tetraloma/mpi,tetraloma/hdf5,tetraloma/scotch,tetraloma/ptscotch,tetraloma/metis
+      DOCTEST_FEATURES: tetraloma/mpi,tetraloma/hdf5,tetraloma/scotch,tetraloma/ptscotch,tetraloma/metis,tetraloma/tetrabridge
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

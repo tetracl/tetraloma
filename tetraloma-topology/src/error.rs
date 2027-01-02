@@ -114,6 +114,10 @@ pub enum GridError {
     BackendMismatch,
     /// The named operation is unavailable on the selected backend.
     UnsupportedBackend(&'static str),
+    /// Another handle to the buffer's storage exists, so it cannot be lent for writing.
+    ConflictingAccess,
+    /// Tetrabridge refused the operation, for the reason given.
+    Bridge(String),
     /// The node family is not offered on this cell type (GLL is offered on every cell except
     /// pyramids).
     UnsupportedNodeFamily {
@@ -298,6 +302,10 @@ impl fmt::Display for GridError {
             }
             GridError::BackendMismatch => f.write_str("buffers belong to different backends"),
             GridError::UnsupportedBackend(op) => write!(f, "backend does not support {op}"),
+            GridError::ConflictingAccess => {
+                f.write_str("another handle to the buffer exists, so it cannot be lent for writing")
+            }
+            GridError::Bridge(reason) => write!(f, "Tetrabridge refused the operation: {reason}"),
             GridError::Server(error) => write!(f, "compute server error: {error}"),
             GridError::UnsupportedNodeFamily { cell, family } => {
                 write!(f, "node family {family} is not supported on {cell} cells")
@@ -452,6 +460,8 @@ impl From<DeviceError> for GridError {
             DeviceError::Server(error) => GridError::Server(error),
             DeviceError::BackendMismatch => GridError::BackendMismatch,
             DeviceError::UnsupportedBackend(op) => GridError::UnsupportedBackend(op),
+            DeviceError::ConflictingAccess => GridError::ConflictingAccess,
+            DeviceError::Bridge(reason) => GridError::Bridge(reason),
             // Required by `#[non_exhaustive]` across crates; adding a variant breaks
             // `tetraloma_device::device_error::tests::device_error_variant_list_is_exhaustive` in
             // `tetraloma-device`'s test build (it does not break this library build).
@@ -477,6 +487,8 @@ impl From<ParallelError> for GridError {
             ParallelError::Server(error) => GridError::Server(error),
             ParallelError::BackendMismatch => GridError::BackendMismatch,
             ParallelError::UnsupportedBackend(op) => GridError::UnsupportedBackend(op),
+            ParallelError::ConflictingAccess => GridError::ConflictingAccess,
+            ParallelError::Bridge(reason) => GridError::Bridge(reason),
             ParallelError::IndexOutOfRange { index, len } => {
                 GridError::IndexOutOfRange { index, len }
             }
@@ -535,6 +547,8 @@ mod tests {
             GridError::SpaceMismatch(_) => 35,
             GridError::BackendMismatch => 36,
             GridError::UnsupportedBackend(_) => 37,
+            GridError::ConflictingAccess => 38,
+            GridError::Bridge(_) => 39,
         }
     }
 
@@ -542,6 +556,8 @@ mod tests {
     fn grid_error_variant_list_is_exhaustive() {
         assert_eq!(variant_index(&GridError::BackendMismatch), 36);
         assert_eq!(variant_index(&GridError::UnsupportedBackend("test")), 37);
+        assert_eq!(variant_index(&GridError::ConflictingAccess), 38);
+        assert_eq!(variant_index(&GridError::Bridge(String::new())), 39);
         assert_eq!(variant_index(&GridError::TooLarge), 0);
     }
 
@@ -556,6 +572,14 @@ mod tests {
             (
                 GridError::UnsupportedBackend("copy"),
                 "backend does not support copy",
+            ),
+            (
+                GridError::ConflictingAccess,
+                "another handle to the buffer exists, so it cannot be lent for writing",
+            ),
+            (
+                GridError::Bridge("wrong thread".to_owned()),
+                "Tetrabridge refused the operation: wrong thread",
             ),
         ] {
             assert_eq!(error.to_string(), message);
@@ -843,6 +867,34 @@ mod tests {
         assert!(matches!(
             GridError::from(ParallelError::UnsupportedBackend("copy")),
             GridError::UnsupportedBackend("copy")
+        ));
+    }
+
+    /// M27: the two bridge errors pass through unchanged.
+    #[test]
+    fn preserves_bridge_errors_of_the_device_layer() {
+        use tetraloma_device::DeviceError;
+        assert!(matches!(
+            GridError::from(DeviceError::ConflictingAccess),
+            GridError::ConflictingAccess
+        ));
+        assert!(matches!(
+            GridError::from(DeviceError::Bridge("why".to_owned())),
+            GridError::Bridge(reason) if reason == "why"
+        ));
+    }
+
+    /// M27: the two bridge errors pass through unchanged.
+    #[test]
+    fn preserves_bridge_errors_of_the_parallel_layer() {
+        use tetraloma_parallel::ParallelError;
+        assert!(matches!(
+            GridError::from(ParallelError::ConflictingAccess),
+            GridError::ConflictingAccess
+        ));
+        assert!(matches!(
+            GridError::from(ParallelError::Bridge("why".to_owned())),
+            GridError::Bridge(reason) if reason == "why"
         ));
     }
 }

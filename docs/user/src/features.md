@@ -4,7 +4,8 @@ tetraloma's default build is serial and includes the native CPU backend, which r
 operation of the library: topology, geometry, orientation, submeshes and function spaces. For a
 GPU, and for kernels of your own, enable a runtime on the CubeCL dependency. See
 [Compute devices](devices.md#the-cpu-runtime) for the CPU backend.
-tetraloma's own features add MPI, VTKHDF output and external partitioners.
+tetraloma's own features add MPI, VTKHDF output, external partitioners and the exchange of GPU
+buffers with other libraries.
 
 | Feature of `tetraloma` | Adds | Implies | Needs |
 | --- | --- | --- | --- |
@@ -14,6 +15,7 @@ tetraloma's own features add MPI, VTKHDF output and external partitioners.
 | `scotch` | the partitioner `Scotch` (Scotch on rank 0) | – | Scotch |
 | `ptscotch` | the partitioner `PtScotch` (PT-Scotch on all ranks) | `mpi` | PT-Scotch |
 | `parmetis` | the partitioner `ParMetis` (ParMETIS on all ranks) | `mpi` | ParMETIS |
+| `tetrabridge` | `Client::from_bridge`, to share a GPU with other libraries | – | nothing |
 | `gpu-aware-cuda` | nothing yet (reserved) | – | – |
 
 Turn features on in the dependency, for example
@@ -137,6 +139,29 @@ Some choices to know about:
 
 Libraries in non-standard directories also need to be found at run time: add their `lib`
 directories to `LD_LIBRARY_PATH` on Linux or `DYLD_LIBRARY_PATH` on macOS.
+
+## Tetrabridge
+
+[Tetrabridge](https://github.com/tetracl/tetrabridge) lets libraries built on CubeCL use each
+other's GPU buffers without a copy. They share one `tetrabridge::Context`. With the feature
+`tetrabridge`, `Client::from_bridge(&context)` attaches tetraloma to that context. Your program makes
+the context from a CubeCL client, with `tetrabridge::Context::from_cubecl(client)`. The page of
+[`Client`](api/tetraloma/struct.Client.html) has an example.
+
+Build your meshes and buffers with this client. All its work, from any thread, goes to the context's
+stream, in order with the work of the other libraries. Call `from_bridge` on the thread that made
+the context. It accepts CUDA and the cubecl feature `metal-native`, and refuses every other backend.
+So far the feature attaches a client only. It does not lend a `DeviceBuffer` to another library yet.
+
+Your program also depends on `tetrabridge` and must use the revision that tetraloma uses; with two
+revisions in one program, a context of one is no context of the other, and the program does not
+compile:
+
+```toml
+[dependencies]
+tetraloma = { git = "https://github.com/tetracl/tetraloma", features = ["tetrabridge"] }
+tetrabridge = { git = "https://github.com/tetracl/tetrabridge", rev = "8b5e8b5304e5be3f9437dfde2eda48aad30f9926" }
+```
 
 ## Reserved features
 

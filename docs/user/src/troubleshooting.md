@@ -99,7 +99,7 @@ most likely to see. Calling `DeviceBuffer` methods or functions of
 [`tetraloma-device`](api/tetraloma_device/index.html) directly returns
 [`DeviceError`](api/tetraloma/enum.DeviceError.html), whose variants (`TooLarge`,
 `AllocationTooLarge`, `UnsupportedPrecision`, `LengthMismatch`, `BackendMismatch`,
-`UnsupportedBackend` and `Server`) match the `GridError`
+`UnsupportedBackend`, `ConflictingAccess`, `Bridge` and `Server`) match the `GridError`
 variants of the same names and fields; `?` converts a `DeviceError` into `GridError` in functions
 returning `tetraloma::Result`.
 
@@ -163,6 +163,14 @@ quadrature point sets give `GridError::SpaceMismatch` in that case.
 [the CPU backend](devices.md#the-cpu-runtime). The operations of tetraloma run on the native CPU,
 but a CubeCL kernel of your own does not: build its mesh and inputs with a GPU's client. There
 `client.as_cubecl()` must return `Some` and `buffer.as_cubecl()?` must yield a view.
+
+**Buffers shared through Tetrabridge.** These errors need the feature
+[`tetrabridge`](features.md#tetrabridge). `UnsupportedBackend("Tetrabridge")` means that the context
+is not one of CUDA or of Metal with the cubecl feature `metal-native`. `Bridge` gives Tetrabridge's
+reason for a refusal. Most often the call came from another thread than the one that made the
+context. After a failed computation the context refuses everything: drop the client and its buffers,
+and restart the program. `ConflictingAccess` means that a buffer has another handle, from `share()`
+or a clone of its CubeCL handle, and cannot be lent for writing: drop the other handle first.
 
 **Native CPU thread settings.** Set `TETRALOMA_CPU_THREADS` to a positive integer before
 opening the first shared pool, or unset it to use the available parallelism.

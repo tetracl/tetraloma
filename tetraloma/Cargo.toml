@@ -24,6 +24,8 @@ metis = ["tetraloma-partition/metis"]
 scotch = ["tetraloma-partition/scotch"]
 hdf5 = ["tetraloma-io/hdf5"]
 gpu-aware-cuda = ["tetraloma-device/gpu-aware-cuda"]
+# The checked Tetrabridge adapter of tetraloma-device (ADR-0110).
+tetrabridge = ["tetraloma-device/tetrabridge"]
 
 [dependencies]
 cubecl.workspace = true

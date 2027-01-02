@@ -127,7 +127,13 @@ impl Device {
 }
 
 enum Backend {
-    CubeCl(CubeClient),
+    CubeCl {
+        client: CubeClient,
+        /// The context of a client made by [`Client::from_bridge`], which covers its stream.
+        #[cfg(feature = "tetrabridge")]
+        #[expect(dead_code, reason = "the views of M27.T3 borrow from it")]
+        bridge: Option<tetrabridge::Context>,
+    },
     NativeCpu(NativeCpuContext),
 }
 
@@ -205,7 +211,20 @@ impl Client {
     /// assert_eq!(client.name(), raw.name());
     /// ```
     pub fn from_cubecl(client: CubeClient) -> Self {
-        Self(Arc::new(Backend::CubeCl(client)))
+        Self(Arc::new(Backend::CubeCl {
+            client,
+            #[cfg(feature = "tetrabridge")]
+            bridge: None,
+        }))
+    }
+
+    /// Wraps `client`, which must be fixed to the stream that `context` covers.
+    #[cfg(feature = "tetrabridge")]
+    pub(crate) fn with_bridge(client: CubeClient, context: tetrabridge::Context) -> Self {
+        Self(Arc::new(Backend::CubeCl {
+            client,
+            bridge: Some(context),
+        }))
     }
 
     /// Borrows the underlying client for [custom kernels](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch).
@@ -220,7 +239,7 @@ impl Client {
     /// ```
     pub fn as_cubecl(&self) -> Option<&CubeClient> {
         match &*self.0 {
-            Backend::CubeCl(client) => Some(client),
+            Backend::CubeCl { client, .. } => Some(client),
             Backend::NativeCpu(_) => None,
         }
     }
@@ -228,7 +247,7 @@ impl Client {
     pub(crate) fn native(&self) -> Result<&NativeCpuContext> {
         match &*self.0 {
             Backend::NativeCpu(ctx) => Ok(ctx),
-            Backend::CubeCl(_) => Err(DeviceError::BackendMismatch),
+            Backend::CubeCl { .. } => Err(DeviceError::BackendMismatch),
         }
     }
 
@@ -260,7 +279,7 @@ impl Client {
     /// ```
     pub fn name(&self) -> &'static str {
         match &*self.0 {
-            Backend::CubeCl(c) => c.name(),
+            Backend::CubeCl { client, .. } => client.name(),
             Backend::NativeCpu(_) => "native-cpu",
         }
     }
@@ -276,7 +295,7 @@ impl Client {
     /// ```
     pub fn properties(&self) -> &DeviceProperties {
         match &*self.0 {
-            Backend::CubeCl(c) => c.properties(),
+            Backend::CubeCl { client, .. } => client.properties(),
             Backend::NativeCpu(ctx) => &ctx.properties,
         }
     }
@@ -324,8 +343,8 @@ impl Client {
     #[doc(hidden)]
     pub fn memory_cleanup(&self) {
         match &*self.0 {
-            Backend::CubeCl(c) => {
-                let _ = c.memory_cleanup();
+            Backend::CubeCl { client, .. } => {
+                let _ = client.memory_cleanup();
             }
             Backend::NativeCpu(c) => c.memory.cleanup(),
         }
@@ -336,7 +355,7 @@ impl Client {
     /// clients can access the same buffers but account for their own allocations.
     #[doc(hidden)]
     pub fn memory_usage_bytes(&self) -> (usize, usize) {
-        let Backend::CubeCl(raw) = &*self.0 else {
+        let Backend::CubeCl { client: raw, .. } = &*self.0 else {
             return self.native().unwrap().memory.usage();
         };
         let usage = raw.memory_report(MemoryScope::Device).usage();
