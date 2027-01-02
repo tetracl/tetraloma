@@ -291,3 +291,12 @@ Never put user ids, host names or project codes in an entry (AGENTS.md, rule 11)
 - **tetraloma workaround:** none yet (#432). The policy's vector size for these kernels on GPUs is 1, where the tests against the host reference pass at p = 1–8.
 - **Suggestion:** for CubeCL, write `#pragma METAL fp math_mode(safe)` into the MSL for wgpu, or have wgpu take a math mode for passthrough shaders, so that both Metal runtimes compile alike; for Apple, report the lost term.
 - **Status:** reported as tracel-ai/cubecl#2637 (2026-12-26); open and without an answer on 2027-01-02. Related: tracel-ai/cubecl#2406 (safe math in cubecl-metal; says that wgpu still uses fast math); gfx-rs/wgpu#11390 sets a math mode for wgpu's own shaders only, and `relaxed`, which does not avoid this fault.
+
+### C30 `Handle::can_mut` is false for a moment while a new allocation is stored
+
+- **Version:** cubecl-runtime 0.11.4 (`src/memory_management/handle.rs:219`, `ManagedMemoryHandle::can_mut`) with cubecl-metal 0.11.4 (`src/compute/server.rs:201`, `initialize_memory`); cubecl-cuda has the same code (`src/compute/server.rs:138`), not measured.
+- **Observation:** `can_mut` allows two handles: the caller's and the one that the memory pool keeps. `Client::empty` and `Client::create` queue the pool's handle for the device thread. There `initialize_memory` binds a clone of it and drops the original when it returns, so for that moment three handles exist. `can_mut` is then false on a handle that has no alias. It is never true by mistake in this phase, because the queued handle counts from the start. If the allocation fails, the pool keeps no handle, and `can_mut` is true with one alias.
+- **Evidence:** M27.T3 (2027-01-02), a throwaway probe on Metal (M3 Max, debug build): of 30000 buffers from `empty`, each polled for 60 µs after its creation, 931 were seen with `can_mut` false; of 30000 from `create_from_slice`, none. Test `bridge::gpu::a_new_buffer_is_writable_at_once` of tetraloma-device.
+- **tetraloma workaround:** `DeviceBuffer::bridge_view_mut` asks again after `Client::check`, which waits for the device thread and not for the GPU, and refuses only if `can_mut` is still false.
+- **Suggestion:** move the handle into the pool instead of a clone of it, or document that `can_mut` can be false just after the creation.
+- **Status:** open (not reported upstream).
