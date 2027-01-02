@@ -15,7 +15,7 @@ buffers with other libraries.
 | `scotch` | the partitioner `Scotch` (Scotch on rank 0) | – | Scotch |
 | `ptscotch` | the partitioner `PtScotch` (PT-Scotch on all ranks) | `mpi` | PT-Scotch |
 | `parmetis` | the partitioner `ParMetis` (ParMETIS on all ranks) | `mpi` | ParMETIS |
-| `tetrabridge` | `Client::from_bridge`, to share a GPU with other libraries | – | nothing |
+| `tetrabridge` | `Client::from_bridge`, and views that lend buffers to other libraries | – | nothing |
 | `gpu-aware-cuda` | nothing yet (reserved) | – | – |
 
 Turn features on in the dependency, for example
@@ -151,7 +151,8 @@ the context from a CubeCL client, with `tetrabridge::Context::from_cubecl(client
 Build your meshes and buffers with this client. All its work, from any thread, goes to the context's
 stream, in order with the work of the other libraries. Call `from_bridge` on the thread that made
 the context. It accepts CUDA and the cubecl feature `metal-native`, and refuses every other backend.
-So far the feature attaches a client only. It does not lend a `DeviceBuffer` to another library yet.
+[Lending buffers to another library](devices.md#lending-buffers-to-another-library) describes the
+views through which the other libraries read and write your buffers.
 
 Your program also depends on `tetrabridge` and must use the revision that tetraloma uses; with two
 revisions in one program, a context of one is no context of the other, and the program does not

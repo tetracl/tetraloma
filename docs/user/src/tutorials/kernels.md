@@ -252,6 +252,9 @@ so you must show that every read and write stays inside its buffer, as the `SAFE
 does. Buffers are padded to a multiple of 16 values, and a field's chunk to whole tiles, so
 reads up to the end of the last tile are allowed.
 
+To let a kernel of another library work on a buffer, lend it a checked view instead; see
+[Lending buffers to another library](../devices.md#lending-buffers-to-another-library).
+
 ### Rules for downstream kernels
 
 The kernel follows the rules that tetraloma's own kernels follow. They keep a kernel correct on

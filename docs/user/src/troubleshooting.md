@@ -166,7 +166,8 @@ but a CubeCL kernel of your own does not: build its mesh and inputs with a GPU's
 
 **Buffers shared through Tetrabridge.** These errors need the feature
 [`tetrabridge`](features.md#tetrabridge). `UnsupportedBackend("Tetrabridge")` means that the context
-is not one of CUDA or of Metal with the cubecl feature `metal-native`. `Bridge` gives Tetrabridge's
+is not one of CUDA or of Metal with the cubecl feature `metal-native`, or that the client of the
+buffer does not come from `Client::from_bridge`. `Bridge` gives Tetrabridge's
 reason for a refusal. Most often the call came from another thread than the one that made the
 context. After a failed computation the context refuses everything: drop the client and its buffers,
 and restart the program. `ConflictingAccess` means that a buffer has another handle, from `share()`

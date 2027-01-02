@@ -374,6 +374,46 @@ Methods of `DeviceBuffer` and the functions of
 `GridError`. In any function that returns `tetraloma::Result`, `?` converts a `DeviceError` into
 the matching `GridError` variant.
 
+## Lending buffers to another library
+
+With the feature [`tetrabridge`](features.md#tetrabridge), a program lends a `DeviceBuffer` on a GPU
+to another library that is built on CubeCL. Nothing is copied. Make the buffer with the client from
+`Client::from_bridge`. Then:
+
+- `buffer.bridge_view()` lends it for reading, as a `tetrabridge::BufferView`.
+- `buffer.bridge_view_mut()` lends it for writing, as a `tetrabridge::BufferViewMut`.
+
+Both exist for elements of type `f32`, `f64` and `u32`. A view has the `len()` elements of the
+buffer, without the padding, and borrows the buffer for as long as it lives. The page of
+[`DeviceBuffer`](api/tetraloma/struct.DeviceBuffer.html) has an example of each.
+
+**One context and one thread.** All libraries use clones of one `tetrabridge::Context`. A view is
+bound in a kernel, and `Context::sync` is called, only on the thread that made the context. Other
+threads may still use tetraloma's client: its work goes to the context's stream, and `Context::sync`
+waits for it. Work through any other CubeCL client of the same GPU is not covered, and a read after
+`Context::sync` can then return old data.
+
+**Drop aliases before you lend for writing.** `bridge_view_mut` returns `ConflictingAccess` while a
+`share()` of the buffer exists, or a clone of the `handle()` of its `CubeclBufferView`. You need not
+wait for work that an alias has submitted, because the other library's kernels run after it. Kernel
+arguments from `arg()` and `vector_arg()`, and bindings that you make from the handle yourself, are
+not counted. Do not use one while the buffer is lent for writing.
+
+**After a device fault.** If `Context::sync` fails, the context lends no more views, and
+`bridge_view` returns `Bridge` with the reason. Drop the buffers and the client. A new context is not
+certain to work in the same process: after a fault in a kernel, CUDA refuses the GPU until the
+process ends, and on Metal the fault stays with the stream. Restart the program.
+
+**One revision of Tetrabridge.** tetraloma, the other libraries and your program must all use the
+same revision. If a library names another one, a `[patch]` section in the `Cargo.toml` of your
+program gives all of them the revision that tetraloma uses. Cargo refuses a patch to the same
+address, so write the address with a second slash:
+
+```toml
+[patch."https://github.com/tetracl/tetrabridge"]
+tetrabridge = { git = "https://github.com//tetracl/tetrabridge", rev = "8b5e8b5304e5be3f9437dfde2eda48aad30f9926" }
+```
+
 ## Performance settings
 
 Build with `--release` to optimise the native CPU kernels and other host code. CubeCL kernels

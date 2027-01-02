@@ -131,7 +131,6 @@ enum Backend {
         client: CubeClient,
         /// The context of a client made by [`Client::from_bridge`], which covers its stream.
         #[cfg(feature = "tetrabridge")]
-        #[expect(dead_code, reason = "the views of M27.T3 borrow from it")]
         bridge: Option<tetrabridge::Context>,
     },
     NativeCpu(NativeCpuContext),
@@ -225,6 +224,15 @@ impl Client {
             client,
             bridge: Some(context),
         }))
+    }
+
+    /// The context of a client made by [`Client::from_bridge`].
+    #[cfg(feature = "tetrabridge")]
+    pub(crate) fn bridge(&self) -> Option<&tetrabridge::Context> {
+        match &*self.0 {
+            Backend::CubeCl { bridge, .. } => bridge.as_ref(),
+            Backend::NativeCpu(_) => None,
+        }
     }
 
     /// Borrows the underlying client for [custom kernels](https://tetracl.github.io/tetraloma/tutorials/kernels.html#the-launch).
