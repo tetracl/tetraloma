@@ -32,7 +32,7 @@ cd "$(dirname "$0")/.."
 
 # The features of the site (ADR-0067, rule 2): `metis`, not `parmetis` (they exclude each other,
 # ADR-0033).
-SITE_FEATURES="tetraloma/mpi,tetraloma/hdf5,tetraloma/scotch,tetraloma/ptscotch,tetraloma/metis"
+SITE_FEATURES="tetraloma/mpi,tetraloma/hdf5,tetraloma/scotch,tetraloma/ptscotch,tetraloma/metis,tetraloma/tetrabridge"
 PYTHON=${TETRALOMA_PYTHON:-python3}
 
 die() {

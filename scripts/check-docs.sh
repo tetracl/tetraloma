@@ -4,8 +4,8 @@
 #
 # Usage: scripts/check-docs.sh [default|libraries]
 #   default    cargo doc at default features (CI: cpu job)
-#   libraries  with tetraloma/mpi,tetraloma/hdf5,tetraloma/scotch,tetraloma/ptscotch,tetraloma/metis (CI: the
-#              ptscotch job; needs MPI, a parallel HDF5, Scotch and PT-Scotch)
+#   libraries  with tetraloma/mpi,tetraloma/hdf5,tetraloma/scotch,tetraloma/ptscotch,tetraloma/metis,
+#              tetraloma/tetrabridge (CI: the ptscotch job; needs MPI, a parallel HDF5, Scotch and PT-Scotch)
 #   (none)     both
 #
 # Exit status: 0 if every run passes, cargo's status otherwise.
@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 
 export RUSTDOCFLAGS="${RUSTDOCFLAGS:+$RUSTDOCFLAGS }-Dwarnings -Dmissing_docs"
 
-libraries="tetraloma/mpi,tetraloma/hdf5,tetraloma/scotch,tetraloma/ptscotch,tetraloma/metis"
+libraries="tetraloma/mpi,tetraloma/hdf5,tetraloma/scotch,tetraloma/ptscotch,tetraloma/metis,tetraloma/tetrabridge"
 
 run() {
     echo "check-docs: cargo doc --workspace --no-deps $*" >&2
