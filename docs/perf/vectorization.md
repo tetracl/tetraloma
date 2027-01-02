@@ -1252,6 +1252,10 @@ The CPU kernels were not measured, because they do not use CubeCL.
 
 ### Observations (M27)
 
+- **Driver on Locust.** The runs of M27, on 0.11.0 and on 0.11.4, used driver 620.70.06. M10's CUDA records
+  are from before 2026-12-05, the first run known with that driver, and probably used 565.57.01. A change
+  from M10's CUDA records can therefore come from the driver as well as from CubeCL. The timings before and
+  after, made on the same day, do not have this problem.
 - **CUDA is as fast as before.** Against the old records, the geometric mean of new over old time is
   between 0.98 and 1.07 in 20 of the 26 groups (kernel family and study), and lower in the
   other six. The old records are older than CubeCL's change: tetraloma's own code changed too.
