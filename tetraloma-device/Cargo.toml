@@ -19,6 +19,9 @@ gpu-aware-cuda = []
 # `tetraloma_device::testing` (ADR-0095). tetraloma-testing-base and tetraloma-testing turn it on
 # for every workspace test (docs/design.md, "Cargo features").
 testing = ["dep:cubecl-runtime", "dep:cubecl-common", "dep:cubecl-environment"]
+# The checked Tetrabridge adapter, `Client::from_bridge` (docs/design.md, "Dependency rules" 10;
+# ADR-0099, ADR-0110). tetraloma-testing-base turns it on for every workspace test.
+tetrabridge = ["dep:tetrabridge"]
 
 [dependencies]
 bytemuck.workspace = true
@@ -29,6 +32,7 @@ cubecl-environment = { version = "=0.11.4", optional = true }
 cubecl-runtime = { workspace = true, optional = true }
 num-complex = { workspace = true, features = ["bytemuck"] }
 tetraloma-comm = { path = "../tetraloma-comm" }
+tetrabridge = { git = "https://github.com/tetracl/tetrabridge", rev = "8b5e8b5304e5be3f9437dfde2eda48aad30f9926", optional = true }
 toml.workspace = true
 
 # The macOS performance-core count (`sysctlbyname`, ADR-0017).

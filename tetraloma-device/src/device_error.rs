@@ -84,6 +84,10 @@ pub enum DeviceError {
     BackendMismatch,
     /// The named operation is unavailable on the selected backend.
     UnsupportedBackend(&'static str),
+    /// Another handle to the buffer's storage exists, so it cannot be lent for writing.
+    ConflictingAccess,
+    /// Tetrabridge refused the operation, for the reason given.
+    Bridge(String),
 }
 
 impl fmt::Display for DeviceError {
@@ -102,6 +106,10 @@ impl fmt::Display for DeviceError {
             }
             DeviceError::BackendMismatch => f.write_str("buffers belong to different backends"),
             DeviceError::UnsupportedBackend(op) => write!(f, "backend does not support {op}"),
+            DeviceError::ConflictingAccess => {
+                f.write_str("another handle to the buffer exists, so it cannot be lent for writing")
+            }
+            DeviceError::Bridge(reason) => write!(f, "Tetrabridge refused the operation: {reason}"),
             DeviceError::Server(error) => write!(f, "compute server error: {error}"),
         }
     }
@@ -141,6 +149,8 @@ mod tests {
             DeviceError::Server(_) => 4,
             DeviceError::BackendMismatch => 5,
             DeviceError::UnsupportedBackend(_) => 6,
+            DeviceError::ConflictingAccess => 7,
+            DeviceError::Bridge(_) => 8,
         }
     }
 
@@ -148,6 +158,8 @@ mod tests {
     fn device_error_variant_list_is_exhaustive() {
         assert_eq!(variant_index(&DeviceError::BackendMismatch), 5);
         assert_eq!(variant_index(&DeviceError::UnsupportedBackend("test")), 6);
+        assert_eq!(variant_index(&DeviceError::ConflictingAccess), 7);
+        assert_eq!(variant_index(&DeviceError::Bridge(String::new())), 8);
         assert_eq!(variant_index(&DeviceError::TooLarge), 0);
         // Exercises the public `ServerError` re-export used by `tetraloma-parallel`.
         let err = DeviceError::Server(crate::ServerError::TornDown);
@@ -164,6 +176,14 @@ mod tests {
             (
                 DeviceError::UnsupportedBackend("copy"),
                 "backend does not support copy",
+            ),
+            (
+                DeviceError::ConflictingAccess,
+                "another handle to the buffer exists, so it cannot be lent for writing",
+            ),
+            (
+                DeviceError::Bridge("wrong thread".to_owned()),
+                "Tetrabridge refused the operation: wrong thread",
             ),
             (
                 DeviceError::TooLarge,

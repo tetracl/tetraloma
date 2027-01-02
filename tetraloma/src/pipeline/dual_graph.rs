@@ -389,7 +389,7 @@ mod tests {
             GridError::RemoteFailure { rank: 16 }
         );
 
-        // DeviceError (7 variants).
+        // DeviceError (9 variants).
         check!(
             GridError::from(DeviceError::BackendMismatch),
             GridError::BackendMismatch
@@ -397,6 +397,14 @@ mod tests {
         check!(
             GridError::from(DeviceError::UnsupportedBackend("copy")),
             GridError::UnsupportedBackend("copy")
+        );
+        check!(
+            GridError::from(DeviceError::ConflictingAccess),
+            GridError::ConflictingAccess
+        );
+        check!(
+            GridError::from(DeviceError::Bridge("why".to_owned())),
+            GridError::Bridge(_)
         );
         check!(GridError::from(DeviceError::TooLarge), GridError::TooLarge);
         check!(
@@ -433,7 +441,7 @@ mod tests {
             })
         );
 
-        // ParallelError (10 variants).
+        // ParallelError (12 variants).
         check!(
             GridError::from(ParallelError::BackendMismatch),
             GridError::BackendMismatch
@@ -441,6 +449,14 @@ mod tests {
         check!(
             GridError::from(ParallelError::UnsupportedBackend("copy")),
             GridError::UnsupportedBackend("copy")
+        );
+        check!(
+            GridError::from(ParallelError::ConflictingAccess),
+            GridError::ConflictingAccess
+        );
+        check!(
+            GridError::from(ParallelError::Bridge("why".to_owned())),
+            GridError::Bridge(_)
         );
         check!(
             GridError::from(ParallelError::TooLarge),

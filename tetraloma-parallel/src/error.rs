@@ -86,6 +86,10 @@ pub enum ParallelError {
     BackendMismatch,
     /// The named operation is unavailable on the selected backend.
     UnsupportedBackend(&'static str),
+    /// Another handle to the buffer's storage exists, so it cannot be lent for writing.
+    ConflictingAccess,
+    /// Tetrabridge refused the operation, for the reason given.
+    Bridge(String),
     /// An index is not below the length it indexes.
     IndexOutOfRange {
         /// The offending index.
@@ -123,6 +127,12 @@ impl fmt::Display for ParallelError {
             }
             ParallelError::BackendMismatch => f.write_str("buffers belong to different backends"),
             ParallelError::UnsupportedBackend(op) => write!(f, "backend does not support {op}"),
+            ParallelError::ConflictingAccess => {
+                f.write_str("another handle to the buffer exists, so it cannot be lent for writing")
+            }
+            ParallelError::Bridge(reason) => {
+                write!(f, "Tetrabridge refused the operation: {reason}")
+            }
             ParallelError::Server(error) => write!(f, "compute server error: {error}"),
             ParallelError::IndexOutOfRange { index, len } => {
                 write!(f, "index {index} is out of range for length {len}")
@@ -221,6 +231,8 @@ mod tests {
             ParallelError::RemoteFailure { .. } => 7,
             ParallelError::BackendMismatch => 8,
             ParallelError::UnsupportedBackend(_) => 9,
+            ParallelError::ConflictingAccess => 10,
+            ParallelError::Bridge(_) => 11,
         }
     }
 
@@ -228,6 +240,8 @@ mod tests {
     fn parallel_error_variant_list_is_exhaustive() {
         assert_eq!(variant_index(&ParallelError::BackendMismatch), 8);
         assert_eq!(variant_index(&ParallelError::UnsupportedBackend("test")), 9);
+        assert_eq!(variant_index(&ParallelError::ConflictingAccess), 10);
+        assert_eq!(variant_index(&ParallelError::Bridge(String::new())), 11);
         assert_eq!(variant_index(&ParallelError::TooLarge), 0);
         assert_eq!(
             variant_index(&ParallelError::Server(ServerError::TornDown)),
@@ -245,6 +259,14 @@ mod tests {
             (
                 ParallelError::UnsupportedBackend("copy"),
                 "backend does not support copy",
+            ),
+            (
+                ParallelError::ConflictingAccess,
+                "another handle to the buffer exists, so it cannot be lent for writing",
+            ),
+            (
+                ParallelError::Bridge("wrong thread".to_owned()),
+                "Tetrabridge refused the operation: wrong thread",
             ),
             (
                 ParallelError::TooLarge,
@@ -406,6 +428,19 @@ mod tests {
         assert!(matches!(
             ParallelError::from(DeviceError::UnsupportedBackend("copy")),
             ParallelError::UnsupportedBackend("copy")
+        ));
+    }
+
+    /// M27: the two bridge errors pass through unchanged.
+    #[test]
+    fn preserves_bridge_errors_of_the_device_layer() {
+        assert!(matches!(
+            ParallelError::from(DeviceError::ConflictingAccess),
+            ParallelError::ConflictingAccess
+        ));
+        assert!(matches!(
+            ParallelError::from(DeviceError::Bridge("why".to_owned())),
+            ParallelError::Bridge(reason) if reason == "why"
         ));
     }
 }

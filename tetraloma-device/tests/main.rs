@@ -1,5 +1,6 @@
 //! The integration tests of tetraloma-device, one module per file (Cargo.toml, [[test]]).
 
+mod bridge;
 mod buffer_limits;
 mod common;
 mod determinism;

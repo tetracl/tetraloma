@@ -423,7 +423,7 @@ pub fn record_plans<R>(f: impl FnOnce() -> R) -> (R, Vec<(KernelKind, LaunchPlan
 
 #[cfg(feature = "testing")]
 mod foreign_server {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use cubecl::bytes::Bytes;
     use cubecl::dry_run::LaunchMode;
@@ -446,6 +446,9 @@ mod foreign_server {
     use cubecl_environment::stream::StreamId;
     use cubecl_runtime::memory_management::ManagedMemoryHandle;
     use cubecl_runtime::storage::{ComputeStorage, ManagedResource, StorageHandle, StorageId};
+
+    /// The name of each test server, at the index of its device.
+    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
     struct ForeignStorage;
 
@@ -505,6 +508,7 @@ mod foreign_server {
 
     impl DeviceService for ForeignTestServer {
         fn init(device_id: DeviceId) -> Self {
+            let name = NAMES.lock().unwrap()[usize::from(device_id.index_id)];
             let mem = MemoryDeviceProperties::new(1 << 30, 64).with_max_memory(1 << 30);
             let hw = HardwareProperties {
                 load_width: 32,
@@ -530,14 +534,14 @@ mod foreign_server {
                 hw,
                 TimingMethod::Device,
                 DeviceIdentity {
-                    name: "foreign-test".to_owned(),
-                    fingerprint: "foreign-test".to_owned(),
+                    name: name.to_owned(),
+                    fingerprint: name.to_owned(),
                     physical: None,
                 },
             );
             let (utilities, _captures) = ServerUtilities::init(
                 ServiceId::of::<Self>(device_id),
-                "foreign-test",
+                name,
                 props,
                 TargetProperties {
                     mma: Default::default(),
@@ -629,8 +633,15 @@ mod foreign_server {
         }
     }
 
-    pub(super) fn client() -> Client {
-        Client::load::<ForeignTestServer>(DeviceId::new(0x7e7a, 0))
+    pub(super) fn client(name: &'static str) -> Client {
+        let index = {
+            let mut names = NAMES.lock().unwrap();
+            names.iter().position(|n| *n == name).unwrap_or_else(|| {
+                names.push(name);
+                names.len() - 1
+            })
+        };
+        Client::load::<ForeignTestServer>(DeviceId::new(0x7e7a, index as u16))
     }
 }
 
@@ -653,7 +664,15 @@ mod foreign_server {
 /// ```
 #[cfg(feature = "testing")]
 pub fn foreign_client() -> Client {
-    Client::from_cubecl(foreign_server::client())
+    foreign_client_named("foreign-test")
+}
+
+/// As [`foreign_client`], with `name` as the runtime's name, for checks that go by the name. Each
+/// name is a device of its own. Not stable API.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn foreign_client_named(name: &'static str) -> Client {
+    Client::from_cubecl(foreign_server::client(name))
 }
 
 /// Actual kernel dispatches on the calling thread, independent of plans. Not stable API.
@@ -805,6 +824,16 @@ mod tests {
             assert_eq!(bins.unwrap().to_host().unwrap(), [1, 0, 1, 0, 1]);
             assert_eq!((counts.native, counts.cubecl), (0, 4));
         }
+    }
+
+    #[test]
+    fn foreign_client_named_reports_its_name() {
+        let [cuda, metal, again] = ["cuda", "metal", "cuda"].map(foreign_client_named);
+        assert_eq!((cuda.name(), metal.name()), ("cuda", "metal"));
+        assert_eq!(foreign_client().name(), "foreign-test");
+        assert!(cuda.same_backend_domain(&again));
+        assert!(!cuda.same_backend_domain(&metal));
+        assert!(!cuda.same_backend_domain(&foreign_client()));
     }
 
     #[test]

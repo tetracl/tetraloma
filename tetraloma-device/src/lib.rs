@@ -19,6 +19,8 @@
 //! [Compute devices](https://tetracl.github.io/tetraloma/devices.html) explains how to open a
 //! device, which precisions it supports and when data moves between host and device.
 
+#[cfg(feature = "tetrabridge")]
+mod bridge;
 mod buffer;
 mod client;
 mod cores;

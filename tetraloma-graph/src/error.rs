@@ -83,6 +83,10 @@ pub enum GraphError {
     BackendMismatch,
     /// The named operation is unavailable on the selected backend.
     UnsupportedBackend(&'static str),
+    /// Another handle to the buffer's storage exists, so it cannot be lent for writing.
+    ConflictingAccess,
+    /// Tetrabridge refused the operation, for the reason given.
+    Bridge(String),
     /// An index is not below the length it indexes.
     IndexOutOfRange {
         /// The offending index.
@@ -127,6 +131,10 @@ impl fmt::Display for GraphError {
             }
             GraphError::BackendMismatch => f.write_str("buffers belong to different backends"),
             GraphError::UnsupportedBackend(op) => write!(f, "backend does not support {op}"),
+            GraphError::ConflictingAccess => {
+                f.write_str("another handle to the buffer exists, so it cannot be lent for writing")
+            }
+            GraphError::Bridge(reason) => write!(f, "Tetrabridge refused the operation: {reason}"),
             GraphError::Server(error) => write!(f, "compute server error: {error}"),
             GraphError::IndexOutOfRange { index, len } => {
                 write!(f, "index {index} is out of range for length {len}")
@@ -292,6 +300,8 @@ mod tests {
             GraphError::NeedsMpiCommunicator(_) => 9,
             GraphError::BackendMismatch => 10,
             GraphError::UnsupportedBackend(_) => 11,
+            GraphError::ConflictingAccess => 12,
+            GraphError::Bridge(_) => 13,
         }
     }
 
@@ -319,6 +329,8 @@ mod tests {
             GraphError::NeedsMpiCommunicator("ptscotch"),
             GraphError::BackendMismatch,
             GraphError::UnsupportedBackend("test"),
+            GraphError::ConflictingAccess,
+            GraphError::Bridge(String::new()),
         ];
         for (expected, err) in variants.iter().enumerate() {
             assert_eq!(variant_index(err), expected);
@@ -335,6 +347,14 @@ mod tests {
             (
                 GraphError::UnsupportedBackend("copy"),
                 "backend does not support copy",
+            ),
+            (
+                GraphError::ConflictingAccess,
+                "another handle to the buffer exists, so it cannot be lent for writing",
+            ),
+            (
+                GraphError::Bridge("wrong thread".to_owned()),
+                "Tetrabridge refused the operation: wrong thread",
             ),
             (
                 GraphError::TooLarge,
@@ -662,6 +682,32 @@ mod tests {
         assert!(matches!(
             GraphError::from(ParallelError::UnsupportedBackend("copy")),
             GraphError::UnsupportedBackend("copy")
+        ));
+    }
+
+    /// M27: the two bridge errors pass through unchanged.
+    #[test]
+    fn preserves_bridge_errors_of_the_device_layer() {
+        assert!(matches!(
+            GraphError::from(DeviceError::ConflictingAccess),
+            GraphError::ConflictingAccess
+        ));
+        assert!(matches!(
+            GraphError::from(DeviceError::Bridge("why".to_owned())),
+            GraphError::Bridge(reason) if reason == "why"
+        ));
+    }
+
+    /// M27: the two bridge errors pass through unchanged.
+    #[test]
+    fn preserves_bridge_errors_of_the_parallel_layer() {
+        assert!(matches!(
+            GraphError::from(ParallelError::ConflictingAccess),
+            GraphError::ConflictingAccess
+        ));
+        assert!(matches!(
+            GraphError::from(ParallelError::Bridge("why".to_owned())),
+            GraphError::Bridge(reason) if reason == "why"
         ));
     }
 }

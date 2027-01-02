@@ -4307,6 +4307,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tetrabridge"
+version = "0.1.0"
+source = "git+https://github.com/tetracl/tetrabridge?rev=8b5e8b5304e5be3f9437dfde2eda48aad30f9926#8b5e8b5304e5be3f9437dfde2eda48aad30f9926"
+dependencies = [
+ "cubecl",
+ "cubecl-environment",
+]
+
+[[package]]
 name = "tetraloma"
 version = "0.1.0"
 dependencies = [
@@ -4385,6 +4394,7 @@ dependencies = [
  "num-complex 0.4.6",
  "proptest",
  "rayon",
+ "tetrabridge",
  "tetraloma-comm",
  "tetraloma-testing-base",
  "toml",
