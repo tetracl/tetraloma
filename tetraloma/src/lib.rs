@@ -80,9 +80,9 @@
 //!
 //! `mpi` adds the MPI communicator `Mpi`; `hdf5` adds VTKHDF output; `metis`, `scotch`,
 //! `ptscotch` and `parmetis` add the partitioners `Metis`, `Scotch`, `PtScotch` and `ParMetis`
-//! (`metis` and `parmetis` exclude each other); `tetrabridge` adds `Client::from_bridge`, to share
-//! a GPU with other libraries through Tetrabridge; `gpu-aware-cuda` is reserved and enables
-//! nothing. The devices come from the runtime features of the `cubecl` dependency of your
+//! (`metis` and `parmetis` exclude each other); `tetrabridge` lends device buffers
+//! to other libraries through Tetrabridge; `gpu-aware-cuda` is reserved and enables nothing. The
+//! devices come from the runtime features of the `cubecl` dependency of your
 //! program, such as `cuda`, `vulkan` or, on a Mac, `metal-native`; Metal through wgpu, the
 //! feature `metal`, [can give wrong results]. [Cargo features] lists the system libraries each
 //! needs.

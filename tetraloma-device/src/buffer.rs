@@ -30,7 +30,7 @@ use crate::{AllocationId, Client, testing};
 pub const VECTOR_PAD: usize = 16;
 
 #[derive(Clone)]
-enum Storage<T> {
+pub(crate) enum Storage<T> {
     CubeCl(Handle),
     Native(Arc<RwLock<NativeAllocation<T>>>),
 }
@@ -62,10 +62,13 @@ enum Storage<T> {
 /// ```
 pub struct DeviceBuffer<T: CubeElement> {
     id: AllocationId,
-    storage: Storage<T>,
+    /// The identity of the allocation in Tetrabridge, the same in every `share()`.
+    #[cfg(feature = "tetrabridge")]
+    pub(crate) bridge_id: tetrabridge::AllocationId,
+    pub(crate) storage: Storage<T>,
     len: usize,
     padded: usize,
-    client: Client,
+    pub(crate) client: Client,
 }
 
 // Listing S1 has no `is_empty`; the public API follows it.
@@ -498,6 +501,8 @@ impl<T: CubeElement> DeviceBuffer<T> {
     fn new(storage: Storage<T>, len: usize, padded: usize, client: &Client) -> Self {
         Self {
             id: AllocationId::new(),
+            #[cfg(feature = "tetrabridge")]
+            bridge_id: tetrabridge::AllocationId::new(),
             storage,
             len,
             padded,
@@ -582,6 +587,10 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// its slice. The kernel must stay within `len()` and the padding, and should take the
     /// lengths it needs as explicit arguments.
     ///
+    /// Do not launch a kernel with the argument while a writable view of the buffer
+    /// (`DeviceBuffer::bridge_view_mut`, feature `tetrabridge`) exists: the view does not count
+    /// arguments as aliases.
+    ///
     /// # Example
     ///
     /// ```
@@ -606,7 +615,8 @@ impl<T: CubeElement> CubeclBufferView<'_, T> {
     /// # Safety
     ///
     /// As for [`arg`](Self::arg); the kernel should take its number of vectors as an explicit
-    /// argument. `n` must be a power of two that divides [`VECTOR_PAD`].
+    /// argument. `n` must be a power of two that divides [`VECTOR_PAD`]. As there, do not launch a
+    /// kernel with the argument while a writable view of the buffer exists.
     ///
     /// # Example
     ///

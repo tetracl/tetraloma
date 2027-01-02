@@ -1,9 +1,12 @@
 // Design: "Device model and backends", Checked Tetrabridge GPU views; ADR-0099, ADR-0109, ADR-0110.
 //! The checked Tetrabridge adapter (feature `tetrabridge`).
 
+use std::sync::atomic::{Ordering, fence};
+
 use cubecl::prelude::CubeElement;
 use tetrabridge::{BufferView, BufferViewMut, Context, Scalar};
 
+use crate::buffer::Storage;
 use crate::{Client, DeviceBuffer, DeviceError, Result};
 
 /// The CubeCL runtimes on which Tetrabridge is tested, by `Client::name`. The type of the server is
@@ -78,13 +81,130 @@ impl Client {
     }
 }
 
-#[allow(missing_docs)]
 impl<T: CubeElement + Scalar> DeviceBuffer<T> {
+    /// Lends the buffer for reading to
+    /// [another library](https://tetracl.github.io/tetraloma/devices.html#lending-buffers-to-another-library)
+    /// through Tetrabridge, without a copy.
+    ///
+    /// The view has the [`len`](Self::len) elements of the buffer; the padding is not lent. Every
+    /// [`share`](Self::share) of the buffer has the same `tetrabridge::AllocationId`, by which
+    /// Tetrabridge finds overlaps, and a [`deep_clone`](Self::deep_clone) has another one.
+    ///
+    /// The view can be made on any thread, but it can be bound in a kernel only on the thread of
+    /// the context. Kernels run in the order in which they are launched, so one that reads the view
+    /// sees all work that was submitted to the buffer before, and none that comes later.
+    ///
+    /// # Errors
+    ///
+    /// - [`DeviceError::UnsupportedBackend`] unless the client of the buffer comes from
+    ///   [`Client::from_bridge`]. A buffer of the native CPU backend is always refused.
+    /// - [`DeviceError::Bridge`] with Tetrabridge's message if the context has failed.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetrabridge::Context;
+    /// use tetraloma_device::{Client, DeviceBuffer};
+    ///
+    /// // The CubeCL client of a GPU, from `cubecl::Device::cuda(0)?.client()`.
+    /// # let gpu = tetraloma_device::testing::foreign_client_named("cuda");
+    /// # let gpu = gpu.as_cubecl().unwrap().clone();
+    /// let context = Context::from_cubecl(gpu);
+    /// let client = Client::from_bridge(&context).unwrap();
+    /// let x = DeviceBuffer::from_host(&client, &[1.0f32; 101]).unwrap();
+    /// let view = x.bridge_view().unwrap();
+    /// assert_eq!(view.len(), 101);
+    /// // What a library launches its kernel with.
+    /// let binding = view.binding().unwrap();
+    /// assert_eq!(binding.len(), 101);
+    /// ```
     pub fn bridge_view(&self) -> Result<BufferView<'_, T>> {
-        Err(DeviceError::TooLarge)
+        let (Some(context), Storage::CubeCl(handle)) = (self.client().bridge(), &self.storage)
+        else {
+            return Err(DeviceError::UnsupportedBackend("Tetrabridge"));
+        };
+        // SAFETY:
+        // - `handle` is the root handle of the allocation, and the borrow of `self` keeps it.
+        // - The client comes from `from_bridge`, so the allocation and all work that goes through
+        //   this client are on the one ordered stream of `context`. `from_bridge` documents that
+        //   its caller sends no work on the buffer through another client.
+        // - `bridge_id` is made with the allocation, and only `share` copies it.
+        // - Every bit pattern is a valid `T`, which is `f32`, `f64` or `u32`.
+        // - A writer, through any alias, is ordered before or after a read on that stream, so none
+        //   changes an element while it is read.
+        unsafe {
+            BufferView::from_handle(
+                context,
+                handle,
+                self.bridge_id,
+                self.len(),
+                self.padded_len(),
+            )
+        }
+        .map_err(refused)
     }
 
+    /// Lends the buffer for writing to
+    /// [another library](https://tetracl.github.io/tetraloma/devices.html#lending-buffers-to-another-library)
+    /// through Tetrabridge, without a copy. As for [`bridge_view`](Self::bridge_view), except that
+    /// the buffer must have no alias.
+    ///
+    /// An alias is a [`share`](Self::share) of the buffer or a clone of its CubeCL handle. Drop
+    /// them first; work that they have submitted may still be pending, because the kernels of the
+    /// other library run after it. The arguments that
+    /// [`arg`](crate::CubeclBufferView::arg) and [`vector_arg`](crate::CubeclBufferView::vector_arg)
+    /// make are not counted. Their safety sections forbid a launch with them while the view exists.
+    ///
+    /// # Errors
+    ///
+    /// - As for [`bridge_view`](Self::bridge_view).
+    /// - [`DeviceError::ConflictingAccess`] if the buffer has an alias.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tetrabridge::Context;
+    /// use tetraloma_device::{Client, DeviceBuffer, DeviceError};
+    ///
+    /// // The CubeCL client of a GPU, from `cubecl::Device::cuda(0)?.client()`.
+    /// # let gpu = tetraloma_device::testing::foreign_client_named("cuda");
+    /// # let gpu = gpu.as_cubecl().unwrap().clone();
+    /// let context = Context::from_cubecl(gpu);
+    /// let client = Client::from_bridge(&context).unwrap();
+    /// let mut y = DeviceBuffer::<f32>::uninit(&client, 101).unwrap();
+    /// let alias = y.share();
+    /// assert!(matches!(y.bridge_view_mut(), Err(DeviceError::ConflictingAccess)));
+    /// drop(alias);
+    /// assert_eq!(y.bridge_view_mut().unwrap().len(), 101);
+    /// ```
     pub fn bridge_view_mut(&mut self) -> Result<BufferViewMut<'_, T>> {
-        Err(DeviceError::TooLarge)
+        let (len, padded) = (self.len(), self.padded_len());
+        let (Some(context), Storage::CubeCl(handle)) = (self.client.bridge(), &mut self.storage)
+        else {
+            return Err(DeviceError::UnsupportedBackend("Tetrabridge"));
+        };
+        if !handle.can_mut() {
+            // CubeCL's device thread has one more handle for a moment while it stores a new
+            // allocation (C30). `check` waits for that thread, not for the GPU. Its result is
+            // about earlier failures, which a launch or a read reports.
+            let _ = self.client.cubecl()?.check([&*handle]);
+            if !handle.can_mut() {
+                return Err(DeviceError::ConflictingAccess);
+            }
+        }
+        // `can_mut` reads the count without an ordering. An alias dropped on another thread has
+        // submitted its work before; see it, as `Arc::get_mut` does.
+        fence(Ordering::Acquire);
+        // SAFETY: as in `bridge_view`, and for the exclusive access:
+        // - `can_mut` holds if there are at most two handles: this one and the one that CubeCL
+        //   keeps from the creation on. So no other `DeviceBuffer` and no clone of the raw handle
+        //   exists, and the borrow of `self` lets nobody make one while the view lives. CubeCL
+        //   keeps none if the allocation failed, but then there is no memory to write either.
+        // - Work that an alias submitted before it was dropped is on the same ordered stream, so it
+        //   has completed when an access through the view starts.
+        // - Launch arguments are not counted. Making one is unsafe, and its safety section forbids
+        //   a launch while the view exists.
+        unsafe { BufferViewMut::from_handle(context, handle, self.bridge_id, len, padded) }
+            .map_err(refused)
     }
 }
