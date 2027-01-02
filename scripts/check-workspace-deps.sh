@@ -16,7 +16,10 @@
 # - the workspace contains cubecl-cpu, behind any feature (rule 4; M26 A4);
 # - the workspace contains cubecl-llvm, llvm-sys, pliron-llvm or tracel-llvm-bundler with the
 #   default features, or behind any feature other than cuda and hip (rule 4; M26 A4, ADR-0106).
-#   Development dependencies count in both checks.
+#   Development dependencies count in both checks;
+# - the packages `cubecl` and `cubecl-*`, except cubecl-hip-sys, have more than one version, or a
+#   package `tetraleaf*` is in the graph, with all features and development dependencies (M27 A1,
+#   ADR-0109).
 #
 # Usage: scripts/check-workspace-deps.sh [--no-cubecl CRATE]... [--no-mesh CRATE]...
 #                                        [--element-only CRATE]... [--foundation-only CRATE]...
@@ -36,7 +39,8 @@
 #                            must fail.
 #   --self-test              run built-in self-tests (direct and transitive dev-dependency-only
 #                            `--no-mesh` negative controls, and the CubeCL CPU and LLVM packages
-#                            behind optional features, on ephemeral manifests) and exit.
+#                            behind optional features, two CubeCL versions and Tetraleaf, on
+#                            ephemeral manifests) and exit.
 #   Extra arguments go to the workspace `cargo tree`; e.g. `--features tetraloma-mpi-tests/mpi`
 #   must fail.
 #
@@ -167,6 +171,21 @@ check_no_llvm() {
         "$(grep -E "$llvm_re" <<<"$others" || true)"
 }
 
+# check_graph CARGO-ARGS...: one CubeCL version, and no Tetraleaf, in the whole graph of the workspace
+# that the arguments name, with all features and development dependencies (M27 A1). cubecl-hip-sys,
+# the bindings to ROCm, has ROCm's version and does not count.
+check_graph() {
+    local packages cubecl
+    packages=$(cargo tree --workspace --target all --all-features -e normal,build,dev --prefix none --format '{p}' "$@" |
+        awk 'NF { print $1, $2 }' | sort -u)
+    cubecl=$(grep -E '^cubecl(-[^ ]*)? ' <<<"$packages" | grep -v '^cubecl-hip-sys ' || true)
+    if [[ $(awk 'NF { print $2 }' <<<"$cubecl" | sort -u | wc -l) -gt 1 ]]; then
+        report_hits "the workspace depends on more than one CubeCL version (M27 A1)" "$cubecl"
+    fi
+    report_hits "the workspace depends on Tetraleaf (M27 A1)" \
+        "$(awk '$1 ~ /^tetraleaf/ { print $1 }' <<<"$packages" | sort -u)"
+}
+
 # Scan whole files so that splitting a path across lines does not bypass the check.
 simd_violations() {
     git ls-files -z -- '*.rs' ':(exclude)tetraloma-device/src/simd/**' |
@@ -273,6 +292,55 @@ self_test_llvm() {
     [[ "$status" -eq 0 ]] || exit 1
 }
 
+# expect_graph WANT HIT DEPENDENCIES [PACKAGE VERSION]...: the two M27 checks on an ephemeral workspace
+# whose crate `probe` has the manifest lines DEPENDENCIES on the path packages PACKAGE, in fake/PACKAGE.
+# WANT is `accept` or `reject`; a rejection must name HIT.
+expect_graph() {
+    local want=$1 hit=$2 dependencies=$3 root="$self_test_tmp/graph" err got=accept
+    shift 3
+    rm -rf "$root"
+    mkdir -p "$root/probe/src"
+    : >"$root/probe/src/lib.rs"
+    printf '[workspace]\nresolver = "3"\nmembers = ["probe"]\nexclude = ["fake"]\n' >"$root/Cargo.toml"
+    printf '[package]\nname = "probe"\nversion = "0.1.0"\nedition = "2024"\n\n%b\n' "$dependencies" \
+        >"$root/probe/Cargo.toml"
+    while [[ $# -gt 0 ]]; do
+        mkdir -p "$root/fake/$1/src"
+        : >"$root/fake/$1/src/lib.rs"
+        printf '[package]\nname = "%s"\nversion = "%s"\nedition = "2024"\n' "$1" "$2" >"$root/fake/$1/Cargo.toml"
+        shift 2
+    done
+    err="$root/err"
+    failed=0
+    check_graph --manifest-path "$root/Cargo.toml" --offline 2>"$err" || { cat "$err" >&2; exit 1; }
+    [[ "$failed" -eq 0 ]] || got=reject
+    if [[ "$got" != "$want" ]] || { [[ "$want" == reject ]] && ! grep -qxF "  $hit" "$err"; }; then
+        echo "check-workspace-deps: self-test failed: '$dependencies': $got, expected $want" >&2
+        cat "$err" >&2
+        exit 1
+    fi
+}
+
+self_test_graph() {
+    local core='cubecl-core = { path = "../fake/cubecl-core"' cubecl='cubecl = { path = "../fake/cubecl" }'
+    expect_graph accept '' "[dependencies]\n$cubecl\n$core }" cubecl 0.11.4 cubecl-core 0.11.4
+    # `cubecl` itself counts, and so do optional and development dependencies.
+    expect_graph reject 'cubecl-core v0.11.0' "[dependencies]\n$cubecl\n$core }" cubecl 0.11.4 cubecl-core 0.11.0
+    expect_graph reject 'cubecl v0.11.0' "[dependencies]\n$cubecl\n$core, optional = true }" \
+        cubecl 0.11.0 cubecl-core 0.11.4
+    expect_graph reject 'cubecl-core v0.11.0' "[dependencies]\n$cubecl\n[dev-dependencies]\n$core }" \
+        cubecl 0.11.4 cubecl-core 0.11.0
+    # A package that only contains the name is no CubeCL crate.
+    expect_graph accept '' "[dependencies]\n$cubecl\nmy-cubecl = { path = \"../fake/my-cubecl\" }" \
+        cubecl 0.11.4 my-cubecl 0.1.0
+    expect_graph accept '' "[dependencies]\n$cubecl\ncubecl-hip-sys = { path = \"../fake/cubecl-hip-sys\" }" \
+        cubecl 0.11.4 cubecl-hip-sys 7.14.0
+    expect_graph reject tetraleaf "[dependencies]\ntetraleaf = { path = \"../fake/tetraleaf\", optional = true }" \
+        tetraleaf 0.1.0
+    expect_graph reject tetraleaf-core "[dev-dependencies]\ntetraleaf-core = { path = \"../fake/tetraleaf-core\" }" \
+        tetraleaf-core 0.1.0
+}
+
 run_self_test() {
     exec 3>&2
     trap cleanup_self_test EXIT
@@ -366,6 +434,7 @@ TOML
     fi
 
     self_test_llvm
+    self_test_graph
 
     # --no-deps needs no registry access, even with renamed, optional,
     # build-only and development dependencies in these ephemeral manifests.
@@ -446,6 +515,7 @@ crates=$(cargo tree --workspace --target all -e normal,build,dev --prefix none -
 report_hits "the workspace build depends on" "$(grep -E "$forbidden" <<<"$crates" || true)"
 
 check_no_llvm
+check_graph
 
 for crate in ${no_cubecl_crates[@]+"${no_cubecl_crates[@]}"}; do
     deps=$(cargo tree -p "$crate" --all-features --target all -e normal,build,dev --prefix none --format '{p}' |
