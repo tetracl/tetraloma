@@ -34,7 +34,7 @@ the `tetraloma` dependency alone is enough. Add the second line for a GPU, here 
 ```toml
 [dependencies]
 tetraloma = { git = "https://github.com/tetracl/tetraloma" }
-cubecl = { version = "=0.11.0", features = ["cuda"] }
+cubecl = { version = "=0.11.4", features = ["cuda"] }
 ```
 
 Both give you a `tetraloma::Client` to pass to mesh and buffer constructors.
@@ -43,7 +43,7 @@ Both give you a `tetraloma::Client` to pass to mesh and buffer constructors.
   runtime feature. See [Compute devices](../devices.md#the-cpu-runtime) for supported operations.
 - `tetraloma::Device::from(cubecl::Device::cuda(0)?).client()?` opens the first NVIDIA GPU
   through the runtime that the `cuda` feature links. If you already have a `cubecl::prelude::Client`, wrap it with
-  `tetraloma::Client::from_cubecl(raw)`. Pin CubeCL to `=0.11.0` so the device and raw client
+  `tetraloma::Client::from_cubecl(raw)`. Pin CubeCL to `=0.11.4` so the device and raw client
   types match the ones the wrappers accept.
 
 tetraloma's own optional features, such as `mpi` or `hdf5`, go on the tetraloma dependency:
@@ -51,7 +51,7 @@ tetraloma's own optional features, such as `mpi` or `hdf5`, go on the tetraloma 
 ```toml
 [dependencies]
 tetraloma = { git = "https://github.com/tetracl/tetraloma", features = ["mpi", "hdf5"] }
-cubecl = { version = "=0.11.0", features = ["cuda"] }
+cubecl = { version = "=0.11.4", features = ["cuda"] }
 mpi = { version = "=0.8.2", default-features = false }
 ```
 

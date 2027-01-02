@@ -1,0 +1,104 @@
+[
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 9.246657183982272,
+    "block_bytes": null,
+    "calibration_s": 0.003903708,
+    "calls_per_run": 6,
+    "commit": "420cd9b5892b3058e2e04e59a57802b57bbc3ee8",
+    "compile_s": 0.03310731233333333,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "EVector",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0008761876666666667,
+    "n": 998250,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0008958473333333332,
+      0.0009408541666666667,
+      0.000871521,
+      0.0008761876666666667,
+      0.0008756666666666666
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 8.56885867758603,
+    "block_bytes": null,
+    "calibration_s": 0.008011625,
+    "calls_per_run": 3,
+    "commit": "420cd9b5892b3058e2e04e59a57802b57bbc3ee8",
+    "compile_s": 0.23509822166666666,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "GeomFactors",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0063990693333333334,
+    "n": 1011104,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": 16,
+    "times_s": [
+      0.006401430666666667,
+      0.006306111,
+      0.006343681,
+      0.006424402666666666,
+      0.0063990693333333334
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  }
+]

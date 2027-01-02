@@ -208,10 +208,13 @@ fn header_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// Driver version and CUDA version from the header of `nvidia-smi`.
+/// Newer drivers (seen with 620.70.06) call them `KMD Version` and `CUDA UMD Version`.
 pub fn parse_nvidia_smi_header(output: &str) -> Option<(String, String)> {
     output.lines().find_map(|line| {
-        let driver = header_value(line, "Driver Version:")?;
-        let cuda = header_value(line, "CUDA Version:")?;
+        let driver =
+            header_value(line, "Driver Version:").or_else(|| header_value(line, "KMD Version:"))?;
+        let cuda = header_value(line, "CUDA Version:")
+            .or_else(|| header_value(line, "CUDA UMD Version:"))?;
         Some((driver.to_string(), cuda.to_string()))
     })
 }
@@ -277,6 +280,12 @@ Fri Oct 17 17:00:00 2026
 +-----------------------------------------------------------------------------------------+
 ";
 
+    /// The header of a newer driver, here 620.70.06: the kernel-mode and user-mode drivers have a version each.
+    const NVIDIA_SMI_KMD: &str = "\
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 620.70.06              KMD Version: 620.70.06     CUDA UMD Version: 13.5     |
++-----------------------------------------+------------------------+----------------------+
+";
     const NVIDIA_SMI_OLD: &str = "\
 +-----------------------------------------------------------------------------+
 | NVIDIA-SMI 470.57.02    Driver Version: 470.57.02    CUDA Version: 11.4     |
@@ -324,6 +333,10 @@ Build cuda_12.2.r12.2/compiler.33191640_0
         assert_eq!(
             parse_nvidia_smi_header(NVIDIA_SMI_OLD),
             Some(("470.57.02".to_string(), "11.4".to_string()))
+        );
+        assert_eq!(
+            parse_nvidia_smi_header(NVIDIA_SMI_KMD),
+            Some(("620.70.06".to_string(), "13.5".to_string()))
         );
         assert_eq!(parse_nvidia_smi_header("No devices were found"), None);
     }

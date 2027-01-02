@@ -3,7 +3,7 @@
 //!
 //! `Client::name()` is the runtime name CubeCL 0.11 passes to `ServerUtilities::init`:
 //!
-//! | `TETRALOMA_TEST_DEVICE` | `client.name()` | Source (cubecl-*-0.11.0) |
+//! | `TETRALOMA_TEST_DEVICE` | `client.name()` | Source (cubecl-*-0.11.4) |
 //! | --- | --- | --- |
 //! | unset, empty, `cpu` or `native-cpu` | `native-cpu` | built-in host backend |
 //! | `cuda` | `cuda` | cubecl-cuda, `src/runtime.rs` |

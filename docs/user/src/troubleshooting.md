@@ -34,7 +34,7 @@ To open a GPU, use `tetraloma::Device::from(device).client()?` with a `cubecl::D
 `tetraloma::Device::cpu().client()?` opens the native CPU backend and needs no CubeCL type.
 
 If the wrapper rejects the raw client or device and the compiler mentions two versions of
-CubeCL, pin `cubecl = { version = "=0.11.0", … }`. Check `cargo tree -d` for duplicates.
+CubeCL, pin `cubecl = { version = "=0.11.4", … }`. Check `cargo tree -d` for duplicates.
 Likewise, use version 0.8.2 of `mpi` so your program and tetraloma share one MPI environment type.
 
 ### MPI or libclang not found

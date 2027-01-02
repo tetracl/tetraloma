@@ -1221,3 +1221,78 @@ r is a time relative to the fastest candidate on the same platform, type and siz
 | CubeCL | FunctionAccumulate | f64 | kathleen | 10^7 | 1.243 | 0.900 | 0.72 |
 
 <!-- END GENERATED M26 -->
+
+## M27: the Gpu kernels on CubeCL 0.11.4 (ADR-0110)
+
+M27.T1 moves CubeCL from 0.11.0 to 0.11.4. **No policy changes.** This section reports where the
+decision rules would now choose otherwise; each such entry is the maintainer's separate decision.
+The CPU kernels were not measured, because they do not use CubeCL.
+
+- **Before and after.** EVector and GeomFactors, 10^6 items, f32, on the same machine, one run each:
+
+  | Kernel | Platform | 0.11.0 (ms) | 0.11.4 (ms) | 0.11.4 / 0.11.0 |
+  |---|---|---|---|---|
+  | EVector | locust cuda | 0.0773 | 0.0775 | 1.00 |
+  | EVector | m3max metal-native | 0.876 | 0.751 | 0.86 |
+  | GeomFactors | locust cuda | 0.711 | 0.708 | 1.00 |
+  | GeomFactors | m3max metal-native | 6.399 | 6.401 | 1.00 |
+
+  None is slower by more than 10%, the limit of ADR-0109.
+- **Study.** The GPU part of M10's and M15's studies again, with the same candidates, sizes (10^6 and
+  10^7) and five timed runs: `vector_sweep --candidates`, `degree-sweep.sh` with `--candidates` at
+  p = 1, 4 and 8, and `function-sweep.sh`. Commit `92d1c82`, 2027-01-01. Locust was idle before and
+  after each job, and the M3 Max was on mains power. No configuration failed or was stopped.
+- **Records.** `docs/perf/data/m27-*.json`. The report programs do not read them, so the rule was applied
+  to a copy of the directory. There, the vector, degree and function records of M27 replace
+  `m10-vector-*`, `m10-degree-*` and `m15-function-*` of `cuda-locust` and `metal-macmini`. In the Metal
+  records `target` and `backend` are changed to `macmini` and `metal`, the only names that the rule knows.
+  The two `m10-degree-*-adr63.json` files of these platforms are removed, because the new records contain
+  their configurations; the two `-remeasure.json` files, at other degrees, stay. Applied to the old
+  records, the programs give the present policies exactly.
+
+### Observations (M27)
+
+- **Driver on Locust.** The runs of M27, on 0.11.0 and on 0.11.4, used driver 620.70.06. M10's CUDA records
+  are from before 2026-12-05, the first run known with that driver, and probably used 565.57.01. A change
+  from M10's CUDA records can therefore come from the driver as well as from CubeCL. The timings before and
+  after, made on the same day, do not have this problem.
+- **CUDA is as fast as before.** Against the old records, the geometric mean of new over old time is
+  between 0.98 and 1.07 in 20 of the 26 groups (kernel family and study), and lower in the
+  other six. The old records are older than CubeCL's change: tetraloma's own code changed too.
+- **Single configurations** differ by up to a factor of 1.45, mostly where a call takes less than
+  0.05 ms. The largest, PullBack on triangles at p = 8 in f32 with nine iterations (`direct`, 10^6), is
+  not the policy's choice, which is `loops`.
+- **Metal cannot be compared with the old records.** They come from the Mac mini (M6) and from Metal
+  through wgpu; the new ones from an M3 Max and the native runtime.
+
+### Where the rule would now choose otherwise (M27)
+
+"Gain" is the time of the present choice over that of the new one at 10^6 / 10^7 items, in the new
+records; above 1 the new choice is faster. Metal has no f64. Only p = 1, 4 and 8 were measured (for the
+function kernels also p = 2 on tetrahedra and p = 3 on pyramids), so a choice for other degrees follows from these.
+
+| Kernel | Cell | Bytes | Degrees | Present | New rule | Gain on CUDA | Gain on Metal | Caused by |
+|---|---|---|---|---|---|---|---|---|
+| Copy (vector size) | – | 4 | – | 1 | 4 | 1.34 / 1.29 | 1.06 / 1.20 | CUDA |
+| Pack (vector size) | – | 4 | – | 1 | 4 | 0.98 / 1.30 | 1.01 / 1.00 | CUDA |
+| Jacobian | Tetrahedron | 4 | 8 and above | cooperative | loops | 0.05 / 0.40 | 0.37 / 1.65 | Metal |
+| FunctionGather | Quadrilateral | 8 | 4 | direct | loops | 1.14 / 1.22 | – | CUDA |
+| FunctionGather | Tetrahedron | 8 | 4 | direct | loops | 0.98 / 1.80 | – | CUDA |
+| FunctionGather | Pyramid | 8 | 3 | direct | loops | 0.98 / 1.76 | – | CUDA |
+| FunctionGather | Prism | 4 | 4 | loops | direct | 0.98 / 0.50 | 1.28 / 0.99 | Metal |
+| DofTransform | Tetrahedron | 8 | 5 and above | shared | loops | 1.02 / 0.97 | – | CUDA |
+| FunctionEval | Triangle | 8 | 1–3 | direct | loops | 1.27 / 0.93 | – | CUDA |
+| FunctionEval | Pyramid | 4 | 1–2 | shared | direct | 0.90 / 1.07 | 1.17 / 1.11 | CUDA |
+| FunctionEvalComplex | Interval | 8 | 5 and above | shared | loops | 0.92 / 0.87 | – | CUDA |
+| FunctionEvalComplex | Quadrilateral | 4 | 5 and above | loops | shared | 1.05 / 1.33 | 0.99 / 0.82 | Metal |
+
+"Caused by" names the platform whose new records alone, with the old ones of the other, give the new
+choice.
+
+- **Jacobian on tetrahedra** should stay `cooperative`. It is the best strategy on both platforms, by a
+  factor of 20 on CUDA at 10^6 points, and its times on CUDA have not changed. The rule drops it because it
+  admits only strategies that beat the baseline at every size, and on the M3 Max `cooperative` is slower
+  than `loops` at 10^7 points.
+- **Candidates for a change** are Copy, and FunctionGather in f64 on the three cells above: they gain up
+  to a factor of 1.8 on CUDA and lose at most 2%. The other entries gain little, or gain on one platform
+  what they lose on the other.

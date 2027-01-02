@@ -28,7 +28,7 @@ program links, and you choose among them at run time.
 
 ```toml
 [dependencies]
-cubecl = { version = "=0.11.0", features = ["cuda", "vulkan"] }
+cubecl = { version = "=0.11.4", features = ["cuda", "vulkan"] }
 ```
 
 The features are `cuda`, `hip` (also called `rocm`), `vulkan`, `metal-native`, `metal` and

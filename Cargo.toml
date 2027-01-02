@@ -40,8 +40,8 @@ repository = "https://github.com/tetracl/tetraloma"
 missing_docs = "deny"
 
 [workspace.dependencies]
-cubecl = "=0.11.0"
-cubecl-runtime = "=0.11.0"
+cubecl = "=0.11.4"
+cubecl-runtime = "=0.11.4"
 mpi = { version = "=0.8.2", default-features = false }
 proptest = "1"
 rayon = "1"
