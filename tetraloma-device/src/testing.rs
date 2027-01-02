@@ -696,13 +696,23 @@ pub fn foreign_client_named(name: &'static str) -> Client {
     Client::from_cubecl(foreign_server::client(name))
 }
 
-/// Makes every later `sync` of a [`foreign_client`] on the current stream fail, as after a device
+/// Runs `f` while every `sync` of a [`foreign_client`] on the current stream fails, as after a device
 /// fault. Not stable API.
 #[cfg(feature = "testing")]
 #[doc(hidden)]
-pub fn fail_foreign_syncs() {
-    let stream = foreign_client().as_cubecl().unwrap().empty(4).stream;
-    foreign_server::FAILED.lock().unwrap().push(stream);
+pub fn with_failing_foreign_syncs<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(cubecl_environment::stream::StreamId);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            foreign_server::FAILED
+                .lock()
+                .unwrap()
+                .retain(|stream| *stream != self.0);
+        }
+    }
+    let reset = Reset(cubecl_environment::stream::StreamId::current());
+    foreign_server::FAILED.lock().unwrap().push(reset.0);
+    f()
 }
 
 /// Actual kernel dispatches on the calling thread, independent of plans. Not stable API.
@@ -867,15 +877,20 @@ mod tests {
     }
 
     #[test]
-    fn fail_foreign_syncs_fails_the_current_stream_only() {
+    fn with_failing_foreign_syncs_fails_the_current_stream_only() {
         let sync = || {
             let client = foreign_client();
             cubecl::future::block_on(client.as_cubecl().unwrap().sync())
         };
         assert!(sync().is_ok());
-        fail_foreign_syncs();
-        assert!(sync().unwrap_err().to_string().contains("test failure"));
-        assert!(std::thread::spawn(sync).join().unwrap().is_ok());
+        with_failing_foreign_syncs(|| {
+            assert!(sync().unwrap_err().to_string().contains("test failure"));
+            assert!(std::thread::spawn(sync).join().unwrap().is_ok());
+        });
+        assert!(sync().is_ok());
+        let unwound =
+            std::panic::catch_unwind(|| with_failing_foreign_syncs(|| panic!("expected")));
+        assert!(unwound.is_err() && sync().is_ok());
     }
 
     #[test]

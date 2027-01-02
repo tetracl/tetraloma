@@ -151,9 +151,16 @@ impl<T: CubeElement + Scalar> DeviceBuffer<T> {
     ///
     /// An alias is a [`share`](Self::share) of the buffer or a clone of its CubeCL handle. Drop
     /// them first; work that they have submitted may still be pending, because the kernels of the
-    /// other library run after it. The arguments that
-    /// [`arg`](crate::CubeclBufferView::arg) and [`vector_arg`](crate::CubeclBufferView::vector_arg)
-    /// make are not counted. Their safety sections forbid a launch with them while the view exists.
+    /// other library run after it.
+    ///
+    /// # What is not checked
+    ///
+    /// Kernel arguments, from [`arg`](crate::CubeclBufferView::arg) and
+    /// [`vector_arg`](crate::CubeclBufferView::vector_arg), and bindings that you make from the CubeCL
+    /// handle yourself are not counted as aliases. Do not use one while the view exists. Through the
+    /// client of [`Client::from_bridge`] such work would still run in order with the other library's,
+    /// but it would change or see data in the middle of that library's work. Through another CubeCL
+    /// client it could run at the same time.
     ///
     /// # Errors
     ///
@@ -178,17 +185,19 @@ impl<T: CubeElement + Scalar> DeviceBuffer<T> {
     /// assert_eq!(y.bridge_view_mut().unwrap().len(), 101);
     /// ```
     pub fn bridge_view_mut(&mut self) -> Result<BufferViewMut<'_, T>> {
+        // Everything but an alias is refused as for reading.
+        self.bridge_view()?;
         let (len, padded) = (self.len(), self.padded_len());
         let (Some(context), Storage::CubeCl(handle)) = (self.client.bridge(), &mut self.storage)
         else {
             return Err(DeviceError::UnsupportedBackend("Tetrabridge"));
         };
         if !handle.can_mut() {
-            // CubeCL's device thread has one more handle for a moment while it stores a new
-            // allocation (C30). `check` waits for that thread, not for the GPU. Its result is
-            // about earlier failures, which a launch or a read reports.
-            let _ = self.client.cubecl()?.check([&*handle]);
-            if !handle.can_mut() {
+            // CubeCL's device thread has one more handle for a moment while it stores or moves an
+            // allocation (C30). So ask on that thread, between its tasks; this does not wait for
+            // the GPU.
+            let handle = &*handle;
+            if !self.client.cubecl()?.exclusive(|| handle.can_mut())? {
                 return Err(DeviceError::ConflictingAccess);
             }
         }
@@ -202,8 +211,11 @@ impl<T: CubeElement + Scalar> DeviceBuffer<T> {
         //   keeps none if the allocation failed, but then there is no memory to write either.
         // - Work that an alias submitted before it was dropped is on the same ordered stream, so it
         //   has completed when an access through the view starts.
-        // - Launch arguments are not counted. Making one is unsafe, and its safety section forbids
-        //   a launch while the view exists.
+        // - Launch arguments and raw bindings are not counted (ADR-0109, rule 8). Work with one
+        //   through this client is on the same ordered stream, so it never runs during an access
+        //   through the view. Work through a client on another stream could; the safety sections of
+        //   `arg` and `vector_arg`, and the documentation of this function and of `from_bridge`,
+        //   exclude it.
         unsafe { BufferViewMut::from_handle(context, handle, self.bridge_id, len, padded) }
             .map_err(refused)
     }

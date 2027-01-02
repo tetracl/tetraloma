@@ -7,7 +7,7 @@ use std::thread;
 use cubecl::prelude::{Client as CubeClient, CubeElement};
 use cubecl_environment::stream::Stream;
 use tetrabridge::{Context, Scalar};
-use tetraloma_device::testing::{fail_foreign_syncs, foreign_client_named};
+use tetraloma_device::testing::{foreign_client_named, with_failing_foreign_syncs};
 use tetraloma_device::{Client, DeviceBuffer, DeviceError};
 use tetraloma_testing_base::{selected_gpu, supports};
 
@@ -249,8 +249,9 @@ fn a_failed_context_lends_no_views() {
     let client = Client::from_bridge(&context).unwrap();
     let mut buf = DeviceBuffer::<u32>::uninit(&client, 5).unwrap();
     buf.bridge_view().unwrap();
-    fail_foreign_syncs();
-    context.sync().unwrap_err();
+    with_failing_foreign_syncs(|| context.sync().unwrap_err());
+    // An alias does not hide the failure.
+    let _alias = buf.share();
     for err in [
         buf.bridge_view().unwrap_err(),
         buf.bridge_view_mut().unwrap_err(),

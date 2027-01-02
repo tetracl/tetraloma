@@ -396,8 +396,8 @@ waits for it. Work through any other CubeCL client of the same GPU is not covere
 **Drop aliases before you lend for writing.** `bridge_view_mut` returns `ConflictingAccess` while a
 `share()` of the buffer exists, or a clone of the `handle()` of its `CubeclBufferView`. You need not
 wait for work that an alias has submitted, because the other library's kernels run after it. Kernel
-arguments from `arg()` and `vector_arg()` are not counted. Do not launch a kernel with one while the
-buffer is lent for writing.
+arguments from `arg()` and `vector_arg()`, and bindings that you make from the handle yourself, are
+not counted. Do not use one while the buffer is lent for writing.
 
 **After a device fault.** If `Context::sync` fails, the context lends no more views, and
 `bridge_view` returns `Bridge` with the reason. Drop the buffers and the client. A new context is not
