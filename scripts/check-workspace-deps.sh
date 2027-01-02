@@ -179,8 +179,10 @@ check_no_llvm() {
 check_graph() {
     local packages cubecl
     # A package prints as `NAME vVERSION`, then its source in brackets unless that is crates.io, and
-    # perhaps the markers `(proc-macro)` and `(*)`, which are no part of its identity.
-    packages=$(cargo tree --workspace --target all --all-features -e normal,build,dev --prefix none --format '{p}' "$@" |
+    # perhaps the markers `(proc-macro)` and `(*)`, which are no part of its identity. Hosted CI sets
+    # CARGO_TERM_COLOR=always, which would put colour codes around `(*)`.
+    packages=$(cargo tree --color never --workspace --target all --all-features -e normal,build,dev --prefix none \
+        --format '{p}' "$@" |
         sed -e 's/ (\*)$//' -e 's/ (proc-macro)//' | awk 'NF' | sort -u)
     cubecl=$(grep -E '^cubecl(-[^ ]*)? ' <<<"$packages" | grep -v '^cubecl-hip-sys ' || true)
     if [[ $(awk 'NF { print $2 }' <<<"$cubecl" | sort -u | wc -l) -gt 1 ||
