@@ -210,6 +210,8 @@ impl From<DeviceError> for GraphError {
             DeviceError::Server(error) => GraphError::Server(error),
             DeviceError::BackendMismatch => GraphError::BackendMismatch,
             DeviceError::UnsupportedBackend(op) => GraphError::UnsupportedBackend(op),
+            DeviceError::ConflictingAccess => GraphError::ConflictingAccess,
+            DeviceError::Bridge(reason) => GraphError::Bridge(reason),
             // Required by `#[non_exhaustive]` across crates; adding a variant breaks
             // `tetraloma_device::device_error::tests::device_error_variant_list_is_exhaustive` in
             // `tetraloma-device`'s test build (it does not break this library build).
@@ -236,6 +238,8 @@ impl From<ParallelError> for GraphError {
             ParallelError::Server(error) => GraphError::Server(error),
             ParallelError::BackendMismatch => GraphError::BackendMismatch,
             ParallelError::UnsupportedBackend(op) => GraphError::UnsupportedBackend(op),
+            ParallelError::ConflictingAccess => GraphError::ConflictingAccess,
+            ParallelError::Bridge(reason) => GraphError::Bridge(reason),
             ParallelError::IndexOutOfRange { index, len } => {
                 GraphError::IndexOutOfRange { index, len }
             }

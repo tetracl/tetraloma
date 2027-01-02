@@ -460,6 +460,8 @@ impl From<DeviceError> for GridError {
             DeviceError::Server(error) => GridError::Server(error),
             DeviceError::BackendMismatch => GridError::BackendMismatch,
             DeviceError::UnsupportedBackend(op) => GridError::UnsupportedBackend(op),
+            DeviceError::ConflictingAccess => GridError::ConflictingAccess,
+            DeviceError::Bridge(reason) => GridError::Bridge(reason),
             // Required by `#[non_exhaustive]` across crates; adding a variant breaks
             // `tetraloma_device::device_error::tests::device_error_variant_list_is_exhaustive` in
             // `tetraloma-device`'s test build (it does not break this library build).
@@ -485,6 +487,8 @@ impl From<ParallelError> for GridError {
             ParallelError::Server(error) => GridError::Server(error),
             ParallelError::BackendMismatch => GridError::BackendMismatch,
             ParallelError::UnsupportedBackend(op) => GridError::UnsupportedBackend(op),
+            ParallelError::ConflictingAccess => GridError::ConflictingAccess,
+            ParallelError::Bridge(reason) => GridError::Bridge(reason),
             ParallelError::IndexOutOfRange { index, len } => {
                 GridError::IndexOutOfRange { index, len }
             }

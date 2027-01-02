@@ -201,6 +201,8 @@ impl From<DeviceError> for ParallelError {
             DeviceError::Server(error) => ParallelError::Server(error),
             DeviceError::BackendMismatch => ParallelError::BackendMismatch,
             DeviceError::UnsupportedBackend(op) => ParallelError::UnsupportedBackend(op),
+            DeviceError::ConflictingAccess => ParallelError::ConflictingAccess,
+            DeviceError::Bridge(reason) => ParallelError::Bridge(reason),
             // Required by `#[non_exhaustive]` across crates; adding a variant breaks
             // `tetraloma_device::device_error::tests::device_error_variant_list_is_exhaustive` in
             // `tetraloma-device`'s test build (it does not break this library build).
