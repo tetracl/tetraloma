@@ -1,9 +1,10 @@
 // Design: "Device model and backends", Checked Tetrabridge GPU views; ADR-0099, ADR-0109, ADR-0110.
 //! The checked Tetrabridge adapter (feature `tetrabridge`).
 
-use tetrabridge::Context;
+use cubecl::prelude::CubeElement;
+use tetrabridge::{BufferView, BufferViewMut, Context, Scalar};
 
-use crate::{Client, DeviceError, Result};
+use crate::{Client, DeviceBuffer, DeviceError, Result};
 
 /// The CubeCL runtimes on which Tetrabridge is tested, by `Client::name`. The type of the server is
 /// not checked, so that a server which wraps one of them is accepted too.
@@ -74,5 +75,16 @@ impl Client {
         // Only our clone of the client changes.
         unsafe { client.set_stream(stream) };
         Ok(Self::with_bridge(client, context.clone()))
+    }
+}
+
+#[allow(missing_docs)]
+impl<T: CubeElement + Scalar> DeviceBuffer<T> {
+    pub fn bridge_view(&self) -> Result<BufferView<'_, T>> {
+        Err(DeviceError::TooLarge)
+    }
+
+    pub fn bridge_view_mut(&mut self) -> Result<BufferViewMut<'_, T>> {
+        Err(DeviceError::TooLarge)
     }
 }

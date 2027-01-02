@@ -443,12 +443,15 @@ mod foreign_server {
     };
     use cubecl::{CubeKernel, MemoryAllocationMode, StreamMemoryReport};
     use cubecl_common::device::{DeviceId, DeviceService, ServerUtilitiesHandle, ServiceId};
-    use cubecl_environment::stream::StreamId;
+    use cubecl_environment::{backtrace::BackTrace, stream::StreamId};
     use cubecl_runtime::memory_management::ManagedMemoryHandle;
     use cubecl_runtime::storage::{ComputeStorage, ManagedResource, StorageHandle, StorageId};
 
     /// The name of each test server, at the index of its device.
     static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+    /// The streams on which every `sync` of a test server fails.
+    pub(super) static FAILED: Mutex<Vec<StreamId>> = Mutex::new(Vec::new());
 
     struct ForeignStorage;
 
@@ -504,6 +507,8 @@ mod foreign_server {
     #[derive(Debug)]
     struct ForeignTestServer {
         utilities: Arc<ServerUtilities>,
+        /// A real server keeps a handle of every allocation, which `Handle::can_mut` counts.
+        memory: Vec<ManagedMemoryHandle>,
     }
 
     impl DeviceService for ForeignTestServer {
@@ -551,6 +556,7 @@ mod foreign_server {
             );
             Self {
                 utilities: Arc::new(utilities),
+                memory: Vec::new(),
             }
         }
 
@@ -564,10 +570,12 @@ mod foreign_server {
     impl Server for ForeignTestServer {
         fn initialize_memory(
             &mut self,
-            _: ManagedMemoryHandle,
+            memory: ManagedMemoryHandle,
             _: u64,
             _: StreamId,
         ) -> Result<(), ServerError> {
+            self.memory.retain(|memory| !memory.is_free());
+            self.memory.push(memory);
             Ok(())
         }
         fn logger(&self) -> Arc<ServerLogger> {
@@ -584,8 +592,20 @@ mod foreign_server {
             unimplemented!("ForeignTestServer does not read memory")
         }
         fn write(&mut self, _: Vec<(CopyDescriptor, Bytes)>, _: StreamId) {}
-        fn sync(&mut self, _: Vec<BufferBinding>, _: StreamId) -> DynFut<Result<(), ServerError>> {
-            Box::pin(core::future::ready(Ok(())))
+        fn sync(
+            &mut self,
+            _: Vec<BufferBinding>,
+            stream: StreamId,
+        ) -> DynFut<Result<(), ServerError>> {
+            let failed = FAILED.lock().unwrap().contains(&stream);
+            let result = match failed {
+                true => Err(ServerError::Generic {
+                    reason: "test failure".into(),
+                    backtrace: BackTrace::capture(),
+                }),
+                false => Ok(()),
+            };
+            Box::pin(core::future::ready(result))
         }
         fn check(&mut self, _: Vec<BufferBinding>, _: StreamId) -> Result<(), ServerError> {
             Ok(())
@@ -674,6 +694,15 @@ pub fn foreign_client() -> Client {
 #[doc(hidden)]
 pub fn foreign_client_named(name: &'static str) -> Client {
     Client::from_cubecl(foreign_server::client(name))
+}
+
+/// Makes every later `sync` of a [`foreign_client`] on the current stream fail, as after a device
+/// fault. Not stable API.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn fail_foreign_syncs() {
+    let stream = foreign_client().as_cubecl().unwrap().empty(4).stream;
+    foreign_server::FAILED.lock().unwrap().push(stream);
 }
 
 /// Actual kernel dispatches on the calling thread, independent of plans. Not stable API.
@@ -835,6 +864,18 @@ mod tests {
         assert!(cuda.same_backend_domain(&again));
         assert!(!cuda.same_backend_domain(&metal));
         assert!(!cuda.same_backend_domain(&foreign_client()));
+    }
+
+    #[test]
+    fn fail_foreign_syncs_fails_the_current_stream_only() {
+        let sync = || {
+            let client = foreign_client();
+            cubecl::future::block_on(client.as_cubecl().unwrap().sync())
+        };
+        assert!(sync().is_ok());
+        fail_foreign_syncs();
+        assert!(sync().unwrap_err().to_string().contains("test failure"));
+        assert!(std::thread::spawn(sync).join().unwrap().is_ok());
     }
 
     #[test]
