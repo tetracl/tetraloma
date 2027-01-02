@@ -144,13 +144,9 @@ directories to `LD_LIBRARY_PATH` on Linux or `DYLD_LIBRARY_PATH` on macOS.
 
 [Tetrabridge](https://github.com/tetracl/tetrabridge) lets libraries built on CubeCL use each
 other's GPU buffers without a copy. They share one `tetrabridge::Context`. With the feature
-`tetrabridge`, [`Client::from_bridge`](api/tetraloma_device/struct.Client.html#method.from_bridge)
-attaches tetraloma to that context:
-
-```rust,ignore
-let context = tetrabridge::Context::from_cubecl(cubecl::Device::cuda(0)?.client());
-let client = tetraloma::Client::from_bridge(&context)?;
-```
+`tetrabridge`, `Client::from_bridge(&context)` attaches tetraloma to that context. Your program makes
+the context from a CubeCL client, with `tetrabridge::Context::from_cubecl(client)`. The page of
+[`Client`](api/tetraloma/struct.Client.html) has an example.
 
 Build your meshes and buffers with this client. All its work, from any thread, goes to the context's
 stream, in order with the work of the other libraries. Call `from_bridge` on the thread that made

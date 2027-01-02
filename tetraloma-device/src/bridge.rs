@@ -61,12 +61,16 @@ impl Client {
         let mut client = context.client().clone();
         // Not the current stream: the context's client may have a fixed one (ADR-0110, point 1).
         let stream = client.empty(size_of::<u32>()).stream;
-        // SAFETY: a fixed stream takes the work of several threads, so that stream must be the one
-        // on which the program orders the use of its buffers. It is: a handle that the context's
-        // client has just made here carries the stream to which that client submits on this thread.
-        // `sync` succeeded, so this is the thread of the context, and `sync` covers this very
-        // stream. CubeCL runs the work of one stream in the order of submission. Only our clone
-        // changes.
+        // SAFETY: a fixed stream takes the work of several threads, so it must be the one on which
+        // the program orders the use of its buffers, the stream that `Context::sync` covers.
+        // - CubeCL stamps a new handle with the stream to which its client submits: the client's
+        //   fixed stream, or else the current one. `sync` waits for that same stream.
+        // - `sync` has just succeeded, so the current thread and the current stream are those on
+        //   which the context was made. Nothing between the two calls changes the current stream.
+        //   Only a change of CubeCL's process-wide stream policy by another thread could, and that
+        //   would take the stream from every context in the process.
+        // - CubeCL runs the work of one stream in the order of submission, from any thread.
+        // Only our clone of the client changes.
         unsafe { client.set_stream(stream) };
         Ok(Self::with_bridge(client, context.clone()))
     }

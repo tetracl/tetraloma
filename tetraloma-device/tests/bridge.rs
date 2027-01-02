@@ -3,6 +3,7 @@
 use std::thread;
 
 use cubecl::prelude::Client as CubeClient;
+use cubecl_environment::stream::Stream;
 use tetrabridge::Context;
 use tetraloma_device::{Client, DeviceBuffer, DeviceError, testing::foreign_client_named};
 use tetraloma_testing_base::selected_gpu;
@@ -60,7 +61,13 @@ fn from_bridge_accepts_cuda_and_metal_only() {
             matches!(&err, DeviceError::Bridge(r) if *r == reason),
             "{err}"
         );
-        Client::from_bridge(&context).expect("the context stays usable on its own thread");
+        let err = Stream::new().enter(|| Client::from_bridge(&context).unwrap_err());
+        let reason = tetrabridge::Error::WrongStream.to_string();
+        assert!(
+            matches!(&err, DeviceError::Bridge(r) if *r == reason),
+            "{err}"
+        );
+        Client::from_bridge(&context).expect("the context stays usable where it was made");
     }
 
     let servers = REFUSED.map(foreign_client_named);
@@ -98,13 +105,21 @@ tetraloma_testing_base::gpu_tests! {
     #[test]
     fn a_bridged_client_moves_data_between_threads() {
         let gpu = selected_gpu().unwrap();
-        if !ATTACHED.contains(&gpu.name()) {
-            return; // `from_bridge_accepts_cuda_and_metal_only` checks the refusal.
-        }
         let context = Context::from_cubecl(raw(&gpu));
-        let client = Client::from_bridge(&context).unwrap();
+        let client = match Client::from_bridge(&context) {
+            Ok(client) => client,
+            Err(err) => {
+                let refused = matches!(err, DeviceError::UnsupportedBackend("Tetrabridge"));
+                assert!(refused && !ATTACHED.contains(&gpu.name()), "{err}");
+                return;
+            }
+        };
         let data: Vec<u32> = (0..101).collect();
         let buf = elsewhere(|| DeviceBuffer::from_host(&client, &data).unwrap());
+        assert_eq!(
+            buf.as_cubecl().unwrap().handle().stream,
+            context.client().empty(4).stream
+        );
         context.sync().unwrap();
         assert_eq!(buf.to_host().unwrap(), data);
     }
