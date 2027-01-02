@@ -132,6 +132,8 @@ From the UCL Research Computing documentation; E0 checks each item against the l
 
 ### CubeCL's LLVM on Myriad (ADR-0004)
 
+**Out of date since M27.T1.** CubeCL 0.11.4 uses tracel-llvm-bundler 23.1.0-5; the LLVM on Myriad is laid out for 23.1.0-3, as described below. Before Myriad is next used, change the version in `scripts/hpc/spack/`, build LLVM again and run env-check there (ADR-0110, point 6).
+
 cubecl-cuda (both `cuda` and `cuda-cpp`) and cubecl-hip need cubecl-llvm, whose build script downloads a prebuilt LLVM (tracel-llvm-bundler 23.1.0-3: LLVM 23.1.0) that needs glibc ≥ 2.34. On Myriad the same LLVM version is built with Spack and laid out where the bundler looks for it: `$XDG_DATA_HOME/tracel/tracel-llvm-23.1.0-3/` with the sentinel file `.tracel-llvm-installed`, which makes the bundler skip its download. The binaries link with LLD, because RHEL 7's GNU ld 2.27 resolves archives in one pass and misses LLVM symbols that only pliron-llvm uses.
 
 1. On a Myriad login node, in the runner's tree: `bash scripts/hpc/spack/setup.sh`. It installs Spack 1.2.2 in `~/spack` if missing, renders the environment into `~/tetraloma-llvm` (`TETRALOMA_LLVM_ROOT`), concretizes and fetches every source.
@@ -630,3 +632,4 @@ From `IMPLEMENTATION.md` of the earlier workflow (ADR-0069).
 | 2026-12-27 | #440: the GPU jobs set `CUDA_CACHE_MAXSIZE` to 4 GiB; the slow degree tests are split by meshes, precision and quantity; `scripts/full-tests.sh` starts them by the GPU memory they need and runs the gate's `tetraloma` part in a process per module. |
 | 2026-12-28 | #443: the book's MPI programs run on CUDA on 2 and 4 ranks, which share the GPU; `scripts/run-examples.sh` starts 2 ranks by default on CUDA too. |
 | 2026-12-30 | M26.T3 (ADR-0096): CubeCL's CPU runtime is gone; the CPU tests run on the native CPU backend, which `TETRALOMA_TEST_DEVICE` unset, `cpu` and `native-cpu` name. `scripts/test-cpu.sh` runs every crate at libtest's default parallelism, the MPI tests run once per rank count, `scripts/ci-vulkan.sh` runs GPU-only tests, and `scripts/check-kernel-bodies.py` compares the GPU kernels with a base commit. |
+| 2027-01-02 | M27.T1 (ADR-0109, ADR-0110): CubeCL 0.11.4 in every pin, with tracel-llvm-bundler 23.1.0-5; Myriad's LLVM waits. `scripts/bench/degree-sweep.sh` and `function-sweep.sh` accept `metal-native`. `scripts/check-workspace-deps.sh` also rejects two CubeCL versions and Tetraleaf. |

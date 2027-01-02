@@ -1,0 +1,2246 @@
+[
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.517733066848618,
+    "block_bytes": null,
+    "calibration_s": 0.000368375,
+    "calls_per_run": 55,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.010536643745454545,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Fill",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00023168925454545455,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00021503792727272728,
+      0.00023168925454545455,
+      0.0002288340909090909,
+      0.00023406738181818183,
+      0.00023246294545454545
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.8243649879339501,
+    "block_bytes": null,
+    "calibration_s": 0.000831334,
+    "calls_per_run": 25,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.00079088372,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Fill",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00029978328,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0002964384,
+      0.00029978328,
+      0.0003088416,
+      0.00030488176,
+      0.00029579504
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.5929280275864559,
+    "block_bytes": null,
+    "calibration_s": 0.000192583,
+    "calls_per_run": 104,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 9.318509615384636e-6,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Fill",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00020230649038461537,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00020230649038461537,
+      0.00019913350961538463,
+      0.00019818592307692309,
+      0.00020881489423076922,
+      0.00021386103846153846
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.6002265201963709,
+    "block_bytes": null,
+    "calibration_s": 0.000843541,
+    "calls_per_run": 24,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.0,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Fill",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0004117292916666667,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.000349939125,
+      0.00038376733333333335,
+      0.0004117292916666667,
+      0.00044802966666666666,
+      0.00048627083333333335
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.9994875092146951,
+    "block_bytes": null,
+    "calibration_s": 0.000212417,
+    "calls_per_run": 95,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.0,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Copy",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0002400293894736842,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00024284427368421053,
+      0.00024402545263157896,
+      0.00023902064210526316,
+      0.0002400293894736842,
+      0.00023784120000000002
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 1.0558343799694903,
+    "block_bytes": null,
+    "calibration_s": 0.000212042,
+    "calls_per_run": 95,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.012371405294736843,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Copy",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00022721970526315787,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00020631363157894736,
+      0.00022629827368421052,
+      0.0002277030947368421,
+      0.0002275136315789474,
+      0.00022721970526315787
+    ],
+    "units": 256,
+    "vector_size": 4,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.9961744780788847,
+    "block_bytes": null,
+    "calibration_s": 0.000855083,
+    "calls_per_run": 24,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 4.840249999999964e-6,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Copy",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0004961597500000001,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0004953646666666667,
+      0.0004961597500000001,
+      0.0005127847083333334,
+      0.0004986701249999999,
+      0.0004743541666666667
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 1.196778128324402,
+    "block_bytes": null,
+    "calibration_s": 0.000796375,
+    "calls_per_run": 26,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.00006321542307692309,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Copy",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0004129935769230769,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0004127356153846154,
+      0.0004189231153846154,
+      0.0004105626153846154,
+      0.0004220561538461539,
+      0.0004129935769230769
+    ],
+    "units": 256,
+    "vector_size": 4,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.522615444287828,
+    "block_bytes": null,
+    "calibration_s": 0.000232875,
+    "calls_per_run": 86,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.01573364223255814,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Reduce",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00022952476744186046,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00020401694186046511,
+      0.00022630431395348838,
+      0.00023049120930232557,
+      0.00023132312790697673,
+      0.00022952476744186046
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.5838179898655799,
+    "block_bytes": null,
+    "calibration_s": 0.000200959,
+    "calls_per_run": 100,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.01951836967,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Reduce",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00020546333,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00018872749000000002,
+      0.00019809042,
+      0.00020546333,
+      0.00021118074000000002,
+      0.00022285329999999998
+    ],
+    "units": 256,
+    "vector_size": 16,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.34636047512456497,
+    "block_bytes": null,
+    "calibration_s": 0.001252958,
+    "calls_per_run": 16,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.0005644093749999999,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Reduce",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.000713507625,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00099363275,
+      0.0007972865625,
+      0.000713507625,
+      0.000678651,
+      0.0006266510625
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.8266083364251483,
+    "block_bytes": null,
+    "calibration_s": 0.00077675,
+    "calls_per_run": 26,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.00015582230769230768,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Reduce",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0002989696923076923,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0003063638846153846,
+      0.00029605442307692307,
+      0.0003000448076923077,
+      0.0002989696923076923,
+      0.00029712184615384617
+    ],
+    "units": 256,
+    "vector_size": 16,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.5231337089955208,
+    "block_bytes": null,
+    "calibration_s": 0.000212125,
+    "calls_per_run": 95,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.014468869621052632,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Reduce",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0002292973789473684,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00020793287368421054,
+      0.0002292973789473684,
+      0.00023193247368421055,
+      0.0002260070842105263,
+      0.00023399473684210524
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.5709077047827305,
+    "block_bytes": null,
+    "calibration_s": 0.000206208,
+    "calls_per_run": 97,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.019193806402061857,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Reduce",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00021010959793814433,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00018178996907216492,
+      0.00021010959793814433,
+      0.00020708673195876288,
+      0.00021606401030927833,
+      0.00022748278350515465
+    ],
+    "units": 256,
+    "vector_size": 16,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.35481282017122134,
+    "block_bytes": null,
+    "calibration_s": 0.000855084,
+    "calls_per_run": 24,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.0010674065416666667,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Reduce",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0006965104583333334,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.000930279625,
+      0.0007628227916666666,
+      0.0006965104583333334,
+      0.0006542864166666666,
+      0.0006421319166666667
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.836620093096647,
+    "block_bytes": null,
+    "calibration_s": 0.000343875,
+    "calls_per_run": 59,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.00002927505084745764,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Reduce",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00029539194915254236,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0003077082711864407,
+      0.00030250345762711863,
+      0.00029539194915254236,
+      0.00028160030508474573,
+      0.0002885388474576271
+    ],
+    "units": 256,
+    "vector_size": 16,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 1.2896876444581438,
+    "block_bytes": null,
+    "calibration_s": 0.000921333,
+    "calls_per_run": 22,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.047993420045454545,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "ScanTile",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00037203795454545454,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0007611590454545455,
+      0.00037400754545454545,
+      0.00037203795454545454,
+      0.0003700853181818182,
+      0.00037106631818181816
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 1.6845023720640997,
+    "block_bytes": null,
+    "calibration_s": 0.000740625,
+    "calls_per_run": 28,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.07223149353571429,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "ScanTile",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0002848394642857143,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00045177528571428574,
+      0.0004254850357142857,
+      0.0002848394642857143,
+      0.00027989735714285715,
+      0.00027431846428571427
+    ],
+    "units": 256,
+    "vector_size": 8,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.677951202383369,
+    "block_bytes": null,
+    "calibration_s": 0.0020455,
+    "calls_per_run": 10,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.0004582290000000001,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "ScanTile",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.001458104,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0017118165,
+      0.0014394456,
+      0.0014469083,
+      0.001458104,
+      0.0014813667
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 1.1022477740919354,
+    "block_bytes": null,
+    "calibration_s": 0.001343291,
+    "calls_per_run": 15,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.0,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "ScanTile",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0008968250000000001,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0008968250000000001,
+      0.0008843082666666666,
+      0.0008997917333333333,
+      0.0008956526666666667,
+      0.0008973470666666667
+    ],
+    "units": 256,
+    "vector_size": 8,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": null,
+    "block_bytes": null,
+    "calibration_s": 0.003579875,
+    "calls_per_run": 6,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.037554208,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "SortDigits",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.002999125,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0033388753333333334,
+      0.0029930624999999996,
+      0.002999125,
+      0.0029640556666666665,
+      0.003021632166666667
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": null,
+    "block_bytes": null,
+    "calibration_s": 0.002715791,
+    "calls_per_run": 8,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.0570022345,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "SortDigits",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0016792655,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00227921375,
+      0.001674151,
+      0.0017010105,
+      0.00164620325,
+      0.0016792655
+    ],
+    "units": 256,
+    "vector_size": 4,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": null,
+    "block_bytes": null,
+    "calibration_s": 0.042339542,
+    "calls_per_run": 1,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.007894874999999996,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "SortDigits",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.026294125,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.026294125,
+      0.026446166,
+      0.026189583,
+      0.026599583,
+      0.026254875
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": null,
+    "block_bytes": null,
+    "calibration_s": 0.031044083,
+    "calls_per_run": 1,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.00003925100000000056,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "SortDigits",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.011786708,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.011825459,
+      0.011786708,
+      0.011780209,
+      0.011780167,
+      0.011811375
+    ],
+    "units": 256,
+    "vector_size": 4,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 1.6021412952245757,
+    "block_bytes": null,
+    "calibration_s": 0.000257959,
+    "calls_per_run": 78,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.011969847371794871,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Gather",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00022461162820512818,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0001938562564102564,
+      0.0002209433205128205,
+      0.00022466034615384615,
+      0.00022461162820512818,
+      0.00022651655128205127
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.552082557734382,
+    "block_bytes": null,
+    "calibration_s": 0.001984875,
+    "calls_per_run": 11,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.0006064734545454544,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Gather",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0013429015454545455,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0013856667272727273,
+      0.0013587687272727273,
+      0.0013429015454545455,
+      0.0013241933636363636,
+      0.0013335454545454544
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 1.7196142442893212,
+    "block_bytes": null,
+    "calibration_s": 0.00022425,
+    "calls_per_run": 90,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.01150485738888889,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Gather",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0002092676111111111,
+    "n": 1000000,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00020608143333333335,
+      0.0002156791,
+      0.0002071245111111111,
+      0.0002092676111111111,
+      0.00021255098888888887
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.557268138166228,
+    "block_bytes": null,
+    "calibration_s": 0.001946125,
+    "calls_per_run": 11,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.0005949696363636364,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Gather",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0013304053636363636,
+    "n": 10000000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0013841097272727272,
+      0.0013175191818181819,
+      0.0013486552727272729,
+      0.0013304053636363636,
+      0.0013255643636363636
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 1.3646481173667933,
+    "block_bytes": null,
+    "calibration_s": 0.000197084,
+    "calls_per_run": 102,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.012661649147058824,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Pack",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00020510085294117645,
+    "n": 999999,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0001891446274509804,
+      0.00019841866666666665,
+      0.00020510085294117645,
+      0.00020700657843137257,
+      0.00020773287254901963
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 1.38058390334198,
+    "block_bytes": null,
+    "calibration_s": 0.000194792,
+    "calls_per_run": 103,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.019117808582524272,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Pack",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00020273341747572814,
+    "n": 999999,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00018840168932038835,
+      0.00020108415533980583,
+      0.00020273341747572814,
+      0.0002056771941747573,
+      0.00020287381553398058
+    ],
+    "units": 256,
+    "vector_size": 4,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.821100884614806,
+    "block_bytes": null,
+    "calibration_s": 0.001421083,
+    "calls_per_run": 15,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 5.433066666666654e-6,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Pack",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0007022749333333334,
+    "n": 9999999,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0007849026666666667,
+      0.0007048194666666667,
+      0.0006921696000000001,
+      0.0007022749333333334,
+      0.0006936222
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.8170879394817293,
+    "block_bytes": null,
+    "calibration_s": 0.001308166,
+    "calls_per_run": 16,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.000022318000000000012,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "Pack",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.000705724,
+    "n": 9999999,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0007498699375,
+      0.000705724,
+      0.0007102916875,
+      0.0006959426875,
+      0.0007003959375
+    ],
+    "units": 256,
+    "vector_size": 4,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 7.51345962619975,
+    "block_bytes": null,
+    "calibration_s": 0.001338417,
+    "calls_per_run": 15,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.04293259693333334,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "TopologyKeys",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0006693610666666667,
+    "n": 998250,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0008391972666666666,
+      0.0007854778,
+      0.0006609971999999999,
+      0.0006682721333333333,
+      0.0006693610666666667
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 1.8296129588440921,
+    "block_bytes": null,
+    "calibration_s": 0.006180416,
+    "calls_per_run": 4,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.032395125000000004,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "TopologyKeys",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.005736,
+    "n": 10110954,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0057510835,
+      0.0057702605,
+      0.005736,
+      0.00572118775,
+      0.005703198
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 5.06405152223087,
+    "block_bytes": null,
+    "calibration_s": 0.000742625,
+    "calls_per_run": 27,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.000027355296296296294,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "PermutationInfo",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0002128117037037037,
+    "n": 998250,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00021571762962962964,
+      0.0002128117037037037,
+      0.00021002925925925927,
+      0.00022412962962962962,
+      0.00021144137037037037
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 2.939560332962481,
+    "block_bytes": null,
+    "calibration_s": 0.001332417,
+    "calls_per_run": 16,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.00024038568749999993,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "PermutationInfo",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0007650313125,
+    "n": 10110954,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "u32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0008777213125,
+      0.00075857025,
+      0.00076167975,
+      0.0007664165625,
+      0.0007650313125
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 11.431750887178271,
+    "block_bytes": null,
+    "calibration_s": 0.001903084,
+    "calls_per_run": 11,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.03214698545454545,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "EVector",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0007332235454545455,
+    "n": 998250,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0012072386363636363,
+      0.0007455755454545454,
+      0.0007278259090909091,
+      0.0007274695454545455,
+      0.0007332235454545455
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 3.1060550567444514,
+    "block_bytes": null,
+    "calibration_s": 0.062604709,
+    "calls_per_run": 1,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.035593375,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "EVector",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.005631291,
+    "n": 10110954,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.006044875,
+      0.005631291,
+      0.00561475,
+      0.005621291,
+      0.005778041
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 8.796350277966008,
+    "block_bytes": null,
+    "calibration_s": 0.008236667,
+    "calls_per_run": 3,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.22080198633333334,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "GeomFactors",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.006449180666666666,
+    "n": 1011104,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": 16,
+    "times_s": [
+      0.006537916666666667,
+      0.006449180666666666,
+      0.006450806,
+      0.006375152666666667,
+      0.0063609719999999995
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 1.9057634948647089,
+    "block_bytes": null,
+    "calibration_s": 0.085353208,
+    "calls_per_run": 1,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.30879083399999996,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "GeomFactors",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.060143916,
+    "n": 9982626,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": 16,
+    "times_s": [
+      0.060061667,
+      0.060166416,
+      0.059979833,
+      0.060294,
+      0.060143916
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.9075395824949933,
+    "block_bytes": null,
+    "calibration_s": 0.00159275,
+    "calls_per_run": 13,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.08753270246153846,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "PullBack",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0008741315384615385,
+    "n": 944784,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0012458396923076924,
+      0.0009120224615384615,
+      0.0008673812307692307,
+      0.0008741315384615385,
+      0.0008699486923076922
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.2739681317370484,
+    "block_bytes": null,
+    "calibration_s": 0.004442375,
+    "calls_per_run": 5,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.477798709,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "PullBack",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0028956249999999998,
+    "n": 944784,
+    "node_load": null,
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.0031352668,
+      0.0029209668,
+      0.0028956249999999998,
+      0.0028819336,
+      0.00287455
+    ],
+    "units": 256,
+    "vector_size": 4,
+    "vector_size_ran": 4
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.2913429069074186,
+    "block_bytes": null,
+    "calibration_s": 0.006610917,
+    "calls_per_run": 4,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.00909517725,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "PullBack",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00615623975,
+    "n": 10368000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.00614220825,
+      0.0061103855,
+      0.00615623975,
+      0.00617497925,
+      0.00616454125
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "metal-native",
+    "bandwidth_ratio": 0.03484282971156636,
+    "block_bytes": null,
+    "calibration_s": 0.051988792,
+    "calls_per_run": 1,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.0,
+    "cores": {
+      "efficiency": 4,
+      "levels": [
+        {
+          "logical": 12,
+          "name": "Performance",
+          "physical": 12
+        },
+        {
+          "logical": 4,
+          "name": "Efficiency",
+          "physical": 4
+        }
+      ],
+      "performance": 12,
+      "threads": 16
+    },
+    "cube_dim": "plan",
+    "device": "Apple M3 Max",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "PullBack",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.051476209,
+    "n": 10368000,
+    "node_load": null,
+    "nominal_n": 10000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "m3max",
+    "tile": null,
+    "times_s": [
+      0.051476209,
+      0.050343375,
+      0.048644125,
+      0.052436875,
+      0.05172925
+    ],
+    "units": 256,
+    "vector_size": 4,
+    "vector_size_ran": 4
+  }
+]

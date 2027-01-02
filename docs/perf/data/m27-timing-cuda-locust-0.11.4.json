@@ -1,0 +1,88 @@
+[
+  {
+    "backend": "cuda",
+    "bandwidth_ratio": 7.810200306576423,
+    "block_bytes": null,
+    "calibration_s": 0.000296547,
+    "calls_per_run": 68,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.04648426058823529,
+    "cores": {
+      "efficiency": null,
+      "levels": [],
+      "performance": null,
+      "threads": 72
+    },
+    "cube_dim": "plan",
+    "device": "NVIDIA GH200 480GB",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "EVector",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.00007748641176470588,
+    "n": 998250,
+    "node_load": {
+      "after": "idle",
+      "before": "idle"
+    },
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "locust",
+    "tile": null,
+    "times_s": [
+      0.00008026849999999999,
+      0.00007846433823529413,
+      0.00007748641176470588,
+      0.00007713257352941175,
+      0.00007650442647058824
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  },
+  {
+    "backend": "cuda",
+    "bandwidth_ratio": 5.7872448975678505,
+    "block_bytes": null,
+    "calibration_s": 0.000781095,
+    "calls_per_run": 26,
+    "commit": "92d1c82baf1cb1f5fdefd9fc6f04ebb4d91fbc3f",
+    "compile_s": 0.3218554909615385,
+    "cores": {
+      "efficiency": null,
+      "levels": [],
+      "performance": null,
+      "threads": 72
+    },
+    "cube_dim": "plan",
+    "device": "NVIDIA GH200 480GB",
+    "device_class": "Gpu",
+    "fallback_reason": null,
+    "family": "GeomFactors",
+    "kernel_cache": "off",
+    "load_width": 128,
+    "median_s": 0.0007077400384615384,
+    "n": 1011104,
+    "node_load": {
+      "after": "idle",
+      "before": "idle"
+    },
+    "nominal_n": 1000000,
+    "profile": "release",
+    "scalar": "f32",
+    "target": "locust",
+    "tile": 16,
+    "times_s": [
+      0.0007072588076923077,
+      0.0007077178846153846,
+      0.000707761,
+      0.000707813846153846,
+      0.0007077400384615384
+    ],
+    "units": 256,
+    "vector_size": 1,
+    "vector_size_ran": 1
+  }
+]
