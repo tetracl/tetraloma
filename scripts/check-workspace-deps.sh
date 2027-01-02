@@ -17,9 +17,10 @@
 # - the workspace contains cubecl-llvm, llvm-sys, pliron-llvm or tracel-llvm-bundler with the
 #   default features, or behind any feature other than cuda and hip (rule 4; M26 A4, ADR-0106).
 #   Development dependencies count in both checks;
-# - the packages `cubecl` and `cubecl-*`, except cubecl-hip-sys, have more than one version or
-#   source, or a package `tetraleaf*` is in the graph, with all features and development dependencies (M27 A1,
-#   ADR-0109).
+# - the packages `cubecl` and `cubecl-*`, except cubecl-hip-sys, have more than one version, or one
+#   of them is there twice, from two sources (M27 A1, ADR-0109);
+# - a package `tetraleaf*` is in the graph (M27 A1). Both checks count all features and development
+#   dependencies.
 #
 # Usage: scripts/check-workspace-deps.sh [--no-cubecl CRATE]... [--no-mesh CRATE]...
 #                                        [--element-only CRATE]... [--foundation-only CRATE]...
@@ -171,8 +172,9 @@ check_no_llvm() {
         "$(grep -E "$llvm_re" <<<"$others" || true)"
 }
 
-# check_graph CARGO-ARGS...: one CubeCL version from one source, and no Tetraleaf, in the whole graph
-# of the workspace that the arguments name, with all features and development dependencies (M27 A1).
+# check_graph CARGO-ARGS...: one CubeCL version, one copy of each CubeCL crate, and no Tetraleaf, in the
+# whole graph of the workspace that the arguments name, with all features and development dependencies
+# (M27 A1). Two sources of one version are two copies, whose types do not match.
 # cubecl-hip-sys, the bindings to ROCm, has ROCm's version and does not count.
 check_graph() {
     local packages cubecl
@@ -183,7 +185,7 @@ check_graph() {
     cubecl=$(grep -E '^cubecl(-[^ ]*)? ' <<<"$packages" | grep -v '^cubecl-hip-sys ' || true)
     if [[ $(awk 'NF { print $2 }' <<<"$cubecl" | sort -u | wc -l) -gt 1 ||
         -n $(awk 'NF { print $1 }' <<<"$cubecl" | sort | uniq -d) ]]; then
-        report_hits "the workspace depends on more than one CubeCL version or source (M27 A1)" "$cubecl"
+        report_hits "the workspace depends on more than one CubeCL version, or on two copies of a CubeCL crate (M27 A1)" "$cubecl"
     fi
     report_hits "the workspace depends on Tetraleaf (M27 A1)" \
         "$(awk '$1 ~ /^tetraleaf/ { print $1 }' <<<"$packages" | sort -u)"
@@ -318,7 +320,7 @@ expect_graph() {
     check_graph --manifest-path "$root/Cargo.toml" ${graph_args[@]+"${graph_args[@]}"} 2>"$err" ||
         { cat "$err" >&2; exit 1; }
     [[ "$failed" -eq 0 ]] || got=reject
-    if [[ "$got" != "$want" ]] || { [[ "$want" == reject ]] && ! grep -qE "^  $hit( |\$)" "$err"; }; then
+    if [[ "$got" != "$want" ]] || { [[ "$want" == reject ]] && ! awk -v hit="  $hit" '$0 == hit || index($0, hit " ") == 1 { found = 1 } END { exit !found }' "$err"; }; then
         echo "check-workspace-deps: self-test failed: '$dependencies': $got, expected $want" >&2
         cat "$err" >&2
         exit 1
