@@ -1242,9 +1242,13 @@ The CPU kernels were not measured, because they do not use CubeCL.
   10^7) and five timed runs: `vector_sweep --candidates`, `degree-sweep.sh` with `--candidates` at
   p = 1, 4 and 8, and `function-sweep.sh`. Commit `92d1c82`, 2027-01-01. Locust was idle before and
   after each job, and the M3 Max was on mains power. No configuration failed or was stopped.
-- **Records.** `docs/perf/data/m27-*.json`. The report programs do not read them: they were applied to
-  a copy of the directory in which these records replace M10's and M15's for the two GPU platforms.
-  Applied to the old records, they give the present policies exactly.
+- **Records.** `docs/perf/data/m27-*.json`. The report programs do not read them, so the rule was applied
+  to a copy of the directory. There, the vector, degree and function records of M27 replace
+  `m10-vector-*`, `m10-degree-*` and `m15-function-*` of `cuda-locust` and `metal-macmini`. In the Metal
+  records `target` and `backend` are changed to `macmini` and `metal`, the only names that the rule knows.
+  The two `m10-degree-*-adr63.json` files of these platforms are removed, because the new records contain
+  their configurations; the two `-remeasure.json` files, at other degrees, stay. Applied to the old
+  records, the programs give the present policies exactly.
 
 ### Observations (M27)
 

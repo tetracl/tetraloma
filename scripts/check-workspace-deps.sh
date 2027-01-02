@@ -17,8 +17,8 @@
 # - the workspace contains cubecl-llvm, llvm-sys, pliron-llvm or tracel-llvm-bundler with the
 #   default features, or behind any feature other than cuda and hip (rule 4; M26 A4, ADR-0106).
 #   Development dependencies count in both checks;
-# - the packages `cubecl` and `cubecl-*`, except cubecl-hip-sys, have more than one version, or a
-#   package `tetraleaf*` is in the graph, with all features and development dependencies (M27 A1,
+# - the packages `cubecl` and `cubecl-*`, except cubecl-hip-sys, have more than one version or
+#   source, or a package `tetraleaf*` is in the graph, with all features and development dependencies (M27 A1,
 #   ADR-0109).
 #
 # Usage: scripts/check-workspace-deps.sh [--no-cubecl CRATE]... [--no-mesh CRATE]...
@@ -171,16 +171,19 @@ check_no_llvm() {
         "$(grep -E "$llvm_re" <<<"$others" || true)"
 }
 
-# check_graph CARGO-ARGS...: one CubeCL version, and no Tetraleaf, in the whole graph of the workspace
-# that the arguments name, with all features and development dependencies (M27 A1). cubecl-hip-sys,
-# the bindings to ROCm, has ROCm's version and does not count.
+# check_graph CARGO-ARGS...: one CubeCL version from one source, and no Tetraleaf, in the whole graph
+# of the workspace that the arguments name, with all features and development dependencies (M27 A1).
+# cubecl-hip-sys, the bindings to ROCm, has ROCm's version and does not count.
 check_graph() {
     local packages cubecl
+    # A package prints as `NAME vVERSION`, then its source in brackets unless that is crates.io, and
+    # perhaps the markers `(proc-macro)` and `(*)`, which are no part of its identity.
     packages=$(cargo tree --workspace --target all --all-features -e normal,build,dev --prefix none --format '{p}' "$@" |
-        awk 'NF { print $1, $2 }' | sort -u)
+        sed -e 's/ (\*)$//' -e 's/ (proc-macro)//' | awk 'NF' | sort -u)
     cubecl=$(grep -E '^cubecl(-[^ ]*)? ' <<<"$packages" | grep -v '^cubecl-hip-sys ' || true)
-    if [[ $(awk 'NF { print $2 }' <<<"$cubecl" | sort -u | wc -l) -gt 1 ]]; then
-        report_hits "the workspace depends on more than one CubeCL version (M27 A1)" "$cubecl"
+    if [[ $(awk 'NF { print $2 }' <<<"$cubecl" | sort -u | wc -l) -gt 1 ||
+        -n $(awk 'NF { print $1 }' <<<"$cubecl" | sort | uniq -d) ]]; then
+        report_hits "the workspace depends on more than one CubeCL version or source (M27 A1)" "$cubecl"
     fi
     report_hits "the workspace depends on Tetraleaf (M27 A1)" \
         "$(awk '$1 ~ /^tetraleaf/ { print $1 }' <<<"$packages" | sort -u)"
@@ -312,9 +315,10 @@ expect_graph() {
     done
     err="$root/err"
     failed=0
-    check_graph --manifest-path "$root/Cargo.toml" --offline 2>"$err" || { cat "$err" >&2; exit 1; }
+    check_graph --manifest-path "$root/Cargo.toml" ${graph_args[@]+"${graph_args[@]}"} 2>"$err" ||
+        { cat "$err" >&2; exit 1; }
     [[ "$failed" -eq 0 ]] || got=reject
-    if [[ "$got" != "$want" ]] || { [[ "$want" == reject ]] && ! grep -qxF "  $hit" "$err"; }; then
+    if [[ "$got" != "$want" ]] || { [[ "$want" == reject ]] && ! grep -qE "^  $hit( |\$)" "$err"; }; then
         echo "check-workspace-deps: self-test failed: '$dependencies': $got, expected $want" >&2
         cat "$err" >&2
         exit 1
@@ -322,6 +326,7 @@ expect_graph() {
 }
 
 self_test_graph() {
+    local graph_args=(--offline)
     local core='cubecl-core = { path = "../fake/cubecl-core"' cubecl='cubecl = { path = "../fake/cubecl" }'
     expect_graph accept '' "[dependencies]\n$cubecl\n$core }" cubecl 0.11.4 cubecl-core 0.11.4
     # `cubecl` itself counts, and so do optional and development dependencies.
@@ -335,6 +340,19 @@ self_test_graph() {
         cubecl 0.11.4 my-cubecl 0.1.0
     expect_graph accept '' "[dependencies]\n$cubecl\ncubecl-hip-sys = { path = \"../fake/cubecl-hip-sys\" }" \
         cubecl 0.11.4 cubecl-hip-sys 7.14.0
+    # The same version from two sources is two crates. Cargo fetches the second one from a local
+    # repository, which --offline forbids; the cargo home is the self-test's own.
+    local repo="$self_test_tmp/cubecl-core-git"
+    mkdir -p "$repo/src"
+    : >"$repo/src/lib.rs"
+    printf '[package]\nname = "cubecl-core"\nversion = "0.11.4"\nedition = "2024"\n' >"$repo/Cargo.toml"
+    git -C "$repo" init -q
+    git -C "$repo" add -A
+    git -C "$repo" -c user.name=self-test -c user.email=self-test@localhost -c commit.gpgsign=false commit -q -m probe
+    graph_args=()
+    CARGO_HOME="$self_test_tmp/graph-cargo-home" expect_graph reject 'cubecl-core v0.11.4' \
+        "[dependencies]\n$core }\nsecond = { package = \"cubecl-core\", git = \"file://$repo\" }" cubecl-core 0.11.4
+    graph_args=(--offline)
     expect_graph reject tetraleaf "[dependencies]\ntetraleaf = { path = \"../fake/tetraleaf\", optional = true }" \
         tetraleaf 0.1.0
     expect_graph reject tetraleaf-core "[dev-dependencies]\ntetraleaf-core = { path = \"../fake/tetraleaf-core\" }" \
