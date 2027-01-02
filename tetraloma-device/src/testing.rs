@@ -641,7 +641,8 @@ mod foreign_server {
                 names.len() - 1
             })
         };
-        Client::load::<ForeignTestServer>(DeviceId::new(0x7e7a, index as u16))
+        let index = u16::try_from(index).expect("too many test servers");
+        Client::load::<ForeignTestServer>(DeviceId::new(0x7e7a, index))
     }
 }
 

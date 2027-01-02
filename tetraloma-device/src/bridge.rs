@@ -20,7 +20,8 @@ impl Client {
     ///
     /// All work of this client and its clones goes to the context's stream, whatever thread submits
     /// it. It is therefore in order with the work of the other libraries, and `Context::sync` waits
-    /// for it. The client keeps a clone of the context. The context's own client does not change.
+    /// for all of it that was submitted before. The client keeps a clone of the context. The
+    /// context's own client does not change.
     ///
     /// Call this on the thread that made the context. The call waits for the work submitted so far.
     ///
@@ -66,9 +67,9 @@ impl Client {
         // - CubeCL stamps a new handle with the stream to which its client submits: the client's
         //   fixed stream, or else the current one. `sync` waits for that same stream.
         // - `sync` has just succeeded, so the current thread and the current stream are those on
-        //   which the context was made. Nothing between the two calls changes the current stream.
-        //   Only a change of CubeCL's process-wide stream policy by another thread could, and that
-        //   would take the stream from every context in the process.
+        //   which the context was made. Nothing here changes the current stream between the two
+        //   calls. Another thread could, with CubeCL's process-wide stream policy; CubeCL asks
+        //   programs to set the policy before they submit work, and we rely on that.
         // - CubeCL runs the work of one stream in the order of submission, from any thread.
         // Only our clone of the client changes.
         unsafe { client.set_stream(stream) };
